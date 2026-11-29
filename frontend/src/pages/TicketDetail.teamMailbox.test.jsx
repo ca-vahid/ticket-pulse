@@ -39,11 +39,11 @@ const entry = (over = {}) => ({
 describe('ThreadEntry: the team mailbox’s own Outlook reply', () => {
   afterEach(() => cleanup());
 
-  test('the team’s reply, on the agent side, with "Sent from it@example.com in Outlook"', () => {
+  test('the team’s reply, on the agent side, with "Sent from IT Helpdesk in Outlook"', () => {
     render(<ul><ThreadEntry entry={entry()} /></ul>);
     expect(screen.getByText('IT Helpdesk')).toBeInTheDocument();
     expect(screen.getByTestId('entry-kind-badge')).toHaveTextContent('Reply to requester');
-    expect(screen.getByTestId('team-mailbox-label')).toHaveTextContent('Sent from it@example.com in Outlook');
+    expect(screen.getByTestId('team-mailbox-label')).toHaveTextContent('Sent from IT Helpdesk in Outlook');
     expect(screen.queryByText('via email')).not.toBeInTheDocument();
     expect(document.querySelector('[data-entry-kind]')).toHaveAttribute('data-entry-kind', 'reply');
   });
@@ -51,7 +51,7 @@ describe('ThreadEntry: the team mailbox’s own Outlook reply', () => {
   test('"send on behalf of": "Sent by <person> from <mailbox> in Outlook", the mailbox still the sender', () => {
     render(<ul><ThreadEntry entry={entry({ rawPayload: { deliveryState: 'external', teamMailbox: { address: 'it@example.com', name: 'IT Helpdesk', writer: { email: 'pat.example@example.com', name: 'Pat Example' } } } })} /></ul>);
     expect(screen.getByText('IT Helpdesk')).toBeInTheDocument();
-    expect(screen.getByTestId('team-mailbox-label')).toHaveTextContent('Sent by Pat Example from it@example.com in Outlook');
+    expect(screen.getByTestId('team-mailbox-label')).toHaveTextContent('Sent by Pat Example from IT Helpdesk in Outlook');
   });
 
   test('any other e-mailed entry keeps "via email"', () => {

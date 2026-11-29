@@ -644,7 +644,7 @@ export function ThreadEntry({ entry, attachments = [], ticketId = null, onPrevie
               title={`${teamMailbox.name && teamMailbox.name !== teamMailbox.address ? `${teamMailbox.name}, ` : ''}${teamMailbox.address}. Sent in Outlook and already delivered; Ticket Pulse sent nothing again.`}
             >
               {teamMailbox.writer?.email ? `Sent by ${teamMailbox.writer.name || teamMailbox.writer.email} from ` : 'Sent from '}
-              {teamMailbox.address} in Outlook{teamMailbox.notToRequester ? ', not to the requester' : ''}
+              {teamMailbox.name || teamMailbox.address} in Outlook{teamMailbox.notToRequester ? ', not to the requester' : ''}
             </span>
           ) : viaEmail && <span className="text-[10px] text-muted-foreground/75">via email</span>}
           {mergedFrom && (
