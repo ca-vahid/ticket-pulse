@@ -71,6 +71,8 @@ export const HOLD_REASON_LABELS = Object.freeze({
 });
 
 export const HOLD_STATUSES = Object.freeze(['held', 'attached', 'created', 'discarded']);
+// Mail review can add a held mail, or a skipped one (28 Nov 2026), to a ticket.
+export const ATTACHABLE_STATUSES = Object.freeze(['held', 'skipped']);
 
 export const NEW_TICKET_POLICIES = Object.freeze(['create', 'replies_only', 'hold_unmatched']);
 
@@ -218,8 +220,9 @@ class MailboxHoldService {
    * Until 12 Oct 2026 a skip left only a debug log line, so nobody could see what was ignored or why.
    * Stored beside held mail with status 'skipped': never in the hold queue, never in its digest,
    * and it can still be turned into a ticket from the row. Idempotent; never throws.
+   * `decision` (optional): why, e.g. { rule: 'self_send', details: { why, proof } }.
    */
-  async recordSkipped(connection, email, reason) {
+  async recordSkipped(connection, email, reason, { decision = null } = {}) {
     if (!connection?.id || !connection?.workspaceId) return null;
     try {
       const key = heldMessageKey(email);
@@ -240,6 +243,7 @@ class MailboxHoldService {
           emailPayload: serializeEmail(email),
           receivedAt: email?.receivedAt ? new Date(email.receivedAt) : new Date(),
           reason: String(reason || 'skipped').slice(0, 40),
+          ...(decision ? { decision } : {}),
           status: 'skipped',
         },
         select: { id: true },
@@ -346,7 +350,7 @@ class MailboxHoldService {
   async list(workspaceId, { status = 'held', limit = 200 } = {}) {
     const where = { workspaceId: Number(workspaceId) };
     if (status && status !== 'all') {
-      where.status = HOLD_STATUSES.includes(status) ? status : 'held';
+      where.status = [...HOLD_STATUSES, 'skipped'].includes(status) ? status : 'held';
     }
     const rows = await prisma.mailboxHeldMessage.findMany({
       where,
@@ -557,12 +561,26 @@ class MailboxHoldService {
     const wanted = [...new Set((Array.isArray(ids) ? ids : []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
     if (!wanted.length) throw new ValidationError('ids are required');
     if (wanted.length > BULK_MAX) throw new ValidationError(`At most ${BULK_MAX} emails at a time`);
-    const rows = await prisma.mailboxHeldMessage.findMany({
-      where: { id: { in: wanted }, workspaceId: Number(workspaceId), status: 'held' },
-      select: { id: true, subject: true, fromEmail: true, receivedAt: true },
+    // Attach also takes skipped mail (28 Nov 2026); discard is for held mail only.
+    const open = action === 'attach' ? { in: [...ATTACHABLE_STATUSES] } : 'held';
+    let rows = await prisma.mailboxHeldMessage.findMany({
+      where: { id: { in: wanted }, workspaceId: Number(workspaceId), status: open },
+      select: { id: true, subject: true, fromEmail: true, receivedAt: true, status: true },
       orderBy: { receivedAt: 'asc' },
     });
     if (!rows.length) throw new ValidationError('These emails were already dealt with');
+    // A skipped mail Ticket Pulse sent itself is never added (review, 28 Nov 2026).
+    const skippedIds = action === 'attach' ? rows.filter((r) => r.status === 'skipped').map((r) => r.id) : [];
+    let refused = 0;
+    if (skippedIds.length && rows.length > 1) {
+      const full = await prisma.mailboxHeldMessage.findMany({ where: { id: { in: skippedIds }, workspaceId: Number(workspaceId) }, include: { connection: true } });
+      const { default: ingest } = await import('./mailboxIngestService.js');
+      const ours = new Set();
+      for (const row of full || []) if (await this._ownMailProof(row, rehydrateEmail(row), ingest)) ours.add(row.id);
+      refused = ours.size;
+      rows = rows.filter((r) => !ours.has(r.id));
+      if (!rows.length) throw new ValidationError('Ticket Pulse sent these itself, so they can’t be added to a ticket.');
+    }
     const rowIds = rows.map((r) => r.id);
     const stamp = { resolvedBy: actorLabel(actor), resolvedAt: new Date() };
 
@@ -600,14 +618,14 @@ class MailboxHoldService {
     const { default: ticketService } = await import('./ticketService.js');
     await ticketService.addPrivateNote(ticket.id, Number(workspaceId), { bodyText: text }, actor || SYSTEM_ACTOR, [], { systemNote: true });
     const res = await prisma.mailboxHeldMessage.updateMany({
-      where: { id: { in: rowIds }, status: 'held' },
+      where: { id: { in: rowIds }, status: open },
       data: { status: 'attached', resolvedTicketId: ticket.id, ...stamp },
     });
     const last = rows[rows.length - 1];
     await this._countOccurrences(ticket.id, res.count, { lastAt: last.receivedAt, summary: last.subject })
       .catch((err) => logger.warn(`Bulk attach: occurrence count on ${ref} failed (non-fatal): ${err.message}`));
     logger.info(`Held messages attached in bulk to ${ref} by ${actorLabel(actor)}: ${res.count}`);
-    return { action, count: res.count, ticket: { id: ticket.id, displayRef: ref } };
+    return { action, count: res.count, ticket: { id: ticket.id, displayRef: ref }, ...(refused ? { refused } : {}) };
   }
 
   async _workspaceTimeZone(workspaceId) {
@@ -615,15 +633,29 @@ class MailboxHoldService {
     return ws?.defaultTimezone || 'America/Vancouver';
   }
 
-  async _requireHeld(id, workspaceId) {
+  async _requireHeld(id, workspaceId, { allow = ['held'] } = {}) {
     const row = await prisma.mailboxHeldMessage.findFirst({
       where: { id: Number(id), ...(workspaceId ? { workspaceId: Number(workspaceId) } : {}) },
       include: { connection: true },
     });
     if (!row) throw new ValidationError('Held message not found');
-    if (row.status !== 'held') throw new ValidationError(`This message was already ${row.status}`);
+    if (!allow.includes(row.status)) throw new ValidationError(`This message was already ${row.status}`);
     if (!row.connection) throw new ValidationError('The mailbox this message arrived on is no longer connected');
     return row;
+  }
+
+  /** The proof that a stored mail is Ticket Pulse's own: the one intake kept on the row, else proven again now. */
+  async _ownMailProof(held, email, ingest) {
+    const stored = held?.decision && typeof held.decision === 'object' ? held.decision.details?.proof : null;
+    if (stored) return String(stored);
+    return typeof ingest?.provenOwnMailFor === 'function' ? ingest.provenOwnMailFor(held.connection, email) : null;
+  }
+
+  /** Is the row From any of our team mailboxes (any workspace, aliases, +tags)? Never throws. */
+  async _fromOwnMailbox(held, email, ingest) {
+    const from = String(held.fromEmail || email?.from || '').trim().toLowerCase();
+    if (!from || typeof ingest?.isOwnMailboxAddress !== 'function') return false;
+    return Boolean(await Promise.resolve().then(() => ingest.isOwnMailboxAddress(held.connection, from)).catch(() => false));
   }
 
   async _resolve(id, { status, actor, ticketId = null }) {
@@ -643,18 +675,45 @@ class MailboxHoldService {
    * reply ingest (thread entry + Cc merge + attachments + FS mirror + SSE +
    * `ticket.reply_received`). `ticket.created` never fires here — attach is
    * a reply, not a create.
+   *
+   * A skipped mail can be added too (28 Nov 2026). One the mailbox sent itself
+   * (a person's reply as the team mailbox in Outlook) is filed as the team's
+   * public reply: no reopen, nothing sent, the ticket keeps its status. Any
+   * other skipped mail is added exactly like held mail. A mail already on a
+   * ticket (the same Message-ID) is never added twice.
    */
   async attach(id, ticketId, actor, { workspaceId = null, reopen = null } = {}) {
-    const held = await this._requireHeld(id, workspaceId);
+    const held = await this._requireHeld(id, workspaceId, { allow: ATTACHABLE_STATUSES });
     const ticket = await prisma.ticket.findFirst({
       where: { id: Number(ticketId), workspaceId: held.workspaceId },
       include: { requester: { select: { id: true, email: true, name: true } } },
     });
     if (!ticket) throw new ValidationError('Ticket not found in this workspace');
     if (String(ticket.status) === 'Deleted') throw new ValidationError('That ticket was deleted');
+    if (String(ticket.status) === 'Spam') throw new ValidationError('That ticket was marked as spam');
 
-    const { default: mailboxIngestService } = await import('./mailboxIngestService.js');
+    const { default: mailboxIngestService, mailboxAuthor } = await import('./mailboxIngestService.js');
     const email = rehydrateEmail(held);
+    if (held.status === 'skipped') {
+      const filed = email.internetMessageId
+        ? await prisma.ticketThreadEntry.findFirst({ where: { workspaceId: held.workspaceId, emailMessageId: email.internetMessageId }, select: { id: true, ticketId: true } })
+        : null;
+      if (filed) throw new ValidationError('This e-mail is already on a ticket');
+      // Never our own mail as a reply (review, 28 Nov 2026): the proof intake stored, or proven again now.
+      const proof = await this._ownMailProof(held, email, mailboxIngestService);
+      if (proof) throw new ValidationError('Ticket Pulse sent this itself, so it can’t be added as a reply.', { code: 'sent_by_ticket_pulse', proof });
+      // From any of our team mailboxes (this one, another, an alias): the mailbox's own
+      // reply, never a requester reply (no "Requester replied", no copy to the agents).
+      if (await this._fromOwnMailbox(held, email, mailboxIngestService)) {
+        const connection = typeof mailboxIngestService._withAliases === 'function' ? await mailboxIngestService._withAliases(held.connection) : held.connection;
+        const entry = await mailboxIngestService.ingestReply(held.connection, ticket, email, 'held_reply_attach', {
+          mailboxAgent: mailboxAuthor(connection, email),
+        });
+        const updated = await this._resolve(held.id, { status: 'attached', actor, ticketId: ticket.id });
+        logger.info(`Skipped message #${held.id} (sent from ${email.from} in Outlook) attached to ${ticketDisplayRef(ticket)} as the team's reply by ${actorLabel(actor)}`);
+        return { held: presentHeld(updated), entry, ticket: { id: ticket.id, displayRef: ticketDisplayRef(ticket) } };
+      }
+    }
     // The author stays right (11 Nov 2026): held mail is mostly an agent's own (possible_follow_up,
     // agent_reply_no_requester). Attached without the agent it was stored as a requester's reply
     // from the agent's address, and "requester replied" reopened the ticket and told people a
@@ -681,13 +740,20 @@ class MailboxHoldService {
    * sender. Tagged `createdVia: 'held_reply'` for workflow conditions.
    */
   async createTicket(id, { requesterEmail = null, actor, workspaceId = null } = {}) {
-    const held = await this._requireHeld(id, workspaceId);
+    const held = await this._requireHeld(id, workspaceId, { allow: ATTACHABLE_STATUSES });
     const forcedRequester = String(requesterEmail || '').trim().toLowerCase() || null;
     if (forcedRequester && !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(forcedRequester)) {
       throw new ValidationError('requesterEmail must be a valid email address');
     }
 
     const { default: mailboxIngestService } = await import('./mailboxIngestService.js');
+    // A skipped mail becomes a ticket only when it did not come from one of our
+    // own mailboxes (28 Nov 2026): no tickets are made from our own mail.
+    if (held.status === 'skipped' && await mailboxIngestService.isOwnMailboxAddress(held.connection, held.fromEmail || held.emailPayload?.from)) {
+      throw new ValidationError('This e-mail came from one of our own team mailboxes, so it cannot become a ticket. Add it to a ticket instead.', {
+        code: 'own_mailbox_sender', sender: String(held.fromEmail || '').toLowerCase(),
+      });
+    }
     const email = rehydrateEmail(held);
     const ticket = await mailboxIngestService.createTicketFromEmail(held.connection, email, {
       kind: 'fresh',

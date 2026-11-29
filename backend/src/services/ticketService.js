@@ -8179,7 +8179,20 @@ class TicketService {
     // Cc for the wire (Phase CC, QA 08-26 #1): the requester is already the
     // To — SendGrid rejects an address that appears in both to and cc, and
     // Graph would deliver twice. Case-insensitive, order preserved.
-    const ccForSend = ccPeople.filter((address) => address.toLowerCase() !== toAddress.toLowerCase());
+    // 28 Nov 2026: never a copy to one of our own team mailboxes (an agent who
+    // Cc's the mailbox): it would land in that mailbox From the mailbox, a
+    // self-addressed copy intake would have to prove ours. Off the Cc only; the To
+    // is the requester's and stays as it is.
+    let ccForSend = ccPeople.filter((address) => address.toLowerCase() !== toAddress.toLowerCase());
+    try {
+      const { mailboxOwnSet, withoutAddresses } = await import('./transactionalEmailService.js');
+      const ownBoxes = await mailboxOwnSet(null, null, { allConnected: true });
+      const kept = withoutAddresses(ccForSend, ownBoxes);
+      if (kept.length !== ccForSend.length) logger.info(`Reply on ticket ${ticket.id}: ${ccForSend.length - kept.length} team mailbox address(es) taken off the Cc`);
+      ccForSend = kept;
+    } catch (err) {
+      logger.debug(`Own-mailbox Cc check skipped for ticket ${ticket.id}: ${err.message}`);
+    }
     // Graph simple attach tops out at ~3 MB per file; bigger ones stay
     // download-only in Ticket Pulse (the thread still lists them). The same
     // per-file cap applies on the SendGrid/SMTP path (30 MB message total).

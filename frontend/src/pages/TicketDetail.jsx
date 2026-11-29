@@ -501,6 +501,7 @@ export function ThreadEntry({ entry, attachments = [], ticketId = null, onPrevie
   const viaEmail = entry.source === 'email_inbound' || Boolean(entry.emailMessageId)
     || (entry.incoming === true && isAgentAuthor);
   const apEvent = approvalEventMeta(entry);
+  const teamMailbox = entry.rawPayload?.teamMailbox?.address ? entry.rawPayload.teamMailbox : null;
   // Agent-forwarded / Cc'd intake (Phase FW): the entry is the ORIGINAL
   // sender's message, re-attributed; the forwarding agent rides rawPayload.
   const forwarded = forwardedMetaOf(entry);
@@ -635,7 +636,17 @@ export function ThreadEntry({ entry, attachments = [], ticketId = null, onPrevie
               <Mail className="w-2.5 h-2.5" aria-hidden="true" /> {incoming ? (role?.badge || 'From requester') : 'Reply to requester'}
             </span>
           )}
-          {viaEmail && <span className="text-[10px] text-muted-foreground/75">via email</span>}
+          {teamMailbox ? (
+            /* 28 Nov 2026: the team mailbox's own reply, sent by a person in Outlook and filed here. */
+            <span
+              data-testid="team-mailbox-label"
+              className="text-[10px] text-muted-foreground"
+              title={`${teamMailbox.name && teamMailbox.name !== teamMailbox.address ? `${teamMailbox.name}, ` : ''}${teamMailbox.address}. Sent in Outlook and already delivered; Ticket Pulse sent nothing again.`}
+            >
+              {teamMailbox.writer?.email ? `Sent by ${teamMailbox.writer.name || teamMailbox.writer.email} from ` : 'Sent from '}
+              {teamMailbox.name || teamMailbox.address} in Outlook{teamMailbox.notToRequester ? ', not to the requester' : ''}
+            </span>
+          ) : viaEmail && <span className="text-[10px] text-muted-foreground/75">via email</span>}
           {mergedFrom && (
             <Link
               to={`/tickets/${mergedFrom.ticketId}`}

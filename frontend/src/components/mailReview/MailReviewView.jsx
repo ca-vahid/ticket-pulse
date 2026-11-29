@@ -4,6 +4,7 @@ import WaitingRow, { WAITING_COLS, WAITING_HEAD } from './WaitingRow';
 import { TableHead } from '../approvals/ApprovalRows';
 import DoneList from './DoneList';
 import LogList from './LogList';
+import SkippedList from './SkippedList';
 import { MODE_WORD, suggestionSentence } from './mailReviewText';
 
 /**
@@ -14,6 +15,7 @@ import { MODE_WORD, suggestionSentence } from './mailReviewText';
 export const TABS = [
   { key: 'waiting', label: 'Waiting' },
   { key: 'done', label: 'Done' },
+  { key: 'skipped', label: 'Skipped' },
   { key: 'log', label: 'Log' },
 ];
 
@@ -76,10 +78,12 @@ export default function MailReviewView({
   onFocusRow, onAccept, onOpenForm, onPick, onCreate, onNoTicket, onDetails,
   doneErrors = {}, undoBusyId = null, onUndoDone,
   logFilters = {}, onLogFilter, logStats = null, logHasMore = false, logLoadingMore = false, onLogMore, logOpenIds = [],
+  skipped = { rows: null, error: null }, skippedOpenId = null, skippedBusyId = null, skippedErrors = {}, onSkippedOpen, onSkippedAttach,
+  filingEnabled = true, filingBusy = false, onFilingChange,
   showKeys = false, onToggleKeys, announce = '',
 }) {
   const mode = meta.mode || 'off';
-  const current = tab === 'done' ? done : tab === 'log' ? log : waiting;
+  const current = tab === 'done' ? done : tab === 'log' ? log : tab === 'skipped' ? skipped : waiting;
   // The header already says how many are waiting; the tab does not repeat it.
   const counts = { done: done.rows?.length };
 
@@ -232,6 +236,21 @@ export default function MailReviewView({
           done.rows.length === 0
             ? !done.error && <p className="px-3 py-12 text-center text-sm text-muted-foreground sm:px-4">{EMPTY.done}</p>
             : <DoneList rows={done.rows} errors={doneErrors} busyId={undoBusyId} onUndo={onUndoDone} onDetails={onDetails} />
+        )}
+
+        {tab === 'skipped' && skipped.rows && (
+          <SkippedList
+            rows={skipped.rows}
+            openId={skippedOpenId}
+            busyId={skippedBusyId}
+            errors={skippedErrors}
+            onOpen={onSkippedOpen}
+            onAttach={onSkippedAttach}
+            isAdmin={isAdmin}
+            filingEnabled={filingEnabled}
+            filingBusy={filingBusy}
+            onFilingChange={onFilingChange}
+          />
         )}
 
         {tab === 'log' && log.rows && (

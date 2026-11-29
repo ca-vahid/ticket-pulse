@@ -1494,9 +1494,13 @@ export const ticketsAPI = {
     return await api.get('/tickets/mailboxes/held', { params: { status } });
   },
 
-  attachHeldMessage: async (id, ticketId) => {
-    return await api.post(`/tickets/mailboxes/held/${id}/attach`, { ticketId });
+  // Held or skipped mail. `reopen: false` adds it to a closed ticket without reopening it.
+  attachHeldMessage: async (id, ticketId, { reopen } = {}) => {
+    return await api.post(`/tickets/mailboxes/held/${id}/attach`, { ticketId, ...(typeof reopen === 'boolean' ? { reopen } : {}) });
   },
+  // Replies sent from a team mailbox in Outlook are filed on their ticket (on unless switched off; admins change it).
+  getSelfSendFiling: async () => await api.get('/tickets/mailboxes/self-send-filing'),
+  setSelfSendFiling: async (enabled) => await api.put('/tickets/mailboxes/self-send-filing', { enabled: Boolean(enabled) }),
 
   createTicketFromHeld: async (id, payload = {}) => {
     return await api.post(`/tickets/mailboxes/held/${id}/create`, payload);

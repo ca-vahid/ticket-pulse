@@ -41,7 +41,16 @@ function TicketLine({ ticket, why = [], note = '', onPick }) {
   );
 }
 
-export default function TicketPickPopover({ suggested = null, candidates = null, error = null, onPick, onClose }) {
+/**
+ * Optional wording (Mail review → Skipped, 28 Nov 2026): `title`, `listLabel`,
+ * `emptyText` and `suggestedNote` replace the AI words; `askReopen` false adds the
+ * mail to a closed ticket at once (the team mailbox's own reply never reopens).
+ */
+export default function TicketPickPopover({
+  suggested = null, candidates = null, error = null, onPick, onClose,
+  title = 'Pick another ticket', listLabel = 'Tickets the AI looked at', emptyText = 'It found no likely tickets. Search for one above.',
+  suggestedNote = 'The AI’s pick', askReopen = true,
+}) {
   const [q, setQ] = useState('');
   const [results, setResults] = useState(null);
   const [searching, setSearching] = useState(false);
@@ -78,7 +87,7 @@ export default function TicketPickPopover({ suggested = null, candidates = null,
   }, [q]);
 
   const choose = (ticket) => {
-    if (isClosedTicket(ticket)) setAsking(ticket);
+    if (askReopen && isClosedTicket(ticket)) setAsking(ticket);
     else onPick(ticket, false);
   };
 
@@ -96,7 +105,7 @@ export default function TicketPickPopover({ suggested = null, candidates = null,
         className={`settings-scrollbar isolate overflow-y-auto overscroll-contain border border-border bg-card p-3 shadow-soft max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-[59] max-sm:max-h-[80vh] max-sm:rounded-t-2xl max-sm:border-x-0 max-sm:border-b-0 max-sm:pb-6 sm:absolute sm:left-0 sm:z-40 sm:max-h-96 sm:w-full sm:max-w-xl sm:rounded-xl ${flip ? ABOVE_BUTTONS : 'sm:top-1'}`}
       >
         <div className="flex items-center justify-between gap-2">
-          <h3 id={titleId} className="text-sm font-semibold text-foreground">{asking ? `${fmtRef(asking)} is closed. Reopen it?` : 'Pick another ticket'}</h3>
+          <h3 id={titleId} className="text-sm font-semibold text-foreground">{asking ? `${fmtRef(asking)} is closed. Reopen it?` : title}</h3>
           <button type="button" onClick={onClose} aria-label="Close the ticket list" className="tp-focus-ring rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground">
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -144,7 +153,7 @@ export default function TicketPickPopover({ suggested = null, candidates = null,
               </div>
             ) : (
               <div className="mt-2">
-                <p className="px-2 text-xs font-semibold text-muted-foreground">Tickets the AI looked at</p>
+                <p className="px-2 text-xs font-semibold text-muted-foreground">{listLabel}</p>
                 {error && <p role="alert" className="px-2 py-1.5 text-sm text-red-700 dark:text-red-300">{error}</p>}
                 {!error && candidates === null && (
                   <p className="flex items-center gap-2 px-2 py-1.5 text-sm text-muted-foreground">
@@ -152,7 +161,7 @@ export default function TicketPickPopover({ suggested = null, candidates = null,
                   </p>
                 )}
                 {!error && candidates !== null && candidates.length === 0 && (
-                  <p className="px-2 py-1.5 text-sm text-muted-foreground">It found no likely tickets. Search for one above.</p>
+                  <p className="px-2 py-1.5 text-sm text-muted-foreground">{emptyText}</p>
                 )}
                 {candidates && candidates.length > 0 && (
                   <ul className="mt-0.5">
@@ -161,7 +170,7 @@ export default function TicketPickPopover({ suggested = null, candidates = null,
                         key={c.ticket.id}
                         ticket={c.ticket}
                         why={c.why || []}
-                        note={suggested && c.ticket.id === suggested.id ? 'The AI’s pick' : ''}
+                        note={suggested && c.ticket.id === suggested.id ? suggestedNote : ''}
                         onPick={choose}
                       />
                     ))}

@@ -21,6 +21,28 @@ export const OUTCOME_WORD = {
   manual: 'Decided by a person (no AI suggestion)',
 };
 
+/** Why intake left a mail alone (Mail review → Skipped), in plain words. */
+export const SKIP_REASON_WORDS = {
+  self_send: 'Sent from this team mailbox',
+  missing_sender: 'No sender',
+  automated_sender: 'A delivery robot or no-reply sender',
+  autoreply_subject: 'An automatic reply',
+  auto_submitted_header: 'Marked as an automatic e-mail',
+  bulk_precedence: 'A bulk or list e-mail',
+  meeting_invite: 'A meeting invite',
+  freshservice_ref: 'FreshService receives this e-mail itself',
+  own_mailbox_requester: 'From one of our own team mailboxes',
+};
+
+/** "Sent from this team mailbox, Ticket Pulse sent it", the reason and what the row knows. */
+export function skipSentence(item) {
+  const s = item?.skip || {};
+  if (s.sentByTicketPulse) return 'Ticket Pulse sent this itself, so it can’t be added to a ticket';
+  const base = SKIP_REASON_WORDS[s.reason || item?.holdReason] || item?.holdReasonLabel || 'Skipped';
+  if (s.reason === 'self_send' && s.ownSend && s.why === 'no_ticket_reference' && !item.suggestedTicket) return `${base}, and it names no ticket`;
+  return base;
+}
+
 /** "249132" → "#249132"; "TP-11340" stays as it is. */
 export function fmtRef(ticket) {
   const ref = String(ticket?.ref ?? ticket?.displayRef ?? ticket?.id ?? '').trim();
