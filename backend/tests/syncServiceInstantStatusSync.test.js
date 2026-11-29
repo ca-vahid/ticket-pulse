@@ -323,6 +323,32 @@ describe('reconcileSingleTicket — on-open heal (plain status transitions)', ()
     expect(result).toEqual(expect.objectContaining({ changed: true, status: 'Open' }));
   });
 
+  // DS hand-over (Nov 2026): reopened in FreshService = the team's ticket again.
+  test('a handed-over ticket reopened in FreshService loses the hand-over marker', async () => {
+    prismaMock.ticket.findFirst.mockResolvedValue({ ...FS_TICKET_ROW, status: 'Closed' });
+    prismaMock.ticket.findUnique.mockResolvedValue({
+      assignedTechId: null, status: 'Closed', priority: 2, resolvedAt: new Date(), closedAt: new Date(),
+      createdAt: FS_TICKET_ROW.createdAt, handedOverTo: 'Example Solutions Team',
+    });
+    clientMock.fetchTicketSafe.mockResolvedValue({ id: 224183, status: 2, priority: 2, responder_id: null });
+
+    await syncService.reconcileSingleTicket(501, 2);
+
+    expect(prismaMock.ticket.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: 'Open', handedOverTo: null, handedOverAt: null, handedOverBy: null }),
+    }));
+  });
+
+  test('...and a plain FreshService close keeps it', async () => {
+    prismaMock.ticket.findUnique.mockResolvedValue({
+      assignedTechId: null, status: 'Open', priority: 2, resolvedAt: null, closedAt: null,
+      createdAt: FS_TICKET_ROW.createdAt, handedOverTo: 'Example Solutions Team',
+    });
+    clientMock.fetchTicketSafe.mockResolvedValue({ id: 224183, status: 5, priority: 2, responder_id: null });
+    await syncService.reconcileSingleTicket(501, 2);
+    expect(prismaMock.ticket.update.mock.calls[0][0].data).not.toHaveProperty('handedOverTo');
+  });
+
   test('TP-born tickets keep the terminal early-return (no FS fetch)', async () => {
     prismaMock.ticket.findFirst.mockResolvedValue({ ...FS_TICKET_ROW, origin: 'ticketpulse', status: 'Closed' });
 

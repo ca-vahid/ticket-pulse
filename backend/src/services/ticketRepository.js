@@ -3,6 +3,7 @@ import { getTodayRange } from '../utils/timezone.js';
 import { DatabaseError, NotFoundError } from '../utils/errors.js';
 import { TICKET_ORIGIN } from '../utils/ticketOrigin.js';
 import { stripNulDeep } from '../utils/textEncoding.js';
+import { handOverClearedOnReopen, terminalBaseByName } from '../utils/handOverMarker.js';
 import prisma from './prisma.js';
 
 // Wide columns the per-technician satisfaction lists never render.
@@ -432,6 +433,13 @@ class TicketRepository {
         if (protectedStatuses.includes(String(existing.status))) {
           logger.debug(`FS ingest kept ${existing.status} on ticket ${existing.id} (fs #${fsId}) — payload carries no explicit ${existing.status.toLowerCase()}:false`);
           return existing;
+        }
+        // Reopened in FreshService after a hand-over: the team's ticket again
+        // (DS hand-over, Nov 2026). Only when the status really moves back open.
+        if (data.status !== undefined && data.status !== existing.status) {
+          Object.assign(updatePayload, handOverClearedOnReopen(existing, {
+            fromBase: terminalBaseByName(existing.status), toBase: terminalBaseByName(data.status), toStatus: data.status,
+          }));
         }
         // No-op detection (TU-3e): a re-sync that changes nothing must not
         // write (and so must not bump updated_at).

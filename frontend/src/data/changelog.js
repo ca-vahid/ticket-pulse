@@ -1,6 +1,16 @@
-export const APP_VERSION = '4.4.29-preview';
+export const APP_VERSION = '4.4.30-preview';
 
 export const changelog = [
+  {
+    version: '4.4.30-preview',
+    date: 'November 28, 2026',
+    entries: [
+      { type: 'new', html: '<strong>Hand over to another team</strong> &mdash; a team in Settings &rarr; Ticket Ops &rarr; Team forwards can now be set to <em>Hand over</em>. &ldquo;Hand over to {team}&rdquo; (in the ticket&rsquo;s More menu, and in the assignee list when that switch is on) forwards the request with its attachments and the original sender&rsquo;s details from the team mailbox, tells the requester it&rsquo;s now with that team, clears the assignee and closes the ticket, after one confirmation. The ticket shows a &ldquo;Handed over to {team}&rdquo; marker and the conversation records who did it.' },
+      { type: 'improved', html: '<strong>No &ldquo;resolved&rdquo; mail for handed-over tickets</strong> &mdash; the requester gets the hand-over notice instead of the resolved e-mail and survey. Mail from the other team never gets an automatic &ldquo;Ticket received&rdquo; reply, and their reply on a handed-over ticket is filed as a note instead of reopening it. Reopening a handed-over ticket clears the marker.' },
+      { type: 'improved', html: '<strong>API</strong> &mdash; <code>resolvedByKind</code> gains <code>handover</code> (on GET /tickets/{id} and in the ticket.status_changed webhook) for tickets handed over to another team. <code>ticket.handed_over</code> is a Mail Workflows trigger only, not a webhook event.' },
+      { type: 'fixed', html: '<strong>Assignment history on old tickets</strong> &mdash; a ticket whose history has two hand-offs in the same second now keeps all of its assignment history instead of stopping at the clash.' },
+    ],
+  },
   {
     version: '4.4.29-preview',
     date: 'November 26, 2026',

@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, Loader2, Search, Sparkles, UserRound, X } from 'lucide-react';
+import { ArrowRightLeft, Check, ChevronDown, Loader2, Search, Sparkles, UserRound, X } from 'lucide-react';
 import { AgentFirstName, PersonAvatar, UnassignedBadge } from './ticketUi';
 import { OverridePromptToast, useOverridePrompt } from './OverridePrompt';
 import HandBackReasonDialog from './HandBackReasonDialog';
@@ -38,6 +38,11 @@ export default function AssigneePicker({
   onOverride = null, // (res, ticketId, techId) => void: the parent asks "why?" (a queue row can unmount right after the save)
   categoryLabel = null, // "Networking / VPN" — sharpens the Escalate hint in the reason dialog
   attention = false, // Focus view: an empty owner reads amber "Unassigned" (UnassignedBadge variant)
+  // DS hand-over (Nov 2026): teams the ticket can be handed over to, from
+  // meta.teamForwards (handover && showInAssignee). A row opens the caller's
+  // hand-over dialog (`onHandOver(team)`); it never assigns anyone.
+  handOverTeams = [],
+  onHandOver = null,
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -134,6 +139,12 @@ export default function AssigneePicker({
   }, [technicians, query, ticketOrigin]);
   const { team: teamList, others: otherTeams } = useMemo(() => splitTeams(filtered), [filtered]);
   const people = useMemo(() => [...teamList, ...otherTeams], [teamList, otherTeams]);
+  // Hand-over rows follow the other teams' people (typing filters them by name too).
+  const handOvers = useMemo(() => {
+    if (typeof onHandOver !== 'function' || !Array.isArray(handOverTeams)) return [];
+    const q = query.trim().toLowerCase();
+    return handOverTeams.filter((t) => t && t.id != null && t.label && (!q || String(t.label).toLowerCase().includes(q)));
+  }, [handOverTeams, onHandOver, query]);
 
   // Keyboard (QA 11-05 #10, ARIA 1.2 combobox): focus stays in the search box
   // and aria-activedescendant points at the active row — Unassigned, the
@@ -143,7 +154,7 @@ export default function AssigneePicker({
   const listId = `${baseId}-list`;
   const optionId = (key) => `${baseId}-opt-${key}`;
   const [activeIndex, setActiveIndex] = useState(-1);
-  const optionKeys = ['unassigned', ...people.map((t) => `t${t.id}`), ...(showAi ? ['ai'] : [])];
+  const optionKeys = ['unassigned', ...people.map((t) => `t${t.id}`), ...handOvers.map((t) => `h${t.id}`), ...(showAi ? ['ai'] : [])];
   const activeKey = optionKeys[activeIndex] || null;
   useEffect(() => {
     if (!open) { setActiveIndex(-1); return; }
@@ -294,12 +305,21 @@ export default function AssigneePicker({
     setBusy(false);
   };
 
+  // A hand-over row closes the panel and hands the team to the caller's dialog.
+  const pickHandOver = (team) => {
+    if (busy) return;
+    setOpen(false);
+    onHandOver?.(team);
+  };
+
   // Enter runs the same path as a click, so the away confirm, the hand-back
   // reason and the override prompt still appear.
   const runOption = (key) => {
     if (!key) return;
     if (key === 'unassigned') { pickUnassigned(); return; }
     if (key === 'ai') { if (!busy && aiState !== 'queued') aiAssign(); return; }
+    const team = handOvers.find((h) => `h${h.id}` === key);
+    if (team) { pickHandOver(team); return; }
     const t = people.find((p) => `t${p.id}` === key);
     if (t) assign(t.id);
   };
@@ -574,7 +594,33 @@ export default function AssigneePicker({
                   </button>
                 </Fragment>
               ))}
-              {filtered.length === 0 && <p role="presentation" className="px-2 py-2 text-xs text-muted-foreground/75">No member matches “{query}”.</p>}
+              {handOvers.length > 0 && otherTeams.length === 0 && (
+                <span role="presentation" className="block px-2 pt-2 pb-0.5 text-[10px] font-medium text-muted-foreground">Teams</span>
+              )}
+              {handOvers.map((team, i) => {
+                const key = `h${team.id}`;
+                return (
+                  <button
+                    key={key}
+                    id={optionId(key)}
+                    role="option"
+                    tabIndex={-1}
+                    aria-selected={activeKey === key}
+                    aria-label={`Hand over to ${team.label}`}
+                    data-testid="hand-over-option"
+                    title={`Forward the request to ${team.email}${team.notifiesRequester === false || team.notifyRequester === false ? '' : ', tell the requester'} and close the ticket here`}
+                    onClick={() => pickHandOver(team)}
+                    onMouseMove={() => { if (activeKey !== key) setActiveIndex(1 + people.length + i); }}
+                    className={`tp-focus-ring w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left hover:bg-blue-50 dark:hover:bg-blue-500/15 ${activeKey === key ? activeRowClass : ''}`}
+                  >
+                    <span className="h-6 w-6 rounded-full bg-primary/10 text-primary inline-flex items-center justify-center flex-shrink-0">
+                      <ArrowRightLeft className="w-3 h-3" aria-hidden="true" />
+                    </span>
+                    <span className="text-sm text-foreground/85 truncate">Hand over to {team.label}</span>
+                  </button>
+                );
+              })}
+              {filtered.length === 0 && handOvers.length === 0 && <p role="presentation" className="px-2 py-2 text-xs text-muted-foreground/75">No member matches “{query}”.</p>}
             </div>
 
             {showAi && (

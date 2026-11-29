@@ -7,7 +7,7 @@ import { rememberTicket } from '../../utils/recentSearches';
 import { IntegrationAvatar } from './IntegrationAvatar';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Activity, Bot, CalendarDays, Check, ChevronDown, ChevronUp, ExternalLink, Forward, Hand, Inbox,
+  Activity, ArrowRightLeft, Bot, CalendarDays, Check, ChevronDown, ChevronUp, ExternalLink, Forward, Hand, Inbox,
   Loader2, Lock, Mail, MapPin, Pencil, Phone, Sparkles, Trash2, VolumeX, X,
 } from 'lucide-react';
 import {
@@ -22,6 +22,8 @@ import AiAssignModal from './AiAssignModal';
 import { PinnedCardChipsRow } from './PinnedIntakeCard';
 import RecipientsLine from './RecipientsLine';
 import FsSyncConfirm from './FsSyncConfirm';
+import HandOverDialog from './HandOverDialog';
+import { handedOverLabel, pickerHandOverTeamsFrom, ticketMayHandOver } from '../../utils/handOver';
 import { assignmentAPI, ticketsAPI } from '../../services/api';
 import { baseStatusOf, fsBornStatusNames, isTerminalStatus, statusDefsFromMeta, statusToneFromDefs } from './statusDefs';
 import { FRESHSERVICE_DOMAIN } from '../tech-detail/constants';
@@ -189,6 +191,12 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
   const canReview = wsRole === 'admin' || wsRole === 'reviewer';
   const canSeeAi = Boolean(wsRole);
   const canPickUp = canWrite && meta?.actor?.technicianId && ticket?.assignedTechId !== meta.actor.technicianId;
+  // DS hand-over (Nov 2026): "Hand over to <team>" in the picker opens the dialog here.
+  const [handOverTeam, setHandOverTeam] = useState(null);
+  const pickerHandOverTeams = useMemo(() => (
+    ticket && meta?.forwardAvailable !== false && ticketMayHandOver(ticket, meta, (st) => baseStatusOf(statusDefs, st))
+      ? pickerHandOverTeamsFrom(meta) : []
+  ), [ticket, meta, statusDefs]);
 
   const act = useCallback(async (field, fn) => {
     setSaving(field);
@@ -417,6 +425,11 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
               <StateChip state={ticket.stateChip} />
               <TypePill type={ticket.ticketType} full />
               <StatusPill status={ticket.status} tone={statusToneFromDefs(statusDefs, ticket.status)} />
+              {ticket.handedOverTo && (
+                <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground" data-testid="handed-over-marker">
+                  <ArrowRightLeft className="h-3 w-3 text-primary" aria-hidden="true" /> {handedOverLabel(ticket)}
+                </span>
+              )}
               <PriorityDot priority={ticket.priority} withLabel />
               {(ticket.frDueBy && !ticket.firstPublicAgentReplyAt && !ticketTerminal && !['Deleted', 'Spam'].includes(ticket.status)) && <SlaChip value={ticket.frDueBy} paused={ticketSlaPaused} calendarAware={meta?.slaCalendarAware === true} />}
               {(ticket.tags || []).map((tag) => <TagChip key={tag.id} tag={tag} size="xs" />)}
@@ -583,6 +596,8 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
                   onAiAssign={canReview ? () => setAiOpen(true) : null}
                   categoryLabel={[ticketCategoryLabels(ticket).category, ticketCategoryLabels(ticket).subcategory].filter(Boolean).join(' / ') || null}
                   onAssigned={() => { load({ silent: true }); onChanged?.(); }}
+                  handOverTeams={pickerHandOverTeams}
+                  onHandOver={setHandOverTeam}
                 />
               ) : (
                 <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-muted/50 border border-border/60">
@@ -799,14 +814,16 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
           ) : (
             <ul className="space-y-2.5">
               {conversation.map((e) => (
-                <li key={e.id} className={`rounded-lg border p-2.5 ${e.eventType === 'forward' ? 'bg-violet-50/60 dark:bg-violet-500/10 border-violet-200 dark:border-violet-500/30' : e.isPrivate ? 'bg-amber-50/70 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/30' : (e.incoming || e.authorType === 'requester') ? 'bg-indigo-50/60 dark:bg-indigo-500/10 border-indigo-100 dark:border-indigo-500/20' : 'bg-card border-border'}`}>
+                <li key={e.id} className={`rounded-lg border p-2.5 ${e.eventType === 'handover' ? 'bg-card border-primary/40' : e.eventType === 'forward' ? 'bg-violet-50/60 dark:bg-violet-500/10 border-violet-200 dark:border-violet-500/30' : e.isPrivate ? 'bg-amber-50/70 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/30' : (e.incoming || e.authorType === 'requester') ? 'bg-indigo-50/60 dark:bg-indigo-500/10 border-indigo-100 dark:border-indigo-500/20' : 'bg-card border-border'}`}>
                   <div className="flex items-center gap-1.5 mb-1">
                     <span className="text-xs font-semibold text-foreground/85 truncate">{e.actorName || (e.isPrivate ? 'Ticket Pulse' : 'Unknown')}</span>
-                    {e.eventType === 'forward'
-                      ? <Forward className="w-2.5 h-2.5 text-violet-600 dark:text-violet-300" aria-label="Forwarded" />
-                      : e.isPrivate
-                        ? <Lock className="w-2.5 h-2.5 text-amber-600 dark:text-amber-300" aria-label="Internal note" />
-                        : <Mail className="w-2.5 h-2.5 text-blue-500" aria-label="Public reply" />}
+                    {e.eventType === 'handover'
+                      ? <ArrowRightLeft className="w-2.5 h-2.5 text-primary" aria-label="Handed over" />
+                      : e.eventType === 'forward'
+                        ? <Forward className="w-2.5 h-2.5 text-violet-600 dark:text-violet-300" aria-label="Forwarded" />
+                        : e.isPrivate
+                          ? <Lock className="w-2.5 h-2.5 text-amber-600 dark:text-amber-300" aria-label="Internal note" />
+                          : <Mail className="w-2.5 h-2.5 text-blue-500" aria-label="Public reply" />}
                     <span className="ml-auto flex items-center gap-1 whitespace-nowrap">
                       {e.editedAt && (
                         <span
@@ -913,6 +930,20 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
           error={fsError}
           onConfirm={runFsSync}
           onCancel={cancelFsSync}
+        />
+      )}
+      {handOverTeam && ticket && (
+        <HandOverDialog
+          ticketId={ticketId}
+          ticket={ticket}
+          team={handOverTeam}
+          onClose={() => setHandOverTeam(null)}
+          onDone={(result) => {
+            setHandOverTeam(null);
+            if (result?.partial && result.message) setError(result.message);
+            load({ silent: true });
+            onChanged?.();
+          }}
         />
       )}
     </aside>

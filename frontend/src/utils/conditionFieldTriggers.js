@@ -49,6 +49,8 @@ export const EVENT_FIELD_TRIGGERS = Object.freeze({
   'event.replyToWorkflow': [REPLY],
   'event.sentBy': [REPLY],
   'event.replyReopens24h': [REPLY],
+  // "Handed over to another team" (DS hand-over, Nov 2026).
+  'event.notifyRequester': ['ticket.handed_over'],
 });
 
 /**

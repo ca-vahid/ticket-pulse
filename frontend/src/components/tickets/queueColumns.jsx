@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
-import { ChevronDown, ChevronRight, Columns3, CornerUpRight, GripVertical, Loader2, MoveHorizontal, Repeat, RotateCcw, Sparkles } from 'lucide-react';
+import { ArrowRightLeft, ChevronDown, ChevronRight, Columns3, CornerUpRight, GripVertical, Loader2, MoveHorizontal, Repeat, RotateCcw, Sparkles } from 'lucide-react';
 import AssigneePicker from './AssigneePicker';
 import StatusPicker from './StatusPicker';
 import {
@@ -230,6 +230,8 @@ function renderAssignee(ticket, ctx) {
             aiSuggestion={canReview ? (ticket.ai || (aiLive ? { state: 'analyzing' } : null)) : null}
             onAiAssign={canReview ? () => ctx.setAiTicket(ticket) : null}
             attention={Boolean(ctx.focus)}
+            handOverTeams={typeof ctx.handOverTeamsFor === 'function' ? ctx.handOverTeamsFor(ticket) : []}
+            onHandOver={typeof ctx.onHandOver === 'function' ? (team) => ctx.onHandOver(ticket, team) : null}
           />
         )}
         {/* Provenance badge AFTER the picker so avatars/names align vertically
@@ -400,6 +402,13 @@ function renderStatus(ticket, ctx) {
         />
       ) : (
         <StatusPill status={ticket.status} size="sm" tone={statusToneFromDefs(statusDefs, ticket.status)} />
+      )}
+      {/* DS hand-over (Nov 2026): the column is narrow — the mark, with the team in words for the tooltip and readers. */}
+      {ticket.handedOverTo && (
+        <span className="inline-flex flex-none items-center text-primary" title={`Handed over to ${ticket.handedOverTo}`} data-testid="handed-over-mark">
+          <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
+          <span className="sr-only">Handed over to {ticket.handedOverTo}</span>
+        </span>
       )}
       {/* Focus view (17 Oct 2026): who acts next rides beside the status as
           quiet text instead of a column of its own. */}

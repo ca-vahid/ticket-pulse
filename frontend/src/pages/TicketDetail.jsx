@@ -6,7 +6,7 @@ import { personalKeyNameOf } from '../components/apiKeys/personalKeyText';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ticketShortLink } from '../utils/ticketShortLink';
 import {
-  Image as ImageIcon, Reply, Activity, SlidersHorizontal, GitBranch, AlertCircle, AlertTriangle, ArrowLeft, Bell, BellRing, BadgeCheck, CheckCheck, CheckCircle2, Lightbulb, CheckSquare, ChevronDown, ChevronLeft, ChevronRight, CircleMinus, Copy, CopyPlus, Download, ExternalLink, Eye, FileText, Flame, Forward, GitMerge, Hand, History, Inbox, Info, Loader2, Lock, Mail, MapPin, MessageCircleQuestion, MessageSquare, MoreHorizontal, Paperclip, Pencil, Phone, Plus, RefreshCw, Scissors, Send, ShieldCheck, Smartphone, Smile, Sparkles, Stamp, StickyNote, Trash2, VolumeX, X, XCircle, PauseCircle, Play, Keyboard,
+  Image as ImageIcon, Reply, Activity, SlidersHorizontal, GitBranch, AlertCircle, AlertTriangle, ArrowLeft, ArrowRightLeft, Bell, BellRing, BadgeCheck, CheckCheck, CheckCircle2, Lightbulb, CheckSquare, ChevronDown, ChevronLeft, ChevronRight, CircleMinus, Copy, CopyPlus, Download, ExternalLink, Eye, FileText, Flame, Forward, GitMerge, Hand, History, Inbox, Info, Loader2, Lock, Mail, MapPin, MessageCircleQuestion, MessageSquare, MoreHorizontal, Paperclip, Pencil, Phone, Plus, RefreshCw, Scissors, Send, ShieldCheck, Smartphone, Smile, Sparkles, Stamp, StickyNote, Trash2, VolumeX, X, XCircle, PauseCircle, Play, Keyboard,
 } from 'lucide-react';
 import ComposerShortcuts, { Keys, MOD } from '../components/tickets/composer/ComposerShortcuts';
 import EmojiPicker from '../components/tickets/composer/EmojiPicker';
@@ -110,6 +110,9 @@ import EditTicketModal from '../components/tickets/EditTicketModal';
 import { groupMoveFor } from '../components/tickets/assigneeGroupMove';
 import FsDeleteDialog from '../components/tickets/FsDeleteDialog';
 import TeamForwardDialog from '../components/tickets/TeamForwardDialog';
+import HandOverDialog from '../components/tickets/HandOverDialog';
+import HandOverEventCard, { isHandOverEntry } from '../components/tickets/HandOverEventCard';
+import { handedOverLabel, pickerHandOverTeamsFrom, ticketMayHandOver } from '../utils/handOver';
 import { baseStatusOf, fsBornStatusNames, isTerminalStatus, statusDefsFromMeta, statusDotClass, statusToneFromDefs } from '../components/tickets/statusDefs';
 import { looksLikeRealHtml } from '../utils/htmlContent';
 import { readTicketList } from '../utils/lastTicketList';
@@ -532,6 +535,9 @@ export function ThreadEntry({ entry, attachments = [], ticketId = null, onPrevie
   // approved / rejected / needs-info is obvious at a glance vs. ordinary notes.
   if (apEvent) return <ApprovalEventCard entry={entry} meta={apEvent} body={body} nameForEmail={nameForEmail} />;
 
+  // DS hand-over (Nov 2026): one event card for the whole hand-over.
+  if (isHandOverEntry(entry)) return <HandOverEventCard entry={entry} />;
+
   // TP-authored notes (assignment/system) get the brand mark, not "TP"
   // initials — keyed off authorType so renamed system actors still read as
   // "Ticket Pulse · Auto" (audit cleanup: never key off the actorName string).
@@ -590,7 +596,17 @@ export function ThreadEntry({ entry, attachments = [], ticketId = null, onPrevie
           ) : (
             <span className="text-sm font-bold text-foreground">{entry.actorName || (entry.isPrivate ? 'Ticket Pulse' : 'Unknown')}</span>
           )}
-          {isNote ? (
+          {isNote && entry.rawPayload?.partnerReply?.teamLabel ? (
+            /* DS hand-over: another team's mail, filed as a note so it never reopened the ticket. */
+            <span
+              data-testid="partner-reply-label"
+              className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-200"
+              title={`An e-mail from ${entry.rawPayload.partnerReply.teamLabel}, filed as an internal note. It did not reopen the ticket or send an acknowledgement.`}
+            >
+              <ArrowRightLeft className="w-3 h-3" aria-hidden="true" /> Reply from {entry.rawPayload.partnerReply.teamLabel}
+              <Lock className="w-2.5 h-2.5 opacity-70" aria-label="Internal note" />
+            </span>
+          ) : isNote ? (
             <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-700 dark:text-amber-200 bg-amber-100 dark:bg-amber-500/20 border border-amber-200 dark:border-amber-500/30 rounded-full px-1.5 py-0.5">
               <Lock className="w-2.5 h-2.5" aria-hidden="true" /> Internal note
             </span>
@@ -1745,6 +1761,11 @@ export default function TicketDetail() {
     [meta?.teamForwards],
   );
   const [teamForward, setTeamForward] = useState(null);
+  // DS hand-over (Nov 2026): a hand-over team row offers "Hand over to <team>"
+  // (forward, tell the requester, close) instead of "Forward to <team>".
+  const [handOverTeam, setHandOverTeam] = useState(null);
+  const canHandOver = Boolean(ticket) && ticketMayHandOver(ticket, meta, (st) => baseStatusOf(statusDefs, st));
+  const pickerHandOverTeams = useMemo(() => (canHandOver ? pickerHandOverTeamsFrom(meta) : []), [canHandOver, meta]);
   // FS-born tickets take confirmed write-backs for assignee/status/priority/category.
   // Never while the workspace's FreshService is off: there is nothing to write to.
   const fsEditable = !isNative && Boolean(ticket?.freshserviceTicketId) && fsOn;
@@ -3343,6 +3364,22 @@ export default function TicketDetail() {
                         onClose={() => setTeamForward(null)}
                       />
                     )}
+                    {handOverTeam && (
+                      <HandOverDialog
+                        ticketId={ticketId}
+                        ticket={ticket}
+                        team={handOverTeam}
+                        onClose={() => setHandOverTeam(null)}
+                        onDone={(result) => {
+                          setHandOverTeam(null);
+                          lastLocalMutationRef.current = Date.now();
+                          fetchTicket({ silent: true });
+                          showToast(result?.partial ? 'amber' : 'emerald', result?.partial
+                            ? (result.message || `Forwarded to ${handOverTeam.label}; check the ticket`)
+                            : `Handed over to ${handOverTeam.label} and closed`);
+                        }}
+                      />
+                    )}
                     {parkDialog && (
                       <ParkDialog
                         ticketRef={ticket.displayRef || `TP-${ticket.nativeNumber || ticket.id}`}
@@ -3466,23 +3503,42 @@ export default function TicketDetail() {
                                 <Play className="h-5 w-5 text-muted-foreground" aria-hidden="true" /> Unpark
                               </button>
                             )}
-                            {canConverse && forwardAvailable && teamForwards.length > 0 && !['Deleted', 'Spam'].includes(ticket.status) && (
-                              <>
-                                <span aria-hidden="true" className="my-1 h-px bg-border/60" />
-                                {teamForwards.map((tf) => (
-                                  <button
-                                    key={tf.id}
-                                    onClick={() => { setTeamForward(tf); setNoiseMenuOpen(false); }}
-                                    role="menuitem"
-                                    data-testid="team-forward-item"
-                                    title={`Forward the ticket to ${tf.email}`}
-                                    className={moreItemClass}
-                                  >
-                                    <Forward className="h-5 w-5 text-muted-foreground" aria-hidden="true" /> Forward to {tf.label}
-                                  </button>
-                                ))}
-                              </>
-                            )}
+                            {(() => {
+                              // Hand-over rows (DS hand-over, Nov 2026) read "Hand over to …";
+                              // every other row keeps "Forward to …".
+                              const items = forwardAvailable && !['Deleted', 'Spam'].includes(ticket.status)
+                                ? teamForwards.filter((tf) => (tf.handover === true ? canHandOver : canConverse))
+                                : [];
+                              if (items.length === 0) return null;
+                              return (
+                                <>
+                                  <span aria-hidden="true" className="my-1 h-px bg-border/60" />
+                                  {items.map((tf) => (tf.handover === true ? (
+                                    <button
+                                      key={tf.id}
+                                      onClick={() => { setHandOverTeam(tf); setNoiseMenuOpen(false); }}
+                                      role="menuitem"
+                                      data-testid="hand-over-item"
+                                      title={`Forward the request to ${tf.email}${tf.notifiesRequester === false || tf.notifyRequester === false ? '' : ', tell the requester'} and close the ticket here`}
+                                      className={moreItemClass}
+                                    >
+                                      <ArrowRightLeft className="h-5 w-5 text-muted-foreground" aria-hidden="true" /> Hand over to {tf.label}
+                                    </button>
+                                  ) : (
+                                    <button
+                                      key={tf.id}
+                                      onClick={() => { setTeamForward(tf); setNoiseMenuOpen(false); }}
+                                      role="menuitem"
+                                      data-testid="team-forward-item"
+                                      title={`Forward the ticket to ${tf.email}`}
+                                      className={moreItemClass}
+                                    >
+                                      <Forward className="h-5 w-5 text-muted-foreground" aria-hidden="true" /> Forward to {tf.label}
+                                    </button>
+                                  )))}
+                                </>
+                              );
+                            })()}
                             {ticketingOn && (
                               <>
                                 <span aria-hidden="true" className="my-1 h-px bg-border/60" />
@@ -3543,6 +3599,18 @@ export default function TicketDetail() {
 
                   {/* QA 10-28 #4: a grouped copy is kept out of the totals the way
                       noise is, but it is not noise. Say where it went. */}
+                  {/* DS hand-over (Nov 2026): a quiet line, not a banner — the ticket is closed here. */}
+                  {ticket.handedOverTo && (
+                    <p className="mt-3 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground" data-testid="handed-over-marker">
+                      <ArrowRightLeft className="h-3.5 w-3.5 flex-none text-primary" aria-hidden="true" />
+                      <span className="font-medium text-foreground/85">{handedOverLabel(ticket)}</span>
+                      {ticket.handedOverAt && (
+                        <span title={new Date(ticket.handedOverAt).toLocaleString()}>
+                          · {formatDayTime(ticket.handedOverAt)}{ticket.handedOverBy ? ` by ${ticket.handedOverBy}` : ''}
+                        </span>
+                      )}
+                    </p>
+                  )}
                   <GroupedBanner ticket={ticket} onOpen={goToTicket} />
                   <MentionNotice mentions={mentionNotice} onJump={jumpToEntry} onDismiss={() => setMentionNotice(null)} />
                   {ticket.isNoise && !isGroupedCopy && (
@@ -3799,6 +3867,8 @@ export default function TicketDetail() {
               assignFn={fsEditable ? fsAssign : undefined}
               canReview={canReview}
               onAiAssign={canReview ? () => { setMobileAssignOpen(false); setAiModalOpen(true); } : null}
+              handOverTeams={forwardAvailable ? pickerHandOverTeams : []}
+              onHandOver={(team) => { setMobileAssignOpen(false); setHandOverTeam(team); }}
               onAssigned={() => {
                 lastLocalMutationRef.current = Date.now();
                 fetchTicket({ silent: true });
@@ -5158,6 +5228,8 @@ export default function TicketDetail() {
                         aiSuggestion={canReview ? aiSuggestionForPicker : null}
                         onAiAssign={canReview ? () => setAiModalOpen(true) : null}
                         categoryLabel={[ticketCategoryLabels(ticket).category, ticketCategoryLabels(ticket).subcategory].filter(Boolean).join(' / ') || null}
+                        handOverTeams={forwardAvailable ? pickerHandOverTeams : []}
+                        onHandOver={setHandOverTeam}
                         onAssigned={() => {
                           lastLocalMutationRef.current = Date.now();
                           fetchTicket({ silent: true });
@@ -5592,7 +5664,7 @@ export default function TicketDetail() {
              sat UNDER the modal's backdrop-blur, so the message the user
              needed most was the one they could not read. */
           className={`fixed bottom-20 md:bottom-5 right-5 z-[70] flex items-center gap-3 px-4 py-2.5 rounded-lg shadow-soft text-sm font-medium animate-slideInLeft ${
-            toast.tone === 'red' ? 'bg-red-600 text-white' : toast.tone === 'sky' ? 'bg-sky-600 text-white' : 'bg-emerald-600 text-white'
+            toast.tone === 'red' ? 'bg-red-600 text-white' : toast.tone === 'sky' ? 'bg-sky-600 text-white' : toast.tone === 'amber' ? 'bg-amber-700 text-white' : 'bg-emerald-600 text-white'
           }`}
         >
           {toast.message}

@@ -136,6 +136,7 @@ const EVENT_LABELS = {
   'ticket.status_changed': 'Status changed',
   'ticket.reopened': 'Ticket reopened',
   'ticket.priority_changed': 'Priority changed',
+  'ticket.handed_over': 'Handed over to another team',
   'ticket.parked': 'Ticket parked',
   'ticket.woke': 'Parked ticket woke',
   'ticket.park_due_soon': 'Parked ticket wakes within a day',
@@ -175,6 +176,8 @@ export const TRIGGER_PICKER_GROUPS = [
       { value: 'ticket.resolved_closed', hint: 'Ticket reaches Resolved or Closed' },
       // FR 09-11 #4 — the named reopen trigger QA asked for.
       { value: 'ticket.reopened', hint: 'A resolved or closed ticket goes back to an open state — by a requester reply, an agent, or the API' },
+      // DS hand-over (Nov 2026).
+      { value: 'ticket.handed_over', hint: 'An agent handed the ticket over to another team (Team forwards): forwarded and closed here. {{ event.teamLabel }} names the team; the usual resolved or closed workflows skip it' },
       // QA 10-01 #9.
       { value: 'ticket.priority_changed', hint: 'The priority moved — in FreshService, in Ticket Pulse or through the API. event.extra has from/to (1–4), fromLabel/toLabel and raised (true when it went up). Not fired by workflow edits' },
       // QA 09-23 #1: the moment a "received" mail can name the category.

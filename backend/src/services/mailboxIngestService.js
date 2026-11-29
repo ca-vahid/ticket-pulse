@@ -1697,6 +1697,23 @@ class MailboxIngestService {
     };
   }
 
+  /**
+   * The partner team (an enabled hand-over row in Team forwards, DS hand-over
+   * Nov 2026) whose address sent this mail — From, or the mailbox it was sent
+   * on behalf of — or null. Never throws.
+   */
+  async _partnerTeamFor(workspaceId, email) {
+    try {
+      const { default: teamForwardService } = await import('./teamForwardService.js');
+      return (await teamForwardService.partnerForAddress(workspaceId, email?.from))
+        || (email?.onBehalfOf?.email ? await teamForwardService.partnerForAddress(workspaceId, email.onBehalfOf.email) : null)
+        || null;
+    } catch (err) {
+      logger.warn(`Partner-team check skipped for mail from ${email?.from} (non-fatal): ${err.message}`);
+      return null;
+    }
+  }
+
   async _senderIsTicketRequester(ticket, fromAddress) {
     const from = String(fromAddress || '').trim().toLowerCase();
     if (!from || !ticket?.requesterId) return false;
@@ -1754,6 +1771,17 @@ class MailboxIngestService {
     const isAgentReply = Boolean(agent && !isForward && !workflowRef);
     // "Requester replied" (and its reopen workflow) is for the requester side only.
     const requesterSide = !isAgentReply && !(workflowRef && agent);
+    // DS hand-over (Nov 2026): a reply from a partner team's address (another
+    // team's help desk, e.g. its "received, your reference is …" mail) on a
+    // ticket handed over to a team is filed as an internal note ("Reply from
+    // <team>"). The ticket stays closed: no "Requester replied" fires, so no
+    // reopen workflow can run, and the FreshService side gets a note, not an
+    // incoming reply. On a ticket never handed over (the team's own request to
+    // IT), the team's reply is a requester reply like anyone's (review, 28 Nov).
+    const partnerTeam = requesterSide && !keepClosed && ticket.handedOverTo
+      ? await this._partnerTeamFor(connection.workspaceId ?? ticket.workspaceId, email)
+      : null;
+    const partnerNote = Boolean(partnerTeam);
     // FreshService switch (25 Nov 2026): a reply that threads onto imported
     // history (an FS-born ticket in an Off workspace) adopts the ticket first;
     // from here on it is a normal Ticket Pulse reply (and reopens as TP rules
@@ -1774,7 +1802,7 @@ class MailboxIngestService {
     // to the FreshService side only AFTER the workflows ran — as a note while
     // the ticket stays closed, as an incoming reply once it reopened — so
     // FreshService can never undo a "stays closed". Open tickets: as before.
-    const copyAfterWorkflows = requesterSide && !keepClosed && closedOnArrival;
+    const copyAfterWorkflows = requesterSide && !keepClosed && !partnerNote && closedOnArrival;
     const forwardedMeta = isForward ? this._forwardedMeta(agent, email, ctx.parsed, { sliced: false }) : null;
     // Helpdesk mailbox: pictures pasted into the reply, resolved on what the person wrote (not on the quoted thread).
     const writtenHtml = stripQuotedHtml(email.bodyHtml);
@@ -1798,7 +1826,8 @@ class MailboxIngestService {
       ...(email.onBehalfOf ? { onBehalfOf: email.onBehalfOf } : {}),
       // The FreshService copy gets this as a note, not an incoming reply, so
       // FreshService cannot reopen the copy (and the reconcile carry it back).
-      ...(keepClosed ? { keepClosed: true } : {}),
+      ...(keepClosed || partnerNote ? { keepClosed: true } : {}),
+      ...(partnerNote ? { partnerReply: { teamForwardId: partnerTeam.id, teamLabel: partnerTeam.label, from: String(email.from || '').toLowerCase() } } : {}),
     };
     const rawPayload = { ...original.raw, ...basePayload };
     const noFsCopy = ticket.mirrorState === 'adopted' || await isFreshServiceOff(ticket.workspaceId ?? connection.workspaceId);
@@ -1812,8 +1841,10 @@ class MailboxIngestService {
       actorEmail: agent ? agent.email : email.from,
       authorType: agent ? 'agent' : 'requester',
       incoming: !isAgentReply,
-      isPrivate: false,
-      visibility: 'public',
+      // A partner team's reply is for the team, never part of the requester's conversation.
+      isPrivate: partnerNote,
+      visibility: partnerNote ? 'private' : 'public',
+      ...(partnerNote ? { title: `Reply from ${partnerTeam.label}` } : {}),
       // Store what the person WROTE, not their client's copy of our thread
       // (FR 09-10). Outbound replies now quote the whole conversation; left
       // unstripped, each round trip would fold another copy back in.
@@ -1856,7 +1887,8 @@ class MailboxIngestService {
     // Inbound Cc merge (MB-1d): whoever the requester looped in mid-thread
     // keeps receiving agent replies. TP-born only — FS-born ccEmails are
     // FreshService-owned. Non-fatal: a merge failure never loses the reply.
-    const ccMerge = ticket.origin === TICKET_ORIGIN.TICKETPULSE
+    // A partner team's reply adds nobody to the ticket's "Also for".
+    const ccMerge = ticket.origin === TICKET_ORIGIN.TICKETPULSE && !partnerNote
       ? await this._mergeReplyCc(connection, ticket, email).catch((err) => {
         logger.warn(`Inbound Cc merge failed for ${ticketDisplayRef(ticket)} (non-fatal): ${err.message}`);
         return null;
@@ -1879,7 +1911,7 @@ class MailboxIngestService {
     });
     // QA 11-12 #2: workflows can ask "does this reply answer a workflow e-mail?"
     // (also kept on the reply's history row for the editor's "try it on a past reply").
-    const wfMail = requesterSide && !keepClosed && !workflowRef ? await this._workflowMailInThread(connection.workspaceId, email) : null;
+    const wfMail = requesterSide && !keepClosed && !partnerNote && !workflowRef ? await this._workflowMailInThread(connection.workspaceId, email) : null;
     const replyToWorkflowEmail = workflowRef || Boolean(wfMail);
     await ticketActivityRepository.create({
       ticketId: ticket.id,
@@ -1892,7 +1924,8 @@ class MailboxIngestService {
         source: 'email_inbound',
         entryId: entry.id,
         ...(requesterSide ? { replyToWorkflowEmail } : {}),
-        ...(keepClosed ? { keptClosed: true } : {}),
+        ...(keepClosed || partnerNote ? { keptClosed: true } : {}),
+        ...(partnerNote ? { partnerReply: { teamForwardId: partnerTeam.id, teamLabel: partnerTeam.label } } : {}),
         ...(isAgentReply ? { deliveryState: 'external', technicianId: agent.id, actorEmail: agent.email } : {}),
         ...(isForward ? {
           forwardedBy: agent.email, forwardedByTechnicianId: agent.id, originalFrom: forwardedMeta.originalFrom, originalDate: forwardedMeta.originalDate,
@@ -1926,13 +1959,17 @@ class MailboxIngestService {
     // nothing answered before it — the same stamp the in-app reply sets.
     if (isAgentReply) await this._stampAgentFirstResponse(ticket, entry, email, agent, now);
 
-    if (!copyAfterWorkflows) await this._writeReplyCopy(ticket, entry, email, { isAgentReply, agent, keepClosed, ccAdded });
+    if (!copyAfterWorkflows) await this._writeReplyCopy(ticket, entry, email, { isAgentReply, agent, keepClosed: keepClosed || partnerNote, ccAdded });
 
     // Workflow trigger: "Requester replied" (drives the reopen workflow). An
     // agent's own Outlook reply is not a requester reply. Mail review's "add
     // without reopening" fires nothing that could reopen the ticket (and the
     // ticket's history says who chose that).
-    if (requesterSide) {
+    if (partnerNote) {
+      // DS hand-over: the other team's mail is on the ticket as a note; nothing
+      // that could reopen it or acknowledge it runs (no "Requester replied").
+      logger.info(`${ticketDisplayRef(ticket)}: reply from ${email.from} (${partnerTeam.label}) filed as an internal note; the ${ticket.status} ticket stays ${ticket.status}`);
+    } else if (requesterSide) {
       if (keepClosed) {
         logger.info(`${ticketDisplayRef(ticket)}: reply from ${email.from} added without reopening; the ${ticket.status} ticket stays ${ticket.status}`);
         try {
@@ -2309,7 +2346,8 @@ class MailboxIngestService {
       // An assignee who works in FreshService only is told by FreshService that the requester answered.
       const notify = isAgentReply ? null : await fsOnlyAssigneeEmail(ticket);
       const result = await client.addNote(Number(ticket.freshserviceTicketId), body, {
-        isPrivate: false,
+        // A partner team's reply (DS hand-over) is stored private; so is its copy.
+        isPrivate: entry.isPrivate === true,
         incoming: !isAgentReply && !keepClosed,
         attachments,
         ...(asRequester ? { userId: requesterFsId } : {}),

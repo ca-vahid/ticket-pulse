@@ -4,6 +4,7 @@ import sanitizeHtml from 'sanitize-html';
 import { createHash, randomUUID } from 'node:crypto';
 import prisma from './prisma.js';
 import { ticketDisplayRef } from '../utils/ticketOrigin.js';
+import { handOverClearedOnReopen } from '../utils/handOverMarker.js';
 import logger from '../utils/logger.js';
 import providerGateway from './aiProviders/providerGateway.js';
 import { processDelivery } from './notificationDeliveryService.js';
@@ -4716,6 +4717,8 @@ export async function executeUpdateTicketNode(node, eventContext, { dryRun = fal
       patch.resolutionReason = null;
       patch.resolutionNote = null;
       patch.resolvedByKind = null;
+      // A reopened hand-over is the team's ticket again (DS hand-over, Nov 2026).
+      Object.assign(patch, handOverClearedOnReopen(ticket, { fromBase: oldBase, toBase: newBase, toStatus: setStatus }));
     }
     // Resolution reason (Simorgh C4): a workflow that resolves says why too,
     // from the node's own data — the benign-verdict template sets
@@ -5186,7 +5189,28 @@ async function withCoalesceLock(key, fn) {
   }
 }
 
+/**
+ * DS hand-over (Nov 2026): a ticket handed over to another team was closed
+ * here, not resolved. No "resolved or closed" workflow runs for it — no
+ * "Ticket resolved" mail, no feedback link — whatever the workspace's own
+ * workflows say; the "Handed over to another team" workflow tells the
+ * requester instead. Applied at the event so every road that closes it (the
+ * hand-over itself, the FreshService copy closing, the sync) is covered. A
+ * manual one-workflow dispatch (onlyWorkflowId) still runs. Exported for tests.
+ */
+export function handedOverSkip(eventContext, options = {}) {
+  if (options?.onlyWorkflowId) return null;
+  if (eventContext?.event?.type !== 'ticket.resolved_closed') return null;
+  const team = String(eventContext?.ticket?.handedOverTo || '').trim();
+  return team ? `Handed over to ${team}: the requester is told by "Handed over to another team", not by a resolved e-mail` : null;
+}
+
 export async function executeForEvent(eventContext, options = {}) {
+  const handedOver = handedOverSkip(eventContext, options);
+  if (handedOver) {
+    logger.info(`Workflows for ticket.resolved_closed skipped on ticket ${eventContext?.ticket?.id}: ${handedOver}`);
+    return { status: 'skipped', reason: handedOver, skippedReason: 'handed_over' };
+  }
   let routedContext = await enrichEventContextWithNotificationPolicy(eventContext);
   routedContext = await enrichEventContextWithRequesterProfile(routedContext);
   const workspaceId = routedContext?.workspace?.id;
