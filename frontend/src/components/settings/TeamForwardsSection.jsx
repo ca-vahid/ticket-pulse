@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Check, Forward, Activity, Plus, Trash2 } from 'lucide-react';
 import { settingsAPI } from '../../services/api';
+import { Switch } from '../ui/switch';
 
 /**
  * Team forwards (QA 09-25 item 6): "Forward to <team>" destinations — e.g.
@@ -29,14 +30,23 @@ export default function TeamForwardsSection() {
     setRows((list) => list.map((r, idx) => (idx === i ? { ...r, ...patch } : r)));
     setDirty(true);
   };
-  const add = () => { setRows((list) => [...list, { id: null, label: '', email: '', enabled: true }]); setDirty(true); };
+  const add = () => {
+    setRows((list) => [...list, { id: null, label: '', email: '', enabled: true, handoverEnabled: false, showInAssignee: false, notifyRequester: true }]);
+    setDirty(true);
+  };
   const remove = (i) => { setRows((list) => list.filter((_, idx) => idx !== i)); setDirty(true); };
 
   const save = async () => {
     setBusy(true); setError(null); setSaved(false);
     try {
       const res = await settingsAPI.saveTeamForwards(rows.map((r) => ({
-        id: r.id || undefined, label: r.label, email: r.email || null, enabled: r.enabled !== false,
+        id: r.id || undefined,
+        label: r.label,
+        email: r.email || null,
+        enabled: r.enabled !== false,
+        handoverEnabled: r.handoverEnabled === true,
+        showInAssignee: r.handoverEnabled === true && r.showInAssignee === true,
+        notifyRequester: r.notifyRequester !== false,
       })));
       setRows((res?.data || []).map((r) => ({ ...r, email: r.email || '' })));
       setDirty(false);
@@ -56,6 +66,8 @@ export default function TeamForwardsSection() {
       </div>
       <p className="text-xs text-muted-foreground/75 mb-3">
         Other teams a ticket can be handed to by e-mail. Each enabled team with an address appears as &ldquo;Forward to &hellip;&rdquo; in the ticket&rsquo;s More menu.
+        With hand-over on it reads &ldquo;Hand over to &hellip;&rdquo; instead: the request and its files go to the team, the requester is told, and the ticket closes here.
+        Mail from a hand-over team never gets an acknowledgement, and its replies never reopen a ticket handed over to it.
       </p>
 
       {!loaded ? (
@@ -100,6 +112,39 @@ export default function TeamForwardsSection() {
               >
                 <Trash2 className="h-4 w-4" aria-hidden="true" />
               </button>
+              {/* DS hand-over (Nov 2026): the row's hand-over switches. */}
+              <div className="flex w-full flex-wrap items-center gap-x-5 gap-y-1.5 pb-2 pl-0.5" data-testid="team-forward-handover">
+                <span className="inline-flex items-center gap-2">
+                  <Switch
+                    id={`tf-handover-${i}`}
+                    checked={r.handoverEnabled === true}
+                    onCheckedChange={(on) => update(i, { handoverEnabled: on, ...(on ? {} : { showInAssignee: false }) })}
+                  />
+                  <label htmlFor={`tf-handover-${i}`} className="cursor-pointer text-xs text-foreground">Hand over (forward, tell the requester, close)</label>
+                </span>
+                <span className="inline-flex items-center gap-2">
+                  <Switch
+                    id={`tf-assignee-${i}`}
+                    checked={r.handoverEnabled === true && r.showInAssignee === true}
+                    disabled={r.handoverEnabled !== true}
+                    onCheckedChange={(on) => update(i, { showInAssignee: on })}
+                  />
+                  <label htmlFor={`tf-assignee-${i}`} className={`text-xs ${r.handoverEnabled === true ? 'cursor-pointer text-foreground' : 'cursor-not-allowed text-muted-foreground/75'}`}>Show in assignee list</label>
+                </span>
+                {r.handoverEnabled === true && (
+                  <span className="inline-flex items-center gap-2">
+                    <Switch
+                      id={`tf-notify-${i}`}
+                      checked={r.notifyRequester !== false}
+                      onCheckedChange={(on) => update(i, { notifyRequester: on })}
+                    />
+                    <label htmlFor={`tf-notify-${i}`} className="cursor-pointer text-xs text-foreground">Tell the requester</label>
+                  </span>
+                )}
+                {r.handoverEnabled === true && !r.email && (
+                  <span className="text-[11px] text-destructive">Hand-over needs the team&rsquo;s address</span>
+                )}
+              </div>
             </div>
           ))}
           <div className="flex items-center gap-2 pt-1">

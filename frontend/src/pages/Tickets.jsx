@@ -23,6 +23,8 @@ import QueueSideScroll from '../components/tickets/QueueSideScroll';
 import TicketBoard from '../components/tickets/TicketBoard';
 import { boardColumnScopes, useBoardColumns } from '../components/tickets/boardColumns';
 import MobileAssignSheet from '../components/tickets/MobileAssignSheet';
+import HandOverDialog from '../components/tickets/HandOverDialog';
+import { pickerHandOverTeamsFrom, ticketMayHandOver } from '../utils/handOver';
 import { OverridePromptToast, useOverridePrompt } from '../components/tickets/OverridePrompt';
 import { queueSearchToKeep, readQueueScroll, recallQueueScroll, recallQueueView, rememberQueueScroll, rememberQueueView, restoredQueueSearch } from '../utils/queueMemory';
 import { initialPull, stepPull, touchPull } from '../utils/pullToReveal';
@@ -1239,6 +1241,19 @@ export default function Tickets() {
     fetchStats();
     setPulse((p) => p + 1); // keeps an open preview in sync
   }, [fetchTickets, fetchStats]);
+
+  // DS hand-over (Nov 2026): "Hand over to <team>" in the row picker and the
+  // phone sheet opens one dialog here ({ ticket, team }).
+  const [handOverAsk, setHandOverAsk] = useState(null);
+  const pickerHandOverTeams = useMemo(
+    () => (meta?.forwardAvailable === false ? [] : pickerHandOverTeamsFrom(meta)),
+    [meta],
+  );
+  const handOverTeamsFor = useCallback(
+    (ticket) => (pickerHandOverTeams.length && ticketMayHandOver(ticket, meta, (st) => baseStatusOf(statusDefs, st)) ? pickerHandOverTeams : []),
+    [pickerHandOverTeams, meta, statusDefs],
+  );
+  const onHandOver = useCallback((ticket, team) => setHandOverAsk({ ticket, team }), []);
 
   // Applying an AI suggestion (modal Approve / pick-another) can't use
   // refreshAfterEdit alone: the decide endpoint returns BEFORE the
@@ -2779,6 +2794,8 @@ export default function Tickets() {
                                   onManualAssigned,
                                   onOverride: bulkOverride.maybePrompt,
                                   onOpenFull: openTicket,
+                                  handOverTeamsFor,
+                                  onHandOver,
                                 };
                                 // Phone quick actions behind the card (PhoneSwipeRow).
                                 // Each has a visible twin: the Assign button, the status
@@ -3082,7 +3099,7 @@ export default function Tickets() {
           role={toast.tone === 'red' ? 'alert' : 'status'}
           data-tone={toast.tone || 'emerald'}
           className={`fixed bottom-20 md:bottom-5 right-5 z-[70] flex items-center gap-3 px-4 py-2.5 rounded-lg shadow-soft text-sm font-medium text-white animate-slideInLeft ${
-            toast.tone === 'red' ? 'bg-red-600' : toast.tone === 'sky' ? 'bg-sky-600' : 'bg-emerald-600'
+            toast.tone === 'red' ? 'bg-red-600' : toast.tone === 'sky' ? 'bg-sky-600' : toast.tone === 'amber' ? 'bg-amber-700' : 'bg-emerald-600'
           }`}
         >
           {toast.message}
@@ -3133,7 +3150,25 @@ export default function Tickets() {
         canReview={canReview}
         canSeeAi={canSeeAi}
         onAiAssign={canReview && assignSheetTicket ? () => setAiTicket(assignSheetTicket) : null}
+        handOverTeams={assignSheetTicket ? handOverTeamsFor(assignSheetTicket) : []}
+        onHandOver={(team) => { const t = assignSheetTicket; setAssignSheetTicket(null); if (t) onHandOver(t, team); }}
       />
+
+      {/* DS hand-over: one dialog for the row picker and the phone sheet. */}
+      {handOverAsk && (
+        <HandOverDialog
+          ticketId={handOverAsk.ticket.id}
+          ticket={handOverAsk.ticket}
+          team={handOverAsk.team}
+          onClose={() => setHandOverAsk(null)}
+          onDone={(result) => {
+            const label = handOverAsk.team.label;
+            setHandOverAsk(null);
+            refreshAfterEdit();
+            showToast(result?.partial ? (result.message || `Forwarded to ${label}; check the ticket`) : `Handed over to ${label} and closed`, null, { tone: result?.partial ? 'amber' : 'emerald' });
+          }}
+        />
+      )}
 
       {/* Live AI assignment — full pipeline stream + inline approve */}
       {aiTicket && (

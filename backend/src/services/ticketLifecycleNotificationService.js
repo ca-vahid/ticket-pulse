@@ -718,6 +718,8 @@ export function buildEventContext({ event, ticket, previousAgent, source, status
       resolutionReason: ticket.resolutionReason || null,
       resolutionNote: ticket.resolutionNote || null,
       resolvedByKind: ticket.resolvedByKind || null,
+      // DS hand-over (Nov 2026): the team it was handed over to; '' when it was not.
+      handedOverTo: ticket.handedOverTo || '',
       internalSubcategory: ticket.internalSubcategory ? {
         id: ticket.internalSubcategory.id,
         name: ticket.internalSubcategory.name,
@@ -1183,6 +1185,22 @@ export async function emitTicketEvent(eventType, ticketId, {
     notificationFingerprint: `wf:${ticket.workspaceId}:${eventType}:${stamp}`,
   };
   const statusBase = await statusService.resolveBaseStatus(ticket.workspaceId, ticket.status).catch(() => null);
+  // DS hand-over (Nov 2026): a partner team's reply on a handed-over ticket
+  // never counts as "Requester replied" — whichever road brought it (the mail
+  // intake files it as a note before this; the FreshService sync comes here).
+  // No reopen, no acknowledgement. A ticket never handed over is not touched.
+  if (eventType === 'ticket.reply_received' && !onlyWorkflowId && ticket.handedOverTo) {
+    const sender = extra?.fromEmail || extra?.from || null;
+    if (sender) {
+      const partner = await import('./teamForwardService.js')
+        .then(({ default: teamForwardService }) => teamForwardService.partnerForAddress(ticket.workspaceId, sender))
+        .catch(() => null);
+      if (partner) {
+        logger.info(`Ticket ${ticket.id}: reply from ${sender} (${partner.label}) is a partner team's mail — "Requester replied" not fired`);
+        return { status: 'skipped', reason: `Reply from ${partner.label} (a partner team) on a ticket handed over to it`, skippedReason: 'partner_team' };
+      }
+    }
+  }
   // A reply on a ticket closed as a duplicate (or merged) goes to the ticket
   // that survived, instead of reopening the duplicate (19 Oct 2026).
   if (eventType === 'ticket.reply_received' && !onlyWorkflowId && (statusBase === 'Resolved' || statusBase === 'Closed')) {
@@ -1196,6 +1214,8 @@ export async function emitTicketEvent(eventType, ticketId, {
   }
   const eventContext = buildEventContext({ event, ticket, previousAgent: null, source, statusBase, ...(createdVia ? { createdVia } : {}) });
   if (extra) eventContext.event.extra = extra;
+  // "Handed over to another team": templates write {{ event.teamLabel }}.
+  if (eventType === 'ticket.handed_over' && extra?.teamLabel) eventContext.event.teamLabel = extra.teamLabel;
   // QA 11-24 item 9: on "Priority changed" the Priority field is the level it
   // changed to, whatever an older AI assessment said.
   if (eventType === 'ticket.priority_changed' && extra?.toLabel && eventContext.ticket) {

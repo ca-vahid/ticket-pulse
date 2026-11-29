@@ -49,7 +49,7 @@ async function deliveryTicket(delivery) {
     return await prisma.ticket.findUnique({
       where: { id: ticketId },
       select: {
-        id: true, workspaceId: true, origin: true, nativeNumber: true, freshserviceTicketId: true, ccEmails: true,
+        id: true, workspaceId: true, origin: true, nativeNumber: true, freshserviceTicketId: true, ccEmails: true, replyCcEmails: true,
         // QA 11-24 item 9: the alert e-mail names the ticket by its subject.
         subject: true,
         // 22 Nov 2026: the team mailbox pick (group → internal group → primary).
@@ -173,6 +173,63 @@ async function machineSplitForDelivery(delivery, to, cc, bcc) {
   }
 }
 
+// Events whose workflow e-mails answer whoever wrote in: an acknowledgement
+// of a new ticket, or of a reply.
+const SENDER_FACING_EVENTS = new Set(['ticket.created', 'ticket.ready', 'ticket.reply_received']);
+const bareOf = (value) => {
+  const match = String(value || '').match(/[^\s<>"',;]+@[^\s<>"',;]+/);
+  return match ? match[0].toLowerCase() : '';
+};
+
+/**
+ * Partner-team addresses taken off a workflow e-mail (DS hand-over, Nov 2026).
+ * A partner address is the address of an enabled hand-over team row in the
+ * workspace (teamForwardService.partnerTeams) — another team's help desk. It
+ * comes off To/Cc/Bcc when it is on the ticket's requester side (the
+ * requester, "Also for", reply Cc) or when the e-mail answers whoever wrote in
+ * ("Ticket received", "Ticket ready", "Requester replied" runs): two help
+ * desks must never acknowledge each other. A per-address skip, not a machine
+ * sender: forwards and hand-overs (not workflow mail) still reach the team,
+ * and a workflow that names the address on purpose still does too.
+ * Never throws: a failed read takes nothing off.
+ */
+export async function partnerSplitForDelivery(delivery, to = [], cc = [], bcc = []) {
+  try {
+    const { default: teamForwardService } = await import('./teamForwardService.js');
+    const teams = await teamForwardService.partnerTeams(delivery.workspaceId);
+    if (!Array.isArray(teams) || teams.length === 0) return { to, cc, bcc, removed: [] };
+    const partner = new Map(teams.map((t) => [t.email, t]));
+    const listed = [...to, ...cc, ...bcc].map(bareOf).filter((a) => partner.has(a));
+    if (listed.length === 0) return { to, cc, bcc, removed: [] };
+    // Only now (a partner address is on it) is the ticket read.
+    const ticket = await deliveryTicket(delivery);
+    const requesterSide = new Set([
+      ticket?.requester?.email,
+      ...(Array.isArray(ticket?.ccEmails) ? ticket.ccEmails : []),
+      ...(Array.isArray(ticket?.replyCcEmails) ? ticket.replyCcEmails : []),
+    ].map(bareOf).filter(Boolean));
+    let senderFacing = false;
+    if (delivery.workflowRunId) {
+      const run = await Promise.resolve()
+        .then(() => prisma.notificationWorkflowRun.findUnique({ where: { id: Number(delivery.workflowRunId) }, select: { eventType: true } }))
+        .catch(() => null);
+      senderFacing = SENDER_FACING_EVENTS.has(run?.eventType);
+    }
+    const removed = [];
+    const keep = (list, field) => list.filter((raw) => {
+      const address = bareOf(raw);
+      const team = partner.get(address);
+      if (!team || (!senderFacing && !requesterSide.has(address))) return true;
+      removed.push({ address, field, team: team.label });
+      return false;
+    });
+    return { to: keep(to, 'to'), cc: keep(cc, 'cc'), bcc: keep(bcc, 'bcc'), removed };
+  } catch (err) {
+    logger.debug(`Delivery ${delivery.id}: partner-team check skipped: ${err.message}`);
+    return { to, cc, bcc, removed: [] };
+  }
+}
+
 /**
  * Our own mailboxes taken off a workflow e-mail's To/Cc/Bcc (24 Nov 2026 mail
  * loop): every connected mailbox in any workspace, its also-known-as addresses
@@ -234,6 +291,23 @@ async function sendDelivery(delivery) {
         }
       }
     }
+    // Partner teams (DS hand-over, Nov 2026): another team's help desk never
+    // gets our acknowledgements or requester notices. With nobody left on To
+    // the e-mail is not sent (skippedReason 'partner_team').
+    let partnerRemoved = [];
+    if (isWorkflowEmail(delivery)) {
+      const split = await partnerSplitForDelivery(delivery, toRecipients, ccRecipients, bccRecipients);
+      if (split.removed.length) {
+        partnerRemoved = split.removed;
+        toRecipients = split.to;
+        ccRecipients = split.cc;
+        bccRecipients = split.bcc;
+        logger.info(`Delivery ${delivery.id}: partner-team address(es) taken off (${partnerRemoved.map((r) => `${r.field}: ${r.address}`).join(', ')})`);
+        if (!toRecipients.some((a) => String(a || '').includes('@'))) {
+          return { skipped: 'partner_team', partnerRemoved, ...(ownRemoved.length ? { ownRemoved } : {}) };
+        }
+      }
+    }
     // Machine senders (16 Nov 2026): BambooHR's new-hire notices, Darktrace's
     // alerts and no-reply addresses open real tickets, but a workflow e-mail to
     // them reaches nobody. They come off To/Cc and (22 Nov 2026) the step's own
@@ -276,7 +350,8 @@ async function sendDelivery(delivery) {
     // are untouched (same subject/html/text/fromName as before); send-health
     // telemetry records on both lanes inside the transport.
     // A machine sender taken off means To no longer equals delivery.recipient: send the list.
-    const rich = hasWorkflowBody || toRecipients.length > 1 || ccRecipients.length > 0 || bccRecipients.length > 0 || machineRemoved.length > 0 || ownRemoved.length > 0;
+    const rich = hasWorkflowBody || toRecipients.length > 1 || ccRecipients.length > 0 || bccRecipients.length > 0
+      || machineRemoved.length > 0 || ownRemoved.length > 0 || partnerRemoved.length > 0;
     // QA 11-24 item 9: an alert about a ticket gets the branded alert layout;
     // when it cannot, the plain line goes out and the delivery says why.
     const alertMail = isTicketAlertEmail(delivery, hasWorkflowBody) ? await ticketAlertEmail(delivery, deliveryTicketRow, message) : null;
@@ -327,6 +402,7 @@ async function sendDelivery(delivery) {
       ...(observerBcc.length || machineFromBcc || ownFromBcc ? { bccRecipients } : {}),
       ...(machineRemoved.length ? { machineRemoved, toRecipients, ccRecipients } : {}),
       ...(ownRemoved.length ? { ownRemoved, toRecipients, ccRecipients } : {}),
+      ...(partnerRemoved.length ? { partnerRemoved, toRecipients, ccRecipients } : {}),
     };
   }
 
@@ -388,6 +464,23 @@ export async function processDelivery(delivery) {
       logger.warn(`Delivery ${delivery.id} not sent: every recipient on To is one of our own mailboxes (${result.ownRemoved.map((r) => r.address).join(', ')})`);
       return { id: delivery.id, success: true, skipped: 'own_mailbox' };
     }
+    if (result?.skipped === 'partner_team') {
+      await prisma.notificationDelivery.update({
+        where: { id: delivery.id },
+        data: {
+          status: 'skipped',
+          error: null,
+          payload: {
+            ...priorPayload,
+            skippedReason: 'partner_team',
+            partnerRemoved: result.partnerRemoved,
+            ...(result.ownRemoved?.length ? { ownMailboxRemoved: result.ownRemoved } : {}),
+          },
+        },
+      });
+      logger.info(`Delivery ${delivery.id} not sent: every recipient on To is a partner team's address (${result.partnerRemoved.map((r) => `${r.address} — ${r.team}`).join(', ')})`);
+      return { id: delivery.id, success: true, skipped: 'partner_team' };
+    }
     // 22 Nov 2026 review: the Graph lane always sends as its mailbox and ignores a
     // from address pinned on the step, so the pinned column can name an address
     // the mail never used. The address really used goes in the payload then.
@@ -413,14 +506,15 @@ export async function processDelivery(delivery) {
         // So is a machine sender taken off the Bcc (22 Nov 2026).
         ...(Array.isArray(result.bccRecipients) ? { bccRecipients: result.bccRecipients } : {}),
         // Who actually got it: machine senders taken off are recorded, not silently lost.
-        ...(result.machineRemoved?.length || result.ownRemoved?.length ? { toRecipients: result.toRecipients, ccRecipients: result.ccRecipients } : {}),
-        ...(result.observerBcc?.length || result.machineRemoved?.length || result.ownRemoved?.length || sentFromDiffers || payloadPatch ? {
+        ...(result.machineRemoved?.length || result.ownRemoved?.length || result.partnerRemoved?.length ? { toRecipients: result.toRecipients, ccRecipients: result.ccRecipients } : {}),
+        ...(result.observerBcc?.length || result.machineRemoved?.length || result.ownRemoved?.length || result.partnerRemoved?.length || sentFromDiffers || payloadPatch ? {
           payload: {
             ...priorPayload,
             ...(payloadPatch || {}),
             ...(result.observerBcc?.length ? { observerBcc: result.observerBcc } : {}),
             ...(result.machineRemoved?.length ? { machineRemoved: result.machineRemoved } : {}),
             ...(result.ownRemoved?.length ? { ownMailboxRemoved: result.ownRemoved } : {}),
+            ...(result.partnerRemoved?.length ? { partnerRemoved: result.partnerRemoved } : {}),
             ...(sentFromDiffers ? { sentFrom: String(result.from) } : {}),
           },
         } : {}),

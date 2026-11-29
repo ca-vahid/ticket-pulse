@@ -24,6 +24,11 @@ jest.unstable_mockModule('../src/services/statusService.js', () => ({
 }));
 jest.unstable_mockModule('../src/services/webhookDispatchService.js', () => ({ default: { dispatchWebhookEvent }, dispatchWebhookEvent }));
 jest.unstable_mockModule('../src/services/ticketSentimentService.js', () => ({ default: { refreshForTicket: jest.fn(), maybeRefresh: jest.fn() } }));
+// The fire-and-forget notices (Teams, phone, "Ticket ready") are not under test;
+// stubbed like the other lifecycle tests, so their imports cannot land after teardown.
+jest.unstable_mockModule('../src/services/teamsNotificationService.js', () => ({ default: { onTicketEvent: jest.fn() } }));
+jest.unstable_mockModule('../src/services/webPushService.js', () => ({ default: { onTicketEvent: jest.fn() } }));
+jest.unstable_mockModule('../src/services/ticketReadyService.js', () => ({ default: { noteArrival: jest.fn(async () => ({})) } }));
 
 const { emitTicketLifecycleNotifications } = await import('../src/services/ticketLifecycleNotificationService.js');
 

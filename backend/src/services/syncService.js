@@ -1,6 +1,7 @@
 import { fsTicketInclude } from './fsTagSyncService.js';
 import { RECONCILE_MIN_GAP_MS, reconcileShouldYield, reconcileSlot } from '../utils/fsBackgroundPace.js';
 import { findInFlightCopy } from '../utils/mirrorInFlight.js';
+import { handOverClearedOnReopen, terminalBaseByName } from '../utils/handOverMarker.js';
 import { createFreshServiceClient, FORBIDDEN_TICKET } from '../integrations/freshservice.js';
 import {
   transformTickets,
@@ -409,19 +410,29 @@ class SyncService {
           continue;
         }
 
-        await prisma.ticketAssignmentEpisode.create({
-          data: {
-            ticketId,
-            technicianId: techId,
-            workspaceId,
-            startedAt: new Date(ep.startedAt),
-            endedAt: ep.endedAt ? new Date(ep.endedAt) : null,
-            startMethod: ep.startMethod || 'unknown',
-            startAssignedByName: ep.startAssignedByName || null,
-            endMethod: ep.endMethod || null,
-            endActorName: ep.endActorName || null,
-          },
-        });
+        // Two episodes in one analysis can share a start (two hand-offs in the
+        // same second). Remember each start we insert, and treat a unique
+        // clash on (ticket_id, started_at) as "already there" so the rest of
+        // the ticket's episodes still land instead of the loop aborting.
+        existingSet.add(startMs);
+        try {
+          await prisma.ticketAssignmentEpisode.create({
+            data: {
+              ticketId,
+              technicianId: techId,
+              workspaceId,
+              startedAt: new Date(ep.startedAt),
+              endedAt: ep.endedAt ? new Date(ep.endedAt) : null,
+              startMethod: ep.startMethod || 'unknown',
+              startAssignedByName: ep.startAssignedByName || null,
+              endMethod: ep.endMethod || null,
+              endActorName: ep.endActorName || null,
+            },
+          });
+        } catch (createErr) {
+          if (createErr?.code !== 'P2002') throw createErr;
+          logger.debug(`Episode skip: ticket ${ticketId} already has an episode starting ${new Date(ep.startedAt).toISOString()}`);
+        }
       }
     } catch (error) {
       logger.error(`Failed to reconcile episodes for ticket ${ticketId}:`, error);
@@ -4597,7 +4608,7 @@ class SyncService {
       try {
         const current = await prisma.ticket.findUnique({
           where: { id: ticket.id },
-          select: { assignedTechId: true, status: true, priority: true, resolvedAt: true, closedAt: true, createdAt: true },
+          select: { assignedTechId: true, status: true, priority: true, resolvedAt: true, closedAt: true, createdAt: true, handedOverTo: true },
         });
         if (!current) return { changed: false };
         const now = new Date();
@@ -4637,6 +4648,10 @@ class SyncService {
           if (!TERMINAL_STATUSES.includes(fsStatusName) && TERMINAL_STATUSES.includes(String(current.status))) {
             patch.resolvedByKind = null;
           }
+          // Reopened in FreshService after a hand-over: the team's ticket again (DS hand-over, Nov 2026).
+          Object.assign(patch, handOverClearedOnReopen(current, {
+            fromBase: terminalBaseByName(current.status), toBase: terminalBaseByName(fsStatusName), toStatus: fsStatusName,
+          }));
         }
 
         // Priority

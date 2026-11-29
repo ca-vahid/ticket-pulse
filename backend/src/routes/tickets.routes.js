@@ -2514,6 +2514,29 @@ router.post('/:id/forward', requireNativeTicketing, messageFilesUpload, asyncHan
   res.status(201).json({ success: true, data: result });
 }));
 
+// Hand over to another team (DS hand-over, Nov 2026): forward the request to a
+// hand-over team row's address with its files, tell the requester (workflow
+// `ticket.handed_over`), clear the assignee and close the ticket here. Both
+// origins. `includeAttachmentIds` omitted = the ticket's own files (never an
+// internal note's). 201 with `partial: true` + `failures` when the forward
+// went but a later step did not; 409 when the ticket is already handed over.
+router.post('/:id/hand-over', requireNativeTicketing, asyncHandler(async (req, res) => {
+  const body = req.body || {};
+  const teamForwardId = Number(body.teamForwardId);
+  if (!Number.isInteger(teamForwardId) || teamForwardId <= 0) throw new ValidationError('teamForwardId must be the id of a team in Team forwards');
+  if (body.note !== undefined && body.note !== null && typeof body.note !== 'string') throw new ValidationError('note must be text');
+  const includeAttachmentIds = parseIdList(body.includeAttachmentIds);
+  const rawPrivate = body.includePrivateAttachments;
+  const result = await ticketService.handOverTicket(parseTicketId(req), req.workspaceId, {
+    teamForwardId,
+    note: body.note || '',
+    // An empty list is a choice (send no files); absent means "the ticket's files".
+    ...(includeAttachmentIds !== undefined ? { includeAttachmentIds } : {}),
+    ...(includeAttachmentIds?.length && (rawPrivate === true || rawPrivate === 'true') ? { includePrivateAttachments: true } : {}),
+  }, req.ticketActor);
+  res.status(201).json({ success: true, data: result });
+}));
+
 /**
  * A list of ids from JSON ([1, 2]) or a form field ("1,2"). Undefined when the
  * field is absent; anything that is not a positive whole number is a 400.

@@ -85,10 +85,12 @@ export const CG_FIELDS = [
   { value: 'ticket.sentiment', label: 'Requester sentiment', type: 'enum', options: ['positive', 'neutral', 'frustrated'] },
   { value: 'ticket.isNoise', label: 'Is noise/spam', type: 'boolean' },
   { value: 'ticket.isDuplicate', label: 'Closed as a duplicate or merged', type: 'boolean' },
+  // DS hand-over (Nov 2026): empty when the ticket was not handed over.
+  { value: 'ticket.handedOverTo', label: 'Handed over to', type: 'string' },
   { value: 'ticket.isParked', label: 'Is parked', type: 'boolean' },
   { value: 'ticket.parkKind', label: 'Park kind', type: 'enum', options: ['until_date', 'waiting_on', 'eta', 'auto_help'] },
   // Auto-help integration W3 (plans/AUTO_HELP_INTEGRATION_PLAN.md D).
-  { value: 'ticket.resolvedByKind', label: 'Resolved by (kind)', type: 'enum', options: ['agent', 'workflow', 'api', 'automation', 'auto_help'] },
+  { value: 'ticket.resolvedByKind', label: 'Resolved by (kind)', type: 'enum', options: ['agent', 'workflow', 'api', 'automation', 'auto_help', 'handover'] },
   { value: 'ticket.autoHelp.state', label: 'Auto-help state', type: 'enum', options: ['off', 'pending', 'skipped', 'no_match', 'not_answerable', 'drafted', 'staged', 'sent', 'dismissed', 'withdrawn', 'superseded', 'failed'] },
   { value: 'ticket.autoHelp.expected', label: 'Auto-help will answer by itself', type: 'boolean' },
   { value: 'ticket.autoHelp.mode', label: 'Auto-help mode', type: 'enum', options: ['shadow', 'approve', 'auto'] },
@@ -125,6 +127,8 @@ export const CG_FIELDS = [
   { value: 'event.replyReopens24h', label: 'Reopened by replies in the last 24 hours', type: 'number' },
   { value: 'event.senderIsAgent', label: 'Reply sender is an agent', type: 'boolean' },
   { value: 'event.isSurveyResponse', label: 'Reply is a survey response', type: 'boolean' },
+  // "Handed over to another team": the team row's "tell the requester" switch.
+  { value: 'event.notifyRequester', label: 'Tell the requester (hand-over)', type: 'boolean' },
   // QA 11-12 #2: "Requester replied" to an e-mail a workflow sent.
   { value: 'event.replyToWorkflowEmail', label: 'Reply answers a workflow e-mail', type: 'boolean' },
   { value: 'event.replyToWorkflow', label: 'Workflow whose e-mail was answered', type: 'string' },

@@ -13,6 +13,7 @@ import { CONFIRMED_DONE_MODES } from './conditionRuleShared.js';
  *       dispatched by emitTicketLifecycleNotifications from BOTH the FS sync
  *       upsert path (syncService) and the TP-native write paths (ticketService
  *       _notifyLifecycle).
+ *   ticket.handed_over      → ticketService.handOverTicket (DS hand-over)
  *   ticket.reply_received   → mailboxIngestService (inbound requester email)
  *   ticket.note_added       → ticketService._addThreadEntry (private notes)
  *   ticket.public_reply_added → ticketService._addThreadEntry (agent public replies)
@@ -38,6 +39,11 @@ export const NOTIFICATION_EVENT_TYPES = [
   'ticket.reopened',
   // QA 10-01 #9: priority moved (from/to/raised on event.extra).
   'ticket.priority_changed',
+  // DS hand-over (Nov 2026): an agent handed the ticket over to another team
+  // (ticketService.handOverTicket — forwarded and closed here). event.extra
+  // { teamLabel, teamForwardId, notifyRequester, handedOverBy, files, closed }.
+  // The usual "resolved or closed" workflows skip a handed-over ticket.
+  'ticket.handed_over',
   // Parked tickets (plans/PARKED_BUILD_PLAN.md): parked / woke on its date /
   // wakes within a day. Fired by ticketParkService.
   'ticket.parked',
@@ -156,6 +162,18 @@ export const WORKFLOW_TEMPLATES = [
     build: () => {
       const def = buildReopenOnReplyDefinition({ generatedBy: 'ticket-pulse-template' });
       return { ...def, version: 2, metadata: { ...def.metadata, installedFromTemplate: true } };
+    },
+  },
+  // DS hand-over (Nov 2026): the seeded "now with <team>" notice, for a
+  // workspace that wants a second copy (another wording for one team).
+  {
+    key: 'handed_over_requester_notice',
+    name: 'Handed over to another team',
+    description: 'When an agent hands a ticket over to another team, tell the requester it is now with that team, who will reply with their own reference number. Skips teams whose row says not to tell the requester.',
+    triggerType: 'ticket.handed_over',
+    build: () => {
+      const def = buildDefaultWorkflowDefinition('ticket.handed_over');
+      return { ...def, version: 2, metadata: { ...def.metadata, generatedBy: 'ticket-pulse-template', installedFromTemplate: true } };
     },
   },
   // QA 09-16 #3: HR's "On Leave Notification" e-mails are protected from the
@@ -845,6 +863,9 @@ export const DEFAULT_WORKFLOW_SPECS = [
   // FR 09-11 #4 — seeded DISABLED: it appears in the workflow list so an admin
   // can read it and switch it on, and sends nothing until they do.
   { key: defaultWorkflowKey('ticket.reopened'), triggerType: 'ticket.reopened', scheduleMode: 'standard' },
+  // DS hand-over (Nov 2026) — seeded DISABLED like the one above: "your
+  // request is now with <team>" for the requester. Published per workspace.
+  { key: defaultWorkflowKey('ticket.handed_over'), triggerType: 'ticket.handed_over', scheduleMode: 'standard' },
 ];
 
 export const NOTIFICATION_NODE_REGISTRY = Object.freeze({
@@ -1626,6 +1647,7 @@ function eventLabel(triggerType) {
     'ticket.status_changed': 'Status changed',
     'ticket.reopened': 'Ticket reopened',
     'ticket.priority_changed': 'Priority changed',
+    'ticket.handed_over': 'Handed over to another team',
     'ticket.parked': 'Ticket parked',
     'ticket.woke': 'Parked ticket woke',
     'ticket.park_due_soon': 'Parked ticket wakes within a day',
@@ -1717,6 +1739,16 @@ function defaultTemplate(triggerType) {
         '',
         'Open the ticket: {{ ticket.publicStatusUrl }}',
       ].join('\n'),
+    };
+  }
+
+  if (triggerType === 'ticket.handed_over') {
+    return {
+      subject: 'Your request {{ ticket.displayRef }} is now with {{ event.teamLabel }}',
+      html: '<p>Your request <strong>{{ ticket.displayRef }}</strong> ({{ ticket.subject }}) is now with {{ event.teamLabel }}.</p>'
+        + '<p>{{ event.teamLabel }} will reply to you directly with their own reference number. You don\'t need to do anything.</p>',
+      text: 'Your request {{ ticket.displayRef }} ({{ ticket.subject }}) is now with {{ event.teamLabel }}.\n\n'
+        + '{{ event.teamLabel }} will reply to you directly with their own reference number. You don\'t need to do anything.',
     };
   }
 
@@ -1949,6 +1981,25 @@ export function buildDefaultWorkflowDefinition(triggerType, options = {}) {
   };
   if (triggerType === 'ticket.note_added') withSystemNoteGuard(definition);
   if (triggerType === 'ticket.fields_updated') withActorKindGuard(definition);
+  if (triggerType === 'ticket.handed_over') withHandOverNotifyGuard(definition);
+  return definition;
+}
+
+/**
+ * "Handed over to another team" (DS hand-over, Nov 2026): the team row's
+ * "tell the requester" switch rides the event as `notifyRequester`; the
+ * seeded workflow's Conditions step continues only when it is on, so a row
+ * with it off still fires the event (other workflows may want it) but sends
+ * the requester nothing. A visible row, not engine logic.
+ */
+export const HAND_OVER_NOTIFY_GUARD_ROW = Object.freeze({ field: 'event.notifyRequester', operator: 'is_true' });
+function withHandOverNotifyGuard(definition) {
+  const conditions = definition.nodes.find((n) => n.id === 'skip-noise');
+  if (!conditions?.data?.conditionGroup) return definition;
+  conditions.data.label = 'Tell the requester?';
+  conditions.data.conditionGroup.conditions.push({ ...HAND_OVER_NOTIFY_GUARD_ROW });
+  const stop = definition.nodes.find((n) => n.id === 'stop-skipped');
+  if (stop) stop.data = { reason: 'The team row says not to tell the requester (or the ticket is noise)' };
   return definition;
 }
 
@@ -2340,6 +2391,10 @@ export function notificationVariableCatalog(extraOutputFields = [], { customFiel
     variable('event.extra.replyVerdict', 'Reply reads as', 'Event', 'Requester replied: thanks, auto_reply, still_broken, new_request, question or reply. Only when a reply workflow reads it.', 'still_broken'),
     variable('event.extra.replyReopens24h', 'Reopened by replies in the last 24 hours', 'Event', 'Requester replied: how many times reply workflows reopened this ticket in the last day.', '1'),
     variable('ticket.closedMinutes', 'Time since the ticket closed (minutes)', 'Event', 'Requester replied: minutes since the ticket was resolved or closed; empty when it is open.', '2880'),
+    // DS hand-over (Nov 2026).
+    variable('event.teamLabel', 'Team it was handed over to', 'Hand-over', 'Handed over to another team: the team\'s name from Team forwards (also event.extra.teamLabel).', 'Example Solutions Team'),
+    variable('event.extra.notifyRequester', 'Tell the requester', 'Hand-over', 'Handed over to another team: false when the team row says not to tell the requester.', 'true'),
+    variable('ticket.handedOverTo', 'Handed over to', 'Ticket', 'The team the ticket was handed over to; empty when it was not handed over.', 'Example Solutions Team'),
     // "Ticket updated (fields)" payload (TU-6) — rendered by ticketChangeRenderer.
     variable('event.extra.actorName', 'Updated by (name)', 'Ticket update', 'Who made the field change — the agent, the API key name, "Notification workflow", or the FreshService actor.', 'Cora Coordinator'),
     variable('event.extra.actorKind', 'Updated by (kind)', 'Ticket update', 'human, api, system, workflow or freshservice.', 'human'),
@@ -2375,6 +2430,15 @@ export function defaultWorkflowMetadataForSpec(spec) {
       key: spec.key,
       name: 'Reopen on requester reply',
       description: 'When a requester replies to a resolved or closed ticket, reopen it so the reply is not missed. Fully customizable — no email is sent by default.',
+      triggerType: spec.triggerType,
+      scheduleMode: spec.scheduleMode || 'standard',
+    };
+  }
+  if (spec.triggerType === 'ticket.handed_over') {
+    return {
+      key: spec.key || defaultWorkflowKey(spec.triggerType),
+      name: 'Handed over to another team',
+      description: 'Tell the requester their request is now with the team it was handed over to, who will reply with their own reference. Seeded switched off; publish it where hand-over is used.',
       triggerType: spec.triggerType,
       scheduleMode: spec.scheduleMode || 'standard',
     };

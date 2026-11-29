@@ -257,7 +257,10 @@ describe('assignable-only people (QA 09-25 item 6)', () => {
     expect(meta.technicians.map((t) => [t.id, t.assignableOnly === true])).toEqual([[7, false], [40, true]]);
     // the team query itself is unchanged (active only)
     expect(prismaMock.technician.findMany.mock.calls[0][0].where).toEqual({ workspaceId: 1, isActive: true });
-    expect(meta.teamForwards).toEqual([{ id: 1, label: 'Digital Solutions Team', email: 'ds@x.io' }]);
+    // DS hand-over (Nov 2026): each row also says whether it hands over.
+    expect(meta.teamForwards).toEqual([{
+      id: 1, label: 'Digital Solutions Team', email: 'ds@x.io', handover: false, showInAssignee: false, notifyRequester: true, notifiesRequester: false,
+    }]);
   });
 
   test('getMeta survives a missing assignable_only column', async () => {

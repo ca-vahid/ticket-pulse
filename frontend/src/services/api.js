@@ -1193,6 +1193,18 @@ export const ticketsAPI = {
     return await api.post(`/tickets/${id}/forward`, body);
   },
 
+  // DS hand-over (Nov 2026): forward to a hand-over team, tell the requester,
+  // close. `includeAttachmentIds` omitted = the server picks the ticket's own
+  // files; [] = none. The forward reads files from storage: give it time.
+  handOver: async (id, { teamForwardId, note, includeAttachmentIds, includePrivateAttachments = false }) => {
+    const body = { teamForwardId, note: note || '' };
+    if (Array.isArray(includeAttachmentIds)) {
+      body.includeAttachmentIds = includeAttachmentIds.filter((n) => Number.isInteger(n) && n > 0);
+      if (body.includeAttachmentIds.length && includePrivateAttachments === true) body.includePrivateAttachments = true;
+    }
+    return await api.post(`/tickets/${id}/hand-over`, body, { timeout: 120000 });
+  },
+
   // Reply templates (canned reply snippets)
   listTemplates: async () => {
     return await api.get('/tickets/templates');

@@ -69,12 +69,15 @@ export const CONDITION_FIELDS = Object.freeze({
   // 16 Nov 2026: a close made by grouping (or anyone) as a duplicate / merge.
   // Worked out on demand by the engine (withDuplicateFlag), like the reply clocks.
   'ticket.isDuplicate': { label: 'Closed as a duplicate or merged', type: 'boolean', path: 'ticket.isDuplicate' },
+  // DS hand-over (Nov 2026): the team the ticket was handed over to (empty
+  // when it was not), so a workflow can leave handed-over tickets alone.
+  'ticket.handedOverTo': { label: 'Handed over to', type: 'string', path: 'ticket.handedOverTo' },
   // Parked (plans/PARKED_BUILD_PLAN.md)
   'ticket.isParked': { label: 'Is parked', type: 'boolean', path: 'ticket.isParked' },
   'ticket.parkKind': { label: 'Park kind', type: 'enum', path: 'ticket.parkKind', options: ['until_date', 'waiting_on', 'eta', 'auto_help'] },
   // Auto-help integration W3 (plans/AUTO_HELP_INTEGRATION_PLAN.md D). The
   // engine looks ticket.autoHelp up only for workflows that name it.
-  'ticket.resolvedByKind': { label: 'Resolved by (kind)', type: 'enum', path: 'ticket.resolvedByKind', options: ['agent', 'workflow', 'api', 'automation', 'auto_help'] },
+  'ticket.resolvedByKind': { label: 'Resolved by (kind)', type: 'enum', path: 'ticket.resolvedByKind', options: ['agent', 'workflow', 'api', 'automation', 'auto_help', 'handover'] },
   'ticket.autoHelp.state': { label: 'Auto-help state', type: 'enum', path: 'ticket.autoHelp.state', options: ['off', 'pending', 'skipped', 'no_match', 'not_answerable', 'drafted', 'staged', 'sent', 'dismissed', 'withdrawn', 'superseded', 'failed'] },
   'ticket.autoHelp.expected': { label: 'Auto-help will answer by itself', type: 'boolean', path: 'ticket.autoHelp.expected' },
   'ticket.autoHelp.mode': { label: 'Auto-help mode', type: 'enum', path: 'ticket.autoHelp.mode', options: ['shadow', 'approve', 'auto'] },
@@ -147,6 +150,8 @@ export const CONDITION_FIELDS = Object.freeze({
   // the reply's thread). Absent = false, so older workflows read unchanged.
   'event.replyToWorkflowEmail': { label: 'Reply answers a workflow e-mail', type: 'boolean', path: 'event.extra.replyToWorkflowEmail', triggers: ['ticket.reply_received'] },
   'event.replyToWorkflow': { label: 'Workflow whose e-mail was answered', type: 'string', path: 'event.extra.replyToWorkflow' },
+  // "Handed over to another team": the team row's "tell the requester" switch.
+  'event.notifyRequester': { label: 'Tell the requester (hand-over)', type: 'boolean', path: 'event.extra.notifyRequester', triggers: ['ticket.handed_over'] },
   'availability.isBusinessHours': { label: 'During business hours', type: 'boolean', path: 'availability.isBusinessHours' },
   'availability.isAfterHours': { label: 'After hours', type: 'boolean', path: 'availability.isAfterHours' },
   'availability.isHoliday': { label: 'On a holiday', type: 'boolean', path: 'availability.isHoliday' },

@@ -1503,6 +1503,12 @@ model Ticket {
   resolutionReason          String?   @map("resolution_reason") @db.VarChar(40)
   resolutionNote            String?   @map("resolution_note") @db.Text
   resolvedByKind            String?   @map("resolved_by_kind") @db.VarChar(20)
+  // Hand-over to another team (DS hand-over, Nov 2026): the team's label, when
+  // and by whom (an e-mail). Set by ticketService.handOverTicket together with
+  // the close; cleared when the ticket reopens.
+  handedOverTo              String?   @map("handed_over_to") @db.Text
+  handedOverAt              DateTime? @map("handed_over_at") @db.Timestamptz(6)
+  handedOverBy              String?   @map("handed_over_by") @db.Text
   subject                   String?   @db.Text
   description               String?   @db.Text
   descriptionText           String?   @map("description_text") @db.Text
@@ -4130,13 +4136,19 @@ model ToneOverrideContact {
 
 // Team forwards (QA 09-25 item 6): "Forward to <team>" destinations per workspace.
 model TeamForward {
-  id          Int      @id @default(autoincrement())
-  workspaceId Int      @map("workspace_id")
-  label       String   @db.VarChar(120)
-  email       String?  @db.VarChar(255)
-  enabled     Boolean  @default(true)
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id              Int      @id @default(autoincrement())
+  workspaceId     Int      @map("workspace_id")
+  label           String   @db.VarChar(120)
+  email           String?  @db.VarChar(255)
+  enabled         Boolean  @default(true)
+  // Hand-over (DS hand-over, Nov 2026): forward, tell the requester, close.
+  // showInAssignee puts "Hand over to <team>" in the assignee pickers (only
+  // with hand-over on); notifyRequester lets the requester notice go out.
+  handoverEnabled Boolean  @default(false) @map("handover_enabled")
+  showInAssignee  Boolean  @default(false) @map("show_in_assignee")
+  notifyRequester Boolean  @default(true) @map("notify_requester")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   @@index([workspaceId], map: "idx_team_forwards_ws")
   @@map("team_forwards")

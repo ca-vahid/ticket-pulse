@@ -75,6 +75,10 @@ const T = {
       },
       createdAt: { type: 'string', format: 'date-time' }, updatedAt: { type: 'string', format: 'date-time' },
       resolvedAt: { type: 'string', format: 'date-time', nullable: true },
+      resolvedByKind: {
+        type: 'string', nullable: true,
+        description: 'Who or what resolved/closed the ticket (for example "human", "workflow", "auto_help", "freshservice"; new values may be added). "handover" (4.4.30, additive) means it was handed over to another team (forwarded and closed); treat it like any non-"human" value. Also in the ticket.status_changed webhook (data.ticket.resolvedByKind, extra.resolvedByKind). ticket.handed_over is a Mail Workflows trigger only, not a webhook event.',
+      },
     },
   },
   ThreadEntry: {

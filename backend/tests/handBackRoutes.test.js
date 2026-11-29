@@ -98,7 +98,12 @@ describe('PUT /api/settings/team-forwards', () => {
       .mockResolvedValueOnce([{ id: 1, label: 'Digital Solutions Team', email: null, enabled: true }]);
     const res = await request(app(admin)).put('/api/settings/team-forwards')
       .send({ items: [{ label: ' Digital Solutions Team ', email: '' }] }).expect(200);
-    expect(prismaMock.teamForward.create).toHaveBeenCalledWith({ data: { workspaceId: 1, label: 'Digital Solutions Team', email: null, enabled: true } });
+    // DS hand-over (Nov 2026): the hand-over switches are saved too (off by default).
+    expect(prismaMock.teamForward.create).toHaveBeenCalledWith({
+      data: {
+        workspaceId: 1, label: 'Digital Solutions Team', email: null, enabled: true, handoverEnabled: false, showInAssignee: false, notifyRequester: true,
+      },
+    });
     expect(res.body.data).toHaveLength(1);
   });
 

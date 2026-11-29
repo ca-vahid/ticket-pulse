@@ -56,7 +56,7 @@ export const WORKFLOW_STAGES = [
     number: '05',
     label: 'Closure',
     blurb: 'Resolved, closed and reopened',
-    triggers: ['ticket.resolved_closed', 'auto_help.resolved', 'ticket.reopened'],
+    triggers: ['ticket.resolved_closed', 'ticket.handed_over', 'auto_help.resolved', 'ticket.reopened'],
   },
   {
     key: 'other',

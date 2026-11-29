@@ -31,6 +31,7 @@ import { fsConversationEntryId, parseFsConversationId } from '../utils/fsEntryId
 import { isFsReplyAsAgentEnabled } from './fsReplyAsAgentService.js';
 import { isFsBornRepliesViaTicketPulseEnabled } from './fsBornReplyLaneService.js';
 import { createHash } from 'node:crypto';
+import { handOverClearedOnReopen } from '../utils/handOverMarker.js';
 
 // FS agent id by (workspace, e-mail) for reply attribution — see _fsAgentIdByEmail.
 const FS_AGENT_ID_CACHE = new Map();
@@ -612,6 +613,44 @@ export const MAIL_TOTAL_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
 const FORWARD_BLOCK_CAP = 20000;
 const escapeForwardText = (s) => String(s || '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+
+/**
+ * "Friday, November 27, 2026 9:14 AM Pacific" — the Sent line of a hand-over's
+ * original-message header (Outlook's shape, always BC Pacific time). '' for a
+ * missing or bad date.
+ */
+export function formatPacificLong(value) {
+  const at = value ? new Date(value) : null;
+  if (!at || Number.isNaN(at.getTime())) return '';
+  const text = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Vancouver',
+    weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit',
+  }).format(at);
+  // en-US puts "at" (newer ICU) or ", " before the time; Outlook writes a space.
+  return `${text.replace(/,? at /, ' ').replace(/(\d{4}), (\d)/, '$1 $2')} Pacific`;
+}
+
+// Hand-overs in flight, per workspace:ticket (a double-click, two tabs). The
+// already-handed-over check in the database covers everything after the first.
+const handOverInFlight = new Set();
+// A hand-over to the same team this recently is a repeat, never sent twice.
+const HAND_OVER_REPEAT_WINDOW_MS = 10 * 60 * 1000;
+// Whether the requester is told of a hand-over: 'sent' (the team row says to
+// and a live "Handed over to another team" workflow exists), 'no_workflow'
+// (the row says to, but no such workflow is on), 'off_for_team'.
+const HAND_OVER_NOTICE_WORDS = Object.freeze({
+  sent: 'requester notified',
+  no_workflow: 'requester not notified (no hand-over notice workflow on)',
+  off_for_team: 'requester not notified',
+});
+// Plain words for a hand-over step that failed after the forward went out.
+const HAND_OVER_STEP_WORDS = Object.freeze({
+  mark: 'marking the ticket as handed over (so it was not closed)',
+  unassign: 'clearing the assignee',
+  close: 'closing the ticket',
+  freshservice_note: 'the note on the FreshService ticket',
+  record: 'saving the outcome on the hand-over entry',
+});
 
 /**
  * One message of a forwarded thread as e-mail HTML (QA 11-16 #1). The forward
@@ -4902,7 +4941,7 @@ class TicketService {
    * our row — an FS failure (or silent non-acceptance) changes NOTHING
    * locally, so the two systems can never diverge through this path.
    */
-  async updateFsTicket(ticketId, workspaceId, input, actor, { allowAssignableOnly = false, notifyLifecycle = true, auditDetails = null } = {}) {
+  async updateFsTicket(ticketId, workspaceId, input, actor, { allowAssignableOnly = false, notifyLifecycle = true, auditDetails = null, handOver = false } = {}) {
     const ticket = await prisma.ticket.findFirst({
       where: { id: ticketId, workspaceId },
       include: TICKET_INCLUDE,
@@ -4999,7 +5038,8 @@ class TicketService {
         localPatch.assignedTechId = null;
         // QA 10-07 #2: every unassign leaves a row, reason or not - the
         // hand-back sweep routes from it when the sync never reports it.
-        if (ticket.assignedTechId) fsHandBack = normalizeHandBack(input.handBack) || { code: 'skipped', note: null };
+        // A hand-over is not a hand-back: the ticket closes, nobody routes it.
+        if (ticket.assignedTechId && !handOver) fsHandBack = normalizeHandBack(input.handBack) || { code: 'skipped', note: null };
       } else {
         assignee = await this._validateTechnician(workspaceId, Number(input.assignedTechId), { allowAssignableOnly });
         if (!assignee.freshserviceId || assignee.origin === 'local') {
@@ -5292,12 +5332,16 @@ class TicketService {
       if (TERMINAL_STATUSES.includes(newBase) && !TERMINAL_STATUSES.includes(oldBase)) {
         localPatch.resolvedAt = ticket.resolvedAt || now;
         if (newBase === 'Closed') localPatch.closedAt = ticket.closedAt || now;
+        // Closed by a hand-over: never an IT resolution (DS hand-over, Nov 2026).
+        if (handOver) localPatch.resolvedByKind = 'handover';
       } else if (!TERMINAL_STATUSES.includes(newBase) && TERMINAL_STATUSES.includes(oldBase)) {
         localPatch.resolvedAt = null;
         localPatch.closedAt = null;
         localPatch.resolutionTimeSeconds = null;
         // Not resolved any more — by anyone (an Auto-help close included).
         localPatch.resolvedByKind = null;
+        // A reopened hand-over is the team's ticket again (DS hand-over, Nov 2026).
+        Object.assign(localPatch, handOverClearedOnReopen(ticket, { fromBase: oldBase, toBase: newBase, toStatus: localPatch.status }));
         reopened = true;
       }
     }
@@ -5669,7 +5713,7 @@ class TicketService {
    *   wins, 23 Sep 2026): not written back, and no resolution reason demanded
    *   (the person closed it in FreshService, where there is no such field).
    */
-  async changeStatus(ticketId, workspaceId, status, actor, { resolutionReason = null, resolutionNote = null, fromFreshService = false, notifyLifecycle = true } = {}) {
+  async changeStatus(ticketId, workspaceId, status, actor, { resolutionReason = null, resolutionNote = null, fromFreshService = false, notifyLifecycle = true, handedOver = false } = {}) {
     // Per-workspace registry validation (Phase 8a) — replaces the hardcoded
     // NATIVE_TICKET_STATUSES allowlist. Returns the canonical-cased label.
     status = await statusService.assertValidStatus(workspaceId, status);
@@ -5708,19 +5752,23 @@ class TicketService {
     // accepted on any. Validated BEFORE anything is written so a missing
     // reason is a clean 400, not a half-applied status change.
     if (isTerminal) {
+      // A hand-over (handOverTicket) closes a ticket another team now owns:
+      // no resolution reason is asked for (IT did not resolve it), and the
+      // kind says so, so it never counts as an IT resolution.
       const resolution = validateResolution(
         { resolutionReason, resolutionNote },
-        { required: !fromFreshService && requiresResolutionReason(ticket) && !ticket.resolutionReason },
+        { required: !fromFreshService && requiresResolutionReason(ticket) && !ticket.resolutionReason && !handedOver },
       );
       // Closed on the FreshService copy: same kind the on-open mirror-back
       // records (syncService.reconcileSingleTicket).
       const kind = fromFreshService ? 'freshservice' : resolvedByKindFromActor(actor);
+      const closeKind = handedOver ? 'handover' : kind;
       if (resolution.resolutionReason) {
         patch.resolutionReason = resolution.resolutionReason;
         patch.resolutionNote = resolution.resolutionNote;
-        patch.resolvedByKind = kind;
-      } else if (!ticket.resolvedByKind) {
-        patch.resolvedByKind = kind;
+        patch.resolvedByKind = closeKind;
+      } else if (!ticket.resolvedByKind || handedOver) {
+        patch.resolvedByKind = closeKind;
       }
     }
 
@@ -5743,6 +5791,8 @@ class TicketService {
       patch.resolutionReason = null;
       patch.resolutionNote = null;
       patch.resolvedByKind = null;
+      // A reopened hand-over is the team's ticket again (DS hand-over, Nov 2026).
+      Object.assign(patch, handOverClearedOnReopen(ticket, { fromBase: oldBase, toBase: newBase, toStatus: status }));
     }
 
     const updated = await prisma.ticket.update({
@@ -5810,17 +5860,20 @@ class TicketService {
     return { ...updated, displayRef: ticketDisplayRef(updated), changed: true };
   }
 
-  async assignTicket(ticketId, workspaceId, technicianId, actor, { fromFreshService = false, handBack: handBackInput = null, allowAssignableOnly = false, notifyLifecycle = true } = {}) {
+  async assignTicket(ticketId, workspaceId, technicianId, actor, { fromFreshService = false, handBack: handBackInput = null, allowAssignableOnly = false, notifyLifecycle = true, handOver = null } = {}) {
     const ticket = await this._requireNativeTicket(ticketId, workspaceId);
     const targetId = technicianId === null || technicianId === undefined ? null : Number(technicianId);
     // QA 10-16 item 1: a change from one person to another may carry the same
     // reason as a hand-back. Optional - workflows, the AI and the API send none.
     const reassigning = targetId !== null && Boolean(ticket.assignedTechId)
       && Number(ticket.assignedTechId) !== targetId && !fromFreshService;
+    // Hand-over (`handOver: { teamLabel }`, DS hand-over Nov 2026): a plain
+    // unassign — no reason asked, no hand-back row, no rebound, no rejection.
+    const handingOver = Boolean(handOver) && targetId === null;
     // Hand-back reason (QA 09-25 item 3) — validated before anything changes.
-    const handBack = targetId === null
+    const handBack = handingOver ? null : (targetId === null
       ? normalizeHandBack(handBackInput)
-      : (reassigning ? normalizeHandBack(handBackInput, { kind: HAND_BACK_KINDS.REASSIGN }) : null);
+      : (reassigning ? normalizeHandBack(handBackInput, { kind: HAND_BACK_KINDS.REASSIGN }) : null));
     // An assignment FreshService already made (mirror echo) is a fact, not a
     // pick — it may name an assignable-only person too.
     if (targetId !== null) await this._validateTechnician(workspaceId, targetId, { allowAssignableOnly: allowAssignableOnly || fromFreshService });
@@ -5835,8 +5888,8 @@ class TicketService {
     // someone else with "Skip" stays a plain 'reassigned' release (no rebound,
     // no rejection count) but the skipped row is still kept for review.
     const clearing = targetId === null && Boolean(ticket.assignedTechId) && !fromFreshService;
-    const selfHandBack = clearing && Boolean(actor?.technicianId) && Number(actor.technicianId) === Number(ticket.assignedTechId);
-    const isHandBack = clearing && (selfHandBack || isRealHandBackReason(handBack?.code));
+    const selfHandBack = clearing && !handingOver && Boolean(actor?.technicianId) && Number(actor.technicianId) === Number(ticket.assignedTechId);
+    const isHandBack = clearing && !handingOver && (selfHandBack || isRealHandBackReason(handBack?.code));
 
     if (ticket.assignedTechId) {
       await prisma.ticketAssignmentEpisode.updateMany({
@@ -5892,7 +5945,8 @@ class TicketService {
       note: fromFreshService
         ? `Reassigned in FreshService by ${String(actor?.name || '').replace(/ \(in FreshService\)$/, '')}`
         : (targetId === null
-          ? (isHandBack ? `Handed back${isRealHandBackReason(handBack?.code) ? ` — ${handBackLabel(handBack.code)}` : ''}` : 'Unassigned')
+          ? (handingOver ? `Unassigned — handed over to ${handOver.teamLabel || 'another team'}`
+            : isHandBack ? `Handed back${isRealHandBackReason(handBack?.code) ? ` — ${handBackLabel(handBack.code)}` : ''}` : 'Unassigned')
           : (reassigning && isRealHandBackReason(handBack?.code) ? `Ticket reassigned — ${handBackLabel(handBack.code)}` : 'Ticket reassigned')),
       ...(fromFreshService ? { via: 'freshservice' } : {}),
       ...(handBackEvent ? { handBack: handBackEvent } : {}),
@@ -6906,7 +6960,7 @@ class TicketService {
    * the e-mail (≤3 MB each, like a reply) and are stored on the forward's
    * entry, which therefore mirrors them to FreshService as well.
    */
-  async forwardTicket(ticketId, workspaceId, { to, note, noteHtml: rawNoteHtml, includeAttachmentIds = [], includePrivateAttachments = false }, actor, files = []) {
+  async forwardTicket(ticketId, workspaceId, { to, note, noteHtml: rawNoteHtml, includeAttachmentIds = [], includePrivateAttachments = false }, actor, files = [], { handover = null } = {}) {
     // Same as a reply (QA 11-16 review): a picture pasted into the note as data: becomes an
     // attachment with an "[Pasted image attached: …]" line (Outlook's reading pane blocks
     // data: images), and the note is held to the reply text limit.
@@ -6959,14 +7013,19 @@ class TicketService {
     const description = ticket.description && looksLikeRealHtml(ticket.description)
       ? forwardBlockHtml(ticket.description, ticket.descriptionText)
       : forwardBlockHtml(null, ticket.descriptionText);
-    const html = [
-      noteBlock ? `${noteBlock}<hr/>` : '',
-      `<p><b>${esc(ticket.subject || '(no subject)')}</b> (${ref}) — forwarded from Ticket Pulse by ${esc(actor?.name || actor?.email || '')}</p>`,
-      ticket.requester?.name ? `<p>Requester: ${esc(ticket.requester.name)}${ticket.requester.email ? ` &lt;${esc(ticket.requester.email)}&gt;` : ''}</p>` : '',
-      description ? `<blockquote>${description}</blockquote>` : '',
-      ...publicEntries.map((e) => `<hr/><p><b>${esc(e.actorName || 'Unknown')}</b> · ${new Date(e.occurredAt).toLocaleString()}</p>`
-        + `<div>${forwardBlockHtml(e.bodyHtml, e.bodyText || e.content)}</div>`),
-    ].join('');
+    // A hand-over (DS hand-over, Nov 2026) is a standard forward: the note, then
+    // the original message under an Outlook-style header block, so the other
+    // team's help desk sees who asked and when. A plain forward keeps its shape.
+    const html = handover
+      ? await this._handOverForwardHtml(ticket, { noteBlock, description, publicEntries })
+      : [
+        noteBlock ? `${noteBlock}<hr/>` : '',
+        `<p><b>${esc(ticket.subject || '(no subject)')}</b> (${ref}) — forwarded from Ticket Pulse by ${esc(actor?.name || actor?.email || '')}</p>`,
+        ticket.requester?.name ? `<p>Requester: ${esc(ticket.requester.name)}${ticket.requester.email ? ` &lt;${esc(ticket.requester.email)}&gt;` : ''}</p>` : '',
+        description ? `<blockquote>${description}</blockquote>` : '',
+        ...publicEntries.map((e) => `<hr/><p><b>${esc(e.actorName || 'Unknown')}</b> · ${new Date(e.occurredAt).toLocaleString()}</p>`
+          + `<div>${forwardBlockHtml(e.bodyHtml, e.bodyText || e.content)}</div>`),
+      ].join('');
 
     // Same per-file e-mail limit as a reply; bigger files stay on the ticket only.
     // The ticket's own files go first, under the name people see on the ticket.
@@ -7013,10 +7072,15 @@ class TicketService {
     const withFiles = forwardedAttachments.length
       ? ` (with ${forwardedAttachments.map((a) => a.name).join(', ')})`
       : '';
-    const summary = `Forwarded to ${recipients.join(', ')}${withFiles}${noteText ? ` — ${noteText}` : ''}`;
+    const fileCount = forwardedAttachments.length;
+    const summary = handover
+      ? `Handed over to ${handover.teamLabel} by ${actor?.name || actor?.email || 'Ticket Pulse'}: forwarded to ${recipients.join(', ')}`
+        + ` with ${fileCount === 0 ? 'no files' : `${fileCount} file${fileCount === 1 ? '' : 's'}`}`
+        + `, ${HAND_OVER_NOTICE_WORDS[handover.requesterNotice] || HAND_OVER_NOTICE_WORDS.off_for_team}${noteText ? ` — ${noteText}` : ''}`
+      : `Forwarded to ${recipients.join(', ')}${withFiles}${noteText ? ` — ${noteText}` : ''}`;
     // The stored entry keeps the note's HTML (its links) under the "Forwarded
     // to …" line; the plain summary stays the text twin (search, mirror fallback).
-    const entryHtml = noteBodyHtml
+    const entryHtml = noteBodyHtml && !handover
       ? `<p>Forwarded to ${recipients.map((r) => esc(r)).join(', ')}</p>${noteBodyHtml}`
       : null;
     // TP-owned: 'pending' for the mirror, or 'none' with no FreshService copy (adopted / Off).
@@ -7026,7 +7090,7 @@ class TicketService {
         ticketId: ticket.id,
         workspaceId,
         source: 'ticketpulse_user',
-        eventType: 'forward',
+        eventType: handover ? 'handover' : 'forward',
         actorName: actor?.name || actor?.email || 'Ticket Pulse',
         actorEmail: actor?.email || null,
         authorType: 'agent',
@@ -7039,7 +7103,21 @@ class TicketService {
         emailMessageId: sent?.messageId || null,
         occurredAt: now,
         mirrorState: forwardMirrorState,
-        rawPayload: { forwardTo: recipients, ...(forwardedAttachments.length ? { forwardedAttachments } : {}) },
+        rawPayload: {
+          forwardTo: recipients,
+          ...(forwardedAttachments.length ? { forwardedAttachments } : {}),
+          // The hand-over card reads these (the outcome is added once the close ran).
+          ...(handover ? {
+            teamForwardId: handover.teamForwardId,
+            teamLabel: handover.teamLabel,
+            to: recipients,
+            files: fileCount,
+            requesterNotified: handover.requesterNotified === true,
+            requesterNotice: handover.requesterNotice || 'off_for_team',
+            ...(noteText ? { note: noteText.slice(0, 2000) } : {}),
+            ...(Array.isArray(handover.leftOut) && handover.leftOut.length ? { filesLeftOut: handover.leftOut } : {}),
+          } : {}),
+        },
       },
     });
     // Files land on the forward's entry before the mirror job is queued, so the
@@ -7049,11 +7127,14 @@ class TicketService {
     if (forwardMirrorState === 'pending') {
       await mirrorService.enqueueThreadEntry(workspaceId, ticket.id, entry.id);
     }
-    await this._audit(ticket.id, 'forwarded', actor, {
-      to: recipients, via, lane: sent?.via || null, ...(uploads.length ? { files: uploads.length } : {}),
-      ...(forwardedAttachments.length ? { ticketFiles: forwardedAttachments.map((a) => a.id) } : {}),
-    });
-    this._broadcast(workspaceId, 'forward', ticket, { entryId: entry.id });
+    // A hand-over writes its own audit row and broadcast once the close ran.
+    if (!handover) {
+      await this._audit(ticket.id, 'forwarded', actor, {
+        to: recipients, via, lane: sent?.via || null, ...(uploads.length ? { files: uploads.length } : {}),
+        ...(forwardedAttachments.length ? { ticketFiles: forwardedAttachments.map((a) => a.id) } : {}),
+      });
+      this._broadcast(workspaceId, 'forward', ticket, { entryId: entry.id });
+    }
     return {
       entry,
       to: recipients,
@@ -7063,6 +7144,373 @@ class TicketService {
       ...(forwardedAttachments.length ? { included: forwardedAttachments } : {}),
       ...(failed.length ? { attachmentsFailed: failed } : {}),
     };
+  }
+
+  /**
+   * Hand a ticket over to another team (DS hand-over, plans/DS_HANDOVER_PLAN.md).
+   * One action: forward the request (from the workspace mailbox, with the
+   * ticket's files and the original-message header) to the team row's address,
+   * record it, clear the assignee, close the ticket here (both origins), and
+   * fire `ticket.handed_over` so a workflow can tell the requester.
+   *
+   * If the forward cannot be sent, nothing else happens and the error is
+   * thrown. After it is sent, a later step that fails is logged and reported:
+   * the result says `partial: true` with the failed steps, and what succeeded
+   * stays. A second call (double-click, another tab) while one runs, or on a
+   * ticket already handed over, is a 409.
+   */
+  async handOverTicket(ticketId, workspaceId, input = {}, actor) {
+    const key = `${workspaceId}:${ticketId}`;
+    if (handOverInFlight.has(key)) {
+      throw new ConflictError('This ticket is being handed over right now. Wait a moment, then reload the ticket.');
+    }
+    handOverInFlight.add(key);
+    try {
+      return await this._handOverTicket(ticketId, workspaceId, input, actor);
+    } finally {
+      handOverInFlight.delete(key);
+    }
+  }
+
+  async _handOverTicket(ticketId, workspaceId, { teamForwardId, note = '', includeAttachmentIds, includePrivateAttachments = false } = {}, actor) {
+    if (actor?.role === 'readonly' || actor?.workspaceRole === 'readonly') {
+      throw new AuthorizationError('Your access is read-only — handing a ticket over needs a Standard role or higher', 'read_only_role');
+    }
+    const noteText = typeof note === 'string' ? note.trim() : '';
+    if (noteText.length > 4000) throw new ValidationError('The note to the team is too long (4,000 characters at most).');
+
+    const { default: teamForwardService } = await import('./teamForwardService.js');
+    const team = await teamForwardService.findHandoverTeam(workspaceId, teamForwardId);
+    if (!team) throw new NotFoundError('That team is not set up in this workspace (Settings → Ticket Ops → Team forwards).');
+    if (team.enabled === false) throw new ValidationError(`${team.label} is switched off in Team forwards.`);
+    if (!team.email) throw new ValidationError(`${team.label} has no e-mail address in Team forwards.`);
+    if (team.handoverEnabled !== true) throw new ValidationError(`Hand-over is not switched on for ${team.label} in Team forwards.`);
+    // The event carries the row's switch (the seeded workflow's condition reads it);
+    // the card and the result say whether the requester is really told: the row
+    // says to AND a live "Handed over to another team" workflow exists.
+    const notifyRequester = team.notifyRequester !== false;
+    const requesterNotified = notifyRequester && await teamForwardService.handoverNoticeActive(workspaceId);
+    const requesterNotice = requesterNotified ? 'sent' : (notifyRequester ? 'no_workflow' : 'off_for_team');
+
+    let ticket = await prisma.ticket.findFirst({ where: { id: ticketId, workspaceId }, include: TICKET_INCLUDE });
+    if (!ticket) throw new NotFoundError(`Ticket ${ticketId} not found in this workspace`);
+    if (ticket.handedOverTo) {
+      const when = ticket.handedOverAt ? ` on ${formatPacificLong(ticket.handedOverAt)}` : '';
+      throw new ConflictError(`This ticket was already handed over to ${ticket.handedOverTo}${when}.`);
+    }
+    if (['Deleted', 'Spam'].includes(ticket.status)) throw new ValidationError('A deleted or spam ticket cannot be handed over.');
+    const base = await statusService.baseStatusOf(workspaceId, ticket.status).catch(() => heuristicBaseStatus(ticket.status));
+    if (base === 'Closed') throw new ValidationError('This ticket is closed. Reopen it first if it still needs to go to another team.');
+    const closedStatus = await this._closedStatusName(workspaceId);
+    // A retry after a partial hand-over (the marker did not save): the forward
+    // already went to this team in the last 10 minutes — never send it twice.
+    await this._assertNoRecentHandOver(ticket, workspaceId, team);
+
+    // FS-born: written through FreshService when the workspace is connected;
+    // imported history (FreshService off) is adopted first, then handled like
+    // a Ticket Pulse ticket. Adoption happens before the forward, so a refusal
+    // never leaves a forward out in the world.
+    let viaFreshService = false;
+    if (ticket.origin !== TICKET_ORIGIN.TICKETPULSE) {
+      if (!ticket.freshserviceTicketId) throw new ValidationError('This FreshService ticket has no FreshService number to close.');
+      viaFreshService = await this._fsBornWritable(ticket, workspaceId, 'writeback');
+      if (!viaFreshService) {
+        const adopted = await this._adoptForWrite(ticket, workspaceId, actor);
+        if (!adopted) throw new ValidationError('This imported ticket cannot be handed over from here.');
+        ticket = adopted;
+      }
+    }
+    // A parent with open children cannot close (roll-up): say so before the forward goes.
+    if (ticket.origin === TICKET_ORIGIN.TICKETPULSE) await ticketRollUpService.assertNoOpenChildren(ticket.id, workspaceId);
+
+    // The ticket's own files by default: every file that is not from an internal
+    // note and fits in an e-mail (the dialog sends the ids it ticked).
+    let ids = includeAttachmentIds;
+    let allowPrivate = includePrivateAttachments === true;
+    let leftOut = [];
+    if (ids === undefined || ids === null) {
+      const picked = await this._handOverDefaultAttachments(ticket, workspaceId);
+      ids = picked.ids;
+      leftOut = picked.leftOut;
+      allowPrivate = false;
+    }
+
+    // 1. The forward. A failure here stops everything (the caller sees why).
+    const forward = await this.forwardTicket(ticket.id, workspaceId, {
+      to: [team.email],
+      note: noteText,
+      includeAttachmentIds: ids,
+      includePrivateAttachments: allowPrivate,
+    }, actor, [], {
+      handover: {
+        teamForwardId: team.id, teamLabel: team.label, requesterNotified, requesterNotice, leftOut,
+      },
+    });
+    const entry = forward.entry;
+    const files = Array.isArray(forward.included) ? forward.included.length : 0;
+
+    // 2. The rest. Each step is logged and reported; none undoes the forward.
+    const failures = [];
+    const fail = (step, err) => {
+      const message = err?.message || String(err);
+      logger.warn(`Hand-over of ticket ${ticket.id} to ${team.label}: ${step} failed after the forward was sent: ${message}`);
+      failures.push({ step, message });
+    };
+    const now = new Date();
+    let marked = false;
+    try {
+      await prisma.ticket.update({
+        where: { id: ticket.id },
+        data: { handedOverTo: team.label, handedOverAt: now, handedOverBy: actor?.email || null },
+      });
+      marked = true;
+    } catch (err) { fail('mark', err); }
+
+    // Without the marker the close would send the usual "resolved" mail, so it
+    // stops here and says so.
+    let unassigned = !ticket.assignedTechId;
+    let closed = false;
+    let fsNote = null;
+    if (marked && viaFreshService) {
+      fsNote = await this._postFsHandOverNote(ticket, workspaceId, actor, { team, files, requesterNotified, noteText, entry })
+        .catch((err) => { fail('freshservice_note', err); return null; });
+      try {
+        const input = { status: closedStatus, ...(ticket.assignedTechId ? { assignedTechId: null } : {}) };
+        const res = await this.updateFsTicket(ticket.id, workspaceId, input, actor, { handOver: true });
+        closed = true;
+        unassigned = true;
+        if (res?.noChanges) logger.info(`Hand-over of ticket ${ticket.id}: FreshService already had it closed`);
+      } catch (err) { fail('close', err); }
+    } else if (marked) {
+      if (ticket.assignedTechId) {
+        try {
+          await this.assignTicket(ticket.id, workspaceId, null, actor, { handOver: { teamLabel: team.label } });
+          unassigned = true;
+        } catch (err) { fail('unassign', err); }
+      }
+      try {
+        await this.changeStatus(ticket.id, workspaceId, closedStatus, actor, { handedOver: true });
+        closed = true;
+      } catch (err) { fail('close', err); }
+    }
+
+    // 3. The outcome on the card, the audit row, the event and the broadcast.
+    const outcome = {
+      ...(entry?.rawPayload && typeof entry.rawPayload === 'object' ? entry.rawPayload : {}),
+      closed,
+      unassigned,
+      ...(fsNote ? { freshserviceNote: true } : {}),
+      ...(failures.length ? { failedSteps: failures.map((f) => f.step) } : {}),
+    };
+    if (entry?.id) {
+      await prisma.ticketThreadEntry.update({
+        where: { id: entry.id },
+        data: { rawPayload: outcome, ...(fsNote?.externalEntryId ? { externalEntryId: fsNote.externalEntryId } : {}) },
+      }).catch((err) => fail('record', err));
+    }
+    await this._audit(ticket.id, 'handed_over', actor, {
+      teamForwardId: team.id,
+      teamLabel: team.label,
+      to: forward.to,
+      via: forward.from || null,
+      lane: forward.via || null,
+      files,
+      ...(files ? { ticketFiles: forward.included.map((a) => a.id) } : {}),
+      requesterNotified,
+      requesterNotice,
+      closed,
+      unassigned,
+      ...(failures.length ? { failedSteps: failures.map((f) => f.step) } : {}),
+    });
+    if (marked) {
+      // Not awaited: the requester notice is drafted by a workflow, like the
+      // close's own lifecycle events. notifyRequester:false still fires it; the
+      // seeded workflow's condition skips the mail.
+      Promise.resolve()
+        .then(() => ticketLifecycleNotificationService.emitTicketEvent('ticket.handed_over', ticket.id, {
+          dedupeStamp: `handover:${entry?.id ?? now.getTime()}`,
+          extra: {
+            teamLabel: team.label,
+            teamForwardId: team.id,
+            notifyRequester,
+            handedOverBy: actor?.email || null,
+            handedOverByName: actor?.name || null,
+            files,
+            closed,
+            ...(entry?.id ? { entryId: entry.id } : {}),
+          },
+        }))
+        .catch((err) => logger.warn(`ticket.handed_over dispatch failed for ticket ${ticket.id} (non-fatal): ${err.message}`));
+    }
+    const fresh = await prisma.ticket.findFirst({ where: { id: ticket.id, workspaceId }, include: TICKET_INCLUDE }).catch(() => null) || ticket;
+    this._broadcast(workspaceId, 'handover', fresh, { entryId: entry?.id ?? null, teamLabel: team.label });
+
+    const partial = failures.length > 0;
+    return {
+      ticket: { ...fresh, displayRef: ticketDisplayRef(fresh) },
+      entry: entry ? { ...entry, rawPayload: outcome } : null,
+      team: { id: team.id, label: team.label, email: team.email },
+      to: forward.to,
+      from: forward.from || null,
+      files,
+      ...(forward.included ? { included: forward.included } : {}),
+      ...(leftOut.length ? { filesLeftOut: leftOut } : {}),
+      requesterNotified,
+      requesterNotice,
+      closed,
+      unassigned,
+      partial,
+      ...(partial ? {
+        failures,
+        message: `Forwarded to ${team.label}, but ${failures.map((f) => HAND_OVER_STEP_WORDS[f.step] || f.step).join(' and ')} did not work. Check the ticket and finish it by hand.`,
+      } : {}),
+    };
+  }
+
+  /**
+   * Idempotency for a retry (review, 28 Nov 2026): a 'handover' entry for the
+   * same team in the last 10 minutes means the forward already went — the
+   * earlier call failed after it (the marker did not save). 409, nothing sent.
+   * A failed lookup lets the hand-over go on (the in-process lock still holds).
+   */
+  async _assertNoRecentHandOver(ticket, workspaceId, team) {
+    let recent = [];
+    try {
+      recent = await prisma.ticketThreadEntry.findMany({
+        where: {
+          ticketId: ticket.id, workspaceId, eventType: 'handover', occurredAt: { gte: new Date(Date.now() - HAND_OVER_REPEAT_WINDOW_MS) },
+        },
+        orderBy: { id: 'desc' },
+        take: 5,
+        select: { id: true, occurredAt: true, rawPayload: true },
+      });
+    } catch (err) {
+      logger.warn(`Hand-over repeat check skipped for ticket ${ticket.id}: ${err.message}`);
+      return;
+    }
+    const same = (Array.isArray(recent) ? recent : []).find((e) => Number(e?.rawPayload?.teamForwardId) === Number(team.id));
+    if (same) {
+      throw new ConflictError(`This ticket was already handed over to ${team.label} ${same.occurredAt ? `at ${formatPacificLong(same.occurredAt)}` : 'a moment ago'}; the forward was not sent again. Check the ticket's status and assignee.`);
+    }
+  }
+
+  /** The workspace's Closed status name (its registry's Closed-base label; 'Closed' by default). */
+  async _closedStatusName(workspaceId) {
+    try {
+      const names = await statusService.statusNamesForBase(workspaceId, ['Closed']);
+      if (Array.isArray(names) && names.length) {
+        return names.find((n) => String(n).toLowerCase() === 'closed') || names[0];
+      }
+    } catch { /* the canonical name */ }
+    return 'Closed';
+  }
+
+  /**
+   * The files a hand-over takes when the caller names none: the ticket's own
+   * files that are not from an internal note (or an earlier forward) and fit
+   * in an e-mail (3 MB each, and the message cap together, biggest left out
+   * first). Signature logos and other recurring pictures stay behind.
+   * Returns { ids, leftOut: [names] }. Never throws: a failed read sends none.
+   */
+  async _handOverDefaultAttachments(ticket, workspaceId) {
+    try {
+      if (!attachmentService.isConfigured()) return { ids: [], leftOut: [] };
+      const rows = await prisma.ticketAttachment.findMany({
+        where: { ticketId: ticket.id, workspaceId },
+        select: {
+          id: true, threadEntryId: true, fileName: true, contentType: true, sizeBytes: true, source: true, ...ATTACHMENT_NAME_SELECT,
+        },
+        orderBy: { id: 'asc' },
+      });
+      if (!Array.isArray(rows) || rows.length === 0) return { ids: [], leftOut: [] };
+      const privateIds = await this._privateEntryIds(ticket.id, workspaceId, rows.map((r) => r.threadEntryId));
+      const sharedRows = rows.filter((r) => r.threadEntryId === null || r.threadEntryId === undefined || !privateIds.has(r.threadEntryId));
+      const shared = await Promise.resolve().then(() => markRecurring(workspaceId, sharedRows)).catch(() => sharedRows);
+      const leftOut = [];
+      const fits = [];
+      for (const r of shared) {
+        if (r.recurring === true) continue;
+        if (Number(r.sizeBytes) > MAIL_FILE_BYTES) { leftOut.push(attachmentShownName(r)); continue; }
+        fits.push(r);
+      }
+      const encoded = (bytes) => Math.ceil((Number(bytes) || 0) / 3) * 4;
+      let total = fits.reduce((sum, r) => sum + encoded(r.sizeBytes), 0);
+      const dropped = new Set();
+      for (const r of [...fits].sort((a, b) => Number(b.sizeBytes) - Number(a.sizeBytes))) {
+        if (total <= MAIL_TOTAL_ATTACHMENT_BYTES) break;
+        dropped.add(r.id);
+        leftOut.push(attachmentShownName(r));
+        total -= encoded(r.sizeBytes);
+      }
+      return { ids: fits.filter((r) => !dropped.has(r.id)).map((r) => r.id), leftOut };
+    } catch (err) {
+      logger.warn(`Hand-over of ticket ${ticket.id}: the ticket's files could not be listed (sent without them): ${err.message}`);
+      return { ids: [], leftOut: [] };
+    }
+  }
+
+  /**
+   * FS-born hand-over: one private note on the FreshService ticket — "Handed
+   * over to <team>" — through the same client call FS-born internal notes use
+   * (the TP marker leads it, so FreshService rules can skip it). Returns
+   * { externalEntryId } so the later conversation sync lands on our hand-over
+   * entry instead of adding a twin.
+   */
+  async _postFsHandOverNote(ticket, workspaceId, actor, { team, files, requesterNotified, noteText }) {
+    const client = await mirrorService.getInteractiveClient(workspaceId);
+    if (!client) throw new Error('FreshService is not configured for this workspace');
+    const esc = escapeForwardText;
+    const lines = [
+      `<p>Handed over to ${esc(team.label)} (${esc(team.email)}) from Ticket Pulse by ${esc(actor?.name || actor?.email || 'Ticket Pulse')}.</p>`,
+      `<p>Forwarded with ${files === 0 ? 'no files' : `${files} file${files === 1 ? '' : 's'}`}${requesterNotified ? '; the requester is told it is now with them' : ''}. Closed here.</p>`,
+      noteText ? `<p>Note: ${esc(noteText).replace(/\n/g, '<br/>')}</p>` : '',
+    ].join('');
+    let result;
+    try {
+      result = await client.addNote(Number(ticket.freshserviceTicketId), `${tpNoteMarkerHtml(actor?.name || actor?.email)}${lines}`, { isPrivate: true });
+    } catch (err) {
+      if (isFsQueueTimeout(err)) throw new ServiceBusyError(FS_BUSY_MESSAGE);
+      throw err;
+    }
+    const fsEntryId = result?.conversation?.id || result?.id || null;
+    return { externalEntryId: fsEntryId ? fsConversationEntryId(fsEntryId) : null };
+  }
+
+  /**
+   * The body of a hand-over forward (DS hand-over, Nov 2026): the agent's note,
+   * then an Outlook-style original-message header block — From (the
+   * requester), Sent (when the ticket was created, Pacific time), To (the
+   * mailbox it came in to), Subject — then the original description and the
+   * latest public replies (the same cap as any forward).
+   */
+  async _handOverForwardHtml(ticket, { noteBlock, description, publicEntries }) {
+    const esc = escapeForwardText;
+    const requester = ticket.requester || null;
+    const from = requester
+      ? `${esc(requester.name || requester.email || '')}${requester.email && requester.name ? ` &lt;${esc(requester.email)}&gt;` : ''}`
+      : '';
+    const sent = ticket.createdAt ? formatPacificLong(ticket.createdAt) : '';
+    let toAddress = '';
+    try {
+      const { pickMailboxForTicket } = await import('./mailboxPicker.js');
+      const box = await pickMailboxForTicket(ticket, { modes: ['ingest', 'both'] });
+      toAddress = box?.address || '';
+    } catch { /* the original To below, or no To line */ }
+    if (!toAddress) toAddress = (Array.isArray(ticket.toEmails) && ticket.toEmails[0]) || '';
+    const headerLines = [
+      from ? `<b>From:</b> ${from}` : null,
+      sent ? `<b>Sent:</b> ${esc(sent)}` : null,
+      toAddress ? `<b>To:</b> ${esc(toAddress)}` : null,
+      `<b>Subject:</b> ${esc(ticket.subject || '(no subject)')}`,
+    ].filter(Boolean);
+    const quoteStyle = 'border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0 0 0';
+    return [
+      noteBlock || '',
+      `<div style="${quoteStyle}"><p>${headerLines.join('<br/>')}</p></div>`,
+      description ? `<div>${description}</div>` : '',
+      ...publicEntries.map((e) => `<hr/><p><b>${esc(e.actorName || 'Unknown')}</b> · ${esc(formatPacificLong(e.occurredAt))}</p>`
+        + `<div>${forwardBlockHtml(e.bodyHtml, e.bodyText || e.content)}</div>`),
+    ].join('');
   }
 
   /**
