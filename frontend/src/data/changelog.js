@@ -1,6 +1,15 @@
-export const APP_VERSION = '4.4.30-preview';
+export const APP_VERSION = '4.4.31-preview';
 
 export const changelog = [
+  {
+    version: '4.4.31-preview',
+    date: 'November 28, 2026',
+    entries: [
+      { type: 'new', html: '<strong>Replies sent from the team mailbox in Outlook reach the ticket</strong> &mdash; a reply someone sends as the team mailbox (for example it@) from Outlook, with the mailbox on Cc, is now added to the ticket it answers, as the team&rsquo;s reply (&ldquo;Sent from it@ in Outlook&rdquo;). It only joins a ticket when it clearly replies to one of that ticket&rsquo;s messages or carries its TP number; nothing is e-mailed again and the ticket is not reopened. Mail Ticket Pulse sent itself is still recognised and left out.' },
+      { type: 'new', html: '<strong>Skipped mail in Mail review</strong> &mdash; a new Skipped tab lists the last 14 days of mail Ticket Pulse deliberately left out (auto-replies, its own mail, invites) and why. A skipped mail can be added to a ticket with &ldquo;Add to ticket&hellip;&rdquo;, with a suggestion when it clearly belongs to one; mail Ticket Pulse sent itself can&rsquo;t be. Admins can switch Outlook-reply filing off per workspace there.' },
+      { type: 'improved', html: '<strong>No copies to our own mailboxes</strong> &mdash; replies and notices no longer copy one of our own team mailboxes, so the mailbox never receives a duplicate of what it just sent; threading for everyone else stays as it was.' },
+    ],
+  },
   {
     version: '4.4.30-preview',
     date: 'November 28, 2026',

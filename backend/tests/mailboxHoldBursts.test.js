@@ -148,11 +148,12 @@ describe('bulk decisions', () => {
     expect(note).toContain('- 2 × Drive # on RS1 is not on the Products Compatibility List');
     expect(note).toContain('- 1 × Storage Pool 1 on NAS-ONE has crashed');
     expect(prismaMock.mailboxHeldMessage.updateMany).toHaveBeenCalledWith({
-      where: { id: { in: [1, 2, 3] }, status: 'held' },
+      // Skipped mail can be attached too (28 Nov 2026).
+      where: { id: { in: [1, 2, 3] }, status: { in: ['held', 'skipped'] } },
       data: expect.objectContaining({ status: 'attached', resolvedTicketId: 64845, resolvedBy: 'ari@x.io' }),
     });
     expect(prismaMock.ticket.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ occurrenceCount: 4 }) }));
-    expect(prismaMock.mailboxHeldMessage.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: { in: [1, 2, 3] }, workspaceId: 1, status: 'held' } }));
+    expect(prismaMock.mailboxHeldMessage.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: { in: [1, 2, 3] }, workspaceId: 1, status: { in: ['held', 'skipped'] } } }));
   });
 
   test('discard all touches only rows still held in this workspace', async () => {

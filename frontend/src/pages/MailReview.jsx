@@ -38,7 +38,12 @@ export default function MailReview() {
   const tabParam = searchParams.get('tab');
   const tab = TABS.some((t) => t.key === tabParam) ? tabParam : 'waiting';
 
-  const [lists, setLists] = useState({ waiting: EMPTY_LIST, done: EMPTY_LIST, log: EMPTY_LIST });
+  const [lists, setLists] = useState({ waiting: EMPTY_LIST, done: EMPTY_LIST, log: EMPTY_LIST, skipped: EMPTY_LIST });
+  // Skipped (28 Nov 2026): the open "Add to ticket…" row, the row being added, row errors, the switch.
+  const [skippedOpenId, setSkippedOpenId] = useState(null);
+  const [skippedBusyId, setSkippedBusyId] = useState(null);
+  const [skippedErrors, setSkippedErrors] = useState({});
+  const [filing, setFiling] = useState({ enabled: true, busy: false });
   const [meta, setMeta] = useState({});
   const [fetching, setFetching] = useState(0);
   const [logFilters, setLogFilters] = useState({});
@@ -89,6 +94,7 @@ export default function MailReview() {
         for (const k of ['waiting', 'doneToday', 'mode', 'sureCount']) if (m[k] !== undefined) next[k] = m[k];
         return next;
       });
+      if (which === 'skipped' && typeof m.selfSendFiling === 'boolean') setFiling({ enabled: m.selfSendFiling, busy: false });
       if (which === 'log') {
         setLogInfo((cur) => ({
           stats: m.stats?.last30 || m.last30 || (before ? cur.stats : null),
@@ -111,6 +117,7 @@ export default function MailReview() {
   useEffect(() => { load('waiting'); }, [load, currentWorkspace?.id]);
   useEffect(() => {
     if (tab === 'done') load('done');
+    if (tab === 'skipped') load('skipped');
     if (tab === 'log') load('log', { filters: logFilters });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, load, currentWorkspace?.id]);
@@ -131,6 +138,7 @@ export default function MailReview() {
 
   const setTab = (next) => {
     setOpenForm(null);
+    setSkippedOpenId(null);
     setSearchParams(next === 'waiting' ? {} : { tab: next }, { replace: true });
   };
 
@@ -253,6 +261,42 @@ export default function MailReview() {
     }
   };
 
+  /** Skipped → "Add to ticket…": the row leaves once the server added it; a refusal stays on the row. */
+  const openSkipped = useCallback((item, open) => {
+    setSkippedErrors((cur) => ({ ...cur, [item.heldId]: undefined }));
+    setSkippedOpenId(open ? item.heldId : null);
+  }, []);
+  const attachSkipped = useCallback(async (item, ticket, reopen) => {
+    setSkippedOpenId(null);
+    setSkippedBusyId(item.heldId);
+    setSkippedErrors((cur) => ({ ...cur, [item.heldId]: undefined }));
+    try {
+      // The team mailbox's own reply never reopens; other mail: reopen only when the person said so.
+      const opts = item.skip?.ownSend ? {} : { reopen: Boolean(reopen) };
+      const res = await ticketsAPI.attachHeldMessage(item.heldId, ticket.id, opts);
+      const ref = res?.data?.ticket?.displayRef || ticket.ref || ticket.displayRef || `ticket ${ticket.id}`;
+      setLists((cur) => ({ ...cur, skipped: { ...cur.skipped, rows: (cur.skipped.rows || []).filter((r) => r.heldId !== item.heldId) }, done: EMPTY_LIST }));
+      say(item.skip?.ownSend ? `Added to ${ref} as the team’s reply.` : `Added to ${ref}.`);
+    } catch (err) {
+      setSkippedErrors((cur) => ({ ...cur, [item.heldId]: message(err) }));
+      setAnnounce(`Not added: ${message(err)}`);
+    } finally {
+      setSkippedBusyId(null);
+    }
+  }, [say]);
+  const changeFiling = async (enabled) => {
+    const before = filing.enabled;
+    setFiling({ enabled, busy: true });
+    try {
+      const res = await ticketsAPI.setSelfSendFiling(enabled);
+      setFiling({ enabled: res?.data?.enabled ?? enabled, busy: false });
+      say(enabled ? 'Replies sent from a team mailbox in Outlook are filed on their ticket.' : 'Replies sent from a team mailbox in Outlook are skipped.');
+    } catch (err) {
+      setFiling({ enabled: before, busy: false });
+      say(message(err), { error: true });
+    }
+  };
+
   const rejudge = async (item) => {
     setRejudging(true);
     try {
@@ -363,6 +407,15 @@ export default function MailReview() {
           logHasMore={logInfo.hasMore}
           logLoadingMore={logInfo.loadingMore}
           onLogMore={moreLog}
+          skipped={lists.skipped}
+          skippedOpenId={skippedOpenId}
+          skippedBusyId={skippedBusyId}
+          skippedErrors={skippedErrors}
+          onSkippedOpen={openSkipped}
+          onSkippedAttach={attachSkipped}
+          filingEnabled={filing.enabled}
+          filingBusy={filing.busy}
+          onFilingChange={changeFiling}
           showKeys={showKeys}
           onToggleKeys={() => setShowKeys((v) => !v)}
           announce={announce}

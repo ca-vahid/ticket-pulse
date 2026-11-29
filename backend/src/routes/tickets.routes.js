@@ -907,8 +907,23 @@ router.post('/mailboxes/held/:heldId/attach', requireTicketingStaff, asyncHandle
   const ticketId = Number(req.body?.ticketId);
   if (!Number.isInteger(ticketId) || ticketId <= 0) throw new ValidationError('ticketId is required');
   const { default: mailboxHoldService } = await import('../services/mailboxHoldService.js');
-  const result = await mailboxHoldService.attach(Number(req.params.heldId), ticketId, req.ticketActor, { workspaceId: req.workspaceId });
+  // reopen: false adds the mail to a closed ticket without reopening it (as in Mail review).
+  const reopen = typeof req.body?.reopen === 'boolean' ? { reopen: req.body.reopen } : {};
+  const result = await mailboxHoldService.attach(Number(req.params.heldId), ticketId, req.ticketActor, { workspaceId: req.workspaceId, ...reopen });
   res.json({ success: true, data: result });
+}));
+
+// Replies sent from a team mailbox in Outlook are filed on their ticket (28 Nov
+// 2026): on unless switched off. Reading is staff, changing is admin.
+router.get('/mailboxes/self-send-filing', requireTicketingStaff, asyncHandler(async (req, res) => {
+  const { selfSendReplyFilingEnabled } = await import('../services/mailboxIngestService.js');
+  res.json({ success: true, data: { enabled: await selfSendReplyFilingEnabled(req.workspaceId) } });
+}));
+
+router.put('/mailboxes/self-send-filing', requireTicketingAdmin, asyncHandler(async (req, res) => {
+  if (typeof req.body?.enabled !== 'boolean') throw new ValidationError('enabled must be true or false');
+  const { setSelfSendReplyFiling } = await import('../services/mailboxIngestService.js');
+  res.json({ success: true, data: { enabled: await setSelfSendReplyFiling(req.workspaceId, req.body.enabled) } });
 }));
 
 router.post('/mailboxes/held/:heldId/create', requireTicketingStaff, asyncHandler(async (req, res) => {
@@ -940,7 +955,7 @@ function heldIdParam(req) {
 }
 
 router.get('/mail-review', requireTicketingStaff, asyncHandler(async (req, res) => {
-  const tab = ['waiting', 'done', 'log'].includes(String(req.query?.tab)) ? String(req.query.tab) : 'waiting';
+  const tab = ['waiting', 'done', 'log', 'skipped'].includes(String(req.query?.tab)) ? String(req.query.tab) : 'waiting';
   const result = await (await mailTriage()).list(req.workspaceId, {
     tab,
     limit: req.query?.limit,

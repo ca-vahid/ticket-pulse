@@ -27,6 +27,50 @@ import { wasRecentlySent } from '../utils/recentSentMessageIds.js';
 import { intakeMailboxRecord } from './intakeMailboxService.js';
 import { fsGate, isFreshServiceOff } from './fsModeService.js';
 
+/**
+ * Replies sent from a team mailbox in Outlook (28 Nov 2026). A person answers a
+ * ticket's mail AS the team mailbox (Send As) with the mailbox on Cc: the copy
+ * comes back From the mailbox itself. Unless it is provably Ticket Pulse's own
+ * send, a copy that threads onto a ticket by a strict reference is filed there as
+ * the team's public reply. Per workspace, on unless switched off; off = the
+ * behaviour before (skipped as `self_send`).
+ */
+export const SELF_SEND_FILING_SETTING = 'self_send_reply_filing';
+export const selfSendFilingKey = (workspaceId) => `${SELF_SEND_FILING_SETTING}_ws${Number(workspaceId)}`;
+
+/** Is the switch on for this workspace? Unset = on. A failed read = on (the proof check still runs). */
+export async function selfSendReplyFilingEnabled(workspaceId) {
+  try {
+    const { default: settingsRepository } = await import('./settingsRepository.js');
+    const raw = await settingsRepository.get(selfSendFilingKey(workspaceId));
+    if (raw === null || raw === undefined || raw === '') return true;
+    return !['false', 'off', '0', 'no'].includes(String(raw).trim().toLowerCase());
+  } catch {
+    return true;
+  }
+}
+
+export async function setSelfSendReplyFiling(workspaceId, enabled) {
+  const { default: settingsRepository } = await import('./settingsRepository.js');
+  await settingsRepository.set(selfSendFilingKey(workspaceId), enabled ? 'true' : 'false');
+  return enabled === true;
+}
+
+/**
+ * The team mailbox as the author of its own reply: its display name (the
+ * connection's, else the name Outlook put on From), else its address.
+ */
+export function mailboxAuthor(connection, email = null) {
+  const base = String(connection?.address || '').trim().toLowerCase();
+  const from = String(email?.from || '').trim().toLowerCase();
+  const fromName = String(email?.fromName || '').trim();
+  // Another of our mailboxes (Mail review adding a skipped mail it sent): that mailbox is the author.
+  if (from && base && from !== base && !ownAddresses(connection).includes(from)) return { name: fromName || from, email: from, address: from };
+  const address = from || base;
+  const name = String(connection?.displayName || '').trim() || fromName || address;
+  return { name, email: address, address };
+}
+
 /** createTicket's `intakeMailbox` option for mail on this connection (QA 11-24 item 11). */
 function intakeMailboxOption(connection) {
   const record = intakeMailboxRecord(connection);
@@ -377,6 +421,11 @@ const EMAIL_SHAPE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 export function ownAddresses(connection) {
   const list = [connection?.address, ...(Array.isArray(connection?.aliases) ? connection.aliases : [])];
   return [...new Set(list.map((a) => String(a || '').trim().toLowerCase()).filter((a) => a.includes('@')))];
+}
+
+/** Is `address` one of these mailbox addresses (or a `+tag` variant)? For callers holding the list already. */
+export function isOwnMailboxIn(address, bases) {
+  return isOwnAddress(address, bases);
 }
 
 /** Is `address` one of these mailbox addresses, or a `+tag` variant of one? `bases`: an address or a list. */
@@ -834,7 +883,17 @@ class MailboxIngestService {
         where: { emailMessageId: { in: ids }, source: 'ticketpulse_user' },
         select: { id: true },
       });
-      return Boolean(entry);
+      if (entry) return true;
+      // 28 Nov 2026: SendGrid's API lane puts its own Message-ID on the wire
+      // (`<x-message-id…@geopod-ismtpd-N>`), and the delivery row keeps SendGrid's
+      // x-message-id as provider_message_id: the same local-part match as rung 1c.
+      const locals = referenceLocalParts([raw]);
+      if (!locals.length) return false;
+      const sendgrid = await prisma.notificationDelivery.findFirst({
+        where: { ...(workspaceIds.length ? { workspaceId: { in: workspaceIds } } : {}), providerMessageId: { in: locals } },
+        select: { id: true },
+      });
+      return Boolean(sendgrid);
     } catch (err) {
       logger.debug(`Mailbox ingest: sent-by-us lookup failed (${err.message}); not proven ours`);
       return false;
@@ -893,6 +952,215 @@ class MailboxIngestService {
     }
   }
 
+  /**
+   * Mail From the receiving mailbox itself, with the switch on (28 Nov 2026):
+   *  1. provably ours (our header or Message-ID, Auto-Submitted, a Message-ID our
+   *     sends recorded or remembered; this mailbox counts as one of ours) → skipped
+   *     exactly as before, the proof kept on the skipped row;
+   *  2. already filed (the same Message-ID) → skipped, nothing written twice;
+   *  3. threads onto a ticket by a strict reference only (In-Reply-To/References
+   *     against our stored Message-IDs, a TP-n ref in the subject, a plus-address;
+   *     never the subject's words, never the sender's recent tickets) → the
+   *     team's public reply on that ticket (ingestReply with `mailboxAgent`);
+   *  4. anything else → skipped as before. Never a new ticket.
+   * Review (28 Nov 2026): automatic and loop mail (auto-reply subjects, Auto-Submitted,
+   * Precedence bulk/list/junk, delivery daemons), Outlook recall notices and meeting
+   * mail are skipped too; and a mail that already has a held or skipped row is never
+   * filed later (a restart or a read/unread flip re-reads it): a person can still add
+   * it from Mail review → Skipped. Every skip leaves a row, on every mailbox.
+   */
+  async _selfSentReply(connection, email, { helpdesk = false } = {}) {
+    const gate = await this._selfSentGate(connection, email, { helpdesk });
+    if (gate.seen) return 'skipped';
+    if (gate.skip) {
+      recordIngestSkip(connection.workspaceId, 'self_send');
+      logger.info(`Mailbox ingest decision: skip (self_send, ${gate.skip}) for "${email.subject}" from ${email.from} → ${connection.address}`);
+      await this._recordSkipped(connection, email, 'self_send', { rule: 'self_send', details: { why: gate.skip, ...(gate.details || {}) } });
+      return 'skipped';
+    }
+    const { ticket, via } = gate;
+    await this.ingestReply(connection, ticket, email, via, { mailboxAgent: mailboxAuthor(connection, email) });
+    logger.info(`Mailbox ingest: "${email.subject}" sent from ${connection.address} in Outlook filed on ${ticketDisplayRef(ticket)} as the team's reply (via ${via})`);
+    return 'reply';
+  }
+
+  /**
+   * What _selfSentReply would do with mail From the mailbox itself, without
+   * writing anything (the live path and the re-check preview share it):
+   * { skip, details } | { seen: true } (already filed or already has a row) |
+   * { ticket, via } (file it as the team's reply).
+   */
+  async _selfSentGate(connection, email, { helpdesk = false } = {}) {
+    const own = await this._allOwnAddresses(connection);
+    const proof = await this._provenOwnMail(email, own);
+    if (proof) return { skip: 'our_own_mail', details: { proof } };
+    // Every other loop check, the sender rule aside (it is this mailbox): the strict
+    // standard-mailbox list, whatever the mailbox's profile.
+    const loop = looksLikeLoopMail(email, null);
+    if (loop) return { skip: 'automatic_mail', details: { loop } };
+    if (/^\s*recall\s*:/i.test(String(email.subject || ''))) return { skip: 'recall_notice' };
+    if (judgeMeetingMail(email)) return { skip: 'meeting_invite' };
+    if (await this._alreadyIngested(connection, email.internetMessageId)) return { seen: true };
+    if (await this._heldRowExists(connection, email)) return { seen: true };
+    // An answer to an approval question (`+ap<key>`) belongs to the approval
+    // conversation, never on the thread as a reply: skipped as before.
+    const apKey = await import('./approvalConversationService.js')
+      .then(({ plusAddressApprovalKey }) => (typeof plusAddressApprovalKey === 'function' ? plusAddressApprovalKey(email, connection.address) : null))
+      .catch(() => null);
+    if (apKey) return { skip: 'approval_answer' };
+
+    const match = await this.matchEmailToTicket(connection.workspaceId, email, connection.address, { strict: true, helpdesk });
+    const ticket = match?.ticket || null;
+    if (!ticket) return { skip: 'no_ticket_reference' };
+    if (['Deleted', 'Spam'].includes(String(ticket.status))) return { skip: 'ticket_deleted', details: { ticketId: ticket.id } };
+    // FreshService gets this mail itself (its address was on it): its sync files it there.
+    if (ticket.origin === TICKET_ORIGIN.FRESHSERVICE && await fsTakesThisMail(connection.workspaceId, email, ticket)) {
+      return { skip: 'freshservice_receives_it', details: { ticketId: ticket.id } };
+    }
+    return { ticket, via: match.via };
+  }
+
+  /** A held or skipped row for this mail already (this connection, or this workspace)? Never throws. */
+  async _heldRowExists(connection, email) {
+    const mid = String(email?.internetMessageId || '').trim();
+    const key = mid ? mid.slice(0, 255) : `graph:${String(email?.id || '').trim() || 'unknown'}`.slice(0, 255);
+    if (!mid && !email?.id) return false;
+    const row = await Promise.resolve()
+      .then(() => prisma.mailboxHeldMessage.findFirst({
+        where: { internetMessageId: key, OR: [{ connectionId: connection.id }, { workspaceId: connection.workspaceId }] },
+        select: { id: true },
+      }))
+      .catch(() => null);
+    return Boolean(row);
+  }
+
+  /**
+   * Mail review → Skipped, in bulk (28 Nov 2026): the proof that each mail is
+   * ours, as _provenOwnMail decides it, in three queries for the whole list.
+   * `items`: [{ key, email, own }] (own = every address of ours for its mailbox).
+   * Returns Map key → proof. Never throws: a failed read proves nothing.
+   */
+  async provenOwnMany(items) {
+    const out = new Map();
+    const pending = [];
+    for (const { key, email, own } of items || []) {
+      const proof = ownMailProof(email, own) || (wasRecentlySent(email?.internetMessageId) ? 'recently_sent' : null);
+      if (proof) { out.set(key, proof); continue; }
+      const from = String(email?.from || '').trim().toLowerCase();
+      const raw = String(email?.internetMessageId || '').trim();
+      if (from && raw && isOwnAddress(from, own)) pending.push({ key, raw, bare: raw.replace(/^<|>$/g, '') });
+    }
+    if (!pending.length) return out;
+    const ids = [...new Set(pending.flatMap((p) => [p.raw, `<${p.bare}>`, p.bare]))];
+    const locals = referenceLocalParts(pending.map((p) => p.raw));
+    try {
+      const { ownMailboxWorkspaceIds } = await import('./originalRecipientsService.js');
+      const workspaceIds = typeof ownMailboxWorkspaceIds === 'function' ? ownMailboxWorkspaceIds() : [];
+      const scope = workspaceIds.length ? { workspaceId: { in: workspaceIds } } : {};
+      const [deliveries, entries, sendgrid] = await Promise.all([
+        prisma.notificationDelivery.findMany({ where: { ...scope, messageId: { in: ids } }, select: { messageId: true } }),
+        prisma.ticketThreadEntry.findMany({ where: { emailMessageId: { in: ids }, source: 'ticketpulse_user' }, select: { emailMessageId: true } }),
+        locals.length ? prisma.notificationDelivery.findMany({ where: { ...scope, providerMessageId: { in: locals } }, select: { providerMessageId: true } }) : [],
+      ]);
+      const sent = new Set([...(deliveries || []).map((d) => d.messageId), ...(entries || []).map((e) => e.emailMessageId)]
+        .map((id) => String(id || '').replace(/^<|>$/g, '').toLowerCase()).filter(Boolean));
+      const sentLocals = new Set((sendgrid || []).map((d) => String(d.providerMessageId || '')).filter(Boolean));
+      for (const p of pending) {
+        const local = p.bare.split('@')[0];
+        if (sent.has(p.bare.toLowerCase()) || sentLocals.has(local)) out.set(p.key, 'sent_message_id');
+      }
+    } catch (err) {
+      logger.debug(`Mailbox ingest: bulk sent-by-us lookup failed (${err.message}); not proven ours`);
+    }
+    return out;
+  }
+
+  /**
+   * The strict ladder (matchEmailToTicket `strict`) for many stored mails at once:
+   * our stored Message-IDs (thread entries, then deliveries exact, then SendGrid's
+   * x-message-id), the plus-address, then TP-n in the subject. Four queries at most
+   * for the whole list. `items`: [{ key, email, mailboxAddress }]. Returns Map key →
+   * { ticketId, via }; the caller loads the tickets in its workspace. Never throws.
+   */
+  async strictTicketsForMany(workspaceId, items) {
+    const out = new Map();
+    const list = (items || []).map((it) => {
+      const refs = referencedMessageIds(it.email);
+      const subject = String(it.email?.subject || '');
+      const tp = subject.match(/\bTP-(\d{3,})\b/i);
+      return {
+        ...it,
+        refs,
+        bare: refs.map((r) => r.replace(/^<|>$/g, '')),
+        locals: referenceLocalParts(refs),
+        plusTp: plusAddressTicketNumbers(it.email, it.mailboxAddress),
+        plusFs: plusAddressFsTicketNumbers(it.email, it.mailboxAddress),
+        subjectTp: tp ? Number(tp[1]) : null,
+      };
+    });
+    const ws = Number(workspaceId);
+    const allRefs = [...new Set(list.flatMap((i) => i.refs))];
+    const allIds = [...new Set(list.flatMap((i) => [...i.refs, ...i.bare]))];
+    const allLocals = [...new Set(list.flatMap((i) => i.locals))];
+    const tpNumbers = [...new Set(list.flatMap((i) => [...i.plusTp, ...(i.subjectTp ? [i.subjectTp] : [])]))];
+    const fsNumbers = [...new Set(list.flatMap((i) => i.plusFs))];
+    try {
+      const [entries, deliveries, tpTickets, fsTickets] = await Promise.all([
+        allRefs.length ? prisma.ticketThreadEntry.findMany({ where: { workspaceId: ws, emailMessageId: { in: allRefs } }, select: { id: true, emailMessageId: true, ticketId: true } }) : [],
+        allIds.length || allLocals.length
+          ? prisma.notificationDelivery.findMany({
+            where: { workspaceId: ws, OR: [{ messageId: { in: allIds } }, { providerMessageId: { in: [...allIds, ...allLocals] } }] },
+            select: { id: true, messageId: true, providerMessageId: true, ticketId: true },
+          })
+          : [],
+        tpNumbers.length ? prisma.ticket.findMany({ where: { workspaceId: ws, origin: TICKET_ORIGIN.TICKETPULSE, nativeNumber: { in: tpNumbers } }, select: { id: true, nativeNumber: true } }) : [],
+        fsNumbers.length
+          ? prisma.ticket.findMany({
+            where: { workspaceId: ws, freshserviceTicketId: { in: fsNumbers.map((n) => BigInt(n)) }, OR: [{ origin: TICKET_ORIGIN.FRESHSERVICE }, { mirrorState: 'adopted' }] },
+            select: { id: true, freshserviceTicketId: true },
+          })
+          : [],
+      ]);
+      const newest = (rows) => rows.sort((a, b) => b.id - a.id)[0] || null;
+      const byNative = new Map((tpTickets || []).map((t) => [Number(t.nativeNumber), t.id]));
+      const byFs = new Map((fsTickets || []).map((t) => [Number(t.freshserviceTicketId), t.id]));
+      for (const i of list) {
+        const entry = newest((entries || []).filter((e) => i.refs.includes(e.emailMessageId) && e.ticketId));
+        if (entry) { out.set(i.key, { ticketId: entry.ticketId, via: 'threading_headers' }); continue; }
+        const ids = new Set([...i.refs, ...i.bare]);
+        const exact = newest((deliveries || []).filter((d) => d.ticketId && (ids.has(d.messageId) || ids.has(d.providerMessageId))));
+        if (exact) { out.set(i.key, { ticketId: exact.ticketId, via: 'notification_delivery' }); continue; }
+        const local = newest((deliveries || []).filter((d) => d.ticketId && i.locals.includes(d.providerMessageId)));
+        if (local) { out.set(i.key, { ticketId: local.ticketId, via: 'workflow_mail_ref' }); continue; }
+        const plus = i.plusTp.map((n) => byNative.get(n)).find(Boolean);
+        if (plus) { out.set(i.key, { ticketId: plus, via: 'plus_address' }); continue; }
+        const plusFs = i.plusFs.map((n) => byFs.get(n)).find(Boolean);
+        if (plusFs) { out.set(i.key, { ticketId: plusFs, via: 'plus_address_fs' }); continue; }
+        const ref = i.subjectTp ? byNative.get(i.subjectTp) : null;
+        if (ref) out.set(i.key, { ticketId: ref, via: 'tp_ref' });
+      }
+    } catch (err) {
+      logger.warn(`Mail review: ticket hints for skipped mail not read (${err.message})`);
+    }
+    return out;
+  }
+
+  /** _provenOwnMail against every address of ours, for a stored mail (Mail review). Never throws. */
+  async provenOwnMailFor(connection, email) {
+    try {
+      return await this._provenOwnMail(email, await this._allOwnAddresses(await this._withAliases(connection)));
+    } catch {
+      return null;
+    }
+  }
+
+  /** Is `address` one of our own mailboxes (any workspace, aliases, +tags)? Never throws. */
+  async isOwnMailboxAddress(connection, address) {
+    const a = String(address || '').trim().toLowerCase();
+    if (!a) return false;
+    return isOwnAddress(a, await this._allOwnAddresses(await this._withAliases(connection)));
+  }
+
   async _ingestOne(connection, email, senderCreates = new Map()) {
     connection = await this._withAliases(connection);
     const helpdesk = isHelpdeskMailbox(connection);
@@ -910,9 +1178,15 @@ class MailboxIngestService {
       if (proof) {
         logger.info(`Mailbox ingest decision: skip (self_send, ${proof}) for "${email.subject}" from ${email.from} → ${connection.address}: our own mail`);
         recordIngestSkip(connection.workspaceId, 'self_send');
-        await this._recordSkipped(connection, email, 'self_send');
+        // The proof stays on the row: Mail review never offers it as a reply (28 Nov 2026).
+        await this._recordSkipped(connection, email, 'self_send', { rule: 'self_send', details: { why: 'our_own_mail', proof } });
         return 'skipped';
       }
+    }
+    // Mail From this very mailbox (28 Nov 2026): a person's reply sent as the
+    // team mailbox in Outlook is filed on its ticket, unless it is provably ours.
+    if (loopReason === 'self_send' && await selfSendReplyFilingEnabled(connection.workspaceId)) {
+      return this._selfSentReply(connection, email, { helpdesk });
     }
     if (loopReason) {
       logger.debug(`Mailbox ingest skipping message (${loopReason}): ${email.subject}`);
@@ -1138,10 +1412,12 @@ class MailboxIngestService {
   }
 
   /** A skip on a helpdesk mailbox leaves a row a person can see (and still turn into a ticket). Never throws. */
-  async _recordSkipped(connection, email, reason) {
+  async _recordSkipped(connection, email, reason, decision = null) {
     try {
       const { default: holdService } = await import('./mailboxHoldService.js');
-      if (typeof holdService?.recordSkipped === 'function') await holdService.recordSkipped(connection, email, reason);
+      if (typeof holdService?.recordSkipped === 'function') {
+        await (decision ? holdService.recordSkipped(connection, email, reason, { decision }) : holdService.recordSkipped(connection, email, reason));
+      }
       this._rememberHeld(email.internetMessageId);
     } catch (err) {
       logger.warn(`Mailbox ingest: skip not recorded for "${email.subject}" (${err.message})`);
@@ -1243,8 +1519,14 @@ class MailboxIngestService {
    * @param {object} [options]
    * @param {string} [options.subject] subject to use for rungs 2/3 (prefix-stripped for agent mail)
    * @param {string|null} [options.recencySender] address for rung 4; null/'' skips rung 4 entirely
+   * @param {boolean} [options.strict] references only (28 Nov 2026, mail sent from the
+   *   mailbox itself): rungs 1–2 (our stored Message-IDs, plus-address, TP-n in the
+   *   subject). Never the FreshService number rungs, the sender's recent tickets or the
+   *   subject's words.
    */
-  async matchEmailToTicket(workspaceId, email, mailboxAddress = null, { subject: subjectOverride, recencySender, helpdesk = false, asOf = null } = {}) {
+  async matchEmailToTicket(workspaceId, email, mailboxAddress = null, {
+    subject: subjectOverride, recencySender, helpdesk = false, asOf = null, strict = false,
+  } = {}) {
     // `asOf` (dry runs only): judge the mail as of its arrival, ignoring tickets created after it.
     const before = asOf ? { createdAt: { lt: new Date(asOf) } } : {};
     // 1. Threading headers ↔ our stored Message-IDs
@@ -1329,6 +1611,7 @@ class MailboxIngestService {
       });
       if (ticket) return { ticket, via: 'tp_ref' };
     }
+    if (strict) return null;
 
     // 3. FreshService ref in the subject. Skip ONLY when FreshService itself
     // receives this mail (its helpdesk address is among the recipients);
@@ -1468,6 +1751,14 @@ class MailboxIngestService {
         }
         const helpdesk = isHelpdeskMailbox(connection);
         const loopReason = looksLikeLoopMail(email, connection.address, { helpdesk });
+        if (loopReason === 'self_send' && await selfSendReplyFilingEnabled(connection.workspaceId)) {
+          // What _selfSentReply would do: the same checks, nothing written.
+          const gate = await this._selfSentGate(connection, email, { helpdesk });
+          if (gate.ticket) results.push({ ...base, outcome: 'reply', via: gate.via, ticketId: gate.ticket.id, ticket: ticketDisplayRef(gate.ticket), teamMailbox: connection.address });
+          else if (gate.seen) results.push({ ...base, outcome: 'already_ingested' });
+          else results.push({ ...base, outcome: 'skipped', reason: 'self_send', why: gate.skip, ...(gate.details?.proof ? { proof: gate.details.proof } : {}) });
+          continue;
+        }
         const selfSent = loopReason === 'self_send' || loopReason === 'missing_sender' ? null
           : ((await this._provenOwnMail(email, await this._allOwnAddresses(connection))) ? 'self_send' : null);
         if (selfSent || loopReason) { results.push({ ...base, outcome: 'skipped', reason: selfSent || loopReason }); continue; }
@@ -1714,6 +2005,28 @@ class MailboxIngestService {
     }
   }
 
+  /**
+   * Did this mail go to someone in the ticket's conversation: its requester or
+   * anyone on its "Also for" (ccEmails), on To, Cc or Bcc (any +tag)? true / false,
+   * or null when none of them is known. The same rule whether or not the
+   * requester is unattended: public when those people are on it. Never throws.
+   */
+  async _conversationAddressed(ticket, email) {
+    let requester = String(ticket?.requester?.email || '').trim().toLowerCase();
+    if (!requester && ticket?.requesterId) {
+      requester = await Promise.resolve()
+        .then(() => prisma.requester.findUnique({ where: { id: ticket.requesterId }, select: { email: true } }))
+        .then((r) => String(r?.email || '').trim().toLowerCase())
+        .catch(() => '');
+    }
+    const people = [requester, ...(Array.isArray(ticket?.ccEmails) ? ticket.ccEmails : [])]
+      .map((a) => String(a || '').trim().toLowerCase())
+      .filter((a) => a.includes('@'));
+    if (!people.length) return null;
+    const sentTo = [...extractAddresses(email?.to), ...extractAddresses(email?.cc), ...extractAddresses(email?.bcc)];
+    return sentTo.some((a) => isOwnAddress(a, people));
+  }
+
   async _senderIsTicketRequester(ticket, fromAddress) {
     const from = String(fromAddress || '').trim().toLowerCase();
     if (!from || !ticket?.requesterId) return false;
@@ -1741,15 +2054,27 @@ class MailboxIngestService {
    *    NOT incoming (already delivered by Outlook → deliveryState external,
    *    never re-sent), no reply_received event; it fires
    *    ticket.public_reply_added marked alreadyDelivered (4.3.49).
+   *  • the team mailbox's own reply from Outlook (`mailboxAgent`, 28 Nov 2026)
+   *    — the agent path above with the mailbox as author (no technician):
+   *    rawPayload.teamMailbox, first response, the FreshService side as for an
+   *    agent reply (FS-born: a private note), and NO event at all: nothing is
+   *    sent, nothing reopens, no "Requester replied".
    */
-  async ingestReply(connection, ticket, email, via, { agent: resolvedAgent = null, ctx = null, keepClosed: addQuietly = false, keptClosedBy = null } = {}) {
+  async ingestReply(connection, ticket, email, via, {
+    agent: givenAgent = null, ctx = null, keepClosed: addQuietly = false, keptClosedBy = null, mailboxAgent = null,
+  } = {}) {
     connection = await this._withAliases(connection);
     const now = new Date();
     const recipients = emailRecipients(email);
+    // The team mailbox as author: its name and address, no technician id.
+    const teamMailbox = mailboxAgent?.email
+      ? { address: String(mailboxAgent.address || mailboxAgent.email).toLowerCase(), name: mailboxAgent.name || mailboxAgent.email }
+      : null;
+    const resolvedAgent = teamMailbox ? { id: null, name: teamMailbox.name, email: teamMailbox.address } : givenAgent;
     // QA 11-09 #3: an answer to a workflow mail (a project manager replying to
     // "BST completion") goes into the conversation as an incoming reply. It is
     // not an Outlook copy of an agent's reply to the requester.
-    const workflowRef = via === 'workflow_mail_ref';
+    const workflowRef = !teamMailbox && via === 'workflow_mail_ref';
     // MEGA 11-14 (A1): a reply to a workflow mail is a reply like any other —
     // the workflows decide whether it reopens (with event.replyToWorkflowEmail).
     // Only Mail review's explicit "add without reopening" keeps a closed
@@ -1764,11 +2089,22 @@ class MailboxIngestService {
     // know whose ticket this is; correct it now that we do.
     // Forwards are deliberately untouched: forwarding is an agent action
     // whoever does it, and the content belongs to the original sender.
-    const senderIsRequester = !isForward
+    // The team mailbox never writes as the requester, even on a ticket filed for it.
+    const senderIsRequester = !isForward && !teamMailbox
       && (await this._senderIsTicketRequester(ticket, email.from)
         || (email.onBehalfOf?.email ? await this._senderIsTicketRequester(ticket, email.onBehalfOf.email) : false));
     const agent = senderIsRequester ? null : resolvedAgent;
     const isAgentReply = Boolean(agent && !isForward && !workflowRef);
+    // The team mailbox's mail that went to nobody in the ticket's conversation (not
+    // the requester, nobody on its "Also for"; a colleague answered on the thread) is
+    // filed for the team only: private, and not a first response.
+    const teamOnly = teamMailbox ? (await this._conversationAddressed(ticket, email)) === false : false;
+    // "Send on behalf of": a person (Sender) wrote it from the mailbox (From). The
+    // mailbox stays the sender; the person is named on the label.
+    const writerAddress = String(email.sender || '').trim().toLowerCase();
+    const writer = teamMailbox && writerAddress && writerAddress !== teamMailbox.address && !ownAddresses(connection).includes(writerAddress)
+      ? { email: writerAddress, name: String(email.senderName || '').trim() || null }
+      : null;
     // "Requester replied" (and its reopen workflow) is for the requester side only.
     const requesterSide = !isAgentReply && !(workflowRef && agent);
     // DS hand-over (Nov 2026): a reply from a partner team's address (another
@@ -1821,7 +2157,9 @@ class MailboxIngestService {
     const storedText = answersText ? `${writtenText || ''}\n\n${answersText}`.trim() : writtenText;
     const basePayload = {
       ...(recipients || {}),
-      ...(isAgentReply ? { deliveryState: 'external', agentIntake: { kind: 'agent_reply_email', technicianId: agent.id, via } } : {}),
+      ...(isAgentReply ? { deliveryState: 'external', agentIntake: { kind: teamMailbox ? 'team_mailbox_reply' : 'agent_reply_email', technicianId: agent.id, via } } : {}),
+      // "Sent from <address> in Outlook" on the thread.
+      ...(teamMailbox ? { teamMailbox: { address: teamMailbox.address, name: teamMailbox.name, sentFrom: 'outlook', ...(teamOnly ? { notToRequester: true } : {}), ...(writer ? { writer } : {}) } } : {}),
       ...(forwardedMeta ? { forwarded: forwardedMeta } : {}),
       ...(email.onBehalfOf ? { onBehalfOf: email.onBehalfOf } : {}),
       // The FreshService copy gets this as a note, not an incoming reply, so
@@ -1842,8 +2180,8 @@ class MailboxIngestService {
       authorType: agent ? 'agent' : 'requester',
       incoming: !isAgentReply,
       // A partner team's reply is for the team, never part of the requester's conversation.
-      isPrivate: partnerNote,
-      visibility: partnerNote ? 'private' : 'public',
+      isPrivate: partnerNote || teamOnly,
+      visibility: partnerNote || teamOnly ? 'private' : 'public',
       ...(partnerNote ? { title: `Reply from ${partnerTeam.label}` } : {}),
       // Store what the person WROTE, not their client's copy of our thread
       // (FR 09-10). Outbound replies now quote the whole conversation; left
@@ -1927,6 +2265,7 @@ class MailboxIngestService {
         ...(keepClosed || partnerNote ? { keptClosed: true } : {}),
         ...(partnerNote ? { partnerReply: { teamForwardId: partnerTeam.id, teamLabel: partnerTeam.label } } : {}),
         ...(isAgentReply ? { deliveryState: 'external', technicianId: agent.id, actorEmail: agent.email } : {}),
+        ...(teamMailbox ? { teamMailbox: teamMailbox.address } : {}),
         ...(isForward ? {
           forwardedBy: agent.email, forwardedByTechnicianId: agent.id, originalFrom: forwardedMeta.originalFrom, originalDate: forwardedMeta.originalDate,
         } : {}),
@@ -1957,7 +2296,7 @@ class MailboxIngestService {
 
     // QA 11-05 #1: an agent's reply from Outlook IS the first response when
     // nothing answered before it — the same stamp the in-app reply sets.
-    if (isAgentReply) await this._stampAgentFirstResponse(ticket, entry, email, agent, now);
+    if (isAgentReply && !teamOnly) await this._stampAgentFirstResponse(ticket, entry, email, agent, now);
 
     if (!copyAfterWorkflows) await this._writeReplyCopy(ticket, entry, email, { isAgentReply, agent, keepClosed: keepClosed || partnerNote, ccAdded });
 
@@ -2030,6 +2369,11 @@ class MailboxIngestService {
           await copyAgentsOnRequesterReply(ticket, entry, { fromEmail: email.from, fromName: email.fromName || null });
         } catch { /* non-fatal */ }
       }
+    } else if (teamMailbox) {
+      // The team mailbox's reply from Outlook (28 Nov 2026): already delivered, and
+      // no workflow runs on it, so nothing is mailed again and nothing changes the
+      // ticket's status. The thread entry and the first-response stamp are all.
+      logger.info(`${ticketDisplayRef(ticket)}: reply sent from ${teamMailbox.address} in Outlook filed as the team's reply; the ${ticket.status} ticket stays ${ticket.status}`);
     } else if (isAgentReply) {
       // QA 11-05b #3 (product decision): an agent's Outlook reply is "Agent replied to
       // requester", like an in-app reply — once per entry, marked as already
@@ -2333,9 +2677,14 @@ class MailboxIngestService {
       // not an incoming requester note, so FreshService's own "requester replied" rules leave it closed.
       const asRequester = !isAgentReply && !keepClosed && Number.isFinite(requesterFsId) && requesterFsId > 0;
       const who = agent ? `${agent.name || agent.email} <${agent.email}>` : `${email.fromName || email.from} <${email.from}>`;
+      // The team mailbox's own Outlook reply (28 Nov 2026): a private note, so the
+      // FreshService ticket never shows it as a reply it could e-mail again.
+      const teamMailbox = isAgentReply && entry.rawPayload?.teamMailbox?.address ? entry.rawPayload.teamMailbox : null;
       const marker = asRequester
         ? ''
-        : `<p style="font-size:12px;color:#64748b;margin:0 0 6px"><b>[Ticket Pulse]</b> ${esc(who)} · ${isAgentReply ? 'agent reply' : 'reply'} received by e-mail</p>`;
+        : teamMailbox
+          ? `<p style="font-size:12px;color:#64748b;margin:0 0 6px"><b>[Ticket Pulse]</b> Reply sent from ${esc(teamMailbox.address)} in Outlook</p>`
+          : `<p style="font-size:12px;color:#64748b;margin:0 0 6px"><b>[Ticket Pulse]</b> ${esc(who)} · ${isAgentReply ? 'agent reply' : 'reply'} received by e-mail</p>`;
       // Answers typed inside the quote ride along as simple pairs, never the whole e-mail.
       const body = `${marker}${entry.bodyHtml || textToHtml(entry.bodyText || entry.content || '')}${inlineAnswersHtml(entry.rawPayload?.inlineAnswers)}`;
       let attachments = [];
@@ -2347,7 +2696,7 @@ class MailboxIngestService {
       const notify = isAgentReply ? null : await fsOnlyAssigneeEmail(ticket);
       const result = await client.addNote(Number(ticket.freshserviceTicketId), body, {
         // A partner team's reply (DS hand-over) is stored private; so is its copy.
-        isPrivate: entry.isPrivate === true,
+        isPrivate: entry.isPrivate === true || Boolean(teamMailbox),
         incoming: !isAgentReply && !keepClosed,
         attachments,
         ...(asRequester ? { userId: requesterFsId } : {}),

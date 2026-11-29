@@ -1577,6 +1577,7 @@ class MailTriageService {
       const page = more ? rows.slice(0, take) : rows;
       return { data: await this._presentDecisions(ws, page), meta: { ...meta, stats: await this.stats(ws), hasMore: more, nextBefore: more ? page[page.length - 1].id : null } };
     }
+    if (tab === 'skipped') return this._skippedList(ws, { limit, meta });
     const take = Math.min(Math.max(Number(limit) || 200, 1), 500);
     const where = tab === 'done'
       ? { workspaceId: ws, status: { in: RESOLVED_STATUSES }, resolvedAt: { gte: new Date(Date.now() - UNDO_DAYS * DAY) } }
@@ -1589,6 +1590,77 @@ class MailTriageService {
     });
     const decisions = await this._decisionsByHeld(ws, rows.map((r) => r.id));
     return { data: await this._items(ws, rows, decisions), meta };
+  }
+
+  /**
+   * Mail review → Skipped (28 Nov 2026): mail intake left alone on purpose in the
+   * last 14 days (the mailbox's own mail, automatic replies, loop mail, meeting
+   * invites). Each row says why, whether the mailbox sent it itself, whether it
+   * may become a ticket (never from one of our own mailboxes), and the ticket it
+   * points at by a strict reference (In-Reply-To/References, TP-n, a plus-address).
+   */
+  async _skippedList(ws, { limit = null, meta = {} } = {}) {
+    const take = Math.min(Math.max(Number(limit) || 100, 1), 200);
+    const rows = await prisma.mailboxHeldMessage.findMany({
+      where: { workspaceId: ws, status: 'skipped', receivedAt: { gte: new Date(Date.now() - UNDO_DAYS * DAY) } },
+      orderBy: [{ receivedAt: 'desc' }, { id: 'desc' }],
+      take,
+      select: { ...HELD_LIST_SELECT, decision: true, emailPayload: true, connection: { select: { id: true, address: true, displayName: true, workspaceId: true } } },
+    });
+    const items = await this._items(ws, rows, new Map());
+    const { default: ingest, ownAddresses, isOwnMailboxIn, selfSendReplyFilingEnabled } = await import('./mailboxIngestService.js');
+    // Queries per load (review, 28 Nov 2026), whatever the number of rows: the rows;
+    // one alias read and one own-address list per connection (both cached a minute);
+    // three for "did we send it" (deliveries, our reply entries, SendGrid ids); at
+    // most four for the ticket hints (thread entries, deliveries, TP numbers,
+    // FreshService numbers); one for the tickets and the status bases.
+    const byConnection = new Map();
+    for (const r of rows) {
+      const id = r.connection?.id ?? null;
+      if (id === null || byConnection.has(id)) continue;
+      const connection = await soft(() => ingest._withAliases({ ...r.connection, workspaceId: ws }), r.connection);
+      const all = await soft(() => ingest._allOwnAddresses(connection), ownAddresses(connection));
+      byConnection.set(id, { connection, mine: ownAddresses(connection), all });
+    }
+    const emails = new Map(rows.map((r) => [r.id, rehydrateEmail({ ...r, bodyHtml: null })]));
+    const ctx = (r) => byConnection.get(r.connection?.id ?? null) || { connection: r.connection, mine: [], all: [] };
+    const proofs = await soft(() => ingest.provenOwnMany(rows.map((r) => ({ key: r.id, email: emails.get(r.id), own: ctx(r).all }))), new Map());
+    const hints = await soft(() => ingest.strictTicketsForMany(ws, rows.map((r) => ({ key: r.id, email: emails.get(r.id), mailboxAddress: ctx(r).connection?.address || null }))), new Map());
+    const own = new Map();
+    const suggestedIds = new Map();
+    for (const r of rows) {
+      const from = lc(r.fromEmail);
+      const { mine, all } = ctx(r);
+      own.set(r.id, { ownSend: Boolean(from && mine.includes(from)), ownMailbox: Boolean(from && isOwnMailboxIn(from, all)) });
+      const hint = hints.get(r.id);
+      if (hint?.ticketId) suggestedIds.set(r.id, { id: hint.ticketId, via: hint.via });
+    }
+    const ids = [...new Set([...suggestedIds.values()].map((s) => s.id))];
+    const tickets = ids.length ? await soft(() => prisma.ticket.findMany({ where: { id: { in: ids }, workspaceId: ws }, select: TICKET_SELECT }), []) : [];
+    const byId = new Map((tickets || []).map((t) => [t.id, t]));
+    const bases = await this._bases(ws, (tickets || []).map((t) => t.status));
+    const data = items.map((item, i) => {
+      const r = rows[i];
+      const flags = own.get(r.id) || {};
+      const details = r.decision && typeof r.decision === 'object' ? r.decision.details || {} : {};
+      const hint = suggestedIds.get(r.id);
+      const t = hint ? byId.get(hint.id) : null;
+      // Ticket Pulse's own send: the proof intake kept, or (older rows) proven now.
+      const proof = details.proof || proofs.get(r.id) || null;
+      return {
+        ...item,
+        skip: {
+          reason: r.reason,
+          why: details.why || null,
+          sentByTicketPulse: Boolean(proof),
+          proof,
+          ownSend: flags.ownSend === true,
+          canCreate: !flags.ownMailbox,
+        },
+        suggestedTicket: t ? { ...this._ticketBrief(t, bases.get(t.status)), via: hint.via } : null,
+      };
+    });
+    return { data, meta: { ...meta, skipped: data.length, selfSendFiling: await soft(() => selfSendReplyFilingEnabled(ws), true) } };
   }
 
   async item(workspaceId, heldId) {

@@ -57,6 +57,71 @@ function normalizeList(value) {
   return out;
 }
 
+/** Bare lowercase address of "Name <a@b>" or "a@b", +tag removed. */
+function plainAddress(raw) {
+  const s = String(raw || '').trim();
+  const angle = s.match(/<([^<>]+)>/);
+  return (angle ? angle[1] : s).trim().toLowerCase().replace(/\+[^@]*@/, '@');
+}
+
+/**
+ * Does this e-mail go to the very mailbox it is sent from (its address or an
+ * also-known-as address, any +tag)? Then its copy lands in that mailbox's Inbox
+ * From the mailbox itself, and intake files such a copy on its ticket unless it
+ * can prove the copy ours (28 Nov 2026). Never throws.
+ */
+export async function addressesItself(mailboxAddress, recipients, connectionId = null) {
+  const own = await mailboxOwnSet(mailboxAddress, connectionId);
+  return own.size > 0 && (Array.isArray(recipients) ? recipients : []).some((r) => own.has(plainAddress(r)));
+}
+
+/**
+ * A mailbox's own addresses (its address and also-known-as addresses), plain and
+ * lowercase; `allConnected` adds every connected mailbox of ours (any workspace,
+ * with aliases: originalRecipientsService.ownMailboxAddresses). Never throws.
+ */
+export async function mailboxOwnSet(mailboxAddress, connectionId = null, { allConnected = false } = {}) {
+  const own = new Set();
+  const base = plainAddress(mailboxAddress);
+  if (base) own.add(base);
+  if (connectionId) {
+    try {
+      const { getMailboxAliases } = await import('./mailboxAliasService.js');
+      for (const a of (await getMailboxAliases(connectionId)) || []) if (plainAddress(a)) own.add(plainAddress(a));
+    } catch { /* this mailbox's address only */ }
+  }
+  if (allConnected) {
+    try {
+      const { ownMailboxAddresses } = await import('./originalRecipientsService.js');
+      for (const a of (await ownMailboxAddresses({ staleOk: true })) || []) if (plainAddress(a)) own.add(plainAddress(a));
+    } catch { /* the sending mailbox's own addresses only */ }
+  }
+  return own;
+}
+
+/**
+ * To/Cc/Bcc without the sending mailbox's own addresses. When To empties, the
+ * first remaining Cc moves up. When only Bcc is left (a "To: the mailbox, Bcc:
+ * the people" send), the lists stay as they are: moving a Bcc'd person onto To
+ * would show them to the others, and the send carries our header, so the copy
+ * that comes back is provably ours. `removed` = how many came off; `empty` =
+ * nobody but the mailbox itself was on it.
+ */
+async function recipientsWithoutSender(mailboxAddress, connectionId, { to = [], cc = [], bcc = [] }) {
+  const own = await mailboxOwnSet(mailboxAddress, connectionId);
+  let lanes = { to: withoutAddresses(to, own), cc: withoutAddresses(cc, own), bcc: withoutAddresses(bcc, own) };
+  const removed = (to.length + cc.length + bcc.length) - (lanes.to.length + lanes.cc.length + lanes.bcc.length);
+  if (!lanes.to.length && !lanes.cc.length && !lanes.bcc.length) return { ...lanes, removed, empty: true };
+  if (!lanes.to.length && lanes.cc.length) lanes = { ...lanes, to: [lanes.cc[0]], cc: lanes.cc.slice(1) };
+  else if (!lanes.to.length) lanes = { to: [...to], cc: [...cc], bcc: [...bcc] };
+  return { ...lanes, removed, empty: false };
+}
+
+/** `list` without the addresses in `own` (any +tag, "Name <address>" too). */
+export function withoutAddresses(list, own) {
+  return (Array.isArray(list) ? list : []).filter((r) => !own.has(plainAddress(r)));
+}
+
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 }
@@ -207,13 +272,24 @@ export async function deliverTransactionalEmail({
         const readsReplies = connection.mode === 'send' ? await ingestConnectionFor(workspaceId, teamTicket) : connection;
         replyTo = readsReplies?.address ? plusAddressReplyTo(readsReplies.address, ticket) : null;
       }
+      // A copy to the sending mailbox itself (28 Nov 2026) would land in its own
+      // Inbox From the mailbox, where intake files such copies on their ticket unless
+      // it can prove them ours: the mailbox (aliases, +tags) comes off the lists, and
+      // the send carries our header. Threading for everyone else is kept.
+      const lanes = await recipientsWithoutSender(connection.address, connection.id ?? null, { to: recipients, cc: ccRecipients, bcc: bccRecipients });
+      const ownHeader = automated || lanes.removed ? { headers: { [OWN_MAIL_HEADER]: automated ? 'workflow' : 'notice' } } : {};
+      if (lanes.removed) logger.info(`Graph ${label} send as ${connection.address}: the mailbox itself taken off the recipients (${lanes.removed})`);
+      if (lanes.empty) {
+        logger.warn(`Graph ${label} send as ${connection.address} not sent: its only recipient was the mailbox itself`);
+        return { via: 'none', provider: null, providerMessageId: null, messageId: null, from: connection.address, replyTo, skipped: 'own_mailbox_only' };
+      }
       try {
         const sent = await graphMailClient.sendMailAsMailbox(connection.address, {
-          to: recipients,
+          to: lanes.to,
           // 16 Nov 2026: Bcc travels as Bcc on this lane too (it used to be
           // folded into Cc, which showed the Bcc'd person to everyone).
-          cc: ccRecipients,
-          bcc: bccRecipients,
+          cc: lanes.cc,
+          bcc: lanes.bcc,
           subject,
           html: htmlBody,
           attachments,
@@ -221,7 +297,7 @@ export async function deliverTransactionalEmail({
           replyTo,
           inReplyTo: threading.inReplyTo,
           references: threading.references,
-          ...(automated ? { headers: { [OWN_MAIL_HEADER]: 'workflow' } } : {}),
+          ...ownHeader,
         });
         await emailHealthService.recordSuccess({
           workspaceId, channel: 'email', context: label, provider: 'msgraph',
@@ -262,11 +338,20 @@ export async function deliverTransactionalEmail({
     laneFrom = from || await sendgridFromAddress(workspaceId ?? ticket?.workspaceId ?? null);
   }
   const { default: sendgrid } = await import('./sendgridNotificationService.js');
+  // Same rule as the Graph lane: never a copy to the sending address itself.
+  const sgLanes = laneFrom
+    ? await recipientsWithoutSender(laneFrom, null, { to: recipients, cc: ccRecipients, bcc: bccRecipients })
+    : { to: recipients, cc: ccRecipients, bcc: bccRecipients, removed: 0, empty: false };
+  const sgToItself = !automated && sgLanes.removed > 0;
+  if (sgLanes.empty) {
+    logger.warn(`SendGrid ${label} send from ${laneFrom} not sent: its only recipient was the sending address itself`);
+    return { via: 'none', provider: null, providerMessageId: null, messageId: null, from: laneFrom, replyTo: sendgridReplyTo, skipped: 'own_mailbox_only' };
+  }
   try {
     const result = await sendgrid.sendEmail({
-      to: recipients,
-      cc: ccRecipients,
-      bcc: bccRecipients,
+      to: sgLanes.to,
+      cc: sgLanes.cc,
+      bcc: sgLanes.bcc,
       from: laneFrom,
       replyTo: sendgridReplyTo,
       subject,
@@ -281,6 +366,7 @@ export async function deliverTransactionalEmail({
       inReplyTo: threading.inReplyTo,
       references: threading.references,
       ...(automated ? { headers: { 'Auto-Submitted': 'auto-generated', [OWN_MAIL_HEADER]: 'workflow' } } : {}),
+      ...(sgToItself ? { headers: { [OWN_MAIL_HEADER]: 'notice' } } : {}),
     });
     const messageId = result?.messageId || null;
     if (threadEntryId && messageId) await storeEntryMessageId(threadEntryId, messageId);
@@ -352,6 +438,8 @@ export async function sendTransactionalEmail(params) {
   if (normalizeList(params?.to).length === 0) return { sent: false, reason: 'no_recipient' };
   try {
     const result = await deliverTransactionalEmail({ ...params, label });
+    // Nobody but the sending mailbox itself was on it (28 Nov 2026): nothing went out.
+    if (result?.skipped) return { sent: false, reason: result.skipped };
     return { sent: true, via: result.via, ...(result.messageId ? { messageId: result.messageId } : {}) };
   } catch (err) {
     logger.warn(`Transactional ${label} send failed (non-fatal): ${err.message}`);
