@@ -12,15 +12,18 @@
  *   2. Only people the AI listed, scored within 0.15 of its pick, holding the
  *      ticket's own skill (not just the parent category) at the needed level
  *      or above and at most one level below the pick's.
- *   3. Never someone on leave, who handed this ticket back, with a routing
- *      note, or assignable-only. Never someone off shift while the pick is
+ *   3. Never someone on leave, who handed this ticket back, with a
+ *      restrictive routing note (the same test as Level match, 30 Nov 2026),
+ *      or assignable-only. Never someone off shift while the pick is
  *      at work.
  *   4. The closest time zone wins, and only when it is at least 2 hours
  *      closer than the pick. Ties go to the higher score.
  *
  * Pure: no database, no clock of its own (callers pass `now`).
  */
-import { applyPatch as levelApplyPatch, levelNum, normalizeLevel, toStored as levelToStored } from '../assignmentLevelMatch/rules.js';
+import {
+  applyPatch as levelApplyPatch, isRestrictiveRoutingNote, levelNum, normalizeLevel, toStored as levelToStored,
+} from '../assignmentLevelMatch/rules.js';
 import { formatUtcOffset, placeOfZone, utcOffsetMinutes } from './requesterTimezone.js';
 
 export const MODES = Object.freeze(['off', 'shadow', 'live']);
@@ -128,7 +131,7 @@ export function decide({
   const pickScore = Number(pick.score);
   const scoreOk = (c) => !Number.isFinite(pickScore) || !Number.isFinite(Number(c.score)) || Number(c.score) >= pickScore - scoreMargin - 1e-9;
   const eligible = (c) => c.techId !== aiPickId
-    && !c.onLeave && !c.rejectedThisTicket && !c.assignableOnly && !String(c.routingNote || '').trim()
+    && !c.onLeave && !c.rejectedThisTicket && !c.assignableOnly && !isRestrictiveRoutingNote(c.routingNote)
     && c.skill && !c.skill.broad && c.skill.num > 0
     && c.skill.num >= needNum && c.skill.num >= pickNum - 1
     && scoreOk(c)

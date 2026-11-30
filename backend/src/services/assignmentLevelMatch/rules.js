@@ -15,8 +15,10 @@
  *      someone with 5+ more open tickets than a qualified AI pick unless
  *      their day is lighter by 2+ (QA 11-23 item 1).
  *   3. People on leave, off shift (while someone qualified is on shift), who
- *      already rejected this ticket, or who carry a routing note are never
- *      promoted. The AI's own pick is always allowed to stay.
+ *      already rejected this ticket, or who carry a RESTRICTIVE routing note
+ *      (30 Nov 2026: an additive note such as "always assign phone child
+ *      tickets to …" no longer blocks) are never promoted. The AI's own pick
+ *      is always allowed to stay.
  * The pool is the AI's recommendation list on purpose: those are people it
  * already judged fit for location, presence and history.
  *
@@ -145,6 +147,36 @@ export function skillFor(skills, { categoryId = null, subcategoryId = null } = {
 }
 
 /**
+ * Does this routing note restrict who gets work (30 Nov 2026)?
+ *
+ * Level match and Time-zone fit never promote someone whose note limits them
+ * ("Manager — only recommend when nobody else qualified is available", "Do not
+ * assign printer tickets"). They used to skip ANY note, so people with an
+ * additive note ("For child tickets related to phones, always assign to …")
+ * could never be given a ticket by the rule, even on a day with nothing.
+ *
+ * A note is ADDITIVE only when it reads as adding work (always assign / prefer
+ * / route … to) AND carries no negation or limitation anywhere ("Doesn’t do
+ * hardware; send hardware to the desk team" names a destination but restricts
+ * the person). Everything else, unclear wording included, is restrictive: the
+ * safe default — a miss keeps someone out of a move, never forces work on them.
+ */
+const RESTRICTIVE_NOTE = /\b(only|last resort|do not|never|avoid|unless|manager|escalations?|exclude[ds]?|excluding|reduced capacity|part[- ]time|limited|back[- ]?up|except|nobody else|no one else|if needed|when needed|on hold)\b/i;
+// Negation or limitation anywhere in the note: never additive.
+const LIMITING_NOTE = /\b(not|no|\w+n't|cannot|no longer|instead|overflow|director|lead|supervisor|head of|contractor|student|co-?op|intern|leaving|days? a week|(mon|tues|wednes|thurs|fri|satur|sun)days?|mornings?|afternoons?)\b/i;
+const ADDITIVE_NOTE = /\b(always (assign|route|send|give)|prefer(red|ably)?|(assign|route|send|give)s? (\w+ ){0,6}to|go(es)? to|first choice|point of contact|specialist (for|in)|handles?|owns?|can take|good (for|with)|happy to take)\b/i;
+
+export function isRestrictiveRoutingNote(note) {
+  const text = String(note ?? '').replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
+  if (!text) return false;
+  const additive = ADDITIVE_NOTE.test(text) && !LIMITING_NOTE.test(text) && !RESTRICTIVE_NOTE.test(text);
+  return !additive;
+}
+
+/** The rule before 30 Nov 2026: any routing note blocked promotion (kept for the replay). */
+export const anyRoutingNoteBlocks = (note) => Boolean(String(note ?? '').trim());
+
+/**
  * The decision.
  * @param {object} input
  * @param {string|null} input.requiredLevel  what the AI judged this request needs
@@ -155,11 +187,14 @@ export function skillFor(skills, { categoryId = null, subcategoryId = null } = {
  * @param {number} [input.scoreMargin]       see SCORE_MARGIN
  * @param {number} [input.openGap]           see OPEN_LOAD_GAP
  * @param {number} [input.todayOverride]     see TODAY_GAP_OVERRIDE
+ * @param {(note:string|null) => boolean} [input.noteBlocks]  which routing notes block a promotion
+ *   (default isRestrictiveRoutingNote; the replay passes anyRoutingNoteBlocks for the old rule)
  * @returns {{ outcome, techId, techName, from, requiredLevel, considered, sentence,
  *   moveReason?, skipped?, skipReason? }}
  */
 export function decide({
   requiredLevel, aiPickId, candidates = [], scoreMargin = SCORE_MARGIN, openGap = OPEN_LOAD_GAP, todayOverride = TODAY_GAP_OVERRIDE,
+  noteBlocks = isRestrictiveRoutingNote,
 }) {
   const need = normalizeLevel(requiredLevel);
   const pick = candidates.find((c) => c.techId === aiPickId) || null;
@@ -174,7 +209,7 @@ export function decide({
   const topScore = scores.length ? Math.max(...scores) : null;
   const closeEnough = (c) => topScore === null || !Number.isFinite(Number(c.score)) || Number(c.score) >= topScore - scoreMargin - 1e-9;
   const promotable = (c) => c.techId === aiPickId
-    || (!c.onLeave && !c.rejectedThisTicket && !c.assignableOnly && !String(c.routingNote || '').trim() && !c.skill?.broad && closeEnough(c));
+    || (!c.onLeave && !c.rejectedThisTicket && !c.assignableOnly && !noteBlocks(c.routingNote) && !c.skill?.broad && closeEnough(c));
   let pool = candidates.filter((c) => c.skill && c.skill.num >= needNum && promotable(c));
   if (!pool.length) return { ...base, outcome: OUTCOMES.NO_SKILL, sentence: null };
 
