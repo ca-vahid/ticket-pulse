@@ -87,6 +87,18 @@ export function ticketMailSubject(subject, ref, position = 'after') {
 }
 
 /**
+ * The subject of a forward (and of a hand-over, which is a forward):
+ * "FW: " + the ticket's mail subject, so the number sits where the workspace
+ * puts it: "FW: [TP-123] Printer won't connect" (before) or "FW: Printer
+ * won't connect [TP-123]" (after, the subject forwards always had). An
+ * answer from the person it went to comes back as "RE: FW: …", and inbound
+ * mail finds the number anywhere in the subject, so either position threads.
+ */
+export function forwardMailSubject(subject, ref, position = 'after') {
+  return `FW: ${ticketMailSubject(clean(subject) || 'Ticket', ref, position)}`;
+}
+
+/**
  * The subject of a reply: "Re: " + the ticket's mail subject, or the agent's
  * own subject with the number added (in front of the text, after any RE:,
  * when the number goes first). A subject that already has the number is kept.

@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { Filter, X, ChevronDown } from 'lucide-react';
+import { cappedPanelWidth, popoverSide } from '../utils/popoverAlign';
 
 /**
  * Reusable category filter component with multi-select dropdown.
@@ -21,6 +22,8 @@ export default function CategoryFilter({
   className = '',
 }) {
   const [isOpen, setIsOpen] = useState(false);
+  // QA 11-27 #1: hang the list from whichever edge keeps it on screen.
+  const [panelSide, setPanelSide] = useState('right');
   const dropdownRef = useRef(null);
 
   // Close dropdown when clicking outside
@@ -67,7 +70,10 @@ export default function CategoryFilter({
       <div className="relative w-full sm:w-auto" ref={dropdownRef}>
         <button
           type="button"
-          onClick={() => setIsOpen(!isOpen)}
+          onClick={() => {
+            if (!isOpen) setPanelSide(popoverSide(dropdownRef.current?.getBoundingClientRect?.(), cappedPanelWidth(20)));
+            setIsOpen(!isOpen);
+          }}
           className={`group flex w-full items-center justify-center gap-1.5 pl-1.5 pr-3 py-1.5 rounded-full text-xs font-semibold transition-all border whitespace-nowrap sm:w-auto ${
             hasSelection
               ? 'border-blue-300 dark:border-blue-500/40 bg-blue-100 dark:bg-blue-500/20 text-blue-800 dark:text-blue-200 hover:bg-blue-200 dark:hover:bg-blue-500/30 hover:border-blue-400 hover:shadow-sm'
@@ -89,7 +95,7 @@ export default function CategoryFilter({
 
         {/* Dropdown Menu */}
         {isOpen && (
-          <div className="absolute top-full right-0 mt-1 bg-card border border-border rounded-lg shadow-xl z-50 w-[min(20rem,calc(100vw-2rem))] max-h-[320px] overflow-auto sm:min-w-[220px]">
+          <div data-testid="category-filter-panel" data-side={panelSide} className="absolute top-full mt-1 bg-card border border-border rounded-lg shadow-xl z-50 w-[min(20rem,calc(100vw-2rem))] max-h-[320px] overflow-auto sm:min-w-[220px]" style={panelSide === 'left' ? { left: 0 } : { right: 0 }}>
             {hasSelection && (
               <div className="border-b border-border p-2 sticky top-0 bg-card">
                 <button

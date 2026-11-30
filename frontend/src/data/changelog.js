@@ -1,6 +1,16 @@
-export const APP_VERSION = '4.4.31-preview';
+export const APP_VERSION = '4.4.32-preview';
 
 export const changelog = [
+  {
+    version: '4.4.32-preview',
+    date: 'November 29, 2026',
+    entries: [
+      { type: 'fixed', html: '<strong>The Categories list stays on screen</strong> &mdash; on the Dashboard (and Analytics), when the toolbar wraps and Categories sits at the start of a line, its list opened off the left edge of the page. It now opens on whichever side keeps it fully visible.' },
+      { type: 'improved', html: '<strong>Hand-over forwards use your subject style</strong> &mdash; the e-mail sent to the other team reads <em>FW: [TP-1042] &hellip;</em> in workspaces that put the ticket number first, like every other ticket e-mail.' },
+      { type: 'new', html: '<strong>Hear when the other team replies</strong> &mdash; when the team a ticket was handed over to replies on it (for example &ldquo;this one is yours&rdquo;), the reply is still added as an internal note without reopening the ticket, and now the person who handed it over gets a short e-mail with a link. Their help desk&rsquo;s automatic &ldquo;we received it&rdquo; replies don&rsquo;t send that e-mail.' },
+      { type: 'improved', html: '<strong>Work the other team sends back</strong> &mdash; when that team forwards a request to your mailbox as a new e-mail, the new ticket is made for the person who originally wrote it (as when one of your agents forwards something), not for the team.' },
+    ],
+  },
   {
     version: '4.4.31-preview',
     date: 'November 28, 2026',

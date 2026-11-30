@@ -23,6 +23,9 @@ import prisma from './prisma.js';
 import { freshserviceTicketNumbers } from '../utils/freshserviceRefs.js';
 import logger from '../utils/logger.js';
 import { parseForwardedMail, stripSubjectPrefixes } from '../utils/forwardedMailParser.js';
+import { looksLikeLoopMail } from '../utils/loopMail.js';
+import { looksLikeHelpdeskAck } from '../utils/helpdeskAck.js';
+import { machineSenderMatch } from './machineSenderService.js';
 
 // Mirrors mailboxIngestService.LOOP_SENDERS (kept local to avoid a module cycle).
 const LOOP_SENDERS = /(mailer-daemon|postmaster|no-?reply|donotreply|do-not-reply)@/i;
@@ -289,10 +292,100 @@ function pickRequester(externals, parsed, originalOk) {
 }
 
 /**
+ * DS hand-over follow-ups (Nov 2026): a partner team (an enabled hand-over row
+ * in Team forwards) forwarding someone's request to the mailbox as NEW mail is
+ * filed like an agent's forward: the quoted original sender is the requester,
+ * and the team is recorded as the forwarder. `partner` = { id, label, email }.
+ * Null (today's behaviour: the team is the requester) unless ALL of:
+ *   - an explicit forward signal: a forward subject prefix (FW:/Fwd:…) or a
+ *     Gmail / Apple Mail forward marker. A header block alone is not one: the
+ *     partner's help desk quotes our hand-over forward in its own notices
+ *     ("[SOL-4411] Power app form fails"), and that must never become a ticket;
+ *   - not automatic: the loop check (minus self-send) and the help-desk
+ *     acknowledgement heuristic (on what the team wrote above the quote);
+ *   - a usable quoted sender: an address, not the team's own, not one of our
+ *     mailboxes (`ownAddresses`, every workspace's), not a machine sender
+ *     (the defaults or the workspace's list), inside the workspace's internal
+ *     domains when it has them (a spoofed partner From cannot file for
+ *     outsiders);
+ *   - the quoted sender is not the requester of a ticket handed over to this
+ *     team (that mail is the team's side of our own hand-over).
+ * Lookups that fail mean null (today's behaviour). Never throws.
+ */
+export async function partnerForwardIntake(connection, email, partner, { ownAddresses = [], reply = null } = {}) {
+  if (!partner) return null;
+  try {
+    const parsed = parseForwardedMail({ html: email?.bodyHtml, text: email?.bodyText, subject: String(email?.subject || '') });
+    if (!parsed.isForward) return null;
+    const explicitForward = parsed.subjectPrefix?.kind === 'forward' || parsed.marker === 'gmail' || parsed.marker === 'apple';
+    if (!explicitForward) return null;
+    if (looksLikeLoopMail(email || {}, null)) return null;
+    if (looksLikeHelpdeskAck({ subject: email?.subject, text: parsed.noteText || '' })) return null;
+
+    const original = parsed.original || {};
+    const originalEmail = normalizeEmail(original.email);
+    const from = normalizeEmail(email?.from);
+    const partnerSide = new Set([from, normalizeEmail(email?.onBehalfOf?.email), normalizeEmail(partner.email)].filter(Boolean));
+    const ours = [...mailboxAddresses(connection), ...(Array.isArray(ownAddresses) ? ownAddresses : [])];
+    const originalOk = Boolean(originalEmail)
+      && EMAIL_SHAPE.test(originalEmail)
+      && !partnerSide.has(originalEmail)
+      && !isMailboxAddress(originalEmail, ours)
+      && !LOOP_SENDERS.test(originalEmail);
+    if (!originalOk) return null;
+
+    const workspaceId = connection?.workspaceId;
+    if (await machineSenderMatch(workspaceId, originalEmail)) return null;
+    const workspace = await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { internalDomains: true } });
+    const domains = (Array.isArray(workspace?.internalDomains) ? workspace.internalDomains : [])
+      .map((d) => String(d || '').trim().toLowerCase().replace(/^@/, '')).filter(Boolean);
+    const domain = originalEmail.split('@')[1] || '';
+    if (domains.length && !domains.some((d) => domain === d || domain.endsWith(`.${d}`))) return null;
+    if (partner.label) {
+      const handedOver = await prisma.ticket.findFirst({
+        where: {
+          workspaceId,
+          handedOverTo: partner.label,
+          requester: { is: { email: { equals: originalEmail, mode: 'insensitive' } } },
+        },
+        select: { id: true },
+      });
+      if (handedOver) return null;
+    }
+    return buildPartnerForward({ partner, from, parsed, original, originalEmail, reply: reply || looksLikeReply(email) });
+  } catch (err) {
+    logger.warn(`agentIntake: partner forward check failed for mail from ${email?.from} (filed as today): ${err.message}`);
+    return null;
+  }
+}
+
+function buildPartnerForward({ partner, from, parsed, original, originalEmail, reply }) {
+  return {
+    kind: 'forward',
+    agent: null,
+    partner: { id: partner.id ?? null, label: partner.label || from, address: from },
+    parsed,
+    original: { ...original, email: originalEmail },
+    reply,
+    decision: {
+      rule: 'partner_forward',
+      details: {
+        from, partnerTeam: partner.label || null, teamForwardId: partner.id ?? null, originalFrom: originalEmail,
+        client: parsed.client, sliced: Boolean(parsed.originalHtml || parsed.originalText),
+      },
+    },
+  };
+}
+
+/**
  * The RL-3 decision table, evaluated after the ladder found nothing.
  * Returns {kind, decision:{rule, details}, …kind-specific fields}.
+ * `partner` (DS hand-over follow-ups): the partner team that sent this mail,
+ * with `ownAddresses`, for partnerForwardIntake.
  */
-export async function classifyIntake(connection, email, { knownReferenceFound = false, agent = undefined, ctx = null } = {}) {
+export async function classifyIntake(connection, email, {
+  knownReferenceFound = false, agent = undefined, ctx = null, partner = null, ownAddresses = [],
+} = {}) {
   const from = normalizeEmail(email?.from);
   const resolvedAgent = agent === undefined ? await resolveAgentSender(connection.workspaceId, from) : agent;
   const reply = looksLikeReply(email);
@@ -312,6 +405,13 @@ export async function classifyIntake(connection, email, { knownReferenceFound = 
   }
 
   if (!resolvedAgent) {
+    // A partner team's forward: filed for the original sender, like an agent's.
+    // A "replies only" mailbox makes no ticket from new mail by anyone outside
+    // the team, so it keeps today's hold there.
+    const partnerForward = partner && policy !== 'replies_only'
+      ? await partnerForwardIntake(connection, email, partner, { ownAddresses, reply })
+      : null;
+    if (partnerForward) return partnerForward;
     if (reply.strongEvidence.length) {
       return {
         kind: 'external_reply_unknown',
@@ -441,7 +541,7 @@ export async function classifyIntake(connection, email, { knownReferenceFound = 
 export { stripSubjectPrefixes as stripSubject };
 
 export default {
-  resolveAgentSender, looksLikeReply, classifyIntake, prepareAgentContext, recipientRoles,
+  resolveAgentSender, looksLikeReply, classifyIntake, partnerForwardIntake, prepareAgentContext, recipientRoles,
   isKnownReference, newTicketPolicy, agentCcIntakeEnabled, headerMessageIds, isMailboxAddress, mailboxAddresses, normalizeEmail,
   stripSubject: stripSubjectPrefixes,
 };

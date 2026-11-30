@@ -427,7 +427,10 @@ export default function MobileAssignSheet({
                     <span className="h-8 w-8 rounded-full bg-primary/10 text-primary inline-flex items-center justify-center flex-shrink-0">
                       <ArrowRightLeft className="w-4 h-4" aria-hidden="true" />
                     </span>
-                    <span className="text-sm text-foreground/85 truncate flex-1">Hand over to {team.label}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-sm font-medium text-foreground/85 break-words">{team.label}</span>
+                      <span className="block text-xs text-muted-foreground/75">Hand over: forward and close</span>
+                    </span>
                   </button>
                 ))}
                 {members.length === 0 && handOvers.length === 0 && <p className="px-2 py-3 text-sm text-muted-foreground/75">No member matches “{query}”.</p>}

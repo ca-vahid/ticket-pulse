@@ -78,6 +78,7 @@ jest.unstable_mockModule('../src/services/fsBornReplyLaneService.js', () => ({
 
 const { default: ticketService, participantQuote, withTicketToken, MAIL_FILE_BYTES } = await import('../src/services/ticketService.js');
 const { invalidateMachineSenderCache, machineSenderSettingKey } = await import('../src/services/machineSenderService.js');
+const { clearMailSubjectCache, forwardMailSubject } = await import('../src/services/mailSubjectService.js');
 
 const actor = { email: 'ada@example.com', name: 'Ada Agent', role: 'viewer', technicianId: null, kind: 'member' };
 const ticket = {
@@ -115,6 +116,42 @@ beforeEach(() => {
   ownMock.list = ['it@example.com', 'ticketpulse@example.com'];
   ownMock.fail = null;
   fsLaneMock.enabled = false;
+});
+
+describe('the forward\'s subject follows the workspace\'s number position (DS hand-over follow-ups)', () => {
+  const position = (value) => {
+    clearMailSubjectCache();
+    prismaMock.appSettings.findUnique.mockImplementation(async ({ where }) => (
+      value && where?.key === 'mail_subject_ws1' ? { key: where.key, value: JSON.stringify({ refPosition: value }) } : null));
+  };
+  afterEach(() => clearMailSubjectCache());
+
+  test('forwardMailSubject: both positions, a blank subject, and no doubled number or prefix in front', () => {
+    expect(forwardMailSubject('Printer won\'t connect', 'TP-123', 'before')).toBe('FW: [TP-123] Printer won\'t connect');
+    expect(forwardMailSubject('Printer won\'t connect', 'TP-123', 'after')).toBe('FW: Printer won\'t connect [TP-123]');
+    expect(forwardMailSubject('Printer won\'t connect', 'TP-123')).toBe('FW: Printer won\'t connect [TP-123]');
+    expect(forwardMailSubject('', 'TP-123', 'after')).toBe('FW: Ticket [TP-123]');
+    expect(forwardMailSubject(null, 'TP-123', 'before')).toBe('FW: [TP-123] Ticket');
+    expect(forwardMailSubject('RE: Printer [TP-123]', 'TP-123', 'before')).toBe('FW: [TP-123] Printer');
+  });
+
+  test('"after" (the default, and a workspace that never chose): "FW: subject [TP-n]" as always', async () => {
+    position(null);
+    prismaMock.ticketAttachment.findMany.mockResolvedValue([]);
+    await ticketService.forwardTicket(501, 1, { to: ['eng@example.com'], note: 'FYI' }, actor);
+    expect(sendgridMock.sendEmail.mock.calls[0][0].subject).toBe('FW: Invoice 4471 for approval [TP-1042]');
+    sendgridMock.sendEmail.mockClear();
+    position('after');
+    await ticketService.forwardTicket(501, 1, { to: ['eng@example.com'], note: 'FYI' }, actor);
+    expect(sendgridMock.sendEmail.mock.calls[0][0].subject).toBe('FW: Invoice 4471 for approval [TP-1042]');
+  });
+
+  test('"before": "FW: [TP-n] subject"', async () => {
+    position('before');
+    prismaMock.ticketAttachment.findMany.mockResolvedValue([]);
+    await ticketService.forwardTicket(501, 1, { to: ['eng@example.com'], note: 'FYI' }, actor);
+    expect(sendgridMock.sendEmail.mock.calls[0][0].subject).toBe('FW: [TP-1042] Invoice 4471 for approval');
+  });
 });
 
 describe('forwardTicket with the ticket\'s own files (QA 11-24 #5)', () => {
@@ -307,6 +344,16 @@ describe('addReply to someone who is not the requester (QA 11-24 #7/#8)', () => 
     expect(prismaMock.notificationDelivery.create.mock.calls[0][0].data).toMatchObject({
       notificationType: 'native_reply_to_participant', recipient: 'tim@example.com',
     });
+  });
+
+  test('number first in this workspace: "Re: FW: [TP-n] subject", the forward\'s own shape', async () => {
+    armThread();
+    clearMailSubjectCache();
+    prismaMock.appSettings.findUnique.mockImplementation(async ({ where }) => (
+      where?.key === 'mail_subject_ws1' ? { key: where.key, value: JSON.stringify({ refPosition: 'before' }) } : null));
+    await send();
+    expect(sendgridMock.sendEmail.mock.calls[0][0].subject).toBe('Re: FW: [TP-1042] Invoice 4471 for approval');
+    clearMailSubjectCache();
   });
 
   test('is kept private and is not a requester reply: no reply event, no first-response stamp', async () => {

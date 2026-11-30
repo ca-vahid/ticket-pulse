@@ -13,7 +13,7 @@ import { AuthorizationError, AppError, ValidationError, NotFoundError, ServiceBu
 import { TICKET_ORIGIN, TICKET_SOURCE, TICKET_SOURCE_LABELS, APP_NATIVE_TRIGGER_SOURCE, AGENT_SELECTABLE_SOURCES, ticketDisplayRef } from '../utils/ticketOrigin.js';
 import { isFreshServiceUnlinked } from '../utils/workspaceFsBinding.js';
 import { fsGate, isFreshServiceOff } from './fsModeService.js';
-import { refPositionFor, replyMailSubject } from './mailSubjectService.js';
+import { forwardMailSubject, refPositionFor, replyMailSubject } from './mailSubjectService.js';
 import noiseRuleService from './noiseRuleService.js';
 import ticketTypeService from './ticketTypeService.js';
 import statusService, { heuristicBaseStatus } from './statusService.js';
@@ -6312,11 +6312,14 @@ class TicketService {
     }
     const ref = ticketDisplayRef(ticket);
     const storedSubject = cleanReplySubject(source.rawPayload?.subject || '');
+    // The forward's subject follows the workspace's number position, so its
+    // "Re: FW:" does too (DS hand-over follow-ups, Nov 2026).
+    const position = await refPositionFor(ticket.workspaceId);
     const subject = withTicketToken(storedSubject
       ? (/^re:/i.test(storedSubject) ? storedSubject : `Re: ${storedSubject}`)
       : wasForwardedTo
-        ? `Re: FW: ${ticket.subject || 'Ticket'} [${ref}]`
-        : effectiveReplySubject(ticket, null, await refPositionFor(ticket.workspaceId)), ref);
+        ? `Re: ${forwardMailSubject(ticket.subject, ref, position)}`
+        : effectiveReplySubject(ticket, null, position), ref);
 
     const signature = await getEnabledSignatureForSend(workspaceId, actorEmail);
     const sentSignature = signature ? signatureAsSent(signature) : null;
@@ -7050,7 +7053,8 @@ class TicketService {
       sent = await deliverTransactionalEmail({
         workspaceId,
         to: recipients,
-        subject: `FW: ${ticket.subject || 'Ticket'} [${ref}]`,
+        // "FW: [TP-n] subject" or "FW: subject [TP-n]", as the workspace puts the number.
+        subject: forwardMailSubject(ticket.subject, ref, await refPositionFor(workspaceId)),
         html,
         label: 'ticket forward',
         fromName: await resolveFromName(workspaceId),
