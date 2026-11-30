@@ -191,6 +191,7 @@ const LABEL_KIND = Object.freeze({
   'auto-help-assignee': 'notice',
   'auto-help-preview': 'notice',
   'auto-help handover': 'notice',
+  'hand-over reply notice': 'notice',
 });
 
 /** The header that marks mail Ticket Pulse sent itself (intake reads it as `email.ticketPulseMail`). */

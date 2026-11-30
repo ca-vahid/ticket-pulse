@@ -82,6 +82,7 @@ jest.unstable_mockModule('../src/services/originalRecipientsService.js', () => (
 
 const { default: ticketService, formatPacificLong, MAIL_FILE_BYTES } = await import('../src/services/ticketService.js');
 const { default: teamForwardService } = await import('../src/services/teamForwardService.js');
+const { clearMailSubjectCache } = await import('../src/services/mailSubjectService.js');
 
 const actor = { email: 'ada@example.com', name: 'Ada Agent', role: 'viewer', workspaceRole: 'viewer', technicianId: 7, kind: 'member' };
 const TEAM = {
@@ -216,6 +217,16 @@ describe('handOverTicket: the happy path (TP-born)', () => {
       extra: expect.objectContaining({ teamLabel: 'Example Solutions Team', notifyRequester: true, handedOverBy: 'ada@example.com' }),
     }));
     expect(res).toMatchObject({ closed: true, unassigned: true, partial: false, files: 2, requesterNotified: true });
+  });
+
+  test('a workspace that puts the number first: the hand-over goes as "FW: [TP-n] subject"', async () => {
+    spyClose();
+    clearMailSubjectCache();
+    prismaMock.appSettings.findUnique.mockImplementation(async ({ where }) => (
+      where?.key === 'mail_subject_ws1' ? { key: where.key, value: JSON.stringify({ refPosition: 'before' }) } : null));
+    await ticketService.handOverTicket(501, 1, { teamForwardId: 3 }, actor);
+    expect(mailSent().subject).toBe('FW: [TP-1042] Power app form fails');
+    clearMailSubjectCache();
   });
 
   test('the files the dialog ticked go; an empty list sends none', async () => {

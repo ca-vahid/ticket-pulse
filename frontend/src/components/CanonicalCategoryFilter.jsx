@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { cappedPanelWidth, popoverSide } from '../utils/popoverAlign';
 import {
   Check,
   ChevronDown,
@@ -48,6 +49,8 @@ export default function CanonicalCategoryFilter({
   className = '',
 }) {
   const [open, setOpen] = useState(false);
+  // QA 11-27 #1: hang the panel from whichever edge keeps it on screen.
+  const [panelSide, setPanelSide] = useState('right');
   const [search, setSearch] = useState('');
   const [draftCategoryIds, setDraftCategoryIds] = useState(() => asNumberArray(selectedCategoryIds));
   const [draftSubcategoryIds, setDraftSubcategoryIds] = useState(() => asNumberArray(selectedSubcategoryIds));
@@ -131,6 +134,7 @@ export default function CanonicalCategoryFilter({
   }, [filteredTree, search]);
 
   const toggleOpen = () => {
+    if (!open) setPanelSide(popoverSide(ref.current?.getBoundingClientRect?.(), cappedPanelWidth(28)));
     setOpen((value) => !value);
     if (!open) {
       setDraftCategoryIds(normalizedCategoryIds);
@@ -231,7 +235,7 @@ export default function CanonicalCategoryFilter({
       </button>
 
       {open && (
-        <div className="absolute right-0 top-full z-50 mt-2 flex max-h-[min(70vh,34rem)] w-[min(28rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl shadow-slate-900/15">
+        <div data-testid="canonical-category-panel" data-side={panelSide} className={`absolute ${panelSide === 'left' ? 'left-0' : 'right-0'} top-full z-50 mt-2 flex max-h-[min(70vh,34rem)] w-[min(28rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl shadow-slate-900/15`}>
           <div className="shrink-0 border-b border-border bg-muted/45 p-3">
             <div className="flex items-center justify-between gap-3">
               <div>

@@ -616,7 +616,10 @@ export default function AssigneePicker({
                     <span className="h-6 w-6 rounded-full bg-primary/10 text-primary inline-flex items-center justify-center flex-shrink-0">
                       <ArrowRightLeft className="w-3 h-3" aria-hidden="true" />
                     </span>
-                    <span className="text-sm text-foreground/85 truncate">Hand over to {team.label}</span>
+                    <span className="min-w-0">
+                      <span className="block text-sm font-medium text-foreground/85 break-words">{team.label}</span>
+                      <span className="block text-[10px] text-muted-foreground/75">Hand over: forward and close</span>
+                    </span>
                   </button>
                 );
               })}

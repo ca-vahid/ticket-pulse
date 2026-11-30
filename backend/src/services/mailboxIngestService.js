@@ -14,7 +14,9 @@ import mirrorService from './mirrorService.js';
 import { TICKET_ORIGIN, TICKET_SOURCE, ticketDisplayRef } from '../utils/ticketOrigin.js';
 import { sseManager } from '../routes/sse.routes.js';
 import agentIntake from './agentIntakeService.js';
-import { PARSER_VERSION, textToHtml } from '../utils/forwardedMailParser.js';
+import { PARSER_VERSION, htmlToText, textToHtml } from '../utils/forwardedMailParser.js';
+import { looksLikeHelpdeskAck } from '../utils/helpdeskAck.js';
+import { looksLikeLoopMail } from '../utils/loopMail.js';
 import { fsConversationEntryId } from '../utils/fsEntryId.js';
 import { freshserviceWillIngest } from './fsHelpdeskAddressService.js';
 import { judgeMeetingMail } from '../utils/meetingInvite.js';
@@ -82,9 +84,13 @@ function intakeMailboxOption(connection) {
  * kind `fresh`) from someone who is not an agent of the workspace, whose
  * subject starts with FW:/Fwd: (after an optional [tag]). An agent's parsed
  * forward (kind `forward`) is never held for a match: it keeps today's path.
+ * A partner team's forward (kind `forward`, rule `partner_forward`, DS hand-over
+ * follow-ups) is mail from outside the team like a fresh one, so it can be held.
  */
 export function isForwardMail(email, intake, agent = null) {
-  if (intake?.kind !== 'fresh' || agent) return false;
+  if (agent) return false;
+  if (intake?.kind === 'forward' && (intake.partner || intake.decision?.rule === 'partner_forward')) return true;
+  if (intake?.kind !== 'fresh') return false;
   return /^\s*(?:\[[^\]]{0,40}\]\s*)?(?:fw|fwd)\s*:/i.test(String(email?.subject || ''));
 }
 
@@ -254,27 +260,8 @@ export function effectivePollIntervalMs(connection, now = Date.now()) {
 
 const SYSTEM_ACTOR = { email: 'mailbox@ticketpulse.internal', name: 'Ticket Pulse Mail', role: 'system', technicianId: null };
 
-const AUTOREPLY_SUBJECT = /^(automatic reply|auto(mated)? (reply|response)|out of office|undeliverable|delivery status notification|mail delivery failed)/i;
-const LOOP_SENDERS = /(mailer-daemon|postmaster|no-?reply|donotreply|do-not-reply)@/i;
-// A helpdesk mailbox (12 Oct 2026): a no-reply address is a real sender there. Six days of it@
-// held 16 such mails (Azure, GoDaddy, CIRA) that are tickets today. Only delivery daemons loop.
-const DAEMON_SENDERS = /(mailer-daemon|postmaster)@/i;
-
-export function looksLikeLoopMail(email, connectionAddress, { helpdesk = false } = {}) {
-  const from = String(email.from || '').toLowerCase();
-  if (!from) return 'missing_sender';
-  if (from === String(connectionAddress || '').toLowerCase()) return 'self_send';
-  if ((helpdesk ? DAEMON_SENDERS : LOOP_SENDERS).test(from)) return 'automated_sender';
-  if (AUTOREPLY_SUBJECT.test(String(email.subject || ''))) return 'autoreply_subject';
-  const auto = String(email.autoSubmitted || '').toLowerCase();
-  // Helpdesk mailbox: "auto-generated" is how honest notification systems label themselves (CIRA
-  // domain notices, monitoring), and those are tickets. Only an automatic REPLY is loop mail.
-  if (helpdesk) return auto.startsWith('auto-replied') ? 'auto_submitted_header' : null;
-  if (auto && auto !== 'no') return 'auto_submitted_header';
-  const precedence = String(email.precedence || '').toLowerCase();
-  if (precedence === 'bulk' || precedence === 'junk' || precedence === 'list') return 'bulk_precedence';
-  return null;
-}
+// The loop check lives in utils/loopMail.js (the intake decision table uses it too).
+export { looksLikeLoopMail };
 
 // The Message-IDs Ticket Pulse mints: `<tp-<epoch>-<random>@…>` (Graph sendMail) and
 // `<tp-<ticketId>-<base36>.<hex>@…>` (SendGrid lane). Group 1 is the domain.
@@ -1311,7 +1298,14 @@ class MailboxIngestService {
       return 'reply';
     }
 
-    const intake = await agentIntake.classifyIntake(connection, email, { knownReferenceFound: false, agent, ctx });
+    // DS hand-over follow-ups: new mail from a partner team (an enabled
+    // hand-over row's address) may be a forward of someone's request; then it
+    // is filed for that person, as an agent's forward is.
+    const partner = agent ? null : await this._partnerTeamFor(connection.workspaceId, email);
+    const intake = await agentIntake.classifyIntake(connection, email, {
+      knownReferenceFound: false, agent, ctx,
+      ...(partner ? { partner, ownAddresses: await this._allOwnAddresses(connection) } : {}),
+    });
     const policy = agentIntake.newTicketPolicy(connection);
     logger.info(`Mailbox ingest decision: ${intake.kind} (rule ${intake.decision.rule}) for "${email.subject}" from ${email.from} → ${connection.address}`, {
       workspaceId: connection.workspaceId, connectionId: connection.id, internetMessageId: email.internetMessageId, policy, ...intake.decision.details,
@@ -2006,6 +2000,35 @@ class MailboxIngestService {
   }
 
   /**
+   * DS hand-over follow-ups (Nov 2026): a partner team's reply on a handed-over
+   * ticket was just filed as a note; tell the agent who handed it over, unless
+   * the mail is automatic — the loop check without its self-sender rule
+   * (auto-reply subjects, Auto-Submitted, Precedence bulk/list/junk, daemon and
+   * no-reply senders) or a help desk's own acknowledgement (utils/helpdeskAck).
+   * Never throws.
+   */
+  async _tellHanderOfPartnerReply(ticket, entry, email, team, { writtenHtml = null, writtenText = null } = {}) {
+    try {
+      // What they wrote, as plain text: the text body, else the HTML flattened.
+      const plainMail = Boolean(email?.bodyText && String(email.bodyText).trim());
+      const text = plainMail || !writtenHtml ? (writtenText || '') : htmlToText(writtenHtml);
+      let automatic = looksLikeLoopMail(email || {}, null)
+        || (looksLikeHelpdeskAck({ subject: email?.subject, text, ticketSubject: ticket?.subject }) ? 'helpdesk_ack' : null);
+      if (!automatic) {
+        // The workspace's own machine-sender list (Settings) counts too.
+        const { machineSenderMatch } = await import('./machineSenderService.js');
+        const listed = await machineSenderMatch(ticket.workspaceId, email?.from).catch(() => null);
+        if (listed) automatic = 'machine_sender';
+      }
+      const { notifyHanderOfPartnerReply } = await import('./handOverReplyNoticeService.js');
+      return await notifyHanderOfPartnerReply({ ticket, entry, email, team, text, automatic });
+    } catch (err) {
+      logger.warn(`${ticketDisplayRef(ticket)}: hand-over reply notice skipped (non-fatal): ${err.message}`);
+      return null;
+    }
+  }
+
+  /**
    * Did this mail go to someone in the ticket's conversation: its requester or
    * anyone on its "Also for" (ccEmails), on To, Cc or Bcc (any +tag)? true / false,
    * or null when none of them is known. The same rule whether or not the
@@ -2308,6 +2331,9 @@ class MailboxIngestService {
       // DS hand-over: the other team's mail is on the ticket as a note; nothing
       // that could reopen it or acknowledge it runs (no "Requester replied").
       logger.info(`${ticketDisplayRef(ticket)}: reply from ${email.from} (${partnerTeam.label}) filed as an internal note; the ${ticket.status} ticket stays ${ticket.status}`);
+      // A person's reply (not an automatic one) is e-mailed to the agent who
+      // handed the ticket over, so a "this is not ours" does not sit unseen.
+      await this._tellHanderOfPartnerReply(ticket, entry, email, partnerTeam, { writtenHtml, writtenText });
     } else if (requesterSide) {
       if (keepClosed) {
         logger.info(`${ticketDisplayRef(ticket)}: reply from ${email.from} added without reopening; the ${ticket.status} ticket stays ${ticket.status}`);
@@ -3059,9 +3085,16 @@ class MailboxIngestService {
     }).catch(() => {});
   }
 
-  /** FW-3: an agent forwarded a requester's mail — the requester is the quoted sender. */
+  /**
+   * FW-3: an agent forwarded a requester's mail — the requester is the quoted sender.
+   * DS hand-over follow-ups: a partner team's forward (`intake.partner`) is filed
+   * the same way, with the team as the forwarder ("Forwarded by <team>"): never
+   * the requester, never on "Also for", and its covering note is the team's.
+   */
   async _createFromForward(connection, email, intake) {
-    const { agent, parsed } = intake;
+    const { parsed, partner = null } = intake;
+    // Who forwarded it: the agent, or the partner team ({ email, name, id: null }).
+    const agent = intake.agent || (partner ? { id: null, name: partner.label, email: partner.address } : null);
     const original = parsed.original;
     // The OUTER subject wins (QA 09-22 #2): what the agent typed on the
     // forward's subject line is the ticket's subject, FW:/Fwd: prefixes
@@ -3096,6 +3129,7 @@ class MailboxIngestService {
     }
 
     const forwarded = this._forwardedMeta(agent, email, parsed, { sliced });
+    if (partner) forwarded.partnerTeam = { teamForwardId: partner.id ?? null, teamLabel: partner.label };
     if (email.meetingInvite) {
       // A forwarded invite (QA 11-09 #8): its attendee list is not the ticket's business.
       forwarded.meetingInvite = true;
@@ -3148,8 +3182,10 @@ class MailboxIngestService {
           eventType: 'note',
           actorName: agent.name,
           actorEmail: agent.email,
-          authorType: 'agent',
-          incoming: false,
+          // A partner team's note is the other team's words, kept for our team
+          // only, in the same shape as its replies ("Reply from <team>").
+          authorType: partner ? 'requester' : 'agent',
+          incoming: Boolean(partner),
           isPrivate: true,
           visibility: 'private',
           bodyHtml: parsed.noteHtml || null,
@@ -3158,8 +3194,13 @@ class MailboxIngestService {
           occurredAt: email.receivedAt || new Date(),
           // FreshService switch: no copy in an Off workspace ('none', never a stuck 'pending').
           mirrorState: (await isFreshServiceOff(connection.workspaceId)) ? 'none' : 'pending',
-          title: 'Forwarding note',
-          rawPayload: { forwarded, agentIntake: { kind: 'forward_note', technicianId: agent.id } },
+          title: partner ? `Forwarding note from ${partner.label}` : 'Forwarding note',
+          rawPayload: {
+            forwarded,
+            ...(partner
+              ? { partnerForward: { teamForwardId: partner.id ?? null, teamLabel: partner.label, from: partner.address } }
+              : { agentIntake: { kind: 'forward_note', technicianId: agent.id } }),
+          },
         },
       }).catch((err) => {
         logger.warn(`Forwarding-note entry not written for ${ticket.displayRef} (non-fatal): ${err.message}`);
@@ -3179,6 +3220,7 @@ class MailboxIngestService {
         byEmail: agent.email,
         byName: agent.name,
         byTechnicianId: agent.id,
+        ...(partner ? { partnerTeam: forwarded.partnerTeam } : {}),
         originalFrom: forwarded.originalFrom,
         originalFromName: forwarded.originalFromName,
         originalDate: forwarded.originalDate,
@@ -3197,7 +3239,7 @@ class MailboxIngestService {
       logger.warn(`Attachment capture notice for ${ticket.displayRef}: ${attachmentNotice.trim()}`);
     }
 
-    logger.info(`Inbound forward created ${ticket.displayRef} for ${original.email} (forwarded by ${agent.email}, client ${parsed.client}, sliced ${sliced}: "${subject}")`);
+    logger.info(`Inbound forward created ${ticket.displayRef} for ${original.email} (forwarded by ${partner ? `${partner.label}, ${agent.email}` : agent.email}, client ${parsed.client}, sliced ${sliced}: "${subject}")`);
     return ticket;
   }
 
