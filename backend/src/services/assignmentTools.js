@@ -18,6 +18,14 @@ import { countAssignedToday } from './assignmentTodayCount.js';
 import { isSiteVisitLeave } from '../utils/leaveKinds.js';
 import { collapseLeaveRows } from './availability/siteVisit.js';
 import { fsGate, isFreshServiceOff } from './fsModeService.js';
+import {
+  RISK_REASON_PATTERN,
+  assessCandidateRisk,
+  classifyHandBack,
+  describeHandBackWeight,
+  isFairnessWindowOpen,
+} from './assignmentHandBackRisk.js';
+import { isRestrictiveRoutingNote } from './assignmentLevelMatch/rules.js';
 
 // Workload scans historically match legacy row variants too (lowercase labels
 // and raw FS status ints from very old syncs). Phase 8b: the canonical pair is
@@ -168,7 +176,7 @@ export const TOOL_SCHEMAS = [
   },
   {
     name: 'get_assignment_risk_signals',
-    description: 'Get structured capacity and rejection-risk signals for candidate technicians before final assignment ranking. Returns same-ticket, same-day, same-subcategory, workload, leave/shift, and recent busy/unavailable rejection signals with ranking advice. Use this after find_matching_agents when there are viable candidates.',
+    description: 'Get structured capacity and rejection-risk signals for candidate technicians before final assignment ranking. Returns same-ticket, same-day, same-subcategory, workload, leave/shift, and same-day busy/unavailable rejection signals with ranking advice. Only skill/fit hand-backs count against a person; stated location, busy or share-the-load hand-backs from earlier days do not. A `fairness.noTicketsToday` flag marks someone with no tickets yet today: prefer them when candidates are similarly qualified. Use this after find_matching_agents when there are viable candidates.',
     input_schema: {
       type: 'object',
       properties: {
@@ -498,8 +506,6 @@ async function getWorkspaceTimezone(workspaceId) {
   return workspace?.defaultTimezone || 'America/Vancouver';
 }
 
-const RISK_REASON_PATTERN = /\b(busy|no time|meeting|unavailable|not available|ooo|out of office|away|vacation|time off|on leave|back tomorrow|until tomorrow|few days off|fully booked|booked solid)\b/i;
-
 const SITE_KEYWORDS = [
   'Vancouver',
   'Calgary',
@@ -548,20 +554,40 @@ function riskLevelFromPenalty(penalty) {
   return 'low';
 }
 
-function buildRiskAdvice({ riskLevel, sameTicketRejected, activeSuppression, sameDayRejectedCount, sameSubcategoryRejectedCount }) {
+/**
+ * One line of advice for the model (30 Nov 2026 wording): a stated location,
+ * busy or redistribution hand-back is not evidence of poor fit, and the
+ * fairness flag favours someone with nothing yet today.
+ */
+function buildRiskAdvice({
+  riskLevel, sameTicketRejected, activeSuppression, sameDayRejectedCount,
+  countedSubcategoryHandBacks = 0, fairness = null, ignoredHandBacks = 0,
+}) {
   if (sameTicketRejected) {
     return 'Do not rank first. This technician already rejected this ticket unless there is no viable alternative.';
   }
   if (activeSuppression?.active) {
-    return 'Do not rank first unless every alternative is materially less qualified.';
+    return activeSuppression.reason === 'full_day_leave'
+      ? 'Do not rank first: on leave today.'
+      : 'Do not rank first today (busy or unavailable today) unless every alternative is materially less qualified. This lifts tomorrow.';
   }
+  const parts = [];
   if (sameDayRejectedCount >= 2) {
-    return 'Down-rank for the rest of the business day unless the ticket is an unusually strong fit.';
+    parts.push('Down-rank for the rest of today: handed back two or more tickets today.');
+  } else if (sameDayRejectedCount === 1) {
+    parts.push('Handed back one ticket today: a small tie-breaker only.');
   }
-  if (sameSubcategoryRejectedCount > 0) {
-    return 'Apply a soft penalty for recent same-subcategory rejection history.';
+  if (countedSubcategoryHandBacks > 0) {
+    parts.push('Soft penalty: a recent hand-back in this subcategory that may reflect fit.');
   }
-  if (riskLevel === 'medium') return 'Use as a tie-breaker against this candidate when alternatives are similarly qualified.';
+  if (ignoredHandBacks > 0) {
+    parts.push('Earlier hand-backs for location, busyness or sharing the load are not evidence of poor fit and are not counted.');
+  }
+  if (fairness?.noTicketsToday) {
+    parts.push('No tickets yet today: prefer this person when candidates are similarly qualified.');
+  }
+  if (parts.length) return parts.join(' ');
+  if (riskLevel === 'medium' || riskLevel === 'high') return 'Workload or shift weighs against this candidate: use as a tie-breaker when alternatives are similarly qualified.';
   return 'No meaningful rejection/capacity penalty detected.';
 }
 
@@ -1594,6 +1620,8 @@ async function getAssignmentRiskSignals(workspaceId, input = {}) {
       timezone: true,
       workStartTime: true,
       workEndTime: true,
+      // A restrictive note (manager, last resort…) never gets the fairness boost.
+      routingGuidance: true,
     },
     orderBy: { name: 'asc' },
     ...(candidateIds.length ? {} : { take: 80 }),
@@ -1698,6 +1726,14 @@ async function getAssignmentRiskSignals(workspaceId, input = {}) {
   // 25 Nov 2026: where a person on a site visit to one of our offices is today.
   const siteByTech = siteOfficesByTech(leaves);
 
+  // Fairness boost window (30 Nov 2026): 11:00 local, or once the candidates
+  // have been given FAIRNESS_RULE.teamTicketsToday tickets between them.
+  // A sum of per-person counts: a ticket passed between two candidates today
+  // counts once for each. countAssignedToday returns counts, not ticket ids, so
+  // this is left as an over-count that only opens the window slightly early.
+  const teamAssignedToday = [...todayMap.values()].reduce((sum, n) => sum + (Number(n) || 0), 0);
+  const fairnessWindowOpen = isFairnessWindowOpen({ timezone, teamAssignedToday });
+
   const episodesByTech = new Map();
   for (const episode of episodes) {
     if (!episodesByTech.has(episode.technicianId)) episodesByTech.set(episode.technicianId, []);
@@ -1714,53 +1750,89 @@ async function getAssignmentRiskSignals(workspaceId, input = {}) {
     }));
     const sameSubcategoryEpisodes = classificationMatches.filter((row) => row.sameSubcategory);
     const sameCategoryEpisodes = classificationMatches.filter((row) => row.sameCategory || row.sameLegacyCategory);
-    const recentReasons = [];
-    const recentHandBackReasons = [];
-    let storedCapacityReason = null;
-    for (const episode of techEpisodes) {
-      const stored = storedHandBacks.get(`${episode.ticketId}:${episode.technicianId}`);
-      let reason = null;
-      if (stored && stored.reasonCode && stored.reasonCode !== 'skipped') {
-        reason = `Handed back: ${stored.reasonLabel || stored.reasonCode}${stored.reasonNote ? ` — ${truncateText(stored.reasonNote, 140)}` : ''}`;
-        if (recentHandBackReasons.length < 3) {
-          recentHandBackReasons.push({ ticketId: episode.ticketId, code: stored.reasonCode, label: stored.reasonLabel, note: stored.reasonNote || null });
-        }
-        const sameDay = episode.endedAt && episode.endedAt >= todayStart && episode.endedAt <= todayEnd;
-        if (stored.reasonCode === 'capacity' && sameDay && !storedCapacityReason) storedCapacityReason = reason;
-      } else {
-        reason = findRiskReasonForEpisode(episode, reasonEntriesByTicket);
-      }
-      if (reason && !recentReasons.includes(reason)) recentReasons.push(reason);
-      if (recentReasons.length >= 3) break;
-    }
 
-    const busyReason = storedCapacityReason || recentReasons.find((reason) => RISK_REASON_PATTERN.test(reason));
     const techLeaves = leaveMap.get(tech.id) || [];
     const fullDayOff = techLeaves.some((leave) => leave.isFullDay !== false && leave.category === 'OFF');
     const fullDayWfh = techLeaves.some((leave) => leave.isFullDay !== false && leave.category === 'WFH');
     const site = siteByTech.get(tech.id) || null;
+    // 30 Nov 2026: a location hand-back only counts on a day they are remote
+    // again (WFH today, half days included, or a remote/home base) — never on
+    // a day they are in an office (a site visit is in an office).
+    const remoteToday = !site && (
+      techLeaves.some((leave) => leave.category === 'WFH')
+      || /\b(remote|home)\b/i.test(String(tech.location || ''))
+    );
+    const offToday = techLeaves.some((leave) => leave.category === 'OFF');
     const shift = getAgentShiftStatus(site ? { ...tech, timezone: site.timezone } : tech, timezone);
     const openTickets = openMap[tech.id] || 0;
     const todayAssigned = todayMap.get(tech.id) || 0;
 
-    let riskPenalty = 0;
-    if (sameTicketRejected) riskPenalty = Math.max(riskPenalty, 0.95);
-    if (fullDayOff) riskPenalty = Math.max(riskPenalty, 0.9);
-    if (busyReason) riskPenalty = Math.max(riskPenalty, 0.65);
-    if (sameDayEpisodes.length >= 2) riskPenalty = Math.max(riskPenalty, 0.45);
-    else if (sameDayEpisodes.length === 1) riskPenalty = Math.max(riskPenalty, 0.22);
-    if (sameSubcategoryEpisodes.length > 0) riskPenalty = Math.max(riskPenalty, 0.3);
-    if (!shift.onShift) riskPenalty = Math.max(riskPenalty, 0.15);
-    if (openTickets >= 15) riskPenalty = Math.max(riskPenalty, 0.25);
-    else if (openTickets >= 10) riskPenalty = Math.max(riskPenalty, 0.15);
+    // Every hand-back in the lookback, classified by what it says (30 Nov 2026):
+    // only skill/fit reasons count against a person in the subcategory.
+    const subcategoryByEpisode = new Map(classificationMatches.map((row) => [row.episode, row.sameSubcategory]));
+    const recentReasons = [];
+    const recentHandBackReasons = [];
+    const handBacks = [];
+    let busyReason = null;
+    let ignoredHandBacks = 0;
+    for (const episode of techEpisodes) {
+      const stored = storedHandBacks.get(`${episode.ticketId}:${episode.technicianId}`);
+      const sameDay = !!(episode.endedAt && episode.endedAt >= todayStart && episode.endedAt <= todayEnd);
+      const sameSubcategory = !!subcategoryByEpisode.get(episode);
+      const statedReason = !!(stored && stored.reasonCode && stored.reasonCode !== 'skipped');
+      let reason = null;
+      let noteGuess = null;
+      if (statedReason) {
+        reason = `Handed back: ${stored.reasonLabel || stored.reasonCode}${stored.reasonNote ? ` — ${truncateText(stored.reasonNote, 140)}` : ''}`;
+      } else {
+        noteGuess = findRiskReasonForEpisode(episode, reasonEntriesByTicket);
+        reason = noteGuess;
+      }
+      const kind = classifyHandBack({
+        code: statedReason ? stored.reasonCode : null,
+        note: statedReason ? stored.reasonNote : null,
+        noteGuess,
+      });
+      handBacks.push({ kind, sameDay, sameSubcategory });
+      const weighed = describeHandBackWeight({ kind, sameDay, sameSubcategory, remoteToday });
+      if (!weighed.counted && kind !== 'unknown' && kind !== 'fit') ignoredHandBacks += 1;
+      if (kind === 'capacity' && sameDay && !busyReason) busyReason = reason || 'Handed back today: busy or unavailable';
+      if (statedReason && recentHandBackReasons.length < 3) {
+        recentHandBackReasons.push({
+          ticketId: episode.ticketId,
+          code: stored.reasonCode,
+          label: stored.reasonLabel,
+          note: stored.reasonNote || null,
+          kind,
+          counted: weighed.counted,
+          why: weighed.why,
+        });
+      }
+      if (reason && recentReasons.length < 3 && !recentReasons.includes(reason)) recentReasons.push(reason);
+    }
 
-    const activeSuppression = sameTicketRejected || fullDayOff || !!busyReason
+    const assessment = assessCandidateRisk({
+      sameTicketRejected,
+      fullDayOff,
+      offToday,
+      remoteToday,
+      onShift: shift.onShift,
+      openTickets,
+      todayAssigned,
+      handBacks,
+      fairnessWindowOpen,
+      restricted: isRestrictiveRoutingNote(tech.routingGuidance),
+    });
+    const { riskPenalty } = assessment;
+
+    const activeSuppression = assessment.suppressed
       ? {
         active: true,
         reason: sameTicketRejected
           ? 'same_ticket_rejected'
           : fullDayOff ? 'full_day_leave' : 'recent_busy_or_unavailable_rejection',
         until: new Date(Date.now() + minutesUntilEndOfLocalDay(timezone) * 60 * 1000).toISOString(),
+        ...(busyReason && !sameTicketRejected && !fullDayOff ? { detail: truncateText(busyReason, 180) } : {}),
       }
       : { active: false, reason: null, until: null };
     const riskLevel = riskLevelFromPenalty(riskPenalty);
@@ -1790,15 +1862,25 @@ async function getAssignmentRiskSignals(workspaceId, input = {}) {
         openTickets,
         todayAssigned,
       },
-      riskPenalty: Number(riskPenalty.toFixed(2)),
+      riskPenalty,
       riskLevel,
       availabilitySuppression: activeSuppression,
+      // 30 Nov 2026: what the hand-backs in the lookback said, and how many
+      // actually counted (only skill/fit reasons count in the subcategory).
+      handBackSignals: {
+        ...assessment.handBackSignals,
+        countedInSubcategory: assessment.countedSubcategoryHandBacks,
+        remoteToday,
+      },
+      fairness: assessment.fairness,
       rankingAdvice: buildRiskAdvice({
         riskLevel,
         sameTicketRejected,
         activeSuppression,
         sameDayRejectedCount: sameDayEpisodes.length,
-        sameSubcategoryRejectedCount: sameSubcategoryEpisodes.length,
+        countedSubcategoryHandBacks: assessment.countedSubcategoryHandBacks,
+        fairness: assessment.fairness,
+        ignoredHandBacks,
       }),
     };
   }).sort((a, b) => b.riskPenalty - a.riskPenalty || b.sameDayRejectedCount - a.sameDayRejectedCount);
@@ -1819,8 +1901,10 @@ async function getAssignmentRiskSignals(workspaceId, input = {}) {
       assessedCandidates: candidates.length,
       highRiskCount: candidates.filter((candidate) => ['high', 'critical'].includes(candidate.riskLevel)).length,
       suppressedCount: candidates.filter((candidate) => candidate.availabilitySuppression.active).length,
+      noTicketsTodayCount: candidates.filter((candidate) => candidate.fairness?.noTicketsToday).length,
+      fairnessWindowOpen,
     },
-    note: 'Use these signals as internal ranking context. Do not expose rejection/capacity details in agentBriefingHtml.',
+    note: 'Use these signals as internal ranking context. Hand-backs for location, busyness or sharing the load are not evidence of poor fit; a fairness flag means the person has had no tickets yet today. Do not expose rejection/capacity details in agentBriefingHtml.',
   };
 }
 
@@ -2088,6 +2172,7 @@ async function findMatchingAgents(workspaceId, criteria, ticketId = null) {
         riskPenalty: risk.riskPenalty,
         riskLevel: risk.riskLevel,
         availabilitySuppression: risk.availabilitySuppression,
+        fairness: risk.fairness || null,
         rankingAdvice: risk.rankingAdvice,
       } : null;
       result.previouslyRejectedThisTicket = !!risk?.sameTicketRejected;

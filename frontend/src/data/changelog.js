@@ -1,6 +1,14 @@
-export const APP_VERSION = '4.4.32-preview';
+export const APP_VERSION = '4.4.33-preview';
 
 export const changelog = [
+  {
+    version: '4.4.33-preview',
+    date: 'November 30, 2026',
+    entries: [
+      { type: 'fixed', html: '<strong>Level match no longer skips people with a helpful routing note</strong> &mdash; a note that gives someone <em>more</em> work (&ldquo;phone tickets go to &hellip;&rdquo;) stopped Level match from ever giving them a ticket on a light day. Only notes that limit work (&ldquo;only when nobody else&rdquo;, &ldquo;don&rsquo;t assign &hellip;&rdquo;) do that now. Time-zone fit follows the same rule.' },
+      { type: 'improved', html: '<strong>Fairer reading of hand-backs</strong> &mdash; the AI now counts a hand-back against someone only when it was about skill or fit. &ldquo;I&rsquo;m at home today&rdquo; doesn&rsquo;t count on days they&rsquo;re in the office, &ldquo;too busy&rdquo; only counts that day, and &ldquo;share the load&rdquo; doesn&rsquo;t count. After 11 am, someone on shift with no tickets yet is preferred when candidates are equally suited (not for people with a limiting note or a heavy queue).' },
+    ],
+  },
   {
     version: '4.4.32-preview',
     date: 'November 29, 2026',

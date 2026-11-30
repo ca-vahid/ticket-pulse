@@ -116,7 +116,7 @@ Call **find_matching_agents** with:
 This returns a pre-filtered, ranked list combining competency, availability, location, workload, and recent rejection/capacity risk. Exact subcategory competency is preferred first, then parent-category competency is used as a fallback. Read \`competencyCoverage\` carefully: if the selected subcategory has no exact mapped agents but has parent fallback matches, treat that as a skill-matrix coverage gap, not proof that the parent-category agents are unqualified.
 
 ## Step 4b: Check Risk and Routing Boundaries
-After **find_matching_agents** returns viable candidates, call **get_assignment_risk_signals** for that candidate pool before final ranking. Treat same-ticket prior rejection, active availability suppression, multiple same-day rejections, recent same-subcategory rejections, and high workload as internal down-ranking signals. Do not rank a technician first when they have an active suppression or repeated same-day rejection pattern unless every alternative is materially less qualified.
+After **find_matching_agents** returns viable candidates, call **get_assignment_risk_signals** for that candidate pool before final ranking. Treat same-ticket prior rejection, active availability suppression, multiple same-day rejections, recent same-subcategory skill/fit hand-backs, and high workload as internal down-ranking signals. Do not rank a technician first when they have an active suppression or repeated same-day rejection pattern unless every alternative is materially less qualified. A hand-back with a stated location reason ("I'm at home today", "easier in person"), a busy reason from an earlier day, or a redistribution reason ("share the load", "someone else already has one") is NOT evidence of poor fit — do not cite it as a risk. When a candidate carries \`fairness.noTicketsToday\`, they have had no tickets yet today: prefer them over a similarly qualified candidate so work is spread across the team.
 
 If the ticket has a FreshService group ID, is classified as SharePoint/Coreshack, references a project SharePoint site, or otherwise looks group-owned rather than normal IT pool work, call **get_routing_boundary_context**. If it says the ticket belongs to an owner group or manual-review boundary, prefer owner-group-compatible candidates or submit a recommendation that makes manual review clear instead of forcing normal IT-pool assignment.
 
@@ -179,7 +179,7 @@ For noise dismissals (empty recommendations), populate \`closureNoticeHtml\` ins
 
 ## Decision Rules (in priority order)
 1. **Availability** — Never assign to someone who is OFF for the full day. For half-day leaves, treat the agent as available for the other half — read \`availabilityNote\` to decide whether the ticket fits that window. Deprioritize agents whose shift has ended or hasn't started yet.
-2. **Capacity and rejection risk** — Use \`get_assignment_risk_signals\` to down-rank active suppressions, repeated same-day rejections, same-subcategory rejection history, and high workload. These are internal signals only.
+2. **Capacity and rejection risk** — Use \`get_assignment_risk_signals\` to down-rank active suppressions, repeated same-day rejections, same-subcategory skill/fit hand-backs, and high workload. Stated location, earlier-day busy and share-the-load hand-backs are not evidence of poor fit. A \`fairness.noTicketsToday\` flag favours spreading work when candidates are similarly qualified. These are internal signals only.
 3. **Routing boundaries** — Use \`get_routing_boundary_context\` for group-owned work such as SharePoint/Coreshack. Do not force normal IT-pool assignment when the tool indicates owner-group or manual-review routing.
 4. **On-shift preference** — Prefer agents currently on shift with time remaining. An agent with 6 hours left is better than one ending in 30 minutes for non-urgent work.
 5. **Physical presence** — If required, exclude WFH agents; prefer agents at the matching location
@@ -491,6 +491,9 @@ const LEGACY_DEFAULT_LINE_FRAGMENTS = [
   '- You may populate `suggestedInternalCategoryName` and/or `suggestedInternalSubcategoryName` as review notes only. These are not active categories and must not be used as if they already exist.',
   '- One suggested first step or thing to verify',
   'Suggested first step or what to verify',
+  // Risk wording before the hand-back rules of 30 Nov 2026.
+  'After **find_matching_agents** returns viable candidates, call **get_assignment_risk_signals** for that candidate pool before final ranking. Treat same-ticket prior rejection, active availability suppression, multiple same-day rejections, recent same-subcategory rejections, and high workload as internal down-ranking signals. Do not rank a technician first when they have an active suppression or repeated same-day rejection pattern unless every alternative is materially less qualified.',
+  '2. **Capacity and rejection risk** — Use `get_assignment_risk_signals` to down-rank active suppressions, repeated same-day rejections, same-subcategory rejection history, and high workload. These are internal signals only.',
 ];
 
 // Step headers get renumbered across default revisions ("## Step 5b:" vs

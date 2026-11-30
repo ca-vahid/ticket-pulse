@@ -18,7 +18,27 @@ describe('prompt upgrade helpers', () => {
     expect(DEFAULT_SYSTEM_PROMPT).toContain('get_requester_site_context');
     expect(DEFAULT_SYSTEM_PROMPT).toContain('get_assignment_risk_signals');
     expect(DEFAULT_SYSTEM_PROMPT).toContain('get_routing_boundary_context');
-    expect(DEFAULT_SYSTEM_PROMPT).toContain('same-subcategory rejection');
+    expect(DEFAULT_SYSTEM_PROMPT).toContain('same-subcategory skill/fit hand-backs');
+  });
+
+  // 30 Nov 2026: stated location / busy / redistribution hand-backs are not
+  // evidence of poor fit, and the fairness flag favours spreading work.
+  test('default prompt says which hand-backs are not fit evidence and reads the fairness flag', () => {
+    expect(DEFAULT_SYSTEM_PROMPT).toContain('is NOT evidence of poor fit');
+    expect(DEFAULT_SYSTEM_PROMPT).toContain('fairness.noTicketsToday');
+  });
+
+  test('the pre-30-Nov risk wording still reads as default lineage (wholesale refresh allowed)', () => {
+    const oldStep = 'After **find_matching_agents** returns viable candidates, call **get_assignment_risk_signals** for that candidate pool before final ranking. Treat same-ticket prior rejection, active availability suppression, multiple same-day rejections, recent same-subcategory rejections, and high workload as internal down-ranking signals. Do not rank a technician first when they have an active suppression or repeated same-day rejection pattern unless every alternative is materially less qualified.';
+    const oldRule = '2. **Capacity and rejection risk** — Use `get_assignment_risk_signals` to down-rank active suppressions, repeated same-day rejections, same-subcategory rejection history, and high workload. These are internal signals only.';
+    const stale = DEFAULT_SYSTEM_PROMPT
+      .replace(/^After \*\*find_matching_agents\*\* returns viable candidates.*$/m, oldStep)
+      .replace(/^2\. \*\*Capacity and rejection risk\*\*.*$/m, oldRule)
+      .replace(/.*get_routing_boundary_context.*\n/g, '');
+    expect(stale).toContain(oldStep);
+    expect(stale).toContain(oldRule);
+    expect(needsPromptUpgrade(stale)).toBe(true);
+    expect(upgradeLegacyPrompt(stale)).toBe(DEFAULT_SYSTEM_PROMPT);
   });
 
   test('detects and upgrades prompts with stale after-hours queue guidance', () => {
@@ -46,7 +66,7 @@ describe('prompt upgrade helpers', () => {
   test('detects prompts missing assignment risk signal tooling', () => {
     const stale = DEFAULT_SYSTEM_PROMPT
       .replace(/.*get_assignment_risk_signals.*\n/g, '')
-      .replace(/.*same-subcategory rejection.*\n/g, '');
+      .replace(/.*same-subcategory (rejection|skill\/fit).*\n/g, '');
 
     expect(needsPromptUpgrade(stale)).toBe(true);
     expect(upgradeLegacyPrompt(stale)).toBe(DEFAULT_SYSTEM_PROMPT);
