@@ -26,6 +26,7 @@ import { parseForwardedMail, stripSubjectPrefixes } from '../utils/forwardedMail
 import { looksLikeLoopMail } from '../utils/loopMail.js';
 import { looksLikeHelpdeskAck } from '../utils/helpdeskAck.js';
 import { machineSenderMatch } from './machineSenderService.js';
+import { parsePartnerHandoff } from '../utils/partnerHandoffParser.js';
 
 // Mirrors mailboxIngestService.LOOP_SENDERS (kept local to avoid a module cycle).
 const LOOP_SENDERS = /(mailer-daemon|postmaster|no-?reply|donotreply|do-not-reply)@/i;
@@ -311,10 +312,17 @@ function pickRequester(externals, parsed, originalOk) {
  *   - the quoted sender is not the requester of a ticket handed over to this
  *     team (that mail is the team's side of our own hand-over).
  * Lookups that fail mean null (today's behaviour). Never throws.
+ * QA 11-30 #4: the partner's structured hand-off format is tried first
+ * (partnerHandoffIntake) and, when it matches, returns the same shape.
  */
 export async function partnerForwardIntake(connection, email, partner, { ownAddresses = [], reply = null } = {}) {
   if (!partner) return null;
   try {
+    // QA 11-30 #4: the partner's structured "[Handoff]" mail first (it has no
+    // forward prefix or header block, so the forward parse never sees it).
+    const handoff = await partnerHandoffIntake(connection, email, partner, { ownAddresses, reply });
+    if (handoff) return handoff;
+
     const parsed = parseForwardedMail({ html: email?.bodyHtml, text: email?.bodyText, subject: String(email?.subject || '') });
     if (!parsed.isForward) return null;
     const explicitForward = parsed.subjectPrefix?.kind === 'forward' || parsed.marker === 'gmail' || parsed.marker === 'apple';
@@ -325,22 +333,8 @@ export async function partnerForwardIntake(connection, email, partner, { ownAddr
     const original = parsed.original || {};
     const originalEmail = normalizeEmail(original.email);
     const from = normalizeEmail(email?.from);
-    const partnerSide = new Set([from, normalizeEmail(email?.onBehalfOf?.email), normalizeEmail(partner.email)].filter(Boolean));
-    const ours = [...mailboxAddresses(connection), ...(Array.isArray(ownAddresses) ? ownAddresses : [])];
-    const originalOk = Boolean(originalEmail)
-      && EMAIL_SHAPE.test(originalEmail)
-      && !partnerSide.has(originalEmail)
-      && !isMailboxAddress(originalEmail, ours)
-      && !LOOP_SENDERS.test(originalEmail);
-    if (!originalOk) return null;
-
+    if (!(await partnerRequesterOk(connection, email, partner, originalEmail, ownAddresses))) return null;
     const workspaceId = connection?.workspaceId;
-    if (await machineSenderMatch(workspaceId, originalEmail)) return null;
-    const workspace = await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { internalDomains: true } });
-    const domains = (Array.isArray(workspace?.internalDomains) ? workspace.internalDomains : [])
-      .map((d) => String(d || '').trim().toLowerCase().replace(/^@/, '')).filter(Boolean);
-    const domain = originalEmail.split('@')[1] || '';
-    if (domains.length && !domains.some((d) => domain === d || domain.endsWith(`.${d}`))) return null;
     if (partner.label) {
       const handedOver = await prisma.ticket.findFirst({
         where: {
@@ -375,6 +369,115 @@ function buildPartnerForward({ partner, from, parsed, original, originalEmail, r
       },
     },
   };
+}
+
+/**
+ * The requester checks every partner-filed ticket shares (forward or
+ * structured hand-off): a real address, not the partner's own side (From,
+ * on-behalf-of, the team row), not one of our mailboxes, not a delivery or
+ * no-reply address, not a machine sender, and inside the workspace's
+ * internal domains when it has them. Lookups that fail throw (the callers
+ * treat that as "not a partner forward").
+ */
+async function partnerRequesterOk(connection, email, partner, address, ownAddresses = [], { failClosed = false } = {}) {
+  const candidate = normalizeEmail(address);
+  const from = normalizeEmail(email?.from);
+  const partnerSide = new Set([from, normalizeEmail(email?.onBehalfOf?.email), normalizeEmail(partner?.email)].filter(Boolean));
+  const ours = [...mailboxAddresses(connection), ...(Array.isArray(ownAddresses) ? ownAddresses : [])];
+  const ok = Boolean(candidate)
+    && EMAIL_SHAPE.test(candidate)
+    && !partnerSide.has(candidate)
+    && !isMailboxAddress(candidate, ours)
+    && !LOOP_SENDERS.test(candidate);
+  if (!ok) return false;
+  const workspaceId = connection?.workspaceId;
+  if (await machineSenderMatch(workspaceId, candidate)) return false;
+  const workspace = await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { internalDomains: true } });
+  const domains = (Array.isArray(workspace?.internalDomains) ? workspace.internalDomains : [])
+    .map((d) => String(d || '').trim().toLowerCase().replace(/^@/, '')).filter(Boolean);
+  const domain = candidate.split('@')[1] || '';
+  if (domains.length) return domains.some((d) => domain === d || domain.endsWith(`.${d}`));
+  // No internal domains configured. `failClosed` (the structured hand-off):
+  // only someone on the partner's own domain, never an outsider by default.
+  if (failClosed) {
+    const partnerDomains = new Set([from, normalizeEmail(partner?.email)].map((a) => a.split('@')[1] || '').filter(Boolean));
+    return partnerDomains.has(domain);
+  }
+  return true;
+}
+
+/**
+ * QA 11-30 #4 — a partner team's structured hand-off ("[Handoff] … request
+ * from <name> - <subject> [#REF]", a Requester / Category detected /
+ * Reference / Original subject table, then an "Original message" block; see
+ * utils/partnerHandoffParser.js). Filed like a partner forward: the person in
+ * the Requester row is the requester, the team the forwarder, the Original
+ * subject the subject, the Original message the description; Reference and
+ * Category detected ride in the decision details and the forwarding note.
+ *
+ * Only from a partner team (the caller passes `partner`), never for an
+ * automatic REPLY (out-of-office, bounce; a triage system's auto-generated
+ * mail is the format itself), never when the partner's words above the rows
+ * read as their help desk's own receipt, and only with an acceptable
+ * requester (partnerRequesterOk, failing CLOSED: with no internal domains
+ * configured only an address on the partner's own domain is accepted).
+ * Unlike the forward rule, a requester of a ticket we
+ * handed over to this team is NOT refused here: that rule guards against the
+ * partner's notices about OUR hand-over, which never use this format.
+ */
+export async function partnerHandoffIntake(connection, email, partner, { ownAddresses = [], reply = null } = {}) {
+  if (!partner) return null;
+  const handoff = parsePartnerHandoff({ html: email?.bodyHtml, text: email?.bodyText, subject: String(email?.subject || '') });
+  if (!handoff) return null;
+  if (looksLikeLoopMail(email || {}, null, { helpdesk: true })) return null;
+  // The partner's own words above the rows are not their help desk's receipt.
+  if (looksLikeHelpdeskAck({ subject: email?.subject, text: handoff.introText || '' })) return null;
+  if (!(await partnerRequesterOk(connection, email, partner, handoff.requester.email, ownAddresses, { failClosed: true }))) return null;
+
+  const from = normalizeEmail(email?.from);
+  const facts = [
+    handoff.reference ? `Reference: ${handoff.reference}` : null,
+    handoff.category ? `Category detected: ${handoff.category}` : null,
+    handoff.originalSubject ? `Original subject: ${handoff.originalSubject}` : null,
+  ].filter(Boolean);
+  const noteText = [`Handed to us by ${partner.label || from} (structured hand-off).`, ...facts].join('\n');
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const noteHtml = `<p>${esc(`Handed to us by ${partner.label || from} (structured hand-off).`)}</p>${
+    facts.length ? `<p>${facts.map(esc).join('<br>')}</p>` : ''}`;
+  const original = {
+    email: handoff.requester.email,
+    name: handoff.requester.name || null,
+    subject: handoff.originalSubject || null,
+    date: null,
+    dateRaw: null,
+    to: [],
+    cc: [],
+  };
+  // The forward parser's shape, so the existing forward filing path is reused as is.
+  const parsed = {
+    isForward: true,
+    client: 'partner_handoff',
+    marker: 'partner_handoff',
+    subjectPrefix: null,
+    hasHeaderBlock: false,
+    original,
+    originalHtml: handoff.originalHtml,
+    originalText: handoff.originalText,
+    noteText,
+    noteHtml,
+  };
+  const intake = buildPartnerForward({ partner, from, parsed, original, originalEmail: handoff.requester.email, reply: reply || looksLikeReply(email) });
+  intake.subject = handoff.subject || null;
+  intake.handoff = { reference: handoff.reference, category: handoff.category, originalSubject: handoff.originalSubject };
+  intake.decision.details = {
+    ...intake.decision.details,
+    format: 'partner_handoff',
+    reference: handoff.reference,
+    categoryDetected: handoff.category,
+    originalSubject: handoff.originalSubject,
+    originalBlock: handoff.hasOriginalBlock,
+  };
+  return intake;
 }
 
 /**
@@ -541,7 +644,7 @@ export async function classifyIntake(connection, email, {
 export { stripSubjectPrefixes as stripSubject };
 
 export default {
-  resolveAgentSender, looksLikeReply, classifyIntake, partnerForwardIntake, prepareAgentContext, recipientRoles,
+  resolveAgentSender, looksLikeReply, classifyIntake, partnerForwardIntake, partnerHandoffIntake, prepareAgentContext, recipientRoles,
   isKnownReference, newTicketPolicy, agentCcIntakeEnabled, headerMessageIds, isMailboxAddress, mailboxAddresses, normalizeEmail,
   stripSubject: stripSubjectPrefixes,
 };

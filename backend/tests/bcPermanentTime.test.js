@@ -23,6 +23,7 @@ jest.unstable_mockModule('../src/utils/logger.js', () => ({ default: loggerMock 
 
 const { default: businessCalendarService } = await import('../src/services/businessCalendarService.js');
 const { handoverInstant } = await import('../src/services/urgentResponse/rules.js');
+const { zonedDayStart, zonedDayEnd } = await import('../src/utils/zonedBoundaries.js');
 
 const VANCOUVER = 'America/Vancouver';
 const WEEKDAYS_9_5 = [1, 2, 3, 4, 5].map((dayOfWeek) => ({
@@ -46,6 +47,13 @@ describeCurrent('BC keeps UTC-7 across 1 Nov 2026', () => {
   test('on-call handover at 17:00 on Mon 2 Nov is 00:00Z, the same offset as October', () => {
     expect(handoverInstant('2026-10-12', '17:00', VANCOUVER).toISOString()).toBe('2026-10-13T00:00:00.000Z');
     expect(handoverInstant('2026-11-02', '17:00', VANCOUVER).toISOString()).toBe('2026-11-03T00:00:00.000Z');
+  });
+
+  test('a date-only filter day after 1 Nov 2026 is 07:00Z to 06:59:59.999Z the next day', () => {
+    expect(zonedDayStart('2026-11-30', VANCOUVER).toISOString()).toBe('2026-11-30T07:00:00.000Z');
+    expect(zonedDayEnd('2026-11-30', VANCOUVER).toISOString()).toBe('2026-12-01T06:59:59.999Z');
+    // The same window as in October: BC no longer falls back.
+    expect(zonedDayStart('2026-10-15', VANCOUVER).toISOString()).toBe('2026-10-15T07:00:00.000Z');
   });
 
   test('Toronto is 2 hours ahead of Vancouver in winter and 3 in summer', () => {

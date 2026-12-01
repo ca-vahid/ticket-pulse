@@ -31,7 +31,7 @@ import { fsConversationEntryId, parseFsConversationId } from '../utils/fsEntryId
 import { isFsReplyAsAgentEnabled } from './fsReplyAsAgentService.js';
 import { isFsBornRepliesViaTicketPulseEnabled } from './fsBornReplyLaneService.js';
 import { createHash } from 'node:crypto';
-import { handOverClearedOnReopen } from '../utils/handOverMarker.js';
+import { handOverClearedOnReopen, HAND_OVER_CLEARED } from '../utils/handOverMarker.js';
 
 // FS agent id by (workspace, e-mail) for reply attribution — see _fsAgentIdByEmail.
 const FS_AGENT_ID_CACHE = new Map();
@@ -42,7 +42,7 @@ import watcherNotificationService from './watcherNotificationService.js';
 import customFieldService from './customFieldService.js';
 import queueCardConfigService from './queueCardConfigService.js';
 import ticketFormConfigService from './ticketFormConfigService.js';
-import { zonedStartOfMonth, zonedStartOfWeek, zonedStartOfYear } from '../utils/zonedBoundaries.js';
+import { zonedStartOfMonth, zonedStartOfWeek, zonedStartOfYear, isDateOnly, zonedDayStart, zonedDayEnd } from '../utils/zonedBoundaries.js';
 import { createdWindowDays, createdWindowStart } from '../utils/createdWindow.js';
 import { resolveCategoryNames } from './categoryNameResolver.js';
 import { decodeBasicEntities, looksLikeRealHtml, plainTextToHtml } from '../utils/htmlContent.js';
@@ -813,19 +813,19 @@ export function trustedReviewNeeded(customFields) {
 export const FIRST_RESPONSE_TRACKED = Object.freeze({ origin: 'ticketpulse' });
 
 /**
- * A from/to date pair → a Prisma range, or null. A date-only upper bound is
- * inclusive of that whole day (the createdFrom/createdTo rule).
+ * A from/to date pair → a Prisma range, or null (createdFrom/createdTo and
+ * resolvedFrom/resolvedTo). QA 11-30 #3: a date-only bound ('YYYY-MM-DD')
+ * is that calendar day in `timezone` (the workspace's, Pacific by default):
+ * the lower bound is its 00:00, the upper bound its 23:59:59.999 — never UTC
+ * midnight or the server's own clock. A full ISO date-time is used as given.
  */
-export function parseDateRange(fromRaw, toRaw) {
+export function parseDateRange(fromRaw, toRaw, timezone = 'America/Vancouver') {
   if (!fromRaw && !toRaw) return null;
   const range = {};
-  const from = fromRaw ? new Date(fromRaw) : null;
-  const to = toRaw ? new Date(toRaw) : null;
+  const from = !fromRaw ? null : isDateOnly(fromRaw) ? zonedDayStart(String(fromRaw).trim(), timezone) : new Date(fromRaw);
+  const to = !toRaw ? null : isDateOnly(toRaw) ? zonedDayEnd(String(toRaw).trim(), timezone) : new Date(toRaw);
   if (from && !Number.isNaN(from.getTime())) range.gte = from;
-  if (to && !Number.isNaN(to.getTime())) {
-    if (/^\d{4}-\d{2}-\d{2}$/.test(String(toRaw))) to.setHours(23, 59, 59, 999);
-    range.lte = to;
-  }
+  if (to && !Number.isNaN(to.getTime())) range.lte = to;
   return Object.keys(range).length ? range : null;
 }
 
@@ -1101,7 +1101,7 @@ class TicketService {
     };
   }
 
-  async _applyFsEditNatively(ticket, workspaceId, input = {}, actor, { allowAssignableOnly = false, notifyLifecycle = true } = {}) {
+  async _applyFsEditNatively(ticket, workspaceId, input = {}, actor, { allowAssignableOnly = false, assignableOnlyFact = false, notifyLifecycle = true } = {}) {
     const numOrNull = (v) => (v === null || v === '' ? null : Number(v));
     const fields = {};
     if (input.priority !== undefined) fields.priority = Number(input.priority);
@@ -1146,7 +1146,7 @@ class TicketService {
     if (input.assignedTechId !== undefined) {
       const techId = input.assignedTechId === null || input.assignedTechId === '' ? null : Number(input.assignedTechId);
       await step(['assignedTechId'], () => this.assignTicket(ticket.id, workspaceId, techId, actor, {
-        handBack: input.handBack ?? null, allowAssignableOnly, notifyLifecycle,
+        handBack: input.handBack ?? null, allowAssignableOnly, ...(assignableOnlyFact ? { assignableOnlyFact: true } : {}), notifyLifecycle,
       }));
     }
     if (input.status !== undefined) {
@@ -1641,7 +1641,18 @@ class TicketService {
     return group.id;
   }
 
-  async _validateTechnician(workspaceId, technicianId, { allowAssignableOnly = false } = {}) {
+  /**
+   * The person a ticket may be assigned to, or a ValidationError.
+   *   allowAssignableOnly — a person picking in the app may choose an
+   *     assignable-only person (see below).
+   *   assignableOnlyFact — the assignment already happened elsewhere (the
+   *     FreshService mirror echo) or restores/copies an existing owner: it is
+   *     a fact, never a fresh pick, so it is never refused by the hand-over
+   *     gate. Implies allowAssignableOnly.
+   *   currentAssigneeId — the ticket's assignee now: re-saving the same
+   *     person is not a fresh pick either.
+   */
+  async _validateTechnician(workspaceId, technicianId, { allowAssignableOnly = false, assignableOnlyFact = false, currentAssigneeId = null } = {}) {
     const tech = await prisma.technician.findFirst({
       where: { id: technicianId, workspaceId, isActive: true },
       select: { id: true, name: true, freshserviceId: true, origin: true },
@@ -1651,7 +1662,7 @@ class TicketService {
     // own tickets here but stay out of the dashboard, analytics and AI lists.
     // Only a person picking in the app may choose them (review N1): workflow
     // nodes, macros, API v1 and the pipeline stay on the active team.
-    if (!allowAssignableOnly) throw new ValidationError('Technician not found in this workspace');
+    if (!allowAssignableOnly && !assignableOnlyFact) throw new ValidationError('Technician not found in this workspace');
     const assignableOnly = await Promise.resolve()
       .then(() => prisma.technician.findFirst({
         where: { id: technicianId, workspaceId, assignableOnly: true },
@@ -1659,7 +1670,72 @@ class TicketService {
       }))
       .catch(() => null);
     if (!assignableOnly) throw new ValidationError('Technician not found in this workspace');
+    // QA 11-30 #5a: once the workspace offers "Hand over to <team>" in the
+    // assignee pickers, that team's work goes through the hand-over, not a
+    // fresh pick of one of its people. Facts (FreshService echo, restores) and
+    // the person already on the ticket are never refused.
+    const alreadyAssignee = currentAssigneeId !== null && currentAssigneeId !== undefined
+      && Number(currentAssigneeId) === Number(technicianId);
+    if (!assignableOnlyFact && !alreadyAssignee) {
+      const team = await this._handoverPickerTeam(workspaceId);
+      if (team) {
+        throw new ValidationError(`${assignableOnly.name || 'This person'}'s team now takes work through “Hand over to ${team.label}”.`);
+      }
+    }
     return { ...assignableOnly, assignableOnly: true };
+  }
+
+  /**
+   * The team shown as "Hand over to <team>" in the assignee pickers, under
+   * exactly the conditions the pickers use (frontend utils/handOver.js
+   * handOverHidesOtherTeams): an enabled team-forward row with an address,
+   * hand-over and "show in assignee list" on, AND native ticketing on for the
+   * workspace, AND a forward lane (getMeta's forwardAvailable). The first by
+   * name when there are several; null when no such row shows (or unreadable),
+   * so a pick is never refused while the pickers still list the people.
+   */
+  async _handoverPickerTeam(workspaceId) {
+    try {
+      const { default: teamForwardService } = await import('./teamForwardService.js');
+      const rows = await teamForwardService.list(workspaceId);
+      const team = (rows || []).find((r) => r.enabled !== false && r.email && r.handoverEnabled === true && r.showInAssignee === true) || null;
+      if (!team) return null;
+      const workspace = await Promise.resolve()
+        .then(() => prisma.workspace.findUnique({ where: { id: Number(workspaceId) }, select: { nativeTicketingEnabled: true } }))
+        .catch(() => null);
+      if (workspace?.nativeTicketingEnabled !== true) return null;
+      if (!(await this._forwardAvailable(workspaceId))) return null;
+      return team;
+    } catch (err) {
+      logger.warn(`Hand-over picker check skipped for workspace ${workspaceId} (non-fatal): ${err.message}`);
+      return null;
+    }
+  }
+
+  /**
+   * Can a forward (and so a hand-over) leave this workspace? A send-capable
+   * Graph mailbox, else SendGrid from the workspace's ingest address. Only
+   * when NEITHER exists does the composer warn up front (16 Sep 2026,
+   * Project Accounting). A failed check says yes, as getMeta always has.
+   */
+  async _forwardAvailable(workspaceId) {
+    try {
+      const [outbound, { default: graphMailClient }, { default: settingsRepository }] = await Promise.all([
+        pickOutboundMailbox(workspaceId),
+        import('../integrations/graphMailClient.js'),
+        import('./settingsRepository.js'),
+      ]);
+      const graphOk = Boolean(outbound) && typeof graphMailClient?.isConfigured === 'function' && graphMailClient.isConfigured();
+      let sendgridOk = false;
+      try {
+        const cfg = await settingsRepository.getSendGridConfig();
+        sendgridOk = Boolean(cfg?.apiKey || cfg?.sendgridApiKey || cfg?.key || cfg?.smtpHost);
+      } catch { sendgridOk = false; }
+      return graphOk || sendgridOk;
+    } catch (err) {
+      logger.debug?.(`forwardAvailable check skipped: ${err.message}`);
+      return true;
+    }
   }
 
   /**
@@ -2028,21 +2104,17 @@ class TicketService {
         where.assignedTechId = ids.length === 1 ? ids[0] : { in: ids };
       }
     }
+    // QA 11-30 #3: date-only bounds are whole days on the workspace clock
+    // (Pacific by default), DST-safe; full date-times are used as given.
+    const dateOnlyBounds = [query.createdFrom, query.createdTo, query.resolvedFrom, query.resolvedTo].some((v) => v && isDateOnly(v));
+    const boundsTimezone = dateOnlyBounds ? await workspaceTimezone(workspaceId) : 'America/Vancouver';
     if (query.createdFrom || query.createdTo) {
-      const range = {};
-      const from = query.createdFrom ? new Date(query.createdFrom) : null;
-      const to = query.createdTo ? new Date(query.createdTo) : null;
-      if (from && !Number.isNaN(from.getTime())) range.gte = from;
-      if (to && !Number.isNaN(to.getTime())) {
-        // Date-only upper bounds are inclusive of that whole day.
-        if (/^\d{4}-\d{2}-\d{2}$/.test(String(query.createdTo))) to.setHours(23, 59, 59, 999);
-        range.lte = to;
-      }
-      if (Object.keys(range).length) where.createdAt = range;
+      const range = parseDateRange(query.createdFrom, query.createdTo, boundsTimezone);
+      if (range) where.createdAt = range;
     }
     // Resolved date (5 Nov 2026, daily brief links): ?resolvedFrom / ?resolvedTo
     // — "resolved in the last 7 days". Same parsing as the created range.
-    const resolvedRange = parseDateRange(query.resolvedFrom, query.resolvedTo);
+    const resolvedRange = parseDateRange(query.resolvedFrom, query.resolvedTo, boundsTimezone);
     if (resolvedRange) where.resolvedAt = resolvedRange;
     // Date window (QA 10-16 #7): ?createdWithin=7d|30d|90d hides FINISHED
     // tickets created before the window; work still in progress always shows.
@@ -3874,26 +3946,7 @@ class TicketService {
       logger.debug?.(`Meta member name fill skipped: ${err.message}`);
     }
     members.sort((a, b) => (a.name || a.email).localeCompare(b.name || b.email));
-    // Forward leaves on the reply lanes: a send-capable Graph mailbox, else
-    // SendGrid from the workspace's ingest address. Only when NEITHER exists
-    // does the composer warn up front (16 Sep 2026, Project Accounting).
-    let forwardAvailable = true;
-    try {
-      const [outbound, { default: graphMailClient }, { default: settingsRepository }] = await Promise.all([
-        pickOutboundMailbox(workspaceId),
-        import('../integrations/graphMailClient.js'),
-        import('./settingsRepository.js'),
-      ]);
-      const graphOk = Boolean(outbound) && typeof graphMailClient?.isConfigured === 'function' && graphMailClient.isConfigured();
-      let sendgridOk = false;
-      try {
-        const cfg = await settingsRepository.getSendGridConfig();
-        sendgridOk = Boolean(cfg?.apiKey || cfg?.sendgridApiKey || cfg?.key || cfg?.smtpHost);
-      } catch { sendgridOk = false; }
-      forwardAvailable = graphOk || sendgridOk;
-    } catch (err) {
-      logger.debug?.(`Meta forwardAvailable check skipped: ${err.message}`);
-    }
+    const forwardAvailable = await this._forwardAvailable(workspaceId);
     return {
       nativeTicketingEnabled: workspace.nativeTicketingEnabled === true,
       // FreshService switch (FS exit A1): false when the workspace's FreshService
@@ -4941,7 +4994,7 @@ class TicketService {
    * our row — an FS failure (or silent non-acceptance) changes NOTHING
    * locally, so the two systems can never diverge through this path.
    */
-  async updateFsTicket(ticketId, workspaceId, input, actor, { allowAssignableOnly = false, notifyLifecycle = true, auditDetails = null, handOver = false } = {}) {
+  async updateFsTicket(ticketId, workspaceId, input, actor, { allowAssignableOnly = false, assignableOnlyFact = false, notifyLifecycle = true, auditDetails = null, handOver = false } = {}) {
     const ticket = await prisma.ticket.findFirst({
       where: { id: ticketId, workspaceId },
       include: TICKET_INCLUDE,
@@ -4955,7 +5008,7 @@ class TicketService {
     if (!(await this._fsBornWritable(ticket, workspaceId, 'writeback'))) {
       const adopted = await this._adoptForWrite(ticket, workspaceId, actor);
       if (!adopted) return this._importedLeftAsIs(ticket);
-      return this._applyFsEditNatively(adopted, workspaceId, input, actor, { allowAssignableOnly, notifyLifecycle, auditDetails });
+      return this._applyFsEditNatively(adopted, workspaceId, input, actor, { allowAssignableOnly, assignableOnlyFact, notifyLifecycle, auditDetails });
     }
 
     const workspace = await this._getWorkspace(workspaceId);
@@ -5041,7 +5094,9 @@ class TicketService {
         // A hand-over is not a hand-back: the ticket closes, nobody routes it.
         if (ticket.assignedTechId && !handOver) fsHandBack = normalizeHandBack(input.handBack) || { code: 'skipped', note: null };
       } else {
-        assignee = await this._validateTechnician(workspaceId, Number(input.assignedTechId), { allowAssignableOnly });
+        assignee = await this._validateTechnician(workspaceId, Number(input.assignedTechId), {
+          allowAssignableOnly, assignableOnlyFact, currentAssigneeId: ticket.assignedTechId ?? null,
+        });
         if (!assignee.freshserviceId || assignee.origin === 'local') {
           throw new ValidationError(`${assignee.name} is a local member (no FreshService license) and can only be assigned Ticket Pulse tickets, not FreshService tickets.`);
         }
@@ -5860,7 +5915,7 @@ class TicketService {
     return { ...updated, displayRef: ticketDisplayRef(updated), changed: true };
   }
 
-  async assignTicket(ticketId, workspaceId, technicianId, actor, { fromFreshService = false, handBack: handBackInput = null, allowAssignableOnly = false, notifyLifecycle = true, handOver = null } = {}) {
+  async assignTicket(ticketId, workspaceId, technicianId, actor, { fromFreshService = false, handBack: handBackInput = null, allowAssignableOnly = false, assignableOnlyFact = false, notifyLifecycle = true, handOver = null } = {}) {
     const ticket = await this._requireNativeTicket(ticketId, workspaceId);
     const targetId = technicianId === null || technicianId === undefined ? null : Number(technicianId);
     // QA 10-16 item 1: a change from one person to another may carry the same
@@ -5875,8 +5930,15 @@ class TicketService {
       ? normalizeHandBack(handBackInput)
       : (reassigning ? normalizeHandBack(handBackInput, { kind: HAND_BACK_KINDS.REASSIGN }) : null));
     // An assignment FreshService already made (mirror echo) is a fact, not a
-    // pick — it may name an assignable-only person too.
-    if (targetId !== null) await this._validateTechnician(workspaceId, targetId, { allowAssignableOnly: allowAssignableOnly || fromFreshService });
+    // pick — it may name an assignable-only person too, and the hand-over
+    // picker gate (QA 11-30 #5a) never refuses it.
+    if (targetId !== null) {
+      await this._validateTechnician(workspaceId, targetId, {
+        allowAssignableOnly,
+        assignableOnlyFact: assignableOnlyFact || fromFreshService,
+        currentAssigneeId: ticket.assignedTechId ?? null,
+      });
+    }
     if (ticket.assignedTechId === targetId) {
       return { ...ticket, displayRef: ticketDisplayRef(ticket), changed: false };
     }
@@ -7163,6 +7225,44 @@ class TicketService {
    * stays. A second call (double-click, another tab) while one runs, or on a
    * ticket already handed over, is a 409.
    */
+  /**
+   * QA 11-30 #2: cancel a handed-over ticket's parked workflow runs (status
+   * 'waiting': delay nodes, retry waits, coalescing "Ticket updated" runs) for
+   * every workflow except the hand-over's own (`ticket.handed_over`). Same
+   * shape as the engine's resume-time stop: status 'skipped', resume fields
+   * cleared, the reason in `error` (prefix 'handed_over'). One info line per
+   * run. Never throws: a hand-over is never undone by this bookkeeping.
+   */
+  async _cancelWorkflowRunsForHandOver(ticketId, teamLabel) {
+    const runs = await Promise.resolve()
+      .then(() => prisma.notificationWorkflowRun.findMany({
+        where: { ticketId: Number(ticketId), status: 'waiting', eventType: { not: 'ticket.handed_over' } },
+        select: { id: true, workflowId: true, eventType: true },
+      }))
+      .catch((err) => { logger.warn(`Hand-over of ticket ${ticketId}: waiting workflow runs not read (non-fatal): ${err.message}`); return []; });
+    let cancelled = 0;
+    for (const run of runs || []) {
+      const res = await Promise.resolve()
+        .then(() => prisma.notificationWorkflowRun.updateMany({
+          // status still 'waiting': a run the resume worker just picked up is left to its own check.
+          where: { id: run.id, status: 'waiting' },
+          data: {
+            status: 'skipped',
+            resumeAt: null,
+            resumeNodeId: null,
+            error: `handed_over: cancelled — the ticket was handed over to ${teamLabel || 'another team'}`,
+            completedAt: new Date(),
+          },
+        }))
+        .catch((err) => { logger.warn(`Hand-over of ticket ${ticketId}: run ${run.id} not cancelled (non-fatal): ${err.message}`); return null; });
+      if (res?.count) {
+        cancelled += 1;
+        logger.info(`Hand-over of ticket ${ticketId}: cancelled waiting workflow run ${run.id} (workflow ${run.workflowId}, ${run.eventType}) — handed over to ${teamLabel || 'another team'}`);
+      }
+    }
+    return cancelled;
+  }
+
   async handOverTicket(ticketId, workspaceId, input = {}, actor) {
     const key = `${workspaceId}:${ticketId}`;
     if (handOverInFlight.has(key)) {
@@ -7298,11 +7398,29 @@ class TicketService {
       } catch (err) { fail('close', err); }
     }
 
+    // QA 11-30 review: the close failed → the ticket is still open here and
+    // still ours. Take the marker off again, so it is not held out of every
+    // workflow and time trigger (the forward itself went; the card says so).
+    let markerCleared = false;
+    if (marked && !closed) {
+      try {
+        await prisma.ticket.update({ where: { id: ticket.id }, data: { ...HAND_OVER_CLEARED } });
+        markerCleared = true;
+        logger.warn(`Hand-over of ticket ${ticket.id} to ${team.label}: the close failed, so the hand-over marker was taken off again (the ticket stays open and keeps its workflows)`);
+      } catch (err) { fail('unmark', err); }
+    }
+    // QA 11-30 #2: closed and handed over — the partner team's now. Parked
+    // runs of the ticket's other workflows (a delay, a "remind in 3 days", a
+    // coalescing "Ticket updated") must not wake up and mail anyone. The
+    // marker on a closed ticket also stops new runs (handedOverHoldSkip).
+    if (marked && closed) await this._cancelWorkflowRunsForHandOver(ticket.id, team.label);
+
     // 3. The outcome on the card, the audit row, the event and the broadcast.
     const outcome = {
       ...(entry?.rawPayload && typeof entry.rawPayload === 'object' ? entry.rawPayload : {}),
       closed,
       unassigned,
+      ...(markerCleared ? { markerCleared: true } : {}),
       ...(fsNote ? { freshserviceNote: true } : {}),
       ...(failures.length ? { failedSteps: failures.map((f) => f.step) } : {}),
     };
@@ -7324,6 +7442,7 @@ class TicketService {
       requesterNotice,
       closed,
       unassigned,
+      ...(markerCleared ? { markerCleared: true } : {}),
       ...(failures.length ? { failedSteps: failures.map((f) => f.step) } : {}),
     });
     if (marked) {

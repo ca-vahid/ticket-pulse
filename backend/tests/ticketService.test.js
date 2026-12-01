@@ -1128,7 +1128,8 @@ describe('ticketService.listTickets sorting', () => {
   test('resolvedFrom/resolvedTo filter on resolvedAt and switch off the created-date window (5 Nov 2026)', async () => {
     await ticketService.listTickets(1, { segment: 'resolved', assignee: '7', resolvedFrom: '2026-10-29', createdWithin: '7d' });
     const where = prismaMock.ticket.findMany.mock.calls.at(-1)[0].where;
-    expect(where.resolvedAt.gte.toISOString()).toBe(new Date('2026-10-29').toISOString());
+    // QA 11-30 #3: the start of 29 Oct in Pacific time (PDT, UTC-7), not UTC midnight.
+    expect(where.resolvedAt.gte.toISOString()).toBe('2026-10-29T07:00:00.000Z');
     expect(JSON.stringify(where)).not.toContain('"createdAt"');
   });
 
@@ -1307,13 +1308,37 @@ describe('ticketService.deriveQueueState (Phase QX)', () => {
     expect(deriveStateChip(tp({ frDueBy: future, assignedTechId: 7 }), false)).toBe('response_due');
   });
 
-  test('parseDateRange: date-only upper bound covers the whole day; bad input → null', () => {
-    const r = parseDateRange('2026-10-29', '2026-11-05');
-    expect(r.gte.toISOString()).toBe(new Date('2026-10-29').toISOString());
-    expect(r.lte.getHours()).toBe(23);
+  test('parseDateRange: date-only bounds are whole Pacific days; bad input → null', () => {
+    // QA 11-30 #3: 29 Oct 00:00 PDT … 5 Nov 23:59:59.999 PST (2025: Vancouver
+    // left daylight time on 2 Nov). 2025, not 2026: BC keeps UTC-7 from Nov 2026
+    // and that answer depends on the runtime's tz data (bcPermanentTime.test.js).
+    const r = parseDateRange('2025-10-29', '2025-11-05');
+    expect(r.gte.toISOString()).toBe('2025-10-29T07:00:00.000Z');
+    expect(r.lte.toISOString()).toBe('2025-11-06T07:59:59.999Z');
     expect(parseDateRange(null, null)).toBeNull();
     expect(parseDateRange('nope', null)).toBeNull();
+    expect(parseDateRange('2026-02-30', null)).toBeNull();
     expect(FIRST_RESPONSE_TRACKED).toEqual({ origin: 'ticketpulse' });
+  });
+
+  test('parseDateRange at the DST edges: the day the clocks change is 23 / 25 hours long', () => {
+    // 8 Mar 2026: Vancouver springs forward (PST → PDT).
+    const spring = parseDateRange('2026-03-08', '2026-03-08');
+    expect(spring.gte.toISOString()).toBe('2026-03-08T08:00:00.000Z');
+    expect(spring.lte.toISOString()).toBe('2026-03-09T06:59:59.999Z');
+    // 2 Nov 2025: Vancouver falls back (PDT → PST), the last time it did.
+    const fall = parseDateRange('2025-11-02', '2025-11-02');
+    expect(fall.gte.toISOString()).toBe('2025-11-02T07:00:00.000Z');
+    expect(fall.lte.toISOString()).toBe('2025-11-03T07:59:59.999Z');
+  });
+
+  test('parseDateRange: full ISO date-times are used exactly as given; another workspace zone is honoured', () => {
+    const iso = parseDateRange('2026-11-01T00:00:00.000Z', '2026-11-01T12:30:00Z');
+    expect(iso.gte.toISOString()).toBe('2026-11-01T00:00:00.000Z');
+    expect(iso.lte.toISOString()).toBe('2026-11-01T12:30:00.000Z');
+    const toronto = parseDateRange('2026-11-30', '2026-11-30', 'America/Toronto');
+    expect(toronto.gte.toISOString()).toBe('2026-11-30T05:00:00.000Z');
+    expect(toronto.lte.toISOString()).toBe('2026-12-01T04:59:59.999Z');
   });
 
   test('custom status registry: custom terminal → null, custom Pending-base pauses, custom Open-base runs', () => {

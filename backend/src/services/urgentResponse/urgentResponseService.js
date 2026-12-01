@@ -775,13 +775,14 @@ class UrgentResponseService {
    * Pulse ticket directly, a FreshService ticket through the confirmed
    * write-back. Throws when the write is refused (group membership, FS busy…).
    */
-  async moveTicket(ticket, toTech, { allowAssignableOnly = false } = {}) {
+  async moveTicket(ticket, toTech, { allowAssignableOnly = false, assignableOnlyFact = false } = {}) {
     const { default: ticketService } = await import('../ticketService.js');
+    const options = { allowAssignableOnly, ...(assignableOnlyFact ? { assignableOnlyFact: true } : {}) };
     if (ticket.origin === 'ticketpulse') {
-      await ticketService.assignTicket(ticket.id, ticket.workspaceId, toTech.id, { ...ACTOR }, { allowAssignableOnly });
+      await ticketService.assignTicket(ticket.id, ticket.workspaceId, toTech.id, { ...ACTOR }, options);
       return { via: 'ticketpulse' };
     }
-    await ticketService.updateFsTicket(ticket.id, ticket.workspaceId, { assignedTechId: toTech.id }, { ...ACTOR }, { allowAssignableOnly });
+    await ticketService.updateFsTicket(ticket.id, ticket.workspaceId, { assignedTechId: toTech.id }, { ...ACTOR }, options);
     return { via: 'freshservice_writeback' };
   }
 
@@ -1586,7 +1587,8 @@ class UrgentResponseService {
     const claimed = await prisma.urgentResponseAction.updateMany({ where: { id: row.id, undoneAt: null }, data: { undoneAt: now, undoneBy: by } });
     if (!claimed.count) throw new ConflictError('This has already been undone');
     try {
-      await this.moveTicket(ticket, { id: row.fromTechnicianId }, { allowAssignableOnly: true });
+      // Undo restores the owner it had: a fact, not a fresh pick (QA 11-30 #5a).
+      await this.moveTicket(ticket, { id: row.fromTechnicianId }, { allowAssignableOnly: true, assignableOnlyFact: true });
     } catch (err) {
       await prisma.urgentResponseAction.updateMany({ where: { id: row.id }, data: { undoneAt: null, undoneBy: null } }).catch(() => {});
       logger.warn('Urgent response: undo failed', { ticketId: ticket.id, workspaceId: row.workspaceId, actionId: row.id, error: err.message });

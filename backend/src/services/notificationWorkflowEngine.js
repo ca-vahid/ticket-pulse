@@ -5205,11 +5205,84 @@ export function handedOverSkip(eventContext, options = {}) {
   return team ? `Handed over to ${team}: the requester is told by "Handed over to another team", not by a resolved e-mail` : null;
 }
 
+/**
+ * QA 11-30 #2: a ticket handed over to a partner team is that team's now —
+ * no workflow starts for it (time triggers, status / field / note events,
+ * approvals …) except:
+ *   - `ticket.handed_over` itself (the requester notice);
+ *   - `ticket.reply_received`: the REQUESTER writing back is how a handed-over
+ *     ticket comes back (the reopen workflow; a reopen clears the marker). A
+ *     partner team's reply never gets here (emitTicketEvent skips it, 4.4.30);
+ *   - a deliberate manual "Run for ticket" (triggerSource 'manual').
+ * Only while the ticket is really closed here (status base Resolved/Closed):
+ * a hand-over whose close failed leaves an open ticket, which must keep its
+ * automation (review, 30 Nov). `statusBase` defaults to the context's.
+ * `ticket.resolved_closed` keeps its own message (handedOverSkip). Exported
+ * for tests.
+ */
+export const HAND_OVER_ALLOWED_EVENTS = Object.freeze(['ticket.handed_over', 'ticket.reply_received']);
+const HAND_OVER_HOLD_BASES = new Set(['Resolved', 'Closed']);
+
+export function handedOverHoldSkip(eventContext, options = {}, statusBase = eventContext?.ticket?.statusBase ?? null) {
+  if (options?.triggerSource === 'manual') return null;
+  const team = String(eventContext?.ticket?.handedOverTo || '').trim();
+  if (!team) return null;
+  if (!HAND_OVER_HOLD_BASES.has(statusBase)) return null;
+  const type = eventContext?.event?.type;
+  if (!type || HAND_OVER_ALLOWED_EVENTS.includes(type)) return null;
+  return `Handed over to ${team}: the ticket is that team's now, so no other workflow runs for it until it is reopened`;
+}
+
+/** The status base of a context's ticket: the context's own, else the (cached) registry. */
+async function contextStatusBase(eventContext) {
+  const ticket = eventContext?.ticket;
+  if (!ticket) return null;
+  if (ticket.statusBase) return ticket.statusBase;
+  if (!ticket.status) return null;
+  try {
+    const { default: statusService } = await import('./statusService.js');
+    return await statusService.resolveBaseStatus(Number(ticket.workspaceId || eventContext?.workspace?.id) || 0, ticket.status);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resume-time twin: a run parked BEFORE the ticket was handed over does not
+ * wake up after it while the ticket is closed (the hand-over cancels such
+ * runs; this covers a cancel that failed or raced). A run that started after
+ * the hand-over (a requester reply's) carries on, and so does any run on a
+ * ticket that is open (a hand-over whose close failed). Reads the live row; a
+ * failed read never blocks.
+ */
+async function handedOverSinceRunStarted(run) {
+  if (!run?.ticketId || run.eventType === 'ticket.handed_over' || run.triggerSource === 'manual') return null;
+  const row = await Promise.resolve()
+    .then(() => prisma.ticket.findUnique({
+      where: { id: Number(run.ticketId) },
+      select: { handedOverTo: true, handedOverAt: true, status: true, workspaceId: true },
+    }))
+    .catch(() => null);
+  if (!row?.handedOverTo || !row.handedOverAt) return null;
+  const started = run.startedAt ? new Date(run.startedAt).getTime() : 0;
+  if (started && started >= new Date(row.handedOverAt).getTime()) return null;
+  const base = await contextStatusBase({ ticket: { status: row.status, workspaceId: row.workspaceId || run.workspaceId } });
+  if (!HAND_OVER_HOLD_BASES.has(base)) return null;
+  return row.handedOverTo;
+}
+
 export async function executeForEvent(eventContext, options = {}) {
   const handedOver = handedOverSkip(eventContext, options);
   if (handedOver) {
     logger.info(`Workflows for ticket.resolved_closed skipped on ticket ${eventContext?.ticket?.id}: ${handedOver}`);
     return { status: 'skipped', reason: handedOver, skippedReason: 'handed_over' };
+  }
+  const handedOverHold = String(eventContext?.ticket?.handedOverTo || '').trim()
+    ? handedOverHoldSkip(eventContext, options, await contextStatusBase(eventContext))
+    : null;
+  if (handedOverHold) {
+    logger.info(`Workflows for ${eventContext?.event?.type} skipped on ticket ${eventContext?.ticket?.id}: ${handedOverHold}`);
+    return { status: 'skipped', reason: handedOverHold, skippedReason: 'handed_over' };
   }
   let routedContext = await enrichEventContextWithNotificationPolicy(eventContext);
   routedContext = await enrichEventContextWithRequesterProfile(routedContext);
@@ -5370,6 +5443,25 @@ async function resumeRun(run) {
   const definition = pinnedVersion?.definition || workflow.publishedDefinition;
   if (!definition) throw new Error('No definition available to resume');
   if (!run.resumeNodeId) throw new Error('Run has no resume node');
+
+  // QA 11-30 #2: handed over while this run waited → it stays asleep.
+  if (run.executionMode !== 'mock' && run.dryRun !== true) {
+    const team = await handedOverSinceRunStarted(run);
+    if (team) {
+      await prisma.notificationWorkflowRun.update({
+        where: { id: run.id },
+        data: {
+          status: 'skipped',
+          resumeAt: null,
+          resumeNodeId: null,
+          error: `handed_over: cancelled — the ticket was handed over to ${team}`,
+          completedAt: new Date(),
+        },
+      });
+      logger.info(`Workflow run ${run.id} (ticket ${run.ticketId}) not resumed: handed over to ${team}`);
+      return { status: 'skipped', skippedReason: 'handed_over' };
+    }
+  }
 
   // The stored context is the AUDIT copy: people objects and address lists were
   // replaced with `has…` flags before it was written. Rehydrate them from the

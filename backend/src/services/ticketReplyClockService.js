@@ -87,9 +87,13 @@ export async function replyClockMinutes(ticketId, now = Date.now()) {
  * in one of `statuses`, in one workspace. The requester has been silent for
  * at least (now - cutoff). Ordered oldest-silence first, capped.
  */
-export async function requesterSilentCandidates(workspaceId, { statuses, cutoff, limit = 200 } = {}) {
+export async function requesterSilentCandidates(workspaceId, { statuses, cutoff, limit = 200, run = null } = {}) {
   const names = (Array.isArray(statuses) ? statuses : []).map((s) => String(s)).filter(Boolean);
   if (!names.length || !(cutoff instanceof Date)) return [];
+  // QA 11-30 review: tickets this workflow already fired for (same stamp as
+  // the trigger worker's, silent:<h>h:<entryId>) never hold the LIMIT window.
+  const hours = Math.max(1, Number(run?.silentHours) || 72);
+  const fired = alreadyRanSql(run, Prisma.sql`latest.ticket_id`, Prisma.sql`${`silent:${hours}h:`}::text || latest.entry_id::text`);
   try {
     const rows = await prisma.$queryRaw`
       SELECT ticket_id, entry_id, occurred_at
@@ -107,6 +111,7 @@ export async function requesterSilentCandidates(workspaceId, { statuses, cutoff,
       ) latest
       WHERE NOT (latest.incoming = true OR latest.author_type = 'requester')
         AND latest.occurred_at <= ${cutoff}
+        AND ${fired}
       ORDER BY latest.occurred_at ASC
       LIMIT ${Math.max(1, Math.min(1000, Number(limit) || 200))}`;
     return rows.map((r) => ({ ticketId: Number(r.ticket_id), lastAgentEntryId: Number(r.entry_id), lastAgentReplyAt: new Date(r.occurred_at) }));
@@ -116,4 +121,189 @@ export async function requesterSilentCandidates(workspaceId, { statuses, cutoff,
   }
 }
 
-export default { replyClocksFor, replyClockMinutes, requesterSilentCandidates, minutesSince };
+/**
+ * QA 11-30 #1 — the status-entry silence clock. A ticket set to a
+ * Pending-base status where the agent only wrote private notes (or replied
+ * before the requester's latest message) never had "our last public reply"
+ * to count from, so requesterSilentCandidates never saw it. For those
+ * tickets the clock starts when the ticket ENTERED its current status: the
+ * newest `status_changed` activity whose details.newStatus is the ticket's
+ * status (TP-born writes, workflow writes and the FreshService sync all
+ * record { oldStatus, newStatus }). Without such a row there is no clock.
+ *
+ * A ticket whose latest public message is an agent's stays on the reply
+ * clock above (its stamp is unchanged), so the two paths never overlap. A
+ * requester public message AFTER the status entry stops this clock.
+ *
+ * Backlog guard (prevents, never defers): the clock applies only to status
+ * entries AT OR AFTER `fallbackSince` — the later of the moment this rule
+ * first ran (kept in app_settings) and the workflow's own enabledAt (the
+ * caller works that out). A ticket that entered its current Pending status
+ * before then keeps today's behaviour: no status-entry clock at all, so the
+ * backlog never fires, now or later.
+ */
+export const SILENCE_STATUS_FALLBACK_KEY = 'silence_status_fallback_since';
+export const SILENCE_FALLBACK_TTL_MS = 5 * 60 * 1000;
+let cachedFallbackSince = null; // { value: Date, at: ms }
+
+/** Test hook: forget the cached fallback moment. */
+export function _resetSilenceFallbackCache() { cachedFallbackSince = null; }
+
+const validDate = (value) => {
+  const d = value ? new Date(value) : null;
+  return d && !Number.isNaN(d.getTime()) ? d : null;
+};
+
+/**
+ * The global "count only status entries from" moment for the status-entry
+ * clock. Written lazily (now) the first time it is read and missing; a
+ * malformed stored value is logged and replaced with now. Cached for
+ * SILENCE_FALLBACK_TTL_MS. Any read or write failure answers `now` (not
+ * cached), so nothing back-dated can ever fire.
+ */
+export async function silenceStatusFallbackSince(now = new Date()) {
+  if (cachedFallbackSince && Date.now() - cachedFallbackSince.at < SILENCE_FALLBACK_TTL_MS) return cachedFallbackSince.value;
+  const remember = (value) => { cachedFallbackSince = { value, at: Date.now() }; return value; };
+  try {
+    const row = await Promise.resolve().then(() => prisma.appSettings.findUnique({ where: { key: SILENCE_STATUS_FALLBACK_KEY } }));
+    const stored = validDate(row?.value);
+    if (stored) return remember(stored);
+    const at = new Date(now);
+    if (row) {
+      logger.warn(`app_settings ${SILENCE_STATUS_FALLBACK_KEY} holds "${String(row.value).slice(0, 60)}", not a date — reset to ${at.toISOString()}`);
+      await prisma.appSettings.update({ where: { key: SILENCE_STATUS_FALLBACK_KEY }, data: { value: at.toISOString() } });
+      return remember(at);
+    }
+    try {
+      await prisma.appSettings.create({
+        data: {
+          key: SILENCE_STATUS_FALLBACK_KEY,
+          value: at.toISOString(),
+          description: 'Requester-silent trigger: the status-entry clock only counts status entries from this moment on (backlog guard, QA 11-30).',
+        },
+      });
+      return remember(at);
+    } catch {
+      // Another instance may have written it first — read theirs.
+      const again = await Promise.resolve().then(() => prisma.appSettings.findUnique({ where: { key: SILENCE_STATUS_FALLBACK_KEY } }));
+      const theirs = validDate(again?.value);
+      return theirs ? remember(theirs) : new Date(now);
+    }
+  } catch (err) {
+    logger.warn(`Silence fallback moment unreadable, counting from now (non-fatal): ${err.message}`);
+    return new Date(now);
+  }
+}
+
+/**
+ * Pure rule for one status-entry row (exported for tests). Returns the
+ * candidate or null.
+ *   row: { ticket_id, activity_id, entered_at, last_incoming, last_author_type, last_occurred_at }
+ */
+export function statusSilenceCandidate(row, { cutoff, fallbackSince } = {}) {
+  if (!row || row.activity_id === null || row.activity_id === undefined || !row.entered_at) return null;
+  const enteredAt = new Date(row.entered_at);
+  if (Number.isNaN(enteredAt.getTime())) return null;
+  // Backlog guard: an entry from before the floor never gets this clock.
+  const floor = validDate(fallbackSince);
+  if (floor && enteredAt < floor) return null;
+  if (row.last_occurred_at) {
+    const lastIsRequester = row.last_incoming === true || row.last_author_type === 'requester';
+    // Latest public message is ours → the reply clock owns this ticket.
+    if (!lastIsRequester) return null;
+    // The requester wrote after the ticket entered the status → clock stopped.
+    if (new Date(row.last_occurred_at) > enteredAt) return null;
+  }
+  if (cutoff instanceof Date && enteredAt > cutoff) return null;
+  return {
+    ticketId: Number(row.ticket_id),
+    statusActivityId: Number(row.activity_id),
+    statusEnteredAt: enteredAt,
+    silentSince: enteredAt,
+  };
+}
+
+/**
+ * The run this workflow (at this published version) already made for a
+ * stamp, as SQL: rows that already fired are left out of the scan so they
+ * never hold the LIMIT window (review, 30 Nov). The engine builds the run's
+ * dedupe key as "notification-workflow:<id>:<version>:<event>:<ticket>:…<stamp>";
+ * a republish (new version) re-arms, as documented on the time triggers.
+ */
+function alreadyRanSql(run, ticketIdSql, stampSql) {
+  if (!run || !Number.isInteger(Number(run.workflowId)) || Number(run.workflowId) <= 0) return Prisma.sql`true`;
+  const prefix = `notification-workflow:${Number(run.workflowId)}:${Number(run.workflowVersion) || 0}:%`;
+  return Prisma.sql`NOT EXISTS (
+    SELECT 1 FROM notification_workflow_runs r
+    WHERE r.workflow_id = ${Number(run.workflowId)}
+      AND r.ticket_id = ${ticketIdSql}
+      AND r.dedupe_key LIKE ${prefix}::text
+      AND r.dedupe_key LIKE ('%:' || ${stampSql}))`;
+}
+
+/**
+ * Tickets in one of `statuses` (callers pass Pending-base names only) whose
+ * status entry (at or after `fallbackSince`) is at or before `cutoff`.
+ * `run` = { workflowId, workflowVersion, silentHours } leaves out tickets
+ * this workflow already fired for (same stamp as the trigger worker's).
+ */
+export async function requesterSilentStatusCandidates(workspaceId, { statuses, cutoff, fallbackSince, limit = 200, run = null } = {}) {
+  const names = (Array.isArray(statuses) ? statuses : []).map((s) => String(s)).filter(Boolean);
+  if (!names.length || !(cutoff instanceof Date)) return [];
+  const floor = validDate(fallbackSince) || new Date();
+  // floor <= enteredAt <= cutoff: nothing qualifies when the floor is later.
+  if (floor > cutoff) return [];
+  const hours = Math.max(1, Number(run?.silentHours) || 72);
+  const stampSql = Prisma.sql`${`silent:${hours}h:status:`}::text || sa.id::text`;
+  try {
+    const rows = await prisma.$queryRaw`
+      SELECT t.id AS ticket_id, sa.id AS activity_id, sa.performed_at AS entered_at,
+             lm.incoming AS last_incoming, lm.author_type AS last_author_type, lm.occurred_at AS last_occurred_at
+      FROM tickets t
+      JOIN LATERAL (
+        SELECT a.id, a.performed_at
+        FROM ticket_activities a
+        WHERE a.ticket_id = t.id
+          AND a."activityType" = 'status_changed'
+          AND a.details->>'newStatus' = t.status
+          AND (a.details->>'oldStatus' IS NULL OR a.details->>'oldStatus' <> t.status)
+        ORDER BY a.performed_at DESC, a.id DESC
+        LIMIT 1
+      ) sa ON true
+      LEFT JOIN LATERAL (
+        SELECT te.incoming, te.author_type, te.occurred_at
+        FROM ticket_thread_entries te
+        WHERE te.ticket_id = t.id
+          AND ${PUBLIC_MESSAGE_SQL}
+        ORDER BY te.occurred_at DESC, te.id DESC
+        LIMIT 1
+      ) lm ON true
+      WHERE t.workspace_id = ${Number(workspaceId)}
+        AND t.status IN (${Prisma.join(names)})
+        AND t.parked_until IS NULL
+        AND t.is_noise = false
+        AND (lm.occurred_at IS NULL OR lm.incoming = true OR lm.author_type = 'requester')
+        AND (lm.occurred_at IS NULL OR lm.occurred_at <= sa.performed_at)
+        AND sa.performed_at >= ${floor}
+        AND sa.performed_at <= ${cutoff}
+        AND ${alreadyRanSql(run, Prisma.sql`t.id`, stampSql)}
+      ORDER BY sa.performed_at ASC
+      LIMIT ${Math.max(1, Math.min(1000, Number(limit) || 200))}`;
+    return rows
+      .map((r) => statusSilenceCandidate(r, { cutoff, fallbackSince: floor }))
+      .filter(Boolean);
+  } catch (err) {
+    logger.warn(`requesterSilentStatusCandidates failed (non-fatal): ${err.message}`);
+    return [];
+  }
+}
+
+export default {
+  replyClocksFor,
+  replyClockMinutes,
+  requesterSilentCandidates,
+  requesterSilentStatusCandidates,
+  silenceStatusFallbackSince,
+  statusSilenceCandidate,
+  minutesSince,
+};

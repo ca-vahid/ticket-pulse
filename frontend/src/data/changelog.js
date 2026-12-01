@@ -1,6 +1,19 @@
-export const APP_VERSION = '4.4.33-preview';
+export const APP_VERSION = '4.4.34-preview';
 
 export const changelog = [
+  {
+    version: '4.4.34-preview',
+    date: 'November 30, 2026',
+    entries: [
+      { type: 'fixed', html: '<strong>&ldquo;Requester silent&rdquo; now works when we only wrote notes</strong> &mdash; a ticket set to Pending with no public reply from us counts its silence from when it was set to Pending, so the reminder and the auto-close run. It applies to tickets set to Pending from today on; tickets already waiting are left alone.' },
+      { type: 'fixed', html: '<strong>A handed-over ticket stops its other workflows</strong> &mdash; once a ticket is handed over to another team, waiting workflow steps are cancelled and no new ones start, except the hand-over notice itself and a reply from the requester (which can reopen it). If the close fails, the hand-over mark comes off so the ticket keeps its normal automation.' },
+      { type: 'fixed', html: '<strong>Created and resolved dates are whole Pacific days</strong> &mdash; &ldquo;Last week&rdquo; now runs Monday to Sunday in Pacific time; it started on Sunday at 4 PM before. The 7, 30 and 90 day chips say what they do: they hide finished tickets older than that, while open and pending tickets always show. Each preset shows its exact dates on hover.' },
+      { type: 'new', html: '<strong>Hand-offs from Digital Solutions file for the right person</strong> &mdash; when the Digital Solutions team routes a request to IT with its &ldquo;Requester / Original subject / Original message&rdquo; layout, the ticket is filed for the person in the Requester row, with the original subject and message. The team is recorded as the forwarder, and their reference is kept in a note. Nothing is mailed back to the team.' },
+      { type: 'new', html: '<strong>Dashboard key</strong> &mdash; a Key button explains every badge, number and colour on the cards. CSAT now always shows how many responses it rests on, e.g. &ldquo;4.6 (12)&rdquo;. Agents no longer see the top-3 badges.' },
+      { type: 'improved', html: '<strong>Hand-over teams leave the assignee lists</strong> &mdash; when &ldquo;Hand over to &lt;team&gt;&rdquo; is in the assignee list, that team&rsquo;s people no longer show under &ldquo;Other teams&rdquo;. Tickets they already own keep them as assignee.' },
+      { type: 'new', html: '<strong>{{ requester.greetingName }} in Mail Workflows</strong> &mdash; the requester&rsquo;s real first name, or &ldquo;there&rdquo; when we don&rsquo;t know it, so a greeting never reads &ldquo;Hi jdoe,&rdquo;.' },
+    ],
+  },
   {
     version: '4.4.33-preview',
     date: 'November 30, 2026',

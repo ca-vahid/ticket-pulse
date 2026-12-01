@@ -21,6 +21,34 @@ export function pickerHandOverTeamsFrom(meta) {
   return handOverTeamsFrom(meta).filter((t) => t.showInAssignee === true);
 }
 
+/**
+ * QA 11-30: a workspace whose assignee list shows a "Hand over to <team>" row
+ * hands work to that team, not to its people — so the assignable-only people
+ * under "Other teams" leave the pickers (the server refuses a fresh pick of
+ * them too). Needs native ticketing and a working forward lane, like the row.
+ */
+export function handOverHidesOtherTeams(meta) {
+  if (!meta || meta.nativeTicketingEnabled === false || meta.forwardAvailable === false) return false;
+  return pickerHandOverTeamsFrom(meta).length > 0;
+}
+
+/**
+ * The "Other teams" people a picker lists. `hide` drops them all except the
+ * ticket's current assignee (`currentId`): someone who already owns the
+ * ticket keeps their row, a fresh pick is gone.
+ */
+export function visibleOtherTeams(others, { hide = false, currentId = null } = {}) {
+  const list = Array.isArray(others) ? others : [];
+  if (!hide) return list;
+  return currentId == null ? [] : list.filter((t) => t.id === currentId);
+}
+
+/** True when a picker is handed at least one usable hand-over row. */
+export function offersHandOver(handOverTeams, onHandOver) {
+  return typeof onHandOver === 'function' && Array.isArray(handOverTeams)
+    && handOverTeams.some((t) => t && t.id != null && t.label);
+}
+
 /** The actor may write (read-only members never hand over). */
 export function actorMayHandOver(meta) {
   const actor = meta?.actor || null;

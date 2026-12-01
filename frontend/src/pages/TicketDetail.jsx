@@ -112,7 +112,7 @@ import FsDeleteDialog from '../components/tickets/FsDeleteDialog';
 import TeamForwardDialog from '../components/tickets/TeamForwardDialog';
 import HandOverDialog from '../components/tickets/HandOverDialog';
 import HandOverEventCard, { isHandOverEntry } from '../components/tickets/HandOverEventCard';
-import { handedOverLabel, pickerHandOverTeamsFrom, ticketMayHandOver } from '../utils/handOver';
+import { handOverHidesOtherTeams, handedOverLabel, pickerHandOverTeamsFrom, ticketMayHandOver } from '../utils/handOver';
 import { baseStatusOf, fsBornStatusNames, isTerminalStatus, statusDefsFromMeta, statusDotClass, statusToneFromDefs } from '../components/tickets/statusDefs';
 import { looksLikeRealHtml } from '../utils/htmlContent';
 import { readTicketList } from '../utils/lastTicketList';
@@ -3880,6 +3880,7 @@ export default function TicketDetail() {
               onAiAssign={canReview ? () => { setMobileAssignOpen(false); setAiModalOpen(true); } : null}
               handOverTeams={forwardAvailable ? pickerHandOverTeams : []}
               onHandOver={(team) => { setMobileAssignOpen(false); setHandOverTeam(team); }}
+              hideOtherTeams={handOverHidesOtherTeams(meta)}
               onAssigned={() => {
                 lastLocalMutationRef.current = Date.now();
                 fetchTicket({ silent: true });
@@ -5241,6 +5242,7 @@ export default function TicketDetail() {
                         categoryLabel={[ticketCategoryLabels(ticket).category, ticketCategoryLabels(ticket).subcategory].filter(Boolean).join(' / ') || null}
                         handOverTeams={forwardAvailable ? pickerHandOverTeams : []}
                         onHandOver={setHandOverTeam}
+                        hideOtherTeams={handOverHidesOtherTeams(meta)}
                         onAssigned={() => {
                           lastLocalMutationRef.current = Date.now();
                           fetchTicket({ silent: true });
@@ -5937,6 +5939,7 @@ export default function TicketDetail() {
         <SplitTicketModal
           ticket={ticket}
           technicians={meta?.technicians || []}
+          hideOtherTeams={handOverHidesOtherTeams(meta)}
           initialFromEntryId={splitFromId}
           selfTechnicianId={meta?.actor?.technicianId ?? null}
           onClose={() => { setSplitOpen(false); setSplitFromId(null); }}

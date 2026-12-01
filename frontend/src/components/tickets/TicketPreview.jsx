@@ -23,7 +23,7 @@ import { PinnedCardChipsRow } from './PinnedIntakeCard';
 import RecipientsLine from './RecipientsLine';
 import FsSyncConfirm from './FsSyncConfirm';
 import HandOverDialog from './HandOverDialog';
-import { handedOverLabel, pickerHandOverTeamsFrom, ticketMayHandOver } from '../../utils/handOver';
+import { handOverHidesOtherTeams, handedOverLabel, pickerHandOverTeamsFrom, ticketMayHandOver } from '../../utils/handOver';
 import { assignmentAPI, ticketsAPI } from '../../services/api';
 import { baseStatusOf, fsBornStatusNames, isTerminalStatus, statusDefsFromMeta, statusToneFromDefs } from './statusDefs';
 import { FRESHSERVICE_DOMAIN } from '../tech-detail/constants';
@@ -598,6 +598,7 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
                   onAssigned={() => { load({ silent: true }); onChanged?.(); }}
                   handOverTeams={pickerHandOverTeams}
                   onHandOver={setHandOverTeam}
+                  hideOtherTeams={handOverHidesOtherTeams(meta)}
                 />
               ) : (
                 <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-muted/50 border border-border/60">

@@ -225,7 +225,7 @@ export const TRIGGER_PICKER_GROUPS = [
       // FR 09-17 #2 — "nobody picked this up".
       { value: 'ticket.unassigned_for', hint: 'Still has nobody assigned N hours after it arrived (or after it was released)' },
       // QA 09-18 #5 — FreshService's "Pending Response" supervisor rule.
-      { value: 'ticket.requester_silent_for', hint: 'The requester has not written back N hours after the agent’s last reply (e.g. Pending Response)' },
+      { value: 'ticket.requester_silent_for', hint: 'The requester has not written back N hours after our last reply, or after the ticket was set to Pending if we haven’t replied' },
       { value: 'ticket.sla_pre_breach', hint: 'SLA due date approaching' },
       { value: 'ticket.sla_breach', hint: 'SLA due date passed' },
       { value: 'schedule.time', hint: 'Daily/weekly digest slot (no ticket)' },
@@ -10174,8 +10174,8 @@ export default function NotificationWorkflowsPanel({
                 />
               </label>
               <p className="mt-1 text-[11px] text-muted-foreground/75 normal-case">
-                Counts from the agent’s last public reply. Fires once per agent reply: a new agent reply restarts the clock, a reply
-                from the requester stops it. Checked every few minutes — no run is held open waiting.
+                Counts from our last reply, or from when the ticket was set to Pending if we haven’t replied. Fires once per
+                reply or status change: a new agent reply restarts the clock, a reply from the requester stops it. Checked every few minutes — no run is held open waiting.
               </p>
             </div>
           )}

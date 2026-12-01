@@ -14,7 +14,9 @@ import { getSortValue, getCompactMinWidth } from '../components/compactLayout';
 import SearchBox from '../components/SearchBox';
 import CategoryFilter from '../components/CategoryFilter';
 import CanonicalCategoryFilter from '../components/CanonicalCategoryFilter';
-import LegendPopover from '../components/LegendPopover';
+import DashboardKey from '../components/DashboardKey';
+import { canSeeRankBadges } from '../components/dashboardBadges';
+import { useAuth } from '../contexts/AuthContext';
 import MonthlyCalendar from '../components/MonthlyCalendar';
 import { filterTickets, getTicketCategoryLabel, hasCategoryFilters } from '../utils/ticketFilter';
 import { getHolidayTooltip, getHolidayInfo, registerDynamicHolidays } from '../utils/holidays';
@@ -64,6 +66,11 @@ export default function Dashboard() {
   // QA 11-19 item 2: an agent an admin let see the Dashboard reads it only —
   // no hide/unhide, no sync controls, no sync polling.
   const { viewOnly } = useDashboardAccess();
+  // Team-safe (QA 11-30): the top-3 pick-up badge is for coordinators and
+  // managers; an agent-role viewer or a view-only grant never sees it, nor
+  // its line in the Key.
+  const { user } = useAuth();
+  const showRanks = canSeeRankBadges(user, { viewOnly });
   const { width: layoutWidth } = useLayoutWidth();
   const location = useLocation();
   const showSummitWorkshop = Number(currentWorkspace?.id) === 1 || currentWorkspace?.slug === 'it';
@@ -2041,7 +2048,8 @@ export default function Dashboard() {
                 Clear
               </button>
             )}
-            <LegendPopover showOpen={isToday} />
+            {/* Key (QA 11-30): every badge, icon and colour on the cards. */}
+            <DashboardKey showRanks={showRanks} canHide={!viewOnly} />
           </div>
 
           {/* Hidden Technicians Section */}
@@ -2213,7 +2221,7 @@ export default function Dashboard() {
                             >
                               <TechCardCompact
                                 technician={tech}
-                                rank={tech.rank}
+                                rank={showRanks ? tech.rank : null}
                                 onHide={viewOnly ? undefined : handleHideTechnician}
                                 selectedDate={selectedDate}
                                 selectedWeek={selectedWeek}
@@ -2242,7 +2250,7 @@ export default function Dashboard() {
                         >
                           <TechCard
                             technician={tech}
-                            rank={tech.rank}
+                            rank={showRanks ? tech.rank : null}
                             onHide={viewOnly ? undefined : handleHideTechnician}
                             selectedDate={selectedDate}
                             selectedWeek={selectedWeek}
@@ -2272,7 +2280,7 @@ export default function Dashboard() {
                       >
                         <TechCard
                           technician={tech}
-                          rank={tech.rank}
+                          rank={showRanks ? tech.rank : null}
                           onHide={viewOnly ? undefined : handleHideTechnician}
                           selectedDate={selectedDate}
                           selectedWeek={selectedWeek}

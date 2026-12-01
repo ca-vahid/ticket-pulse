@@ -232,6 +232,7 @@ function renderAssignee(ticket, ctx) {
             attention={Boolean(ctx.focus)}
             handOverTeams={typeof ctx.handOverTeamsFor === 'function' ? ctx.handOverTeamsFor(ticket) : []}
             onHandOver={typeof ctx.onHandOver === 'function' ? (team) => ctx.onHandOver(ticket, team) : null}
+            hideOtherTeams={typeof ctx.hideOtherTeams === 'boolean' ? ctx.hideOtherTeams : null}
           />
         )}
         {/* Provenance badge AFTER the picker so avatars/names align vertically

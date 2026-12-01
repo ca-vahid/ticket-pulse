@@ -69,6 +69,32 @@ describe('SplitTicketModal — from a message onward (QA 09-18 #6)', () => {
   });
 });
 
+// QA 11-30: a workspace that hands work to a team leaves its assignable-only
+// "Other teams" people out of the new ticket's assignee picker.
+describe('SplitTicketModal assignee picker and "Other teams"', () => {
+  const techs = [{ id: 42, name: 'Cora Example' }, { id: 50, name: 'Sam Example', assignableOnly: true }];
+  const openPicker = async () => {
+    await screen.findByTestId('split-entries');
+    fireEvent.click(screen.getByRole('button', { name: /Unassigned — assign a member/ }));
+    return screen.findByTestId('assignee-panel');
+  };
+
+  test('hideOtherTeams leaves them out', async () => {
+    render(<SplitTicketModal ticket={ticket} onClose={() => {}} onSplit={() => {}} technicians={techs} hideOtherTeams />);
+    const panel = await openPicker();
+    expect(panel).toHaveTextContent('Cora Example');
+    expect(panel).not.toHaveTextContent('Sam Example');
+    expect(panel).not.toHaveTextContent('Other teams');
+  });
+
+  test('without it they are listed under "Other teams"', async () => {
+    render(<SplitTicketModal ticket={ticket} onClose={() => {}} onSplit={() => {}} technicians={techs} />);
+    const panel = await openPicker();
+    expect(panel).toHaveTextContent('Other teams');
+    expect(panel).toHaveTextContent('Sam Example');
+  });
+});
+
 describe('SplitTicketModal (QA 09-08)', () => {
   test('lists the conversation and marks internal notes', async () => {
     render(<SplitTicketModal ticket={ticket} onClose={() => {}} onSplit={() => {}} />);

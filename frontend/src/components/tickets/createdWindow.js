@@ -13,6 +13,8 @@
 // A typed search looks at every date, and the created_* cards carry their
 // own dates, so neither is windowed.
 
+import { format } from 'date-fns';
+
 export const WINDOW_CHOICES = [
   { key: '7d', short: '7d', label: '7 days', days: 7 },
   { key: '30d', short: '30d', label: '30 days', days: 30 },
@@ -22,6 +24,27 @@ export const WINDOW_CHOICES = [
 export const DEFAULT_WINDOW = '90d';
 export const WINDOW_PREF_KEY = 'queue.createdWindow';
 export const WINDOW_STORAGE_KEY = 'tp_queue_created_window';
+
+// QA 11-30: one plain sentence per window chip, shared by the toolbar and the
+// rail, so nobody reads "7 days" as a strict created range (the calendar
+// presets — "Last week", "This month" — are the strict ranges).
+export const WINDOW_CAPTION = 'Show finished tickets from the last';
+export function windowChipTitle(choice) {
+  if (!choice) return '';
+  if (choice.key === 'all') return 'Shows every ticket, whatever its age.';
+  return `Hides finished tickets created more than ${choice.label} ago. Open and pending tickets always show.`;
+}
+
+/**
+ * Tooltip for a calendar preset: its exact days, e.g. "Created Mon 23 Nov –
+ * Sun 29 Nov". The year shows only when the range is not in this year.
+ */
+export function createdRangeTitle(from, to, now = new Date()) {
+  const fmt = (d) => format(d, d.getFullYear() === now.getFullYear() ? 'EEE d MMM' : 'EEE d MMM yyyy');
+  const a = fmt(from);
+  const b = fmt(to);
+  return a === b ? `Created ${a}` : `Created ${a} – ${b}`;
+}
 
 export const isWindowKey = (v) => WINDOW_CHOICES.some((c) => c.key === v);
 export const windowChoice = (key) => WINDOW_CHOICES.find((c) => c.key === key) || null;

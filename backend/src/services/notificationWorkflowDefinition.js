@@ -90,6 +90,8 @@ export const NOTIFICATION_EVENT_TYPES = [
   'ticket.unassigned_for',
   // QA 09-18 #5: the requester has gone quiet — the latest public message on
   // the ticket is an agent's and it is N hours old. Fires once per agent reply.
+  // QA 11-30 #1: counts from our last reply, or from when the ticket was set
+  // to Pending if we haven't replied (once per status entry).
   'ticket.requester_silent_for',
   'ticket.sla_pre_breach',
   'ticket.sla_breach',
@@ -476,7 +478,7 @@ export const WORKFLOW_TEMPLATES = [
   {
     key: 'pending_response_reminder',
     name: 'Pending Response — remind the requester after 72 h',
-    description: 'When a ticket in a Pending-base status (e.g. "Pending Response") has had no word from the requester for 72 hours after the agent\'s last reply, e-mail them: is it fixed? Reply if not — otherwise it closes in 24 hours. Hours, statuses and wording are on the nodes. Pair it with the auto-close template.',
+    description: 'When a ticket in a Pending-base status (e.g. "Pending Response") has had no word from the requester for 72 hours after the agent\'s last reply, e-mail them: is it fixed? Reply if not — otherwise it closes in 24 hours. Counts from our last reply, or from when the ticket was set to Pending if we haven\'t replied. Hours, statuses and wording are on the nodes. Pair it with the auto-close template.',
     triggerType: 'ticket.requester_silent_for',
     build: () => templateNodes([
       { id: 'trigger', type: 'trigger', data: { triggerType: 'ticket.requester_silent_for', silentHours: 72, statusBase: 'Pending' } },
@@ -502,7 +504,7 @@ export const WORKFLOW_TEMPLATES = [
   {
     key: 'pending_response_autoclose',
     name: 'Pending Response — close after 96 h of silence',
-    description: 'The second half of the supervisor rule: 96 hours after the agent\'s last reply with still no word from the requester (72 h + the 24 h the reminder promised), close the ticket with a note. Install the reminder template alongside; set both hour values to taste.',
+    description: 'The second half of the supervisor rule: 96 hours after the agent\'s last reply with still no word from the requester (72 h + the 24 h the reminder promised), close the ticket with a note. Counts from our last reply, or from when the ticket was set to Pending if we haven\'t replied. Install the reminder template alongside; set both hour values to taste.',
     triggerType: 'ticket.requester_silent_for',
     build: () => templateNodes([
       { id: 'trigger', type: 'trigger', data: { triggerType: 'ticket.requester_silent_for', silentHours: 96, statusBase: 'Pending' } },
@@ -2336,6 +2338,7 @@ export function notificationVariableCatalog(extraOutputFields = [], { customFiel
     // (QA 10-19 #1: "why are there 2 raise urgency links?").
     variable('requester.name', 'Requester name', 'Requester', 'Requester display name.', 'Requester Name'),
     variable('requester.firstName', 'Requester first name', 'Requester', 'The first name from the requester\'s display name ("Sam" for "Sam Khadem" or "Khadem, Sam"). Blank when the name is missing.', 'Sam'),
+    variable('requester.greetingName', 'Requester greeting name', 'Requester', 'For "Hi …,": the requester\'s real first name, or "there" when the display name is missing, an e-mail address or just the address\'s first part.', 'Sam'),
     variable('requester.email', 'Requester email', 'Requester', 'Requester email address.', 'requester@example.com'),
     variable('requester.department', 'Requester FreshService department/location', 'Requester', 'FreshService requester department_names value. In this workspace it is often an office/location label.', 'Vancouver'),
     variable('requester.freshserviceDepartment', 'Requester FreshService department/location', 'Requester', 'Explicit alias for the FreshService requester department/location label.', 'Vancouver'),
