@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.4.34-preview';
+export const APP_VERSION = '4.4.35-preview';
 
 export const changelog = [
+  {
+    version: '4.4.35-preview',
+    date: 'November 30, 2026',
+    entries: [
+      { type: 'fixed', html: '<strong>Dashboard key: colour dots sit in their column</strong> &mdash; rows with three or four colour dots (CSAT colour, card tint, away badges) no longer run into their label.' },
+    ],
+  },
   {
     version: '4.4.34-preview',
     date: 'November 30, 2026',
