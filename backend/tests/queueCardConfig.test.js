@@ -163,8 +163,10 @@ describe('buildListWhere — created_* and noise segments', () => {
     const utc = await ticketService.buildListWhere(8, { createdFrom: '2026-11-01', createdTo: '2026-11-01', resolvedTo: '2026-11-02' });
     expect(utc.createdAt).toEqual({ gte: new Date('2026-11-01T00:00:00.000Z'), lte: new Date('2026-11-01T23:59:59.999Z') });
     expect(utc.resolvedAt).toEqual({ lte: new Date('2026-11-02T23:59:59.999Z') });
-    const pacific = await ticketService.buildListWhere(7, { createdTo: '2026-11-30', resolvedFrom: '2026-11-30T10:00:00.000Z' });
-    expect(pacific.createdAt).toEqual({ lte: new Date('2026-12-01T07:59:59.999Z') });
+    // 2025 on purpose: BC keeps UTC-7 from Nov 2026, and the answer would then
+    // depend on the runtime's tz data (bcPermanentTime.test.js covers 2026).
+    const pacific = await ticketService.buildListWhere(7, { createdTo: '2025-11-30', resolvedFrom: '2026-11-30T10:00:00.000Z' });
+    expect(pacific.createdAt).toEqual({ lte: new Date('2025-12-01T07:59:59.999Z') });
     expect(pacific.resolvedAt).toEqual({ gte: new Date('2026-11-30T10:00:00.000Z') });
   });
 

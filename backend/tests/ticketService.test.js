@@ -1309,10 +1309,12 @@ describe('ticketService.deriveQueueState (Phase QX)', () => {
   });
 
   test('parseDateRange: date-only bounds are whole Pacific days; bad input → null', () => {
-    const r = parseDateRange('2026-10-29', '2026-11-05');
-    // QA 11-30 #3: 29 Oct 00:00 PDT … 5 Nov 23:59:59.999 PST (Vancouver left daylight time on 1 Nov).
-    expect(r.gte.toISOString()).toBe('2026-10-29T07:00:00.000Z');
-    expect(r.lte.toISOString()).toBe('2026-11-06T07:59:59.999Z');
+    // QA 11-30 #3: 29 Oct 00:00 PDT … 5 Nov 23:59:59.999 PST (2025: Vancouver
+    // left daylight time on 2 Nov). 2025, not 2026: BC keeps UTC-7 from Nov 2026
+    // and that answer depends on the runtime's tz data (bcPermanentTime.test.js).
+    const r = parseDateRange('2025-10-29', '2025-11-05');
+    expect(r.gte.toISOString()).toBe('2025-10-29T07:00:00.000Z');
+    expect(r.lte.toISOString()).toBe('2025-11-06T07:59:59.999Z');
     expect(parseDateRange(null, null)).toBeNull();
     expect(parseDateRange('nope', null)).toBeNull();
     expect(parseDateRange('2026-02-30', null)).toBeNull();
@@ -1324,10 +1326,10 @@ describe('ticketService.deriveQueueState (Phase QX)', () => {
     const spring = parseDateRange('2026-03-08', '2026-03-08');
     expect(spring.gte.toISOString()).toBe('2026-03-08T08:00:00.000Z');
     expect(spring.lte.toISOString()).toBe('2026-03-09T06:59:59.999Z');
-    // 1 Nov 2026: Vancouver falls back (PDT → PST).
-    const fall = parseDateRange('2026-11-01', '2026-11-01');
-    expect(fall.gte.toISOString()).toBe('2026-11-01T07:00:00.000Z');
-    expect(fall.lte.toISOString()).toBe('2026-11-02T07:59:59.999Z');
+    // 2 Nov 2025: Vancouver falls back (PDT → PST), the last time it did.
+    const fall = parseDateRange('2025-11-02', '2025-11-02');
+    expect(fall.gte.toISOString()).toBe('2025-11-02T07:00:00.000Z');
+    expect(fall.lte.toISOString()).toBe('2025-11-03T07:59:59.999Z');
   });
 
   test('parseDateRange: full ISO date-times are used exactly as given; another workspace zone is honoured', () => {
