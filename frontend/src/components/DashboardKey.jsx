@@ -22,7 +22,7 @@ const PANEL_WIDTH = 352;
 function Row({ icon, label, children }) {
   return (
     <li className="flex items-start gap-2.5 py-1.5">
-      <span className="mt-0.5 flex h-5 w-6 flex-shrink-0 items-center justify-center" aria-hidden="true">{icon}</span>
+      <span className="mt-0.5 flex h-5 w-10 flex-shrink-0 items-center justify-center" aria-hidden="true">{icon}</span>
       <span className="min-w-0 text-xs leading-snug text-muted-foreground">
         <span className="font-semibold text-foreground">{label}</span>
         {' '}
@@ -41,7 +41,8 @@ function Group({ title, children }) {
   );
 }
 
-const dot = (cls) => <span className={`block h-3 w-3 rounded-full ${cls}`} />;
+// 8px dots: four of them (CSAT colour) fit the 40px icon column with their gaps.
+const dot = (cls) => <span className={`block h-2 w-2 rounded-full ${cls}`} />;
 
 export default function DashboardKey({ showRanks = false, canHide = true, className = '' }) {
   const [open, setOpen] = useState(false);
