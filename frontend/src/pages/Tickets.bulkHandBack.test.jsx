@@ -84,7 +84,7 @@ beforeEach(() => {
       nativeTicketingEnabled: true,
       technicians: [
         { id: 7, name: 'Terry Tech', origin: 'freshservice', isActive: true },
-        { id: 40, name: 'Juan Gonzalez', origin: 'freshservice', assignableOnly: true },
+        { id: 40, name: 'Jordan Example', origin: 'freshservice', assignableOnly: true },
       ],
       groups: [],
       categoryTree: [],
@@ -139,12 +139,12 @@ describe('Tickets bulk release — one hand-back reason (QA 09-25 item 3)', () =
     await screen.findAllByText('Row 11');
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select all tickets on this page' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Bulk assign' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Juan Gonzalez' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Jordan Example' }));
     fireEvent.click(await screen.findByRole('button', { name: /Confirm/ }));
     const dialog = await screen.findByTestId('hand-back-dialog');
     expect(dialog).toHaveAttribute('data-mode', 'reassign');
     expect(assignSpy).not.toHaveBeenCalled();
-    expect(screen.getByRole('dialog', { name: /move 2 tickets to Juan Gonzalez/i })).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: /move 2 tickets to Jordan Example/i })).toBeInTheDocument();
     expect(screen.queryByTestId('hand-back-escalate')).not.toBeInTheDocument();
     fireEvent.click(screen.getByLabelText(/Capacity full/));
     fireEvent.click(screen.getByRole('button', { name: 'Reassign' }));
@@ -159,6 +159,25 @@ describe('Tickets bulk release — one hand-back reason (QA 09-25 item 3)', () =
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select all tickets on this page' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Bulk assign' }));
     expect(await screen.findByText('Other teams')).toBeInTheDocument();
-    expect(screen.getByRole('menuitem', { name: 'Juan Gonzalez' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Jordan Example' })).toBeInTheDocument();
+  });
+
+  // QA 11-30: a workspace with a hand-over row in the assignee list hands work
+  // to the team — its assignable-only people leave the bulk picker.
+  test('with a hand-over team in the assignee list, "Other teams" people are not offered', async () => {
+    const base = (await metaSpy()).data;
+    metaSpy.mockResolvedValue({
+      data: {
+        ...base,
+        teamForwards: [{ id: 3, label: 'Example Solutions Team', email: 'solutions@example.com', handover: true, showInAssignee: true, notifyRequester: true }],
+      },
+    });
+    mount();
+    await screen.findAllByText('Row 11');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select all tickets on this page' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Bulk assign' }));
+    expect(await screen.findByRole('menuitem', { name: 'Terry Tech' })).toBeInTheDocument();
+    expect(screen.queryByText('Other teams')).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Jordan Example' })).not.toBeInTheDocument();
   });
 });

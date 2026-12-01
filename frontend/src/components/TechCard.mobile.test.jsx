@@ -79,9 +79,10 @@ describe('TechCard — mobile stat presentation (detailed style)', () => {
     for (const label of ['Self', 'App', 'Coord', 'Done', 'Rej']) {
       expect(mobileBlock.getByText(label)).toBeInTheDocument();
     }
-    // CSAT label carries the response count inline (tooltips don't exist on touch)
-    expect(mobileBlock.getByText('CSAT (2)')).toBeInTheDocument();
+    // The score carries its response count inline, "4.5 (2)" (QA 11-30; tooltips don't exist on touch)
+    expect(mobileBlock.getByText('CSAT')).toBeInTheDocument();
     expect(mobileBlock.getByText('4.5')).toBeInTheDocument(); // 3.6 x 1.25
+    expect(mobileBlock.getByTestId('csat-count')).toHaveTextContent('(2)');
   });
 
   test('rejected stat is a tappable drilldown button with a >=44px hit box', () => {
@@ -125,17 +126,18 @@ describe('TechCard — mobile stat presentation (simple style)', () => {
     expect(within(openNow).getByText(/open now \+2 pend/)).toBeInTheDocument();
   });
 
-  test('keeps plain-language stat labels and surfaces CSAT N inline on mobile', () => {
+  test('keeps plain-language stat labels and shows CSAT N inline at every width', () => {
     renderCard(technician, { simple: true });
     expect(screen.getByText('Picked up themselves')).toBeInTheDocument();
     expect(screen.getByText('Sent by the app')).toBeInTheDocument();
     expect(screen.getByText('Sent by a coordinator')).toBeInTheDocument();
     expect(screen.getByText('Resolved')).toBeInTheDocument();
     expect(screen.getByText('Rejected')).toBeInTheDocument();
-    // "(2)" response count is mobile-only so desktop Cards view is unchanged
-    const csatLabel = screen.getByText(/CSAT score/);
-    const countSpan = within(csatLabel).getByText('(2)');
-    expect(countSpan.className).toContain('sm:hidden');
+    // QA 11-30: the "(2)" response count sits beside the score at every width.
+    expect(screen.getByText('CSAT score')).toBeInTheDocument();
+    const countSpan = screen.getByTestId('csat-count');
+    expect(countSpan).toHaveTextContent('(2)');
+    expect(countSpan.className).not.toContain('sm:hidden');
   });
 
   test('simple style shows no icon tiles at any width', () => {

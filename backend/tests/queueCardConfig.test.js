@@ -151,8 +151,21 @@ describe('buildListWhere — created_* and noise segments', () => {
 
   test('created segment composes with an explicit createdFrom facet instead of clobbering it', async () => {
     const where = await ticketService.buildListWhere(7, { segment: 'created_month', createdFrom: '2026-01-01' });
-    expect(where.createdAt).toEqual({ gte: new Date('2026-01-01') });
+    // QA 11-30 #3: a date-only bound is that day on the workspace clock (00:00 PST = 08:00 UTC).
+    expect(where.createdAt).toEqual({ gte: new Date('2026-01-01T08:00:00.000Z') });
     expect(createdClause(where)).toBeDefined();
+  });
+
+  test('QA 11-30 #3: Created / Resolved date-only bounds are whole days on the WORKSPACE clock; full date-times are untouched', async () => {
+    prismaMock.workspace.findUnique.mockImplementation(async ({ where }) => ({
+      id: where?.id, defaultTimezone: where?.id === 8 ? 'UTC' : 'America/Vancouver', internalDomains: [],
+    }));
+    const utc = await ticketService.buildListWhere(8, { createdFrom: '2026-11-01', createdTo: '2026-11-01', resolvedTo: '2026-11-02' });
+    expect(utc.createdAt).toEqual({ gte: new Date('2026-11-01T00:00:00.000Z'), lte: new Date('2026-11-01T23:59:59.999Z') });
+    expect(utc.resolvedAt).toEqual({ lte: new Date('2026-11-02T23:59:59.999Z') });
+    const pacific = await ticketService.buildListWhere(7, { createdTo: '2026-11-30', resolvedFrom: '2026-11-30T10:00:00.000Z' });
+    expect(pacific.createdAt).toEqual({ lte: new Date('2026-12-01T07:59:59.999Z') });
+    expect(pacific.resolvedAt).toEqual({ gte: new Date('2026-11-30T10:00:00.000Z') });
   });
 
   test('noise segment flips isNoise true with an any-status scope (matches the noise count)', async () => {

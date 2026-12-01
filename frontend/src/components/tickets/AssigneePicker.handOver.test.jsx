@@ -37,13 +37,14 @@ describe('AssigneePicker hand-over rows', () => {
     expect(pickerHandOverTeamsFrom(null)).toEqual([]);
   });
 
-  test('under "Other teams", after the other teams\' people; picking it opens the dialog, never an assign', async () => {
+  test('after the team\'s people (the other teams\' people leave, QA 11-30); picking it opens the dialog, never an assign', async () => {
     const onHandOver = vi.fn();
     render(<AssigneePicker ticketId={501} value={null} technicians={[...team, ...others]} showAi={false} handOverTeams={pickerHandOverTeamsFrom(META)} onHandOver={onHandOver} />);
     const panel = await open();
     const options = within(panel).getAllByRole('option').map((o) => o.getAttribute('aria-label') || o.textContent);
-    expect(options.slice(-2)).toEqual(['Sam Example', 'Hand over to Example Solutions Team']);
-    expect(within(panel).queryByText('Teams')).not.toBeInTheDocument();
+    expect(options.slice(-2)).toEqual(['Alex Rivera', 'Hand over to Example Solutions Team']);
+    expect(within(panel).queryByText('Other teams')).not.toBeInTheDocument();
+    expect(within(panel).getByText('Teams')).toBeInTheDocument();
     fireEvent.click(within(panel).getByRole('option', { name: 'Hand over to Example Solutions Team' }));
     expect(onHandOver).toHaveBeenCalledWith(expect.objectContaining({ id: 3, label: 'Example Solutions Team' }));
     expect(assign).not.toHaveBeenCalled();

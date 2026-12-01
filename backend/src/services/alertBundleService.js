@@ -307,7 +307,8 @@ class AlertBundleService {
       const owner = child.assignedTechId ?? (await prisma.ticket.findUnique({ where: { id: child.id }, select: { assignedTechId: true } }))?.assignedTechId;
       if (owner) continue;
       try {
-        await ticketService.assignTicket(child.id, workspaceId, parent.assignedTechId, ACTOR, { allowAssignableOnly: true });
+        // The parent's owner, copied: a fact, not a fresh pick (QA 11-30 #5a).
+        await ticketService.assignTicket(child.id, workspaceId, parent.assignedTechId, ACTOR, { allowAssignableOnly: true, assignableOnlyFact: true });
         given += 1;
       } catch (err) {
         logger.info(`Alert bundling: ticket ${child.id} keeps no owner for now: ${err.message}`);

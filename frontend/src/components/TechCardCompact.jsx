@@ -9,6 +9,7 @@ import ExpandableTicketList, { useGroupedTickets, getTicketsForView } from './Ex
 import { getCompactGridTemplate } from './compactLayout';
 import AgentStatusPill from './AgentStatusPill';
 import { appColumnTitle } from '../utils/assignerKind';
+import { SELF_PICK_THRESHOLD, rankBadgeTitle, selfBadgeTitle } from './dashboardBadges';
 
 /**
  * Deep-link URL for the Bounced tab with a date range matching the current
@@ -230,7 +231,7 @@ export default function TechCardCompact({ technician, onHide, rank, selectedDate
     return 'text-red-600 dark:text-red-300';
   };
 
-  const highSelfPickRate = selfPicked >= 3;
+  const highSelfPickRate = selfPicked >= SELF_PICK_THRESHOLD;
 
   // Rejection display: count of rejections in the SELECTED period.
   const rejectedDisplay = (technician.rejectedThisPeriod !== undefined && technician.rejectedThisPeriod !== null)
@@ -334,13 +335,19 @@ export default function TechCardCompact({ technician, onHide, rank, selectedDate
           </button>
 
           {isTopPerformer && (
-            <div className={`flex items-center justify-center rounded-full w-5 h-5 flex-shrink-0 ${
-              rank === 1 ? 'bg-yellow-400' : rank === 2 ? 'bg-muted-foreground/40' : 'bg-orange-400'
-            }`}>
+            <div
+              role="img"
+              aria-label={rankBadgeTitle(rank)}
+              title={rankBadgeTitle(rank)}
+              data-testid="rank-badge"
+              className={`flex items-center justify-center rounded-full w-5 h-5 flex-shrink-0 ${
+                rank === 1 ? 'bg-yellow-400' : rank === 2 ? 'bg-muted-foreground/40' : 'bg-orange-400'
+              }`}
+            >
               {rank === 1 ? (
-                <Trophy className="w-3 h-3 text-yellow-900 dark:text-yellow-200" />
+                <Trophy className="w-3 h-3 text-yellow-900 dark:text-yellow-200" aria-hidden="true" />
               ) : (
-                <Star className={`w-2.5 h-2.5 ${rank === 2 ? 'text-foreground/85' : 'text-orange-900 dark:text-orange-200'}`} />
+                <Star className={`w-2.5 h-2.5 ${rank === 2 ? 'text-foreground/85' : 'text-orange-900 dark:text-orange-200'}`} aria-hidden="true" />
               )}
             </div>
           )}
@@ -369,8 +376,8 @@ export default function TechCardCompact({ technician, onHide, rank, selectedDate
           )}
 
           {!simple && highSelfPickRate && (
-            <div className="flex items-center gap-0.5 px-1.5 py-0.5 bg-purple-100 dark:bg-purple-500/20 rounded-full flex-shrink-0">
-              <Star className="w-2 h-2 text-purple-600 dark:text-purple-300 fill-purple-600" />
+            <div className="flex items-center gap-0.5 px-1.5 py-0.5 bg-purple-100 dark:bg-purple-500/20 rounded-full flex-shrink-0" title={selfBadgeTitle(selfPicked)} data-testid="self-badge">
+              <Star className="w-2 h-2 text-purple-600 dark:text-purple-300 fill-purple-600" aria-hidden="true" />
               <span className="text-[8px] text-purple-700 dark:text-purple-200 font-semibold">SELF</span>
             </div>
           )}
@@ -625,10 +632,12 @@ export default function TechCardCompact({ technician, onHide, rank, selectedDate
             (QA 07-30 #5: "2" next to a star read as a 2/4 score). */}
         <div className="flex items-center justify-center">
           {hasCSAT ? (
-            <div className="flex items-center gap-1" title={csatTooltip}>
+            <div className="flex flex-wrap items-center justify-center gap-x-1 leading-tight" title={csatTooltip}>
               {!simple && <Star className={`w-4 h-4 ${getCSATColor(csatOutOf5)}`} />}
               <span className={`text-base font-bold ${getCSATColor(csatOutOf5)}`}>{csatOutOf5?.toFixed(1)}</span>
               {simple && <span className="text-[10px] text-muted-foreground/75 font-medium">/ 5</span>}
+              {/* QA 11-30: a survey score always shows its sample size inline. */}
+              <span className="text-[10px] font-semibold text-muted-foreground" data-testid="csat-count">({csatCount})</span>
             </div>
           ) : (
             <div className={`flex items-center gap-1 ${simple ? '' : 'opacity-40'}`} title="No CSAT responses in this period">

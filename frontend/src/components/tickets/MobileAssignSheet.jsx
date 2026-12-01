@@ -9,6 +9,7 @@ import { awayTag } from '../../utils/away';
 import { assignmentAPI, ticketsAPI } from '../../services/api';
 import { useCurrentIdentity } from '../../utils/currentIdentity';
 import { asksChangeReason, isSignedInAs, splitTeams } from '../../utils/handBack';
+import { offersHandOver, visibleOtherTeams } from '../../utils/handOver';
 
 /**
  * Touch-first assignment for the mobile Tickets queue: a bottom sheet (vaul)
@@ -32,6 +33,10 @@ export default function MobileAssignSheet({
   // sheet and calls onHandOver(team) (the caller opens the dialog). Never assigns.
   handOverTeams = [],
   onHandOver = null,
+  // QA 11-30: hide the assignable-only "Other teams" people (the current
+  // assignee keeps their row). Same contract as AssigneePicker's prop:
+  // null = whenever the sheet shows a hand-over row.
+  hideOtherTeams = null,
 }) {
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
@@ -80,7 +85,11 @@ export default function MobileAssignSheet({
   }, [technicians, query, ticketOrigin]);
 
   const done = (techId) => { onClose?.(); onAssigned?.(techId); };
-  const { team: teamMembers, others: otherTeams } = useMemo(() => splitTeams(members), [members]);
+  const hidesOthers = hideOtherTeams ?? offersHandOver(handOverTeams, onHandOver);
+  const { team: teamMembers, others: otherTeams } = useMemo(() => {
+    const split = splitTeams(members);
+    return { team: split.team, others: visibleOtherTeams(split.others, { hide: hidesOthers, currentId: value }) };
+  }, [members, hidesOthers, value]);
   // DS hand-over (Nov 2026): "Hand over to <team>" rows after the people.
   const handOvers = useMemo(() => {
     if (typeof onHandOver !== 'function' || !Array.isArray(handOverTeams)) return [];
@@ -433,7 +442,7 @@ export default function MobileAssignSheet({
                     </span>
                   </button>
                 ))}
-                {members.length === 0 && handOvers.length === 0 && <p className="px-2 py-3 text-sm text-muted-foreground/75">No member matches “{query}”.</p>}
+                {teamMembers.length + otherTeams.length === 0 && handOvers.length === 0 && <p className="px-2 py-3 text-sm text-muted-foreground/75">No member matches “{query}”.</p>}
               </div>
             </div>
 

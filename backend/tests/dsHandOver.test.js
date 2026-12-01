@@ -17,6 +17,7 @@ const prismaMock = {
   teamForward: { findFirst: jest.fn(), findMany: jest.fn(), deleteMany: jest.fn(), update: jest.fn(), create: jest.fn() },
   notificationDelivery: { create: jest.fn() },
   notificationWorkflow: { count: jest.fn() },
+  notificationWorkflowRun: { findMany: jest.fn(), updateMany: jest.fn() },
   mailboxConnection: { findFirst: jest.fn(), findMany: jest.fn() },
   userEmailSignature: { findUnique: jest.fn() },
   ticketActivity: { create: jest.fn(), findMany: jest.fn() },
@@ -140,6 +141,8 @@ beforeEach(() => {
   lifecycleMock.emitTicketEvent.mockResolvedValue({ status: 'completed' });
   // A live "Handed over to another team" workflow exists unless a test says not.
   prismaMock.notificationWorkflow.count.mockResolvedValue(1);
+  prismaMock.notificationWorkflowRun.findMany.mockResolvedValue([]);
+  prismaMock.notificationWorkflowRun.updateMany.mockResolvedValue({ count: 1 });
 });
 
 const spyClose = () => ({
@@ -267,6 +270,59 @@ describe('handOverTicket: the happy path (TP-born)', () => {
   });
 });
 
+// QA 11-30 #2: a hand-over stops the ticket's other workflows.
+describe('handOverTicket: parked workflow runs are cancelled', () => {
+  test('every waiting run except the hand-over\'s own is cancelled once the ticket is closed; one log line each', async () => {
+    const { default: logger } = await import('../src/utils/logger.js');
+    const spies = spyClose();
+    prismaMock.notificationWorkflowRun.findMany.mockResolvedValue([
+      { id: 71, workflowId: 5, eventType: 'ticket.fields_updated' },
+      { id: 72, workflowId: 6, eventType: 'ticket.created' },
+    ]);
+    await ticketService.handOverTicket(501, 1, { teamForwardId: 3 }, actor);
+
+    expect(prismaMock.notificationWorkflowRun.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { ticketId: 501, status: 'waiting', eventType: { not: 'ticket.handed_over' } },
+    }));
+    const updates = prismaMock.notificationWorkflowRun.updateMany.mock.calls.map(([q]) => q);
+    expect(updates.map((u) => u.where)).toEqual([{ id: 71, status: 'waiting' }, { id: 72, status: 'waiting' }]);
+    for (const { data } of updates) {
+      expect(data).toMatchObject({ status: 'skipped', resumeAt: null, resumeNodeId: null, completedAt: expect.any(Date) });
+      expect(data.error).toMatch(/^handed_over: cancelled — the ticket was handed over to Example Solutions Team$/);
+    }
+    const lines = logger.info.mock.calls.map(([m]) => m).filter((m) => /cancelled waiting workflow run/.test(m));
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain('run 71');
+    // After the marker and the successful close (a failed close cancels nothing).
+    const markOrder = prismaMock.ticket.update.mock.invocationCallOrder[0];
+    const cancelOrder = prismaMock.notificationWorkflowRun.findMany.mock.invocationCallOrder[0];
+    expect(markOrder).toBeLessThan(cancelOrder);
+    expect(spies.status.mock.invocationCallOrder[0]).toBeLessThan(cancelOrder);
+  });
+
+  test('a run the resume worker took meanwhile is left alone (and not logged); a failed read never stops the hand-over', async () => {
+    const { default: logger } = await import('../src/utils/logger.js');
+    spyClose();
+    prismaMock.notificationWorkflowRun.findMany.mockResolvedValue([{ id: 73, workflowId: 5, eventType: 'ticket.created' }]);
+    prismaMock.notificationWorkflowRun.updateMany.mockResolvedValue({ count: 0 });
+    await ticketService.handOverTicket(501, 1, { teamForwardId: 3 }, actor);
+    expect(logger.info.mock.calls.some(([m]) => /cancelled waiting workflow run/.test(m))).toBe(false);
+
+    jest.clearAllMocks();
+    current = { ...TICKET };
+    spyClose();
+    prismaMock.notificationWorkflowRun.findMany.mockRejectedValue(new Error('db down'));
+    await expect(ticketService.handOverTicket(501, 1, { teamForwardId: 3 }, actor)).resolves.toMatchObject({ closed: true, partial: false });
+  });
+
+  test('the marker did not save: nothing is cancelled (the hand-over stopped there)', async () => {
+    spyClose();
+    prismaMock.ticket.update.mockRejectedValueOnce(new Error('db down'));
+    await ticketService.handOverTicket(501, 1, { teamForwardId: 3 }, actor);
+    expect(prismaMock.notificationWorkflowRun.findMany).not.toHaveBeenCalled();
+  });
+});
+
 describe('handOverTicket: guards', () => {
   test('a disabled row, a row without hand-over, a row without an address, another workspace: refused, nothing sent', async () => {
     const spies = spyClose();
@@ -358,8 +414,31 @@ describe('handOverTicket: guards', () => {
     expect(res.closed).toBe(false);
     expect(res.failures).toEqual([{ step: 'close', message: 'A child ticket is still open' }]);
     expect(res.message).toMatch(/Forwarded to Example Solutions Team, but closing the ticket did not work/);
-    expect(audits('handed_over')[0].details).toMatchObject({ closed: false, failedSteps: ['close'] });
+    expect(audits('handed_over')[0].details).toMatchObject({ closed: false, failedSteps: ['close'], markerCleared: true });
     expect(lifecycleMock.emitTicketEvent).toHaveBeenCalledWith('ticket.handed_over', 501, expect.anything());
+  });
+
+  test('QA 11-30 review: the close fails → the marker comes off again, so the open ticket keeps its automation', async () => {
+    const spies = spyClose();
+    spies.status.mockRejectedValue(new Error('A child ticket is still open'));
+    const res = await ticketService.handOverTicket(501, 1, { teamForwardId: 3 }, actor);
+    const writes = prismaMock.ticket.update.mock.calls.map(([{ data }]) => data);
+    expect(writes[0]).toMatchObject({ handedOverTo: 'Example Solutions Team' });
+    expect(writes).toContainEqual({ handedOverTo: null, handedOverAt: null, handedOverBy: null });
+    expect(current).toMatchObject({ handedOverTo: null, handedOverAt: null, handedOverBy: null, status: 'Open' });
+    expect(res.entry.rawPayload).toMatchObject({ closed: false, markerCleared: true });
+    // Nothing of the ticket's own automation is cancelled either.
+    expect(prismaMock.notificationWorkflowRun.findMany).not.toHaveBeenCalled();
+  });
+
+  test('the FreshService close fails the same way: marker off', async () => {
+    const spies = spyClose();
+    jest.spyOn(ticketService, '_fsBornWritable').mockResolvedValue(true);
+    current = { ...TICKET, origin: 'freshservice', nativeNumber: null, freshserviceTicketId: 246810n };
+    spies.fs.mockRejectedValue(new Error('FreshService 500'));
+    const res = await ticketService.handOverTicket(501, 1, { teamForwardId: 3 }, actor);
+    expect(res.closed).toBe(false);
+    expect(current).toMatchObject({ handedOverTo: null, handedOverAt: null });
   });
 });
 

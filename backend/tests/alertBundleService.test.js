@@ -130,7 +130,7 @@ describe('afterAlertCreated', () => {
     expect(out).toEqual({ action: 'joined', parentId: 900 });
     expect(ticketServiceMock.createTicket).not.toHaveBeenCalled();
     expect(setParent).toHaveBeenCalledWith(60, 1, { parentTicketId: 900 }, ACTOR);
-    expect(ticketServiceMock.assignTicket).toHaveBeenCalledWith(60, 1, 7, ACTOR, { allowAssignableOnly: true });
+    expect(ticketServiceMock.assignTicket).toHaveBeenCalledWith(60, 1, 7, ACTOR, { allowAssignableOnly: true, assignableOnlyFact: true });
     // the title keeps its count true, quietly
     expect(ticketServiceMock.updateTicketFields).toHaveBeenCalledWith(900, 1, { subject: 'x — 4 servers' }, ACTOR, { emitEvent: false });
   });
@@ -177,7 +177,7 @@ describe('tidy', () => {
       : [{ id: 3, status: 'Resolved' }, { id: 4, status: 'Closed' }]));
     const out = await service.tidy(1);
     expect(out).toEqual({ owned: 1, resolved: 1 });
-    expect(ticketServiceMock.assignTicket).toHaveBeenCalledWith(1, 1, 7, ACTOR, { allowAssignableOnly: true });
+    expect(ticketServiceMock.assignTicket).toHaveBeenCalledWith(1, 1, 7, ACTOR, { allowAssignableOnly: true, assignableOnlyFact: true });
     expect(ticketServiceMock.changeStatus).toHaveBeenCalledWith(901, 1, 'Resolved', ACTOR);
     expect(ticketServiceMock.changeStatus).not.toHaveBeenCalledWith(900, expect.anything(), expect.anything(), expect.anything());
   });

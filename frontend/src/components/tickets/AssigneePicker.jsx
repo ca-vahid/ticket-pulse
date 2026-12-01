@@ -9,6 +9,7 @@ import { awayTag, dayLabel } from '../../utils/away';
 import { assignmentAPI, ticketsAPI } from '../../services/api';
 import { useCurrentIdentity } from '../../utils/currentIdentity';
 import { asksChangeReason, isSignedInAs, splitTeams } from '../../utils/handBack';
+import { offersHandOver, visibleOtherTeams } from '../../utils/handOver';
 
 /**
  * Rich assignee dropdown shared by the queue rows, peek drawer, and detail
@@ -43,6 +44,11 @@ export default function AssigneePicker({
   // hand-over dialog (`onHandOver(team)`); it never assigns anyone.
   handOverTeams = [],
   onHandOver = null,
+  // QA 11-30: hide the assignable-only "Other teams" people (the current
+  // assignee keeps their row). true/false from the caller's workspace
+  // (handOverHidesOtherTeams(meta)); null = whenever this picker shows a
+  // hand-over row.
+  hideOtherTeams = null,
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -137,7 +143,11 @@ export default function AssigneePicker({
     if (q) list = list.filter((t) => t.name.toLowerCase().includes(q));
     return list;
   }, [technicians, query, ticketOrigin]);
-  const { team: teamList, others: otherTeams } = useMemo(() => splitTeams(filtered), [filtered]);
+  const hidesOthers = hideOtherTeams ?? offersHandOver(handOverTeams, onHandOver);
+  const { team: teamList, others: otherTeams } = useMemo(() => {
+    const split = splitTeams(filtered);
+    return { team: split.team, others: visibleOtherTeams(split.others, { hide: hidesOthers, currentId: value }) };
+  }, [filtered, hidesOthers, value]);
   const people = useMemo(() => [...teamList, ...otherTeams], [teamList, otherTeams]);
   // Hand-over rows follow the other teams' people (typing filters them by name too).
   const handOvers = useMemo(() => {
@@ -623,7 +633,7 @@ export default function AssigneePicker({
                   </button>
                 );
               })}
-              {filtered.length === 0 && handOvers.length === 0 && <p role="presentation" className="px-2 py-2 text-xs text-muted-foreground/75">No member matches “{query}”.</p>}
+              {people.length === 0 && handOvers.length === 0 && <p role="presentation" className="px-2 py-2 text-xs text-muted-foreground/75">No member matches “{query}”.</p>}
             </div>
 
             {showAi && (

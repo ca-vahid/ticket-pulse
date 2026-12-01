@@ -3100,11 +3100,15 @@ class MailboxIngestService {
     // forward's subject line is the ticket's subject, FW:/Fwd: prefixes
     // stripped. The quoted "Subject:" header is only the fallback for a
     // client that blanks the outer line. (TP-1626 lost "(THIS IS A TEST)".)
-    const subject = this._subjectFor(agentIntake.stripSubject(email.subject) || original.subject);
+    // A partner's structured hand-off (QA 11-30 #4) names the request's own
+    // subject (`intake.subject`); its mail subject is the triage wrapper.
+    const subject = this._subjectFor(intake.subject || agentIntake.stripSubject(email.subject) || original.subject);
     const sliced = Boolean(parsed.originalHtml || parsed.originalText);
     const description = parsed.originalHtml
       || (parsed.originalText ? textToHtml(parsed.originalText) : null)
       || email.bodyHtml
+      // A text-only partner hand-off without an Original message block: the whole body.
+      || (partner && email.bodyText ? textToHtml(email.bodyText) : null)
       || null;
 
     const ticket = await ticketService.createTicket(connection.workspaceId, {
@@ -3119,10 +3123,16 @@ class MailboxIngestService {
     }, SYSTEM_ACTOR, { sourceChannel: TICKET_SOURCE.EMAIL, createdVia: 'forward', ...intakeMailboxOption(connection) });
 
     const recipients = this._withoutAttendees(emailRecipients(email), email, connection);
-    if (recipients?.to_emails?.length) {
+    // A partner team's own addresses never land on the ticket's recipients
+    // (QA 11-30 #4): replies go to the requester only.
+    const partnerSide = partner
+      ? new Set([partner.address, email.from, email.onBehalfOf?.email].map((a) => String(a || '').trim().toLowerCase()).filter(Boolean))
+      : null;
+    const toEmails = (recipients?.to_emails || []).filter((a) => !partnerSide || !partnerSide.has(String(a || '').trim().toLowerCase()));
+    if (toEmails.length) {
       await prisma.ticket.update({
         where: { id: ticket.id },
-        data: { toEmails: recipients.to_emails },
+        data: { toEmails },
       }).catch((err) => {
         logger.warn(`Email recipients not persisted for ${ticket.displayRef} (non-fatal): ${err.message}`);
       });
@@ -3130,6 +3140,13 @@ class MailboxIngestService {
 
     const forwarded = this._forwardedMeta(agent, email, parsed, { sliced });
     if (partner) forwarded.partnerTeam = { teamForwardId: partner.id ?? null, teamLabel: partner.label };
+    if (partner && intake.handoff) {
+      forwarded.partnerHandoff = {
+        reference: intake.handoff.reference || null,
+        categoryDetected: intake.handoff.category || null,
+        originalSubject: intake.handoff.originalSubject || null,
+      };
+    }
     if (email.meetingInvite) {
       // A forwarded invite (QA 11-09 #8): its attendee list is not the ticket's business.
       forwarded.meetingInvite = true;
@@ -3194,7 +3211,7 @@ class MailboxIngestService {
           occurredAt: email.receivedAt || new Date(),
           // FreshService switch: no copy in an Off workspace ('none', never a stuck 'pending').
           mirrorState: (await isFreshServiceOff(connection.workspaceId)) ? 'none' : 'pending',
-          title: partner ? `Forwarding note from ${partner.label}` : 'Forwarding note',
+          title: partner ? `${intake.handoff ? 'Hand-off note' : 'Forwarding note'} from ${partner.label}` : 'Forwarding note',
           rawPayload: {
             forwarded,
             ...(partner
@@ -3221,6 +3238,7 @@ class MailboxIngestService {
         byName: agent.name,
         byTechnicianId: agent.id,
         ...(partner ? { partnerTeam: forwarded.partnerTeam } : {}),
+        ...(forwarded.partnerHandoff ? { partnerHandoff: forwarded.partnerHandoff } : {}),
         originalFrom: forwarded.originalFrom,
         originalFromName: forwarded.originalFromName,
         originalDate: forwarded.originalDate,

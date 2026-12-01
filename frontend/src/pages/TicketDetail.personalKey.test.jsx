@@ -30,7 +30,9 @@ const REPLY = {
   incoming: false,
   isPrivate: false,
   bodyText: 'Hi Eli, the laptop is ready for pickup.',
-  occurredAt: '2026-11-22T10:05:00.000Z',
+  // Recent on purpose: the marker test reads the relative "… ago" time, which
+  // turns into a plain date after a week.
+  occurredAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
   rawPayload: {},
 };
 

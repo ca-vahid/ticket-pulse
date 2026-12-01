@@ -1,5 +1,5 @@
 import { CalendarRange } from 'lucide-react';
-import { WINDOW_CHOICES } from './createdWindow';
+import { WINDOW_CHOICES, windowChipTitle } from './createdWindow';
 
 /**
  * Toolbar date window (QA 10-16 #7): 7d · 30d · 90d · All, one small segmented
@@ -7,7 +7,7 @@ import { WINDOW_CHOICES } from './createdWindow';
  * Finished tickets older than the window are hidden; open work always shows.
  */
 export default function CreatedWindowControl({ value, custom = false, searching = false, onPick, className = '' }) {
-  const hint = 'Created in the last… Finished tickets older than this are hidden; tickets still being worked always show.';
+  const hint = 'Show finished tickets from the last… Older finished tickets are hidden; open and pending tickets always show.';
   return (
     <div
       className={`items-stretch rounded-lg border border-input bg-card overflow-hidden ${searching ? 'opacity-70' : ''} ${className}`}
@@ -26,7 +26,7 @@ export default function CreatedWindowControl({ value, custom = false, searching 
             onClick={() => onPick?.(c.key)}
             aria-pressed={on}
             aria-label={c.label}
-            title={c.key === 'all' ? 'Every ticket, whatever its age' : `Created in the last ${c.label} (open work always shows)`}
+            title={windowChipTitle(c)}
             className={`tp-focus-ring inline-flex items-center px-2 py-1.5 text-xs font-semibold tabular-nums transition-colors ${on ? 'bg-blue-50 dark:bg-blue-500/15 text-blue-600 dark:text-blue-300' : 'text-muted-foreground/75 hover:text-muted-foreground hover:bg-muted/50'}`}
           >
             {c.short}

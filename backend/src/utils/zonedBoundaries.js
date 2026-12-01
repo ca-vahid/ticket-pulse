@@ -37,3 +37,39 @@ export function zonedStartOfMonth(now, timezone) {
 export function zonedStartOfYear(now, timezone) {
   return zonedBoundary(now, timezone, startOfYear);
 }
+
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** True for a bare calendar date 'YYYY-MM-DD' (no time part). */
+export function isDateOnly(value) {
+  return DATE_ONLY.test(String(value ?? '').trim());
+}
+
+/**
+ * QA 11-30 #3: a date-only filter bound means that calendar day on the
+ * WORKSPACE wall clock. Start = 00:00:00.000 of `ymd` in `timezone`, end =
+ * 23:59:59.999 of it, both as UTC instants (DST-safe: fromZonedTime resolves
+ * the offset in force on that day). null for anything that is not a real
+ * 'YYYY-MM-DD' date.
+ */
+export function zonedDayStart(ymd, timezone = 'America/Vancouver') {
+  return zonedWallTime(ymd, '00:00:00.000', timezone);
+}
+
+export function zonedDayEnd(ymd, timezone = 'America/Vancouver') {
+  return zonedWallTime(ymd, '23:59:59.999', timezone);
+}
+
+function zonedWallTime(ymd, time, timezone) {
+  const day = String(ymd ?? '').trim();
+  if (!DATE_ONLY.test(day)) return null;
+  // Reject impossible dates ('2026-02-30') rather than letting them roll over.
+  const probe = new Date(`${day}T00:00:00Z`);
+  if (Number.isNaN(probe.getTime()) || probe.toISOString().slice(0, 10) !== day) return null;
+  try {
+    const at = fromZonedTime(`${day}T${time}`, timezone || 'America/Vancouver');
+    return Number.isNaN(at.getTime()) ? null : at;
+  } catch {
+    return null;
+  }
+}

@@ -24,7 +24,7 @@ import TicketBoard from '../components/tickets/TicketBoard';
 import { boardColumnScopes, useBoardColumns } from '../components/tickets/boardColumns';
 import MobileAssignSheet from '../components/tickets/MobileAssignSheet';
 import HandOverDialog from '../components/tickets/HandOverDialog';
-import { pickerHandOverTeamsFrom, ticketMayHandOver } from '../utils/handOver';
+import { handOverHidesOtherTeams, pickerHandOverTeamsFrom, ticketMayHandOver } from '../utils/handOver';
 import { OverridePromptToast, useOverridePrompt } from '../components/tickets/OverridePrompt';
 import { queueSearchToKeep, readQueueScroll, recallQueueScroll, recallQueueView, rememberQueueScroll, rememberQueueView, restoredQueueSearch } from '../utils/queueMemory';
 import { initialPull, stepPull, touchPull } from '../utils/pullToReveal';
@@ -1254,6 +1254,14 @@ export default function Tickets() {
     [pickerHandOverTeams, meta, statusDefs],
   );
   const onHandOver = useCallback((ticket, team) => setHandOverAsk({ ticket, team }), []);
+  // QA 11-30: with a hand-over row in the assignee list, the "Other teams"
+  // (assignable-only) people leave every picker here — the row, the phone
+  // sheet and the bulk bar. A current assignee still shows on their tickets.
+  const hideOtherTeams = useMemo(() => handOverHidesOtherTeams(meta), [meta]);
+  const bulkTechnicians = useMemo(() => {
+    const list = meta?.technicians || [];
+    return hideOtherTeams ? list.filter((t) => !t.assignableOnly) : list;
+  }, [meta?.technicians, hideOtherTeams]);
 
   // Applying an AI suggestion (modal Approve / pick-another) can't use
   // refreshAfterEdit alone: the decide endpoint returns BEFORE the
@@ -2796,6 +2804,7 @@ export default function Tickets() {
                                   onOpenFull: openTicket,
                                   handOverTeamsFor,
                                   onHandOver,
+                                  hideOtherTeams,
                                 };
                                 // Phone quick actions behind the card (PhoneSwipeRow).
                                 // Each has a visible twin: the Assign button, the status
@@ -3152,6 +3161,7 @@ export default function Tickets() {
         onAiAssign={canReview && assignSheetTicket ? () => setAiTicket(assignSheetTicket) : null}
         handOverTeams={assignSheetTicket ? handOverTeamsFor(assignSheetTicket) : []}
         onHandOver={(team) => { const t = assignSheetTicket; setAssignSheetTicket(null); if (t) onHandOver(t, team); }}
+        hideOtherTeams={hideOtherTeams}
       />
 
       {/* DS hand-over: one dialog for the row picker and the phone sheet. */}
@@ -3201,7 +3211,7 @@ export default function Tickets() {
           pageFullySelected={allSelected}
           onSelectAllMatching={selectAllMatching}
           onBackToPage={() => setQueryScope(null)}
-          technicians={meta?.technicians || []}
+          technicians={bulkTechnicians}
           statuses={statusFilterNames}
           tags={meta?.tags || []}
           categories={meta?.categoryTree || []}

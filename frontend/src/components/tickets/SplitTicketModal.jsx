@@ -30,7 +30,9 @@ const PARENT_AFTER = [
   { value: 'Resolved', label: 'Resolve it', hint: 'The split-out ask was the only thing left.' },
 ];
 
-export default function SplitTicketModal({ ticket, onClose, onSplit, technicians = [], initialFromEntryId = null, selfTechnicianId = null }) {
+// hideOtherTeams (QA 11-30): the workspace hands work to a team, so its
+// assignable-only "Other teams" people are not offered (handOverHidesOtherTeams).
+export default function SplitTicketModal({ ticket, onClose, onSplit, technicians = [], initialFromEntryId = null, selfTechnicianId = null, hideOtherTeams = false }) {
   const [entries, setEntries] = useState(null);
   const [mode, setMode] = useState(initialFromEntryId ? 'from' : 'pick');
   const [fromId, setFromId] = useState(initialFromEntryId ? Number(initialFromEntryId) : null);
@@ -365,6 +367,7 @@ export default function SplitTicketModal({ ticket, onClose, onSplit, technicians
               askHandBack={false}
               value={assignedTechId}
               technicians={technicians}
+              hideOtherTeams={hideOtherTeams}
               size="sm"
               showAi={false}
               disabled={busy}

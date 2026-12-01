@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useSearchParams } from 'react-router-dom';
 import { Drawer } from 'vaul';
@@ -13,7 +13,9 @@ import {
 import { PersonAvatar, PRIORITY_LABELS, PRIORITY_STRIP_COLORS, TagChip, formatDay } from './ticketUi';
 import { PARKED_STATUS, statusDefsFromMeta, statusDotClass, statusNamesForBase, withParkedDefault } from './statusDefs';
 import { ticketsAPI } from '../../services/api';
-import { WINDOW_CHOICES, resolveCreatedWindow, windowChoice } from './createdWindow';
+import {
+  WINDOW_CAPTION, WINDOW_CHOICES, createdRangeTitle, resolveCreatedWindow, windowChipTitle, windowChoice,
+} from './createdWindow';
 import { useTicketTypes } from '../../hooks/useTicketTypes';
 import { rememberRequesterName, useRequesterNames } from './requesterNames';
 import 'react-day-picker/style.css';
@@ -850,6 +852,8 @@ export default function TicketFilterRail({ meta, stats = null, facets = null, mo
 
   // Created range
   const [showCalendar, setShowCalendar] = useState(false);
+  const windowCaptionId = useId();
+  const presetCaptionId = useId();
   const now = new Date();
   const activePreset = CREATED_PRESETS.find((p) => {
     const [from, to] = p.range(now);
@@ -1665,8 +1669,13 @@ export default function TicketFilterRail({ meta, stats = null, facets = null, mo
             options={findSpec.created.options}
             rowFilter={false}
           >
-            {/* The date window — the toolbar's 7d · 30d · 90d · All. */}
-            <div className="mb-1.5 flex items-center gap-0.5" role="group" aria-label="Created in the last" data-testid="rail-window">
+            {/* The date window — the toolbar's 7d · 30d · 90d · All. It only
+                hides FINISHED tickets; open and pending work always shows,
+                so it is labelled apart from the strict presets below (QA 11-30). */}
+            <p id={windowCaptionId} className="px-1.5 pb-0.5 text-[10px] font-medium text-muted-foreground truncate" data-testid="rail-window-caption">
+              {WINDOW_CAPTION}
+            </p>
+            <div className="mb-1.5 flex items-center gap-0.5" role="group" aria-labelledby={windowCaptionId} data-testid="rail-window">
               {WINDOW_CHOICES.map((c) => {
                 const on = !win.custom && win.key === c.key;
                 return (
@@ -1675,7 +1684,7 @@ export default function TicketFilterRail({ meta, stats = null, facets = null, mo
                     type="button"
                     onClick={() => pickWindow(c.key)}
                     aria-pressed={on}
-                    title={c.key === 'all' ? 'Every ticket, whatever its age' : `Created in the last ${c.label} (open work always shows)`}
+                    title={windowChipTitle(c)}
                     className={`tp-focus-ring flex-1 rounded-md px-1 py-1 text-xs tabular-nums ${on ? 'bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-200 font-semibold' : 'text-muted-foreground hover:bg-muted/50'}`}
                   >
                     {c.key === 'all' ? 'All time' : c.label}
@@ -1685,13 +1694,18 @@ export default function TicketFilterRail({ meta, stats = null, facets = null, mo
             </div>
             {!win.custom && win.key !== 'all' && (
               <p className="px-1.5 pb-1.5 text-[10px] text-muted-foreground/75">
-                {win.searching ? 'A search looks at every date.' : `Finished tickets older than ${windowChoice(win.key)?.label} are hidden; open work always shows.`}
+                {win.searching ? 'A search looks at every date.' : 'Open and pending tickets always show, whatever their age.'}
               </p>
             )}
-            <div className="grid grid-cols-2 gap-0.5 mb-1">
+            <p id={presetCaptionId} className="px-1.5 pb-0.5 text-[10px] font-medium text-muted-foreground" data-testid="rail-presets-caption">
+              Exact dates
+            </p>
+            <div className="grid grid-cols-2 gap-0.5 mb-1" role="group" aria-labelledby={presetCaptionId}>
               {CREATED_PRESETS.map((preset) => (
                 <button
                   key={preset.key}
+                  type="button"
+                  title={createdRangeTitle(...preset.range(now), now)}
                   onClick={() => applyPreset(preset)}
                   className={`tp-focus-ring text-left px-1.5 py-1 rounded-md text-xs ${
                     activePreset === preset.key ? 'bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-200 font-semibold' : 'text-muted-foreground hover:bg-muted/50'

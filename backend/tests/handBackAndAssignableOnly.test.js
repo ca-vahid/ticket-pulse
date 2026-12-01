@@ -224,13 +224,13 @@ describe('updateFsTicket — FS-born hand-back + group refusal', () => {
   });
 
   test('"isn\'t a member of the group" names the person and the group', async () => {
-    prismaMock.technician.findFirst.mockResolvedValue({ id: 12, name: 'Juan Gonzalez', freshserviceId: '5001', origin: 'freshservice' });
+    prismaMock.technician.findFirst.mockResolvedValue({ id: 12, name: 'Jordan Example', freshserviceId: '5001', origin: 'freshservice' });
     prismaMock.group.findFirst.mockResolvedValue({ name: 'IT Service Desk' });
     const err = new Error('FS 400');
     err.freshserviceDetail = { description: 'Validation failed', errors: [{ field: 'responder_id', message: "Assigned agent isn't a member of the group.", code: 'invalid_value' }] };
     fsClientMock.updateTicketFields.mockRejectedValue(err);
     await expect(ticketService.updateFsTicket(601, 1, { assignedTechId: 12 }, coordinator))
-      .rejects.toThrow(/Juan Gonzalez isn't in FreshService group "IT Service Desk"/);
+      .rejects.toThrow(/Jordan Example isn't in FreshService group "IT Service Desk"/);
   });
 });
 
@@ -246,7 +246,7 @@ describe('assignable-only people (QA 09-25 item 6)', () => {
 
   test('getMeta lists the team first, then assignable-only people flagged', async () => {
     prismaMock.technician.findMany.mockImplementation(({ where }) => Promise.resolve(where.assignableOnly
-      ? [{ id: 40, name: 'Juan Gonzalez', email: 'juan@x.io', photoUrl: null, origin: 'freshservice' }]
+      ? [{ id: 40, name: 'Jordan Example', email: 'juan@x.io', photoUrl: null, origin: 'freshservice' }]
       : [{ id: 7, name: 'Terry Tech', email: 'terry@x.io', photoUrl: null, origin: 'freshservice' }]));
     prismaMock.teamForward.findMany.mockResolvedValue([
       { id: 1, label: 'Digital Solutions Team', email: 'ds@x.io', enabled: true },
@@ -275,7 +275,7 @@ describe('assignable-only people (QA 09-25 item 6)', () => {
 
   test('validation accepts an assignable-only person and still refuses unknown ones', async () => {
     prismaMock.technician.findFirst.mockImplementation(({ where }) => Promise.resolve(where.assignableOnly
-      ? { id: 40, name: 'Juan Gonzalez', freshserviceId: '5001', origin: 'freshservice' }
+      ? { id: 40, name: 'Jordan Example', freshserviceId: '5001', origin: 'freshservice' }
       : null));
     await expect(ticketService._validateTechnician(1, 40, { allowAssignableOnly: true })).resolves.toEqual(expect.objectContaining({ id: 40 }));
     prismaMock.technician.findFirst.mockResolvedValue(null);
@@ -284,7 +284,7 @@ describe('assignable-only people (QA 09-25 item 6)', () => {
 
   test('review N1: without the option (workflow node, macro, API v1, pipeline) assignable-only is refused', async () => {
     prismaMock.technician.findFirst.mockImplementation(({ where }) => Promise.resolve(where.assignableOnly
-      ? { id: 40, name: 'Juan Gonzalez', freshserviceId: '5001', origin: 'freshservice' }
+      ? { id: 40, name: 'Jordan Example', freshserviceId: '5001', origin: 'freshservice' }
       : null));
     await expect(ticketService._validateTechnician(1, 40)).rejects.toThrow('Technician not found');
     // only the active-team query ran
@@ -295,16 +295,17 @@ describe('assignable-only people (QA 09-25 item 6)', () => {
     armTp();
     prismaMock.ticket.findFirst.mockResolvedValue({ ...tpTicket, assignedTechId: null, assignedTech: null });
     prismaMock.technician.findFirst.mockImplementation(({ where }) => Promise.resolve(where.assignableOnly
-      ? { id: 40, name: 'Juan Gonzalez', freshserviceId: '5001', origin: 'freshservice' }
+      ? { id: 40, name: 'Jordan Example', freshserviceId: '5001', origin: 'freshservice' }
       : null));
     await expect(ticketService.assignTicket(501, 1, 40, coordinator)).rejects.toThrow('Technician not found');
-    const spy = jest.spyOn(ticketService, '_validateTechnician').mockResolvedValue({ id: 40, name: 'Juan Gonzalez' });
+    const spy = jest.spyOn(ticketService, '_validateTechnician').mockResolvedValue({ id: 40, name: 'Jordan Example' });
     try {
       await ticketService.assignTicket(501, 1, 40, coordinator, { allowAssignableOnly: true }).catch(() => {});
-      expect(spy).toHaveBeenCalledWith(1, 40, { allowAssignableOnly: true });
+      expect(spy).toHaveBeenCalledWith(1, 40, { allowAssignableOnly: true, assignableOnlyFact: false, currentAssigneeId: null });
       spy.mockClear();
+      // QA 11-30 #5a: the FreshService echo is a FACT (its own option), never a fresh pick.
       await ticketService.assignTicket(501, 1, 40, coordinator, { fromFreshService: true }).catch(() => {});
-      expect(spy).toHaveBeenCalledWith(1, 40, { allowAssignableOnly: true });
+      expect(spy).toHaveBeenCalledWith(1, 40, { allowAssignableOnly: false, assignableOnlyFact: true, currentAssigneeId: null });
     } finally {
       spy.mockRestore();
     }
@@ -445,5 +446,120 @@ describe('updateFsTicket — Other teams person moves the ticket to their group'
     const reid = meta.technicians.find((t) => t.id === 40);
     expect(reid.homeGroup).toEqual({ id: '1000206163', name: 'Coreshack', memberOf: ['1000206163'] });
     expect(reid).not.toHaveProperty('freshserviceId');
+  });
+});
+
+// QA 11-30 #5a: once "Hand over to <team>" is in the assignee pickers, a FRESH
+// pick of an assignable-only person is refused on the server. Facts (the
+// FreshService echo, restores) and re-saving the current assignee never are.
+describe('hand-over picker gate (QA 11-30 #5a)', () => {
+  const PICKER_ROW = {
+    id: 3, label: 'Example Solutions Team', email: 'solutions@example.com', enabled: true,
+    handoverEnabled: true, showInAssignee: true, notifyRequester: true, updatedAt: new Date(),
+  };
+  const OTHER_TEAM_PERSON = { id: 40, name: 'Robin Example', freshserviceId: BigInt(9001), origin: 'freshservice' };
+  const GATE_MESSAGE = 'Robin Example\'s team now takes work through “Hand over to Example Solutions Team”.';
+  const assignableOnlyLookup = () => prismaMock.technician.findFirst.mockImplementation(({ where }) => Promise.resolve(where.assignableOnly ? { ...OTHER_TEAM_PERSON } : null));
+
+  let forwardSpy;
+  beforeEach(() => {
+    jest.clearAllMocks();
+    prismaMock.teamForward.findMany.mockResolvedValue([{ ...PICKER_ROW }]);
+    // The pickers show the hand-over row only with native ticketing on and a forward lane.
+    prismaMock.workspace.findUnique.mockResolvedValue({ id: 1, name: 'IT', isActive: true, nativeTicketingEnabled: true });
+    forwardSpy = jest.spyOn(ticketService, '_forwardAvailable').mockResolvedValue(true);
+    assignableOnlyLookup();
+  });
+  afterEach(() => { forwardSpy.mockRestore(); });
+  afterAll(() => { prismaMock.teamForward.findMany.mockResolvedValue([]); });
+
+  test('a fresh pick is refused, naming the person and the team', async () => {
+    await expect(ticketService._validateTechnician(1, 40, { allowAssignableOnly: true })).rejects.toThrow(GATE_MESSAGE);
+    await expect(ticketService._validateTechnician(1, 40, { allowAssignableOnly: true })).rejects.toBeInstanceOf(ValidationError);
+  });
+
+  test('facts pass: the FreshService echo / a restore (assignableOnlyFact), and the current assignee re-saved', async () => {
+    await expect(ticketService._validateTechnician(1, 40, { assignableOnlyFact: true })).resolves.toEqual(expect.objectContaining({ id: 40, assignableOnly: true }));
+    await expect(ticketService._validateTechnician(1, 40, { allowAssignableOnly: true, currentAssigneeId: 40 })).resolves.toEqual(expect.objectContaining({ id: 40 }));
+    // Someone else on the ticket today: still a fresh pick.
+    await expect(ticketService._validateTechnician(1, 40, { allowAssignableOnly: true, currentAssigneeId: 7 })).rejects.toThrow(GATE_MESSAGE);
+  });
+
+  test('no gate without an enabled hand-over row shown in the assignee list', async () => {
+    for (const row of [
+      { ...PICKER_ROW, showInAssignee: false },
+      { ...PICKER_ROW, handoverEnabled: false, showInAssignee: true },
+      { ...PICKER_ROW, enabled: false },
+      { ...PICKER_ROW, email: null },
+    ]) {
+      prismaMock.teamForward.findMany.mockResolvedValue([row]);
+      await expect(ticketService._validateTechnician(1, 40, { allowAssignableOnly: true })).resolves.toEqual(expect.objectContaining({ id: 40 }));
+    }
+    prismaMock.teamForward.findMany.mockRejectedValue(new Error('relation does not exist'));
+    await expect(ticketService._validateTechnician(1, 40, { allowAssignableOnly: true })).resolves.toEqual(expect.objectContaining({ id: 40 }));
+  });
+
+  test('matches the pickers exactly: no native ticketing, or no forward lane → the row does not show, so the pick is allowed', async () => {
+    prismaMock.workspace.findUnique.mockResolvedValue({ id: 1, nativeTicketingEnabled: false });
+    await expect(ticketService._validateTechnician(1, 40, { allowAssignableOnly: true })).resolves.toEqual(expect.objectContaining({ id: 40 }));
+    prismaMock.workspace.findUnique.mockResolvedValue({ id: 1, nativeTicketingEnabled: true });
+    forwardSpy.mockResolvedValue(false);
+    await expect(ticketService._validateTechnician(1, 40, { allowAssignableOnly: true })).resolves.toEqual(expect.objectContaining({ id: 40 }));
+    forwardSpy.mockResolvedValue(true);
+    await expect(ticketService._validateTechnician(1, 40, { allowAssignableOnly: true })).rejects.toThrow(GATE_MESSAGE);
+  });
+
+  test('the active team is never gated (only assignable-only people are)', async () => {
+    prismaMock.technician.findFirst.mockResolvedValue({ id: 7, name: 'Terry Tech', freshserviceId: BigInt(9002), origin: 'freshservice' });
+    await expect(ticketService._validateTechnician(1, 7, { allowAssignableOnly: true })).resolves.toEqual(expect.objectContaining({ id: 7 }));
+  });
+
+  test('assignTicket: a fresh pick fails; the FreshService echo assigns; re-saving the current assignee is a no-op', async () => {
+    armTp();
+    prismaMock.teamForward.findMany.mockResolvedValue([{ ...PICKER_ROW }]);
+    assignableOnlyLookup();
+    prismaMock.ticket.findFirst.mockResolvedValue({ ...tpTicket, assignedTechId: null, assignedTech: null });
+    await expect(ticketService.assignTicket(501, 1, 40, coordinator, { allowAssignableOnly: true })).rejects.toThrow(GATE_MESSAGE);
+    expect(prismaMock.ticket.update).not.toHaveBeenCalled();
+
+    prismaMock.ticket.findFirst.mockResolvedValue({ ...tpTicket, assignedTechId: 40, assignedTech: { id: 40, name: 'Robin Example' } });
+    const same = await ticketService.assignTicket(501, 1, 40, coordinator, { allowAssignableOnly: true });
+    expect(same.changed).toBe(false);
+
+    const spy = jest.spyOn(ticketService, '_validateTechnician');
+    try {
+      prismaMock.ticket.findFirst.mockResolvedValue({ ...tpTicket, assignedTechId: null, assignedTech: null });
+      await ticketService.assignTicket(501, 1, 40, { name: 'FreshService' }, { fromFreshService: true }).catch(() => {});
+      await expect(spy.mock.results[0].value).resolves.toEqual(expect.objectContaining({ id: 40 }));
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test('updateFsTicket (FS-born): a fresh pick fails before FreshService is called; a fact keeps the home-group move', async () => {
+    const fsTicket = {
+      ...tpTicket, id: 601, origin: 'freshservice', nativeNumber: null, freshserviceTicketId: BigInt(245373), groupId: BigInt(1000205455),
+      assignedTechId: null, assignedTech: null,
+    };
+    const { _resetFsGroupCache } = await import('../src/services/fsHomeGroupService.js');
+    _resetFsGroupCache();
+    prismaMock.workspace.findUnique.mockResolvedValue({ id: 1, name: 'IT', isActive: true, nativeTicketingEnabled: true });
+    prismaMock.ticket.findFirst.mockResolvedValue({ ...fsTicket });
+    prismaMock.ticket.update.mockImplementation(({ data }) => Promise.resolve({ ...fsTicket, ...data }));
+    prismaMock.group.findMany.mockResolvedValue([
+      { freshserviceId: BigInt(1000205455), name: 'Everyone IT', isActive: true },
+      { freshserviceId: BigInt(1000206163), name: 'Coreshack', isActive: true },
+    ]);
+    fsClientMock.listGroups = jest.fn().mockResolvedValue([
+      { id: 1000205455, name: 'Everyone IT', members: [1, 2] },
+      { id: 1000206163, name: 'Coreshack', members: [9001] },
+    ]);
+    fsClientMock.updateTicketFields.mockResolvedValue({ responder_id: 9001, group_id: 1000206163, updated_at: '2026-11-30T18:00:00Z' });
+
+    await expect(ticketService.updateFsTicket(601, 1, { assignedTechId: 40 }, coordinator, { allowAssignableOnly: true })).rejects.toThrow(GATE_MESSAGE);
+    expect(fsClientMock.updateTicketFields).not.toHaveBeenCalled();
+
+    await ticketService.updateFsTicket(601, 1, { assignedTechId: 40 }, coordinator, { allowAssignableOnly: true, assignableOnlyFact: true });
+    expect(fsClientMock.updateTicketFields).toHaveBeenCalledWith(245373, expect.objectContaining({ responder_id: 9001, group_id: 1000206163 }));
   });
 });

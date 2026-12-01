@@ -496,3 +496,140 @@ describe('2. a partner team forwarding a request as new mail', () => {
     expect(created()).toMatchObject({ requesterEmail: PARTNER });
   });
 });
+
+// QA 11-30 #4: the partner's triage routes a request to us in a fixed
+// "[Handoff]" shape — no FW:, no header block. Filed for the person in the
+// Requester row, never for the partner. Invented names and references only.
+describe('3. a partner team\'s structured hand-off', () => {
+  const ALEX = 'alex.example@ourco.example';
+  const SUBJECT = '[Handoff] Issue/Incident request from Alex Example - Laptop problems: VPN keeps dropping [#XS-004321]';
+  const ORIGINAL_TEXT = 'My VPN keeps dropping every few minutes since this morning.';
+  const handoffHtml = ({ requester = `Alex Example &lt;${ALEX}&gt;`, rows = null, original = true } = {}) => '<div style="font-family:Segoe UI,sans-serif">'
+    + '<p>Hi IT Help Desk,</p><p>A support request has come in that falls under your area, so our triage process has routed it to you. Key details:</p>'
+    + '<table style="border-collapse:collapse">'
+    + (rows ?? [
+      requester === null ? '' : `<tr><td style="font-weight:bold;padding:4px 8px">Requester</td><td style="padding:4px 8px">${requester}</td></tr>`,
+      '<tr><td><b>Category detected</b></td><td>Issue/Incident</td></tr>',
+      '<tr><td>REFERENCE</td><td>#XS-004321</td></tr>',
+      '<tr><td>Original subject</td><td>Laptop problems: VPN keeps dropping</td></tr>',
+    ].join(''))
+    + '</table>'
+    + '<p>Please pick this up and reply to the requester directly. Their original message is included below for context.</p>'
+    + (original ? `<div style="border-left:3px solid #ccc;padding-left:8px"><div style="font-weight:bold">Original message</div>Hi team,<br>${ORIGINAL_TEXT}<br>Thanks,<br>Alex</div>` : '')
+    + '</div>';
+  const handoffText = ({ requester = `Alex Example <${ALEX}>`, originalSubjectRow = true } = {}) => [
+    'Hi IT Help Desk,', '',
+    'A support request has come in that falls under your area, so our triage process has routed it to you. Key details:', '',
+    `Requester\t${requester}`,
+    'Category detected\tIssue/Incident',
+    'Reference\t#XS-004321',
+    ...(originalSubjectRow ? ['Original subject\tLaptop problems: VPN keeps dropping'] : []),
+    '', 'Please pick this up and reply to the requester directly. Their original message is included below for context.', '',
+    'Original message', 'Hi team,', ORIGINAL_TEXT, 'Thanks,', 'Alex',
+  ].join('\n');
+  const handoff = (over = {}) => mail({ subject: SUBJECT, bodyHtml: handoffHtml(), bodyText: null, bodyPreview: 'Hi IT Help Desk', ...over });
+  const created = () => ticketServiceMock.createTicket.mock.calls[0][1];
+  const decide = (email, partner = TEAM_ROW) => classifyIntake(itBox, email, { agent: null, partner, ownAddresses: [IT, OTHER_BOX] });
+
+  test('HTML: filed for the Requester row, Original subject as the subject, the original message as the description', async () => {
+    expect(await ingest.processEmail(itBox, handoff({ to: [IT, PARTNER], cc: [PARTNER] }))).toBe('created');
+    expect(created()).toMatchObject({ requesterEmail: ALEX, requesterName: 'Alex Example', subject: 'Laptop problems: VPN keeps dropping' });
+    expect(created().description).toContain(ORIGINAL_TEXT);
+    expect(created().description).not.toContain('Hi IT Help Desk');
+    // Nobody from the partner side is on the ticket: no Cc, and not on its recipients.
+    expect(created().ccEmails).toBeUndefined();
+    const toWrites = prismaMock.ticket.update.mock.calls.map(([q]) => q.data?.toEmails).filter(Boolean);
+    expect(toWrites.flat()).toContain(IT);
+    expect(toWrites.flat()).not.toContain(PARTNER);
+
+    const original = entries().find((e) => e.eventType === 'original_email');
+    expect(original).toMatchObject({ actorEmail: ALEX, authorType: 'requester', isPrivate: false });
+    expect(original.rawPayload.forwarded).toMatchObject({
+      byEmail: PARTNER, byName: 'Example Solutions Team', originalFrom: ALEX,
+      partnerTeam: { teamForwardId: 3, teamLabel: 'Example Solutions Team' },
+      partnerHandoff: { reference: '#XS-004321', categoryDetected: 'Issue/Incident', originalSubject: 'Laptop problems: VPN keeps dropping' },
+    });
+    // The reference and category, kept for the team in a private note in the partner's name.
+    const note = entries().find((e) => e.eventType === 'note');
+    expect(note).toMatchObject({ isPrivate: true, actorEmail: PARTNER, title: 'Hand-off note from Example Solutions Team' });
+    expect(note.bodyText).toContain('Reference: #XS-004321');
+    expect(note.bodyText).toContain('Category detected: Issue/Incident');
+    expect(activityRows.find((r) => r.activityType === 'forwarded_intake')?.details)
+      .toMatchObject({ byEmail: PARTNER, originalFrom: ALEX, partnerHandoff: { reference: '#XS-004321' } });
+  });
+
+  test('the decision: a partner forward with the hand-off facts in its details', async () => {
+    const out = await decide(handoff());
+    expect(out).toMatchObject({
+      kind: 'forward', agent: null, partner: { id: 3, label: 'Example Solutions Team', address: PARTNER },
+      original: { email: ALEX, name: 'Alex Example' }, subject: 'Laptop problems: VPN keeps dropping',
+      decision: { rule: 'partner_forward', details: { format: 'partner_handoff', reference: '#XS-004321', categoryDetected: 'Issue/Incident', originalBlock: true } },
+    });
+  });
+
+  test('text-only: the same filing; without an Original subject row the mail subject is cleaned', async () => {
+    const text = await decide(handoff({ bodyHtml: null, bodyText: handoffText() }));
+    expect(text).toMatchObject({ kind: 'forward', original: { email: ALEX }, subject: 'Laptop problems: VPN keeps dropping' });
+    expect(text.parsed.originalText).toContain(ORIGINAL_TEXT);
+    const noSubjectRow = await decide(handoff({ bodyHtml: null, bodyText: handoffText({ originalSubjectRow: false }) }));
+    expect(noSubjectRow.subject).toBe('Laptop problems: VPN keeps dropping');
+  });
+
+  test('not from a partner team: never a hand-off (the sender is the requester, as today)', async () => {
+    expect((await decide(handoff(), null)).kind).toBe('fresh');
+    expect(await ingest.processEmail(itBox, handoff({ from: 'sam.sender@elsewhere.example' }))).toBe('created');
+    expect(created().requesterEmail).toBe('sam.sender@elsewhere.example');
+  });
+
+  test('no Requester row (or one without an address): not a hand-off', async () => {
+    expect((await decide(handoff({ bodyHtml: handoffHtml({ requester: null }) }))).kind).toBe('fresh');
+    expect((await decide(handoff({ bodyHtml: handoffHtml({ requester: 'Alex Example' }) }))).kind).toBe('fresh');
+  });
+
+  test('a Requester row alone is not enough: an Original subject row or the Original message block is required', async () => {
+    const bare = handoffHtml({ rows: `<tr><td>Requester</td><td>Alex Example &lt;${ALEX}&gt;</td></tr>`, original: false });
+    expect((await decide(handoff({ bodyHtml: bare }))).kind).toBe('fresh');
+  });
+
+  test('the same requester checks as a forward: the partner itself, our mailboxes, outsiders, machine senders → not filed for them', async () => {
+    for (const who of [`Solutions &lt;${PARTNER}&gt;`, `IT Help &lt;${IT}&gt;`, `Payables &lt;${OTHER_BOX}&gt;`, 'Out Sider &lt;out.sider@elsewhere.example&gt;', 'no-reply@ourco.example']) {
+      expect((await decide(handoff({ bodyHtml: handoffHtml({ requester: who }) }))).kind).toBe('fresh');
+    }
+    settings.set(machineSenderSettingKey(1), JSON.stringify({ entries: [{ value: ALEX }] }));
+    invalidateMachineSenderCache();
+    expect((await decide(handoff()))).toMatchObject({ kind: 'fresh' });
+  });
+
+  test('the "requester of a ticket handed over to this team" rule does not block this format', async () => {
+    prismaMock.ticket.findFirst.mockImplementation(async ({ where } = {}) => (
+      where?.handedOverTo === 'Example Solutions Team' && where?.requester?.is?.email?.equals === ALEX ? { id: 880 } : null));
+    expect((await decide(handoff())).decision.details.format).toBe('partner_handoff');
+  });
+
+  test('without the "[Handoff]" tag, both the Requester and the Original subject rows are needed', async () => {
+    const plainSubject = 'Laptop problems: VPN keeps dropping';
+    expect((await decide(handoff({ subject: plainSubject }))).decision.details.format).toBe('partner_handoff');
+    const noSubjectRow = handoffHtml({ rows: `<tr><td>Requester</td><td>Alex Example &lt;${ALEX}&gt;</td></tr><tr><td>Reference</td><td>#XS-004321</td></tr>` });
+    expect((await decide(handoff({ subject: plainSubject, bodyHtml: noSubjectRow }))).kind).toBe('fresh');
+    expect((await decide(handoff({ bodyHtml: noSubjectRow }))).decision.details.format).toBe('partner_handoff');
+  });
+
+  test('the partner help desk\'s own receipt above the rows is not a hand-off', async () => {
+    const receipt = handoffHtml().replace('<p>Hi IT Help Desk,</p><p>A support request has come in that falls under your area, so our triage process has routed it to you. Key details:</p>',
+      '<p>We have received your request. Your ticket number is XS-004321.</p>');
+    expect((await decide(handoff({ subject: 'Laptop problems', bodyHtml: receipt }))).kind).toBe('fresh');
+  });
+
+  test('fails CLOSED with no internal domains: only a requester on the partner\'s own domain is accepted', async () => {
+    prismaMock.workspace.findUnique.mockResolvedValue({ name: 'IT', internalDomains: [] });
+    expect((await decide(handoff()))).toMatchObject({ kind: 'fresh' });
+    const samePartnerDomain = handoffHtml({ requester: 'Sol Person &lt;sol.person@solutions.example&gt;' });
+    expect((await decide(handoff({ bodyHtml: samePartnerDomain }))).original).toEqual(expect.objectContaining({ email: 'sol.person@solutions.example' }));
+  });
+
+  test('a triage system\'s auto-generated mail is the format itself; an automatic reply is not a hand-off', async () => {
+    expect((await decide(handoff({ autoSubmitted: 'auto-generated' }))).decision.details.format).toBe('partner_handoff');
+    expect((await decide(handoff({ autoSubmitted: 'auto-replied' }))).kind).toBe('fresh');
+    expect((await decide(handoff({ subject: `Automatic reply: ${SUBJECT}` }))).kind).toBe('fresh');
+  });
+});

@@ -82,6 +82,10 @@ class NotificationTimeTriggerService {
           workspaceId: true,
           triggerType: true,
           publishedDefinition: true,
+          // QA 11-30: the requester-silent status clock's floor and the
+          // dedupe key's version (already-fired tickets leave the scan).
+          publishedVersion: true,
+          enabledAt: true,
         },
       });
       if (workflows.length === 0) return { workflows: 0, dispatched: 0 };
@@ -322,6 +326,15 @@ class NotificationTimeTriggerService {
    *
    * Trigger config: silentHours (default 72), statusBase 'Pending' (default)
    * | 'Open' | 'any' (both), statuses [] (explicit names win over the base).
+   *
+   * QA 11-30 #1: "Counts from our last reply, or from when the ticket was set
+   * to Pending if we haven't replied." A Pending-base ticket whose latest
+   * public message is NOT ours (only private notes since the requester
+   * wrote, or no public message at all) counts from when it entered its
+   * current status — stamp `silent:<h>h:status:<activityId>`, once per
+   * status entry, and only for entries at or after max(app_settings
+   * backlog-guard moment, workflow.enabledAt): older entries never get this
+   * clock. See ticketReplyClockService.requesterSilentStatusCandidates.
    */
   async _processRequesterSilent(workflow, config, now) {
     const silentHours = Math.max(1, Number(config.silentHours) || 72);
@@ -329,22 +342,66 @@ class NotificationTimeTriggerService {
     const explicit = (Array.isArray(config.statuses) ? config.statuses : []).map((s) => String(s || '').trim()).filter(Boolean);
     const base = config.statusBase === 'Open' ? 'Open' : config.statusBase === 'any' ? ['Open', 'Pending'] : 'Pending';
     const statuses = explicit.length ? explicit : await statusService.statusNamesForBase(workflow.workspaceId, base);
-    const { requesterSilentCandidates } = await import('./ticketReplyClockService.js');
-    const found = await requesterSilentCandidates(workflow.workspaceId, { statuses, cutoff, limit: MAX_TICKETS_PER_WORKFLOW_TICK });
+    const clockService = await import('./ticketReplyClockService.js');
+    // Lets each scan leave out tickets this workflow version already fired for.
+    const run = { workflowId: workflow.id, workflowVersion: workflow.publishedVersion ?? null, silentHours };
+    const found = await clockService.requesterSilentCandidates(workflow.workspaceId, { statuses, cutoff, limit: MAX_TICKETS_PER_WORKFLOW_TICK, run });
     const candidates = await this._dueByClock(workflow.workspaceId, config.clock, found, silentHours, (c) => new Date(c.lastAgentReplyAt), now);
+    const fired = new Set();
     let dispatched = 0;
     for (const c of candidates) {
+      fired.add(c.ticketId);
       const result = await emitTicketEvent(workflow.triggerType, c.ticketId, {
         source: 'time_trigger',
         dedupeStamp: `silent:${silentHours}h:${c.lastAgentEntryId}`,
         extra: {
           thresholdHours: silentHours,
+          clockFrom: 'agent_reply',
           lastAgentReplyAt: new Date(c.lastAgentReplyAt).toISOString(),
           silentForMs: now.getTime() - new Date(c.lastAgentReplyAt).getTime(),
         },
         onlyWorkflowId: workflow.id,
       });
       if (result?.status === 'completed' && (result.workflowCount || 0) > 0) dispatched += 1;
+    }
+
+    // QA 11-30 #1 — Pending-base tickets we never publicly answered since
+    // the requester last wrote count from when they ENTERED the status.
+    // Once per status entry, and only for entries at or after the floor:
+    // the later of the global backlog-guard moment and this workflow's
+    // enabledAt, so neither the deploy nor switching a workflow on later
+    // fires the tickets already waiting (they keep today's behaviour).
+    const pendingStatuses = [];
+    for (const name of statuses) {
+      if ((await statusService.resolveBaseStatus(workflow.workspaceId, name)) === 'Pending') pendingStatuses.push(name);
+    }
+    if (pendingStatuses.length && typeof clockService.requesterSilentStatusCandidates === 'function') {
+      const globalFloor = typeof clockService.silenceStatusFallbackSince === 'function'
+        ? await clockService.silenceStatusFallbackSince(now)
+        : now;
+      const fallbackSince = statusClockFloor(globalFloor, workflow.enabledAt, now);
+      const byStatus = await clockService.requesterSilentStatusCandidates(workflow.workspaceId, {
+        statuses: pendingStatuses, cutoff, fallbackSince, limit: MAX_TICKETS_PER_WORKFLOW_TICK, run,
+      });
+      const statusDue = await this._dueByClock(workflow.workspaceId, config.clock, byStatus || [], silentHours, (c) => new Date(c.silentSince), now);
+      for (const c of statusDue) {
+        if (fired.has(c.ticketId)) continue;
+        fired.add(c.ticketId);
+        const result = await emitTicketEvent(workflow.triggerType, c.ticketId, {
+          source: 'time_trigger',
+          dedupeStamp: `silent:${silentHours}h:status:${c.statusActivityId}`,
+          extra: {
+            thresholdHours: silentHours,
+            clockFrom: 'status_entered',
+            lastAgentReplyAt: null,
+            statusEnteredAt: new Date(c.statusEnteredAt).toISOString(),
+            silentSince: new Date(c.silentSince).toISOString(),
+            silentForMs: now.getTime() - new Date(c.silentSince).getTime(),
+          },
+          onlyWorkflowId: workflow.id,
+        });
+        if (result?.status === 'completed' && (result.workflowCount || 0) > 0) dispatched += 1;
+      }
     }
     return dispatched;
   }
@@ -453,6 +510,10 @@ class NotificationTimeTriggerService {
         isNoise: false,
         // Parked tickets wait on purpose: no aging / unassigned / SLA nags.
         parkedUntil: null,
+        // QA 11-30 #2: no hand-over filter here on purpose. These scans only
+        // read Open/Pending-base statuses, and a handed-over ticket is held
+        // only while it is closed (the engine's handedOverHoldSkip): one whose
+        // close failed is still open and keeps its automation.
         ...where,
       },
       select: { id: true, createdAt: true, dueBy: true },
@@ -483,6 +544,21 @@ class NotificationTimeTriggerService {
     }
     return dispatched;
   }
+}
+
+/**
+ * The status-entry clock's floor for one workflow: the later of the global
+ * backlog-guard moment and the workflow's enabledAt. An unusable global
+ * floor means now (nothing back-dated). Exported for tests.
+ */
+export function statusClockFloor(globalFloor, enabledAt, now = new Date()) {
+  const valid = (v) => {
+    const d = v ? new Date(v) : null;
+    return d && !Number.isNaN(d.getTime()) ? d : null;
+  };
+  const global = valid(globalFloor) || new Date(now);
+  const enabled = valid(enabledAt);
+  return enabled && enabled > global ? enabled : global;
 }
 
 /** Current wall-clock parts in an IANA timezone (no date libraries needed). */

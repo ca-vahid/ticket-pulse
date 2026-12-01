@@ -336,6 +336,34 @@ export function requesterFirstName(requester) {
   return first || null;
 }
 
+/**
+ * QA 11-30 #5b — {{ requester.greetingName }}: the requester's real first
+ * name for "Hi …,", else "there". Unlike firstName it never guesses from an
+ * address: the display name must be a real name — not empty, not an e-mail
+ * address, not the e-mail's local part ("a.example" for a.example@…) — and
+ * its first word must have a letter. "Example, Alex" reads as "Alex".
+ */
+// A mailbox or a team, not a person (review, 30 Nov): "IT Help Desk",
+// "Example Support Team", "noreply".
+const MAILBOX_NAME = /\b(?:help\s*desk|service\s*desk|team|support|no[\s-]?reply|do[\s-]?not[\s-]?reply|mailbox)\b/i;
+
+export function requesterGreetingName(requester) {
+  const raw = String(requester?.name || '').replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!raw || raw.includes('@')) return 'there';
+  const local = String(requester?.email || '').split('@')[0].trim().toLowerCase();
+  if (local && raw.toLowerCase() === local) return 'there';
+  if (MAILBOX_NAME.test(raw)) return 'there';
+  let name = raw;
+  if (name.includes(',')) name = name.split(',').slice(1).join(' ').trim() || name.split(',')[0].trim();
+  // Words split on spaces and dots ("Alex.Example" → "Alex").
+  const words = name.split(/[\s.]+/).filter(Boolean);
+  if (words.length > 1 && /^it$/i.test(words[0])) return 'there'; // "IT Services", "IT Ops"
+  const first = (words[0] || '').replace(/^[^\p{L}]+|[^\p{L}'’-]+$/gu, '');
+  if ((first.match(/\p{L}/gu) || []).length < 2) return 'there';
+  if (local && first.toLowerCase() === local) return 'there';
+  return first;
+}
+
 export function requesterContextFromSource(requester, ticket = null) {
   if (!requester) return null;
 
@@ -375,6 +403,7 @@ export function requesterContextFromSource(requester, ticket = null) {
     id: requester.id || null,
     name: requester.name || null,
     firstName: requesterFirstName(requester),
+    greetingName: requesterGreetingName(requester),
     email: requester.email || null,
     // 11 Nov 2026: the flag has to survive this rebuild. The workflow engine re-reads the requester
     // here before it resolves recipients; without it the "never mail an unattended requester" guard
@@ -412,10 +441,13 @@ export async function enrichEventContextWithRequesterProfile(eventContext) {
   if (!requester) return eventContext;
 
   if (requester.locationKey || requester.regionKey || requester.locationSource || requester.freshserviceDepartment) {
-    // Already enriched (maybe before firstName existed): only fill the first name.
-    return requester.firstName || !requester.name
-      ? eventContext
-      : { ...eventContext, requester: { ...requester, firstName: requesterFirstName(requester) } };
+    // Already enriched (maybe before firstName / greetingName existed): only
+    // fill the names that are missing.
+    const fill = {
+      ...(!requester.firstName && requester.name ? { firstName: requesterFirstName(requester) } : {}),
+      ...(!requester.greetingName ? { greetingName: requesterGreetingName(requester) } : {}),
+    };
+    return Object.keys(fill).length ? { ...eventContext, requester: { ...requester, ...fill } } : eventContext;
   }
 
   if (!requester.id || !prisma.requester?.findUnique) {
@@ -450,4 +482,5 @@ export default {
   enrichEventContextWithRequesterProfile,
   requesterContextFromSource,
   requesterEntraTimeZone,
+  requesterGreetingName,
 };

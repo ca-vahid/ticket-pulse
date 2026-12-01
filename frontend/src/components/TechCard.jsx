@@ -8,6 +8,7 @@ import { prefetchTechDetail } from '../hooks/usePrefetch';
 import ExpandableTicketList, { useGroupedTickets, getTicketsForView } from './ExpandableTicketList';
 import AgentStatusPill from './AgentStatusPill';
 import { appColumnTitle } from '../utils/assignerKind';
+import { SELF_PICK_THRESHOLD, rankBadgeTitle, selfBadgeTitle } from './dashboardBadges';
 
 /**
  * Build a deep-link URL to the Bounced tab with a date range matching the
@@ -276,7 +277,7 @@ export default function TechCard({ technician, onHide, rank, selectedDate, selec
     return 'text-red-600 dark:text-red-300';
   };
 
-  const highSelfPickRate = selfPicked >= 3;
+  const highSelfPickRate = selfPicked >= SELF_PICK_THRESHOLD;
 
   // Rejection display: count of rejections in the SELECTED period (today /
   // selected week / selected month). Falls back to 7d/30d if backend hasn't
@@ -374,14 +375,20 @@ export default function TechCard({ technician, onHide, rank, selectedDate, selec
             <div className="flex items-center gap-2 flex-wrap">
               {/* Rank Badge */}
               {isTopPerformer && (
-                <div className={`
+                <div
+                  role="img"
+                  aria-label={rankBadgeTitle(rank)}
+                  title={rankBadgeTitle(rank)}
+                  data-testid="rank-badge"
+                  className={`
                   flex items-center justify-center rounded-full w-6 h-6
                   ${rank === 1 ? 'bg-yellow-400' : rank === 2 ? 'bg-muted-foreground/40' : 'bg-orange-400'}
-                `}>
+                `}
+                >
                   {rank === 1 ? (
-                    <Trophy className="w-4 h-4 text-yellow-900 dark:text-yellow-200" />
+                    <Trophy className="w-4 h-4 text-yellow-900 dark:text-yellow-200" aria-hidden="true" />
                   ) : (
-                    <Star className={`w-3 h-3 ${rank === 2 ? 'text-foreground/85' : 'text-orange-900 dark:text-orange-200'}`} />
+                    <Star className={`w-3 h-3 ${rank === 2 ? 'text-foreground/85' : 'text-orange-900 dark:text-orange-200'}`} aria-hidden="true" />
                   )}
                 </div>
               )}
@@ -400,8 +407,8 @@ export default function TechCard({ technician, onHide, rank, selectedDate, selec
 
               {/* Self-Starter Badge */}
               {!simple && highSelfPickRate && (
-                <div className="flex items-center gap-1 px-2 py-1 bg-purple-100 dark:bg-purple-500/20 rounded-full">
-                  <Star className="w-3 h-3 text-purple-600 dark:text-purple-300 fill-purple-600" />
+                <div className="flex items-center gap-1 px-2 py-1 bg-purple-100 dark:bg-purple-500/20 rounded-full" title={selfBadgeTitle(selfPicked)} data-testid="self-badge">
+                  <Star className="w-3 h-3 text-purple-600 dark:text-purple-300 fill-purple-600" aria-hidden="true" />
                   <span className="text-[9px] text-purple-700 dark:text-purple-200 font-semibold">SELF</span>
                 </div>
               )}
@@ -633,11 +640,11 @@ export default function TechCard({ technician, onHide, rank, selectedDate, selec
               <div className="flex flex-col items-center text-center" title={csatTooltip}>
                 <div className={`text-base font-semibold ${hasCSAT ? getCSATColor(csatOutOf5) : 'text-muted-foreground/50'}`}>
                   {hasCSAT ? csatOutOf5?.toFixed(1) : '—'}
+                  {/* QA 11-30: a survey score always shows its sample size inline. */}
+                  {hasCSAT && <span className="ml-1 text-[11px] font-medium text-muted-foreground" data-testid="csat-count">({csatCount})</span>}
                 </div>
                 <div className="text-[10px] text-muted-foreground/75 max-sm:text-muted-foreground leading-tight">
                   CSAT score
-                  {/* Mobile: tooltips are unreachable on touch, so surface N inline */}
-                  {hasCSAT && <span className="sm:hidden"> ({csatCount})</span>}
                 </div>
               </div>
             </div>
@@ -707,7 +714,8 @@ export default function TechCard({ technician, onHide, rank, selectedDate, selec
                   icon={Star}
                   value={hasCSAT ? csatOutOf5?.toFixed(1) : '—'}
                   suffix={hasCSAT ? '/5' : null}
-                  label={hasCSAT ? `CSAT (${csatCount})` : 'CSAT'}
+                  extra={hasCSAT ? <span className="text-[10px] font-semibold text-muted-foreground" data-testid="csat-count">({csatCount})</span> : null}
+                  label="CSAT"
                   iconClass={getCSATColor(csatOutOf5)}
                   numClass={getCSATColor(csatOutOf5)}
                   muted={!hasCSAT}
@@ -831,9 +839,13 @@ export default function TechCard({ technician, onHide, rank, selectedDate, selec
               {hasCSAT ? (
                 <div className="flex flex-col items-center p-2 bg-yellow-50 dark:bg-yellow-500/15 rounded-lg shadow-sm border border-yellow-200 dark:border-yellow-500/30" title={csatTooltip}>
                   <Star className={`w-5 h-5 ${getCSATColor(csatOutOf5)} mb-1`} />
-                  <div className={`text-lg font-bold ${getCSATColor(csatOutOf5)}`}>
-                    {csatOutOf5?.toFixed(1)}
-                    <span className="ml-0.5 text-[10px] font-semibold text-yellow-700/70">/ 5</span>
+                  {/* Score + its sample size (QA 11-30); the count wraps under it in a narrow tile. */}
+                  <div className={`flex flex-wrap items-baseline justify-center gap-x-1 text-lg font-bold leading-tight ${getCSATColor(csatOutOf5)}`}>
+                    <span className="whitespace-nowrap">
+                      {csatOutOf5?.toFixed(1)}
+                      <span className="ml-0.5 text-[10px] font-semibold text-yellow-700/70">/ 5</span>
+                    </span>
+                    <span className="text-[10px] font-semibold text-muted-foreground" data-testid="csat-count">({csatCount})</span>
                   </div>
                   <div className="text-[9px] text-yellow-700 dark:text-yellow-200 uppercase font-bold">CSAT</div>
                 </div>

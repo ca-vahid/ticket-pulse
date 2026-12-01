@@ -16,6 +16,7 @@ import AutofillModal, { matchByName } from '../components/tickets/AutofillModal'
 import { PRIORITY_LABELS, SOURCE_OPTIONS, initials } from '../components/tickets/ticketUi';
 import RequesterTypeahead, { EMAIL_RE, toPickedRequester } from '../components/tickets/RequesterTypeahead';
 import { useTicketTypes } from '../hooks/useTicketTypes';
+import { handOverHidesOtherTeams } from '../utils/handOver';
 
 const MAX_FILES = 5;
 const MAX_FILE_MB = 100;
@@ -147,6 +148,12 @@ export default function TicketCreate() {
   // service's own defaults ('none' is both; the old resetForm 'ai' was a bug).
   const [assignMode, setAssignMode] = useState('none'); // ai | me | pick | none
   const [assignTechId, setAssignTechId] = useState('');
+  // QA 11-30: with a hand-over row in the assignee list, the workspace hands
+  // work to that team — its assignable-only people are not offered here.
+  const pickableTechs = useMemo(() => {
+    const list = meta?.technicians || [];
+    return handOverHidesOtherTeams(meta) ? list.filter((t) => !t.assignableOnly) : list;
+  }, [meta]);
   const [aiClassify, setAiClassify] = useState(true); // AI classifies + assesses priority/type (independent of assignment)
   const [cc, setCc] = useState([]);
   const [notifyRequester, setNotifyRequester] = useState(true);
@@ -286,7 +293,7 @@ export default function TicketCreate() {
     const assigneeLocked = assignMode === 'me' || (assignMode === 'pick' && Boolean(assignTechId));
     if (want('assignee') && !assigneeLocked && result.assigneeMatch?.status === 'matched' && result.assigneeMatch.technician?.id != null) {
       const tech = result.assigneeMatch.technician;
-      const known = (meta?.technicians || []).some((t) => String(t.id) === String(tech.id));
+      const known = pickableTechs.some((t) => String(t.id) === String(tech.id));
       if (known) {
         setAssignMode('pick');
         setAssignTechId(String(tech.id));
@@ -530,7 +537,7 @@ export default function TicketCreate() {
           setAssignTechId('');
         } else if (cardAssign.startsWith('tech:')) {
           const id = cardAssign.slice(5);
-          if ((meta?.technicians || []).some((t) => String(t.id) === id)) {
+          if (pickableTechs.some((t) => String(t.id) === id)) {
             setAssignMode('pick');
             setAssignTechId(id);
           }
@@ -1343,7 +1350,7 @@ export default function TicketCreate() {
                       className="tp-focus-ring ml-auto text-sm bg-card border border-input rounded-lg px-2 py-1 text-foreground/85 max-w-[8rem]"
                     >
                       <option value="">Choose…</option>
-                      {(meta?.technicians || []).map((t) => (
+                      {pickableTechs.map((t) => (
                         <option key={t.id} value={t.id}>{t.name}</option>
                       ))}
                     </select>

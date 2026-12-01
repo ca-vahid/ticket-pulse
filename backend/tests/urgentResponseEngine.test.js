@@ -924,7 +924,8 @@ describe('undo', () => {
   test('moves the ticket back, logs it, stamps the original and stops the clock', async () => {
     const original = actionsOf('moved')[0];
     const item = await engine.undo(original.id, ACTOR, { now: minutes(WED_10, 5) });
-    expect(assignTicket).toHaveBeenCalledWith(1, 1, 33, expect.objectContaining({ name: 'Ticket Pulse (urgent response)' }), { allowAssignableOnly: true });
+    // An undo restores the owner it had: a fact, never refused by the hand-over picker gate (QA 11-30 #5a).
+    expect(assignTicket).toHaveBeenCalledWith(1, 1, 33, expect.objectContaining({ name: 'Ticket Pulse (urgent response)' }), { allowAssignableOnly: true, assignableOnlyFact: true });
     expect(item).toMatchObject({ id: original.id, action: 'moved', undoable: false, undoneAt: minutes(WED_10, 5), undoneBy: 'vhaeri@example.com', ticket: { id: 1, displayRef: 'TP-1', subject: 'Ticket 1' } });
     expect(db.actions.find((a) => a.id === original.id)).toMatchObject({ undoneAt: minutes(WED_10, 5), undoneBy: 'vhaeri@example.com' });
     expect(actionsOf('undone')[0]).toMatchObject({ layer: 'undo', shadow: false, undoOfId: original.id, fromTechnicianId: 22, toTechnicianId: 33, sentence: 'Moved back to David Zapata by Vahid Haeri (undo).' });
