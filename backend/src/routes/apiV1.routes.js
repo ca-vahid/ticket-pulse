@@ -1150,9 +1150,23 @@ router.delete('/tickets/:id/tasks/:taskId', S('tasks:write'), asyncHandler(async
 
 // ------------------------------------------------------------ attachments
 
+// Files of private notes stay with private notes (API Dev, 2 Dec 2026): a credential that
+// may not read private notes (readPrivateNotes=false) neither lists nor downloads files
+// whose thread entry is private. Ticket-level files and files of public entries stay.
+async function privateEntryIds(ticketId) {
+  const rows = await prisma.ticketThreadEntry.findMany({ where: { ticketId, isPrivate: true }, select: { id: true } });
+  return rows.map((r) => r.id);
+}
+
 router.get('/tickets/:id/attachments', S('attachments:read'), asyncHandler(async (req, res) => {
+  const ticketId = await tid(req);
+  const hidden = readScope(req).privateNotes ? [] : await privateEntryIds(ticketId);
   const rows = await prisma.ticketAttachment.findMany({
-    where: { ticketId: (await tid(req)), workspaceId: req.workspaceId },
+    where: {
+      ticketId, workspaceId: req.workspaceId,
+      // NOT IN drops NULLs in SQL, so ticket-level files (no entry) are named explicitly.
+      ...(hidden.length ? { OR: [{ threadEntryId: null }, { threadEntryId: { notIn: hidden } }] } : {}),
+    },
     orderBy: { id: 'asc' },
     select: { id: true, fileName: true, contentType: true, sizeBytes: true, createdAt: true },
   });
@@ -1161,8 +1175,16 @@ router.get('/tickets/:id/attachments', S('attachments:read'), asyncHandler(async
 
 router.get('/tickets/:id/attachments/:attachmentId', S('attachments:read'), asyncHandler(async (req, res) => {
   const { default: attachmentService } = await import('../services/attachmentService.js');
+  const ticketId = await tid(req);
+  if (!readScope(req).privateNotes) {
+    const row = await prisma.ticketAttachment.findFirst({ where: { id: Number(req.params.attachmentId), ticketId, workspaceId: req.workspaceId }, select: { threadEntryId: true } });
+    // A private note's file answers like a missing one.
+    if (row?.threadEntryId && (await privateEntryIds(ticketId)).includes(row.threadEntryId)) {
+      throw problems.notFound('Attachment not found');
+    }
+  }
   const { attachment, stream } = await attachmentService.openDownload(
-    Number(req.params.attachmentId), (await tid(req)), req.workspaceId,
+    Number(req.params.attachmentId), ticketId, req.workspaceId,
   );
   res.setHeader('Content-Type', attachment.contentType || 'application/octet-stream');
   res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(attachment.fileName)}"`);
