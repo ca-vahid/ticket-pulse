@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.4.41-preview';
+export const APP_VERSION = '4.4.42-preview';
 
 export const changelog = [
+  {
+    version: '4.4.42-preview',
+    date: 'December 2, 2026',
+    entries: [
+      { type: 'new', html: '<strong>FreshService exit: pictures inside descriptions and replies are copied home</strong> &mdash; pictures pasted into FreshService tickets (screenshots, signature logos) still loaded from freshservice.com and would have gone blank on 30 December. A night-time job now copies each one into Ticket Pulse, keeps it with the ticket or the reply it sits in, and shows it in place the same way pictures from e-mail are shown: small, click to open, signed-in only. It follows the conversation and file import, ticket by ticket, IT first, then Accounting. The original text of every changed description and reply is kept, so any ticket can be put back. A picture FreshService no longer has stays as it was.' },
+    ],
+  },
   {
     version: '4.4.41-preview',
     date: 'December 2, 2026',

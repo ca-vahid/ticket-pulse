@@ -130,6 +130,20 @@ router.get(
 );
 
 /**
+ * GET /api/sync/fs-inline-pictures
+ * FreshService exit A4 part 2: copying the pictures pasted in descriptions and
+ * replies into our storage. The plan, each workspace's cursor and totals.
+ */
+router.get(
+  '/fs-inline-pictures',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const { default: fsInlinePictureService } = await import('../services/fsInlinePictureService.js');
+    res.json({ success: true, data: await fsInlinePictureService.status() });
+  }),
+);
+
+/**
  * GET /api/sync/logs
  * Get sync logs with pagination, filtering, and total count
  * Query params:
