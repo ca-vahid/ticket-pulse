@@ -39,8 +39,12 @@ describe('History: the approval close row', () => {
     expect(item.detail).toBe('2 approvals closed as not needed. Nobody was told.');
   });
 
-  test('a person closing an approval keeps the old line', () => {
-    const [item] = buildHistoryItems({ activities: [{ ...row({ approvalId: 5, closeReason: 'handled_otherwise' }), performedBy: 'Dana Fox' }] });
-    expect(item.verb).toBe('approval closed');
+  // QA 12-01 #3: a person's close now reads on its own, with the reason.
+  test('a person closing an approval says so, with the reason', () => {
+    const [item] = buildHistoryItems({ activities: [{ ...row({ approvalId: 5, closeReason: 'handled_otherwise', category: 'Software' }), performedBy: 'Dana Fox' }] });
+    expect(item.verb).toBe('closed Software without a decision');
+    expect(item.reason).toBe('Handled another way');
+    expect(item.actor).toBe('Dana Fox');
+    expect(item.machine).toBe(false);
   });
 });

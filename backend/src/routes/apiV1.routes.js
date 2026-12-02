@@ -7,6 +7,7 @@ import groupRepository from '../services/groupRepository.js';
 import { TICKET_SOURCE, TICKET_SOURCE_LABELS, AGENT_SELECTABLE_SOURCES, ticketDisplayRef } from '../utils/ticketOrigin.js';
 import { RESOLUTION_REASONS } from '../services/resolutionReasonService.js';
 import logger from '../utils/logger.js';
+import { publicActivityDetails } from '../services/approvalActivityLog.js';
 import {
   API_KEY_SCOPES, generateApiKey, hashApiKey, scopeSatisfies,
 } from '../services/apiKeyService.js';
@@ -1116,7 +1117,8 @@ router.get('/tickets/:id/activities', S('tickets:read'), asyncHandler(async (req
       performedBy: a.performedBy || null,
       actorKind: a.details?.actorKind || null,
       at: a.performedAt,
-      details: a.details || null,
+      // QA 12-01 review: approval rows never carry message text out (defensive).
+      details: publicActivityDetails(a, { privateNotes: readScope(req).privateNotes }),
     })),
   });
 }));

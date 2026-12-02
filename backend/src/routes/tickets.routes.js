@@ -113,6 +113,27 @@ async function resolveTicketActor(req, _res, next) {
 
 router.use(resolveTicketActor);
 
+/**
+ * QA 12-01: GET waiting-on-me — the approval questions addressed to the
+ * signed-in person (in To) that nobody has answered and they have not
+ * written on since, while the approval is still open. Oldest first.
+ * → { items: [{ ticketId, ticketRef, subject, approvalId, questionId, excerpt, askedByName, askedAt }] }
+ */
+async function waitingOnMeHandler(req, res) {
+  const { waitingOnMe } = await import('../services/approvalQuestionService.js');
+  const items = await waitingOnMe(req.workspaceId, req.ticketActor?.email);
+  res.json({ success: true, data: { items } });
+}
+
+/**
+ * /api/approvals (QA 12-01): the same workspace + actor gate as /api/tickets
+ * (agents without a workspace_access row are first-class, like the inbox).
+ */
+export const approvalsRouter = express.Router();
+approvalsRouter.use(requireWorkspace);
+approvalsRouter.use(resolveTicketActor);
+approvalsRouter.get('/waiting-on-me', asyncHandler(waitingOnMeHandler));
+
 /** Gate for mutations: the workspace must have native ticketing switched on. */
 const requireNativeTicketing = asyncHandler(async (req, _res, next) => {
   const workspace = await prisma.workspace.findUnique({
@@ -2816,6 +2837,10 @@ router.get('/approvals/waiting', asyncHandler(async (req, res) => {
   res.json({ success: true, data });
 }));
 
+// QA 12-01: approval questions waiting for MY answer (badge + banner).
+// Also answered at GET /api/approvals/waiting-on-me (approvalsRouter below).
+router.get('/approvals/waiting-on-me', asyncHandler(waitingOnMeHandler));
+
 // Admin/reviewer overview: stats + all approvals in the workspace (history).
 router.get('/approvals/all', asyncHandler(async (req, res) => {
   const a = req.ticketActor;
@@ -2942,8 +2967,14 @@ router.post('/:id/approvals/:approvalId/conditions', asyncHandler(async (req, re
 // agent/approver side; the requester never sees this surface).
 router.get('/:id/approvals/messages', asyncHandler(async (req, res) => {
   const { default: conversation } = await import('../services/approvalConversationService.js');
-  const data = await conversation.listForTicket(parseTicketId(req), req.workspaceId);
-  res.json({ success: true, data });
+  const { waitingOnMeForTicket } = await import('../services/approvalQuestionService.js');
+  const ticketId = parseTicketId(req);
+  const [data, waitingOnMe] = await Promise.all([
+    conversation.listForTicket(ticketId, req.workspaceId),
+    // QA 12-01: the newest question on this ticket waiting for MY answer, or null.
+    waitingOnMeForTicket(req.workspaceId, req.ticketActor?.email, ticketId).catch(() => null),
+  ]);
+  res.json({ success: true, data, waitingOnMe });
 }));
 
 // An approver (or admin) asks a question / leaves a comment with an audience.

@@ -196,12 +196,84 @@ describe('the status-entry clock', () => {
     expect(emitMock.mock.calls[0][2].dedupeStamp).toBe('silent:72h:1');
   });
 
+  // QA 12-01 #2 — the production case: a re-entered Pending counts from the entry.
+  test('re-entering the status restarts the reply clock: not due until N hours after the entry; the stamp stays the reply\'s', async () => {
+    prismaMock.notificationWorkflow.findMany.mockResolvedValue([workflow({ silentHours: 96, clock: 'business_hours' })]);
+    const entered = hoursAgo(2);
+    replyClock.mockResolvedValue([{
+      ticketId: 710, lastAgentEntryId: 4300, lastAgentReplyAt: hoursAgo(170),
+      statusEnteredAt: entered, silentSince: entered, clockFrom: 'status_entered',
+    }]);
+    calendarMock.loadCalendar.mockResolvedValue({ timezone: 'America/Vancouver', byDay: new Map(), isHolidayDate: () => false });
+    calendarMock.addBusinessMinutes.mockResolvedValue(new Date(Date.now() + 90 * 3600 * 1000));
+    await timeTriggerService.tick();
+    // The deadline is worked out from the status entry, not the week-old reply.
+    expect(calendarMock.addBusinessMinutes).toHaveBeenCalledWith(entered, 96 * 60, expect.objectContaining({ workspaceId: 1 }));
+    expect(emitMock).not.toHaveBeenCalled();
+  });
+
+  test('due on the re-entered clock: fires with the reply stamp and says where the clock started', async () => {
+    prismaMock.notificationWorkflow.findMany.mockResolvedValue([workflow({ silentHours: 96 })]);
+    const entered = hoursAgo(97);
+    replyClock.mockResolvedValue([{
+      ticketId: 711, lastAgentEntryId: 4301, lastAgentReplyAt: hoursAgo(300),
+      statusEnteredAt: entered, silentSince: entered, clockFrom: 'status_entered',
+    }]);
+    await timeTriggerService.tick();
+    const opts = emitMock.mock.calls[0][2];
+    expect(opts.dedupeStamp).toBe('silent:96h:4301');
+    expect(opts.extra).toMatchObject({ clockFrom: 'status_entered', statusEnteredAt: entered.toISOString(), silentSince: entered.toISOString() });
+    expect(opts.extra.silentForMs).toBeLessThan(98 * 3600 * 1000);
+  });
+
+  test('a "Pending Response" workflow never scans plain "Pending"', async () => {
+    prismaMock.notificationWorkflow.findMany.mockResolvedValue([workflow({ silentHours: 96, statusBase: 'Pending', statuses: ['Pending Response'] })]);
+    await timeTriggerService.tick();
+    expect(replyClock.mock.calls[0][1].statuses).toEqual(['Pending Response']);
+    expect(statusClock.mock.calls[0][1].statuses).toEqual(['Pending Response']);
+  });
+
+  test('the Pending Response templates install with statuses ["Pending Response"], dropped where the workspace has none', async () => {
+    const { fitTemplateStatuses } = await import('../src/services/notificationWorkflowDefinition.js');
+    for (const key of ['pending_response_reminder', 'pending_response_autoclose']) {
+      const def = WORKFLOW_TEMPLATES.find((t) => t.key === key).build();
+      const trigger = (d) => d.nodes.find((n) => n.type === 'trigger').data;
+      expect(trigger(def).statuses).toEqual(['Pending Response']);
+      expect(trigger(fitTemplateStatuses(def, ['Open', 'Pending', 'pending response'])).statuses).toEqual(['pending response']);
+      const bare = trigger(fitTemplateStatuses(def, ['Open', 'Pending', 'Resolved', 'Closed']));
+      expect(bare).not.toHaveProperty('statuses');
+      expect(bare.statusBase).toBe('Pending');
+      // The template itself is untouched.
+      expect(trigger(def).statuses).toEqual(['Pending Response']);
+    }
+  });
+
+  test('install: statuses unreadable → the list is dropped (the Pending base), never kept', async () => {
+    const { fittedTemplateDefinition } = await import('../src/services/notificationWorkflowDefinition.js');
+    const template = WORKFLOW_TEMPLATES.find((t) => t.key === 'pending_response_autoclose');
+    const trigger = (d) => d.nodes.find((n) => n.type === 'trigger').data;
+    const failed = await fittedTemplateDefinition(template, async () => { throw new Error('registry down'); });
+    expect(trigger(failed)).not.toHaveProperty('statuses');
+    expect(trigger(failed).statusBase).toBe('Pending');
+    const fitted = await fittedTemplateDefinition(template, async () => ['Open', 'Pending', 'Pending Response']);
+    expect(trigger(fitted).statuses).toEqual(['Pending Response']);
+  });
+
   test('the templates say how the clock counts', () => {
     for (const key of ['pending_response_reminder', 'pending_response_autoclose']) {
       expect(WORKFLOW_TEMPLATES.find((t) => t.key === key).description)
         .toContain('Counts from our last reply, or from when the ticket was set to Pending if we haven\'t replied.');
     }
   });
+});
+
+test('QA 12-01: the approval question reminder sweep rides this worker, with its own off switch', async () => {
+  process.env.APPROVAL_QUESTION_REMINDERS_ENABLED = 'false';
+  try {
+    expect(await timeTriggerService.scanApprovalQuestionReminders()).toEqual({ skipped: true });
+  } finally {
+    delete process.env.APPROVAL_QUESTION_REMINDERS_ENABLED;
+  }
 });
 
 describe('hand-over and the time-trigger scans (QA 11-30 #2, review)', () => {

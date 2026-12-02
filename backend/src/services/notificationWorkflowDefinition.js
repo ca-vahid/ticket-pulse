@@ -148,6 +148,47 @@ export const AUTO_HELP_CLOSE_GUARD_NODE = Object.freeze({
 /** Reopen-on-reply: a reply that reads as thanks (or an out-of-office) after an Auto-help close does not reopen. */
 export const AUTO_HELP_REOPEN_GUARD_RULE = Object.freeze({ '!': { in: [{ var: 'event.extra.autoHelpReplyVerdict' }, ['confirmed', 'auto_reply']] } });
 
+/**
+ * QA 12-01 #2 — fit a template's trigger `statuses` to the workspace it is
+ * installed in. Names are matched case-insensitively against the workspace's
+ * active statuses and re-cased to theirs; names the workspace doesn't have
+ * are dropped, and when none remain the list goes entirely so the trigger
+ * falls back to its statusBase (a workspace without "Pending Response" gets
+ * every Pending-base status, as before, rather than a workflow that never
+ * matches). Pure; returns a new definition.
+ */
+export function fitTemplateStatuses(definition, workspaceStatusNames = []) {
+  if (!definition || !Array.isArray(definition.nodes)) return definition;
+  const known = new Map((Array.isArray(workspaceStatusNames) ? workspaceStatusNames : [])
+    .map((n) => String(n || '').trim()).filter(Boolean).map((n) => [n.toLowerCase(), n]));
+  const nodes = definition.nodes.map((node) => {
+    if (node?.type !== 'trigger' || !Array.isArray(node.data?.statuses)) return node;
+    const kept = [...new Set(node.data.statuses.map((s) => known.get(String(s || '').trim().toLowerCase())).filter(Boolean))];
+    const data = { ...node.data };
+    if (kept.length) data.statuses = kept;
+    else delete data.statuses;
+    return { ...node, data };
+  });
+  return { ...definition, nodes };
+}
+
+/**
+ * A template's definition fitted to a workspace's statuses. `loadStatusNames`
+ * (async) gives the workspace's active status names; when it fails the
+ * status list is dropped (review, QA 12-01): the trigger falls back to its
+ * statusBase rather than keep a list that may match nothing.
+ */
+export async function fittedTemplateDefinition(template, loadStatusNames) {
+  const definition = template.build();
+  let names = [];
+  try {
+    names = await loadStatusNames();
+  } catch {
+    names = [];
+  }
+  return fitTemplateStatuses(definition, Array.isArray(names) ? names : []);
+}
+
 /** Templates the gallery offers (retired ones stay defined for installed copies). */
 export function installableWorkflowTemplates() {
   return WORKFLOW_TEMPLATES.filter((t) => t.deprecated !== true);
@@ -478,10 +519,10 @@ export const WORKFLOW_TEMPLATES = [
   {
     key: 'pending_response_reminder',
     name: 'Pending Response — remind the requester after 72 h',
-    description: 'When a ticket in a Pending-base status (e.g. "Pending Response") has had no word from the requester for 72 hours after the agent\'s last reply, e-mail them: is it fixed? Reply if not — otherwise it closes in 24 hours. Counts from our last reply, or from when the ticket was set to Pending if we haven\'t replied. Hours, statuses and wording are on the nodes. Pair it with the auto-close template.',
+    description: 'When a ticket in "Pending Response" (every Pending-base status if the workspace has no such status) has had no word from the requester for 72 hours after the agent\'s last reply, e-mail them: is it fixed? Reply if not — otherwise it closes in 24 hours. Counts from our last reply, or from when the ticket was set to Pending if we haven\'t replied. Hours, statuses and wording are on the nodes. Pair it with the auto-close template.',
     triggerType: 'ticket.requester_silent_for',
     build: () => templateNodes([
-      { id: 'trigger', type: 'trigger', data: { triggerType: 'ticket.requester_silent_for', silentHours: 72, statusBase: 'Pending' } },
+      { id: 'trigger', type: 'trigger', data: { triggerType: 'ticket.requester_silent_for', silentHours: 72, statusBase: 'Pending', statuses: ['Pending Response'] } },
       { id: 'recipients', type: 'recipient_resolver', data: { to: ['requester'], cc: [], bcc: [] } },
       {
         id: 'template',
@@ -504,10 +545,10 @@ export const WORKFLOW_TEMPLATES = [
   {
     key: 'pending_response_autoclose',
     name: 'Pending Response — close after 96 h of silence',
-    description: 'The second half of the supervisor rule: 96 hours after the agent\'s last reply with still no word from the requester (72 h + the 24 h the reminder promised), close the ticket with a note. Counts from our last reply, or from when the ticket was set to Pending if we haven\'t replied. Install the reminder template alongside; set both hour values to taste.',
+    description: 'The second half of the supervisor rule: 96 hours after the agent\'s last reply with still no word from the requester (72 h + the 24 h the reminder promised), close the ticket with a note. Only tickets in "Pending Response" (every Pending-base status if the workspace has no such status) — plain "Pending" is left alone. Counts from our last reply, or from when the ticket was set to Pending if we haven\'t replied. Install the reminder template alongside; set both hour values to taste.',
     triggerType: 'ticket.requester_silent_for',
     build: () => templateNodes([
-      { id: 'trigger', type: 'trigger', data: { triggerType: 'ticket.requester_silent_for', silentHours: 96, statusBase: 'Pending' } },
+      { id: 'trigger', type: 'trigger', data: { triggerType: 'ticket.requester_silent_for', silentHours: 96, statusBase: 'Pending', statuses: ['Pending Response'] } },
       {
         id: 'close',
         type: 'update_ticket',

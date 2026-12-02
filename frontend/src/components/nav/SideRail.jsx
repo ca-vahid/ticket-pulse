@@ -5,7 +5,9 @@ import { cn } from '../../lib/utils';
 import { NAV_DESTINATIONS, destinationMatches, homePathFor, useCanAccessSettings, useNavDestinations, useWorkspaceRole } from './navDestinations';
 import { useApprovalCount } from '../../hooks/useApprovalCount';
 import { useAvailabilityApprovalCount } from '../../hooks/useAvailabilityApprovalCount';
+import { useApprovalsWaitingOnMe } from '../../hooks/useApprovalsWaitingOnMe';
 import { useAuth } from '../../contexts/AuthContext';
+import { useWorkspace } from '../../contexts/WorkspaceContext';
 
 // Fixed left navigation rail for desktop (hidden below md — phones use
 // MobileTabBar). Collapsed it's a 58px icon strip; the round notch on its
@@ -48,7 +50,23 @@ export default function SideRail() {
   const destinations = useNavDestinations();
   // Nov 2026: time-away requests waiting for me, on the Vacation Pulse entry.
   const availabilityCount = useAvailabilityApprovalCount({ enabled: destinations.some((d) => d.badgeKey === 'availability') });
-  const badgeFor = (dest) => (dest.badgeKey === 'approvals' ? approvalCount : dest.badgeKey === 'availability' ? availabilityCount : 0);
+  // QA 12-01: approvers' questions waiting for MY answer count on the Approvals entry too.
+  const { currentWorkspace } = useWorkspace();
+  const { count: questionCount } = useApprovalsWaitingOnMe({
+    enabled: Boolean(currentWorkspace?.id) && destinations.some((d) => d.badgeKey === 'approvals'),
+    workspaceId: currentWorkspace?.id ?? null,
+  });
+  const badgeFor = (dest) => (dest.badgeKey === 'approvals' ? approvalCount + questionCount : dest.badgeKey === 'availability' ? availabilityCount : 0);
+  const waitingWordsFor = (dest, badge) => {
+    if (badge <= 0) return '';
+    if (dest.badgeKey === 'approvals' && questionCount > 0) {
+      const questions = `${questionCount} ${questionCount === 1 ? 'question' : 'questions'}`;
+      return badge > questionCount
+        ? ` · ${badge} waiting for you, including ${questions} to answer`
+        : ` · ${questions} waiting for your answer`;
+    }
+    return ` (${badge} waiting for you)`;
+  };
   const onTickets = matchPath('/tickets');
   const [railCollapsed, setRailCollapsed] = useState(() => {
     try { return localStorage.getItem(RAIL_COLLAPSED_KEY) === 'true'; } catch { return false; }
@@ -105,7 +123,7 @@ export default function SideRail() {
     const onSectionHome = isActive && location.pathname === dest.path;
     const { Icon } = dest;
     const badge = badgeFor(dest);
-    const waitingWords = badge > 0 ? ` (${badge} waiting for you)` : '';
+    const waitingWords = waitingWordsFor(dest, badge);
     return (
       <button
         key={dest.id}

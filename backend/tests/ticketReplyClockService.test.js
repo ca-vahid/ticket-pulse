@@ -59,8 +59,46 @@ describe('requesterSilentCandidates', () => {
     expect(queryRaw).not.toHaveBeenCalled();
     queryRaw.mockResolvedValue([{ ticket_id: 9, entry_id: 77, occurred_at: t('2026-09-15T10:00:00Z') }]);
     const rows = await svc.requesterSilentCandidates(1, { statuses: ['Pending Response'], cutoff: t('2026-09-18T10:00:00Z') });
-    expect(rows).toEqual([{ ticketId: 9, lastAgentEntryId: 77, lastAgentReplyAt: t('2026-09-15T10:00:00Z') }]);
+    expect(rows).toEqual([{
+      ticketId: 9, lastAgentEntryId: 77, lastAgentReplyAt: t('2026-09-15T10:00:00Z'),
+      statusEnteredAt: null, silentSince: t('2026-09-15T10:00:00Z'), clockFrom: 'agent_reply',
+    }]);
     expect(queryRaw).toHaveBeenCalledTimes(1);
+  });
+
+  // QA 12-01 #2 — replied Monday, set to Pending Response, moved to plain
+  // Pending, parked/reopened, set back to Pending a week later: the silence
+  // counts from that last status entry, never from the week-old reply.
+  test('the clock never starts before the ticket entered its current status', async () => {
+    queryRaw.mockResolvedValue([
+      // Re-entered Pending a week after our reply → counts from the entry.
+      { ticket_id: 11, entry_id: 501, occurred_at: t('2025-03-03T17:56:00Z'), entered_at: t('2025-03-10T14:54:00Z') },
+      // Set to Pending a minute after our reply → still the reply's clock (stamp unchanged).
+      { ticket_id: 12, entry_id: 502, occurred_at: t('2025-03-03T17:56:00Z'), entered_at: t('2025-03-03T17:55:00Z') },
+    ]);
+    const rows = await svc.requesterSilentCandidates(1, { statuses: ['Pending'], cutoff: t('2025-03-14T00:00:00Z'), run: { workflowId: 5, workflowVersion: 1, silentHours: 96 } });
+    expect(rows[0]).toMatchObject({ ticketId: 11, lastAgentEntryId: 501, statusEnteredAt: t('2025-03-10T14:54:00Z'), silentSince: t('2025-03-10T14:54:00Z'), clockFrom: 'status_entered' });
+    expect(rows[1]).toMatchObject({ ticketId: 12, lastAgentEntryId: 502, silentSince: t('2025-03-03T17:56:00Z'), clockFrom: 'agent_reply' });
+    const [strings, ...values] = queryRaw.mock.calls[0];
+    const sql = [...strings].join('?');
+    // The latest REAL entry into the current status (same-status rows skipped)…
+    expect(sql).toContain("a.details->>'newStatus' = latest.ticket_status");
+    expect(sql).toContain("a.details->>'oldStatus' <> latest.ticket_status");
+    // …must itself be at or before the cutoff, and the order is by the later of the two.
+    expect(sql).toMatch(/sa\.performed_at <= \?/);
+    expect(sql).toContain('GREATEST(latest.occurred_at, sa.performed_at)');
+    expect(values.filter((v) => v instanceof Date && v.getTime() === t('2025-03-14T00:00:00Z').getTime())).toHaveLength(2);
+    // The already-fired anti-join still keys on the reply's stamp: nothing refires.
+    expect(JSON.stringify(queryRaw.mock.calls[0])).toContain('silent:96h:');
+    expect(JSON.stringify(queryRaw.mock.calls[0])).not.toContain('silent:96h:status:');
+  });
+
+  test('replyClockStart: the later of our reply and the status entry', () => {
+    const reply = t('2025-03-03T17:56:00Z');
+    expect(svc.replyClockStart(reply, null)).toEqual({ silentSince: reply, clockFrom: 'agent_reply' });
+    expect(svc.replyClockStart(reply, t('2025-03-03T17:00:00Z'))).toEqual({ silentSince: reply, clockFrom: 'agent_reply' });
+    expect(svc.replyClockStart(reply, t('2025-03-10T14:54:00Z'))).toEqual({ silentSince: t('2025-03-10T14:54:00Z'), clockFrom: 'status_entered' });
+    expect(svc.replyClockStart(reply, 'garbage')).toEqual({ silentSince: reply, clockFrom: 'agent_reply' });
   });
 
   test('no hand-over filter in the scan: an open ticket whose hand-over close failed keeps its clock (the engine holds only closed ones)', async () => {

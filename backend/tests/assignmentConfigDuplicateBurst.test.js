@@ -15,6 +15,7 @@ const assignmentRepositoryMock = {
 };
 
 const loggerMock = { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() };
+const categoryStatusMock = jest.fn(() => ({ mode: 'legacy', source: 'default' }));
 
 const requireAdminMock = jest.fn((req, res, next) => {
   req.session = { user: { email: 'admin@test', role: 'admin' } };
@@ -71,6 +72,7 @@ jest.unstable_mockModule('../src/utils/workspaceFeatureFlags.js', () => ({
   isSkillHierarchyWorkspace: () => true,
   isCanonicalCategoryWorkspace: () => true,
   isFsTaxonomySyncWorkspace: () => true,
+  categorySystemStatus: categoryStatusMock,
 }));
 jest.unstable_mockModule('../src/services/prisma.js', () => ({ default: {} }));
 jest.unstable_mockModule('../src/utils/logger.js', () => ({ default: loggerMock }));
@@ -113,6 +115,20 @@ describe('assignment config duplicateBurstEnabled', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.data.duplicateBurstEnabled).toBe(false);
+  });
+
+  // QA 12-01 #1: the per-workspace category system, for the Settings switch.
+  test('GET /config reports categorySystem { mode, source, canChange } — locked when env sets it', async () => {
+    assignmentRepositoryMock.getConfig.mockResolvedValue(null);
+    let res = await request(app).get('/assignment/config');
+    expect(res.body.categorySystem).toEqual({ mode: 'legacy', source: 'default', canChange: true });
+    expect(categoryStatusMock).toHaveBeenCalledWith(1);
+    categoryStatusMock.mockReturnValueOnce({ mode: 'modern', source: 'setting' });
+    res = await request(app).get('/assignment/config');
+    expect(res.body.categorySystem).toEqual({ mode: 'modern', source: 'setting', canChange: true });
+    categoryStatusMock.mockReturnValueOnce({ mode: 'modern', source: 'env' });
+    res = await request(app).get('/assignment/config');
+    expect(res.body.categorySystem).toEqual({ mode: 'modern', source: 'env', canChange: false });
   });
 
   test('PUT /config round-trips the toggle with boolean coercion', async () => {

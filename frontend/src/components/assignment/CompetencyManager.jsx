@@ -18,6 +18,7 @@ import {
 import { formatDateTimeInTimezone } from '../../utils/dateHelpers';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import CategoriesManagementTab, { ParentCategoryPicker } from './CategoriesManagementTab';
+import CategorySystemControl from './CategorySystemControl';
 import LearnedSkillsTab from './LearnedSkillsTab';
 
 const PROFICIENCY_LEVELS = [
@@ -2067,19 +2068,25 @@ export default function CompetencyManager({ deepRunId, deepAnalyzeTechId, worksp
   // Fallback to the historical IT-only check while loading / if the config
   // call fails.
   const [categoryFlags, setCategoryFlags] = useState(null);
+  // QA 12-01 #1: { mode, source, canChange } — the Categories tab's "Category system" switch.
+  const [categorySystem, setCategorySystem] = useState(null);
+  const [configKey, setConfigKey] = useState(0);
   useEffect(() => {
-    setCategoryFlags(null);
+    if (configKey === 0) setCategoryFlags(null);
     assignmentAPI.getConfig()
-      .then((res) => setCategoryFlags({
-        fsSync: res?.skillHierarchyEnabled === true,
-        // Older backends don't send canonicalCategoriesEnabled — fall back to
-        // the pre-split behavior (both tool groups ride the same flag).
-        canonical: res?.canonicalCategoriesEnabled === undefined
-          ? res?.skillHierarchyEnabled === true
-          : res?.canonicalCategoriesEnabled === true,
-      }))
-      .catch(() => setCategoryFlags(null));
-  }, [currentWorkspace?.id]);
+      .then((res) => {
+        setCategoryFlags({
+          fsSync: res?.skillHierarchyEnabled === true,
+          // Older backends don't send canonicalCategoriesEnabled — fall back to
+          // the pre-split behavior (both tool groups ride the same flag).
+          canonical: res?.canonicalCategoriesEnabled === undefined
+            ? res?.skillHierarchyEnabled === true
+            : res?.canonicalCategoriesEnabled === true,
+        });
+        setCategorySystem(res?.categorySystem && typeof res.categorySystem === 'object' ? res.categorySystem : null);
+      })
+      .catch(() => { setCategoryFlags(null); setCategorySystem(null); });
+  }, [currentWorkspace?.id, configKey]);
   const legacyItFallback = Number(currentWorkspace?.id) === 1 || currentWorkspace?.slug === 'it';
   const useHierarchyEditor = categoryFlags?.fsSync ?? legacyItFallback;
   const useReclassifyTools = categoryFlags?.canonical ?? legacyItFallback;
@@ -2131,7 +2138,17 @@ export default function CompetencyManager({ deepRunId, deepAnalyzeTechId, worksp
 
       {effectiveTab === 'matrix' && <MatrixTab onAnalyze={(id) => handleAnalyze(id)} />}
       {effectiveTab === 'learned' && <LearnedSkillsTab workspaceTimezone={workspaceTimezone} />}
-      {effectiveTab === 'categories' && <CategoriesManagementTab showMigrationControls={useHierarchyEditor} showReclassifyControls={useReclassifyTools} />}
+      {effectiveTab === 'categories' && (
+        <>
+          <CategorySystemControl
+            categorySystem={categorySystem}
+            workspaceId={currentWorkspace?.id}
+            // The switch changes which category tools apply: read the config again.
+            onChanged={() => setConfigKey((k) => k + 1)}
+          />
+          <CategoriesManagementTab showMigrationControls={useHierarchyEditor} showReclassifyControls={useReclassifyTools} />
+        </>
+      )}
       {effectiveTab === 'suggestions' && <CategorySuggestionsTab onCountChange={setSuggestionCount} />}
       {effectiveTab === 'history' && <RunHistoryTab deepRunId={deepRunId} workspaceTimezone={workspaceTimezone} />}
       {effectiveTab === 'prompt' && <CompetencyPromptTab />}

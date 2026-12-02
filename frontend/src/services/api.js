@@ -1456,6 +1456,13 @@ export const ticketsAPI = {
     const res = await api.get('/tickets/approvals/all', { params });
     return res.data;
   },
+  // Approvers' questions waiting for MY answer, across tickets (QA 12-01 add-on).
+  // GET /approvals/waiting-on-me → { success, data: { items: [...] } }
+  approvalsWaitingOnMe: async () => {
+    const res = await api.get('/approvals/waiting-on-me');
+    const items = res?.data?.items;
+    return Array.isArray(items) ? items : [];
+  },
 
   // Mailbox connections (admin)
   listMailboxes: async () => {
@@ -1905,6 +1912,9 @@ export const workspaceAPI = {
   setFreshServiceMode: async (workspaceId, mode) => await api.put(`/workspaces/${workspaceId}/freshservice`, { mode }),
   startFreshServiceOff: async (workspaceId, confirmName) => await api.post(`/workspaces/${workspaceId}/freshservice/off`, { confirmName }),
   getFreshServiceOff: async (workspaceId) => await api.get(`/workspaces/${workspaceId}/freshservice/off`),
+
+  // QA 12-01 #1: the workspace's category system, 'modern' (multi-level) or 'legacy'. Workspace admins.
+  setCategorySystem: async (workspaceId, mode) => await api.put(`/workspaces/${workspaceId}/category-system`, { mode }),
 
   update: async (id, data) => {
     return await api.put(`/workspaces/${id}`, data);

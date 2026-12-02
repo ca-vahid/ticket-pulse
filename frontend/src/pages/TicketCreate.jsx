@@ -17,6 +17,7 @@ import { PRIORITY_LABELS, SOURCE_OPTIONS, initials } from '../components/tickets
 import RequesterTypeahead, { EMAIL_RE, toPickedRequester } from '../components/tickets/RequesterTypeahead';
 import { useTicketTypes } from '../hooks/useTicketTypes';
 import { handOverHidesOtherTeams } from '../utils/handOver';
+import { subcategoryFieldState } from '../utils/subcategoryField';
 
 const MAX_FILES = 5;
 const MAX_FILE_MB = 100;
@@ -399,6 +400,8 @@ export default function TicketCreate() {
     const top = (meta?.categoryTree || []).find((c) => String(c.id) === String(categoryId));
     return top?.subcategories || [];
   }, [meta, categoryId]);
+  // QA 12-01 #1: shown whenever the workspace has subcategories, even before a category is chosen.
+  const subcategoryField = useMemo(() => subcategoryFieldState(meta?.categoryTree, categoryId), [meta, categoryId]);
 
   const canTakeMyself = Boolean(meta?.actor?.technicianId);
 
@@ -1112,7 +1115,7 @@ export default function TicketCreate() {
                           {fieldErrors.category && <p className="mt-1 text-xs text-red-600 dark:text-red-300" role="alert">{fieldErrors.category}</p>}
                         </div>
                       )}
-                      {fieldVisible('subcategory') && (
+                      {fieldVisible('subcategory') && subcategoryField.show && (
                         <div>
                           <label htmlFor="tc-subcategory" className={labelClass}>Subcategory{fieldRequired('subcategory') && <span className="text-red-500"> *</span>}</label>
                           <select
@@ -1122,7 +1125,7 @@ export default function TicketCreate() {
                             disabled={aiDecides || !categoryId || subcategories.length === 0}
                             className={`${fieldClass} disabled:bg-muted/50 disabled:text-muted-foreground/75 disabled:cursor-not-allowed`}
                           >
-                            <option value="">{aiDecides ? 'AI will choose' : '—'}</option>
+                            <option value="">{aiDecides ? 'AI will choose' : (subcategoryField.emptyLabel || 'Choose a subcategory')}</option>
                             {subcategories.map((s) => (
                               <option key={s.id} value={s.id}>{s.name}</option>
                             ))}

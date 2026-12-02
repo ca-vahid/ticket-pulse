@@ -557,6 +557,55 @@ router.put(
 );
 
 /**
+ * PUT /api/workspaces/:id/category-system  { mode: 'modern' | 'legacy' }
+ * QA 12-01 #1: switch THIS workspace between the modern category system (the
+ * Ticket Pulse category tree for analytics, classification and competencies)
+ * and the legacy one. Admins of that workspace (and super admins); another
+ * workspace's id is refused by scopeToTargetWorkspace. A workspace named in
+ * the env lists is locked to modern (409 category_system_locked). It never
+ * starts FreshService category write-back. Audited as category_system_changed.
+ */
+router.put(
+  '/:id/category-system',
+  scopeToTargetWorkspace,
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const mode = req.body?.mode;
+    if (!['modern', 'legacy'].includes(mode)) {
+      return res.status(400).json({ success: false, message: 'mode must be modern or legacy', code: 'invalid_mode' });
+    }
+    const svc = await import('../services/categorySystemSettingService.js');
+    const before = svc.getCategorySystem(req.workspaceId);
+    if (before.source === 'env') {
+      return res.status(409).json({
+        success: false,
+        message: 'This workspace\'s category system is set by the server configuration and cannot be changed here.',
+        code: 'category_system_locked',
+        data: { mode: before.mode, source: before.source, canChange: false },
+      });
+    }
+    const ws = await Promise.resolve()
+      .then(() => prisma.workspace.findUnique({ where: { id: req.workspaceId }, select: { id: true, name: true } }))
+      .catch(() => null);
+    if (!ws) return res.status(404).json({ success: false, message: 'Workspace not found' });
+    const actorEmail = sessionUser(req)?.email || null;
+    const record = await svc.writeCategorySystemMode(req.workspaceId, mode, { changedBy: actorEmail });
+    if (before.mode !== mode || before.source !== 'setting') {
+      await recordAccessEvent({
+        workspaceId: req.workspaceId, actorEmail, action: ACTIONS.CATEGORY_SYSTEM_CHANGED,
+        targetLabel: ws.name, oldValue: before.mode, newValue: mode,
+        details: { source: before.source },
+      });
+    }
+    const after = svc.getCategorySystem(req.workspaceId);
+    res.json({
+      success: true,
+      data: { mode: after.mode, source: after.source, canChange: after.source !== 'env', changedBy: record.changedBy, changedAt: record.changedAt },
+    });
+  }),
+);
+
+/**
  * GET /api/workspaces/:id/access-history?limit=&before=&person=
  * Access history (20 Nov 2026): role changes, admin-list changes and API key /
  * OAuth client changes, newest first. Admins of THAT workspace; super admins

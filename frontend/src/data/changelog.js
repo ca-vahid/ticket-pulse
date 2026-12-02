@@ -1,6 +1,18 @@
-export const APP_VERSION = '4.4.37-preview';
+export const APP_VERSION = '4.4.38-preview';
 
 export const changelog = [
+  {
+    version: '4.4.38-preview',
+    date: 'December 1, 2026',
+    entries: [
+      { type: 'fixed', html: '<strong>&ldquo;Close after 96 h of silence&rdquo; leaves plain Pending alone</strong> &mdash; the Pending Response templates now act only on tickets in &ldquo;Pending Response&rdquo;, and the silence clock never starts before the ticket entered its current status, so moving a ticket back to Pending can&rsquo;t close it hours later. IT&rsquo;s own workflow was corrected the same evening.' },
+      { type: 'new', html: '<strong>Approval questions reach the person asked</strong> &mdash; when an approver asks a question, the person asked gets a Teams message as well as the e-mail, a reminder the next working morning if it is still unanswered (then daily, at most three), a &ldquo;Waiting for your answer&rdquo; banner on the ticket, and a list at the top of Approvals.' },
+      { type: 'improved', html: '<strong>Every approval step is in Activity</strong> &mdash; who asked whom to approve what, each decision and how it was made, approvals no longer needed because someone else decided, hand-ons, questions and answers, reminders, and approvals cancelled when the ticket closed. Each line reads on its own.' },
+      { type: 'improved', html: '<strong>Subcategory is always there</strong> &mdash; in workspaces with subcategories the field shows on the ticket and the New ticket form, reading &ldquo;Pick a category first&rdquo; until a category is chosen.' },
+      { type: 'new', html: '<strong>Category system per workspace</strong> &mdash; admins choose Multi-level or Legacy at the top of the Categories tab. New workspaces start on Multi-level.' },
+      { type: 'improved', html: '<strong>API v1 <code>/tickets/{id}/activities</code></strong> &mdash; approval rows no longer carry <code>details.excerpt</code>; they gain <code>details.summary</code> and people as <code>{name, email}</code>. A key that may not read private notes gets no approval notes.' },
+    ],
+  },
   {
     version: '4.4.37-preview',
     date: 'December 1, 2026',

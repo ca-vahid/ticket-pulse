@@ -2,6 +2,7 @@ import prisma from './prisma.js';
 import logger from '../utils/logger.js';
 import statusService from './statusService.js';
 import ticketActivityRepository from './ticketActivityRepository.js';
+import { approvalActivitySummary } from './approvalActivityLog.js';
 import { ticketDisplayRef } from '../utils/ticketOrigin.js';
 import { TICKET_CLOSED_VIA } from '../utils/approvalCloseReasons.js';
 
@@ -184,6 +185,9 @@ export async function closeApprovalsForClosedTicket(ticketId, { source = null, d
         ticketStatus: ticket.status,
         actorKind: 'system',
         ...(source ? { source } : {}),
+        // QA 12-01 #3: who was still asked, and one sentence that reads alone.
+        approverEmails: [...new Set(closedRows.map((r) => String(r.approverEmail || '').toLowerCase()).filter(Boolean))],
+        summary: approvalActivitySummary('approval_closed', { via: TICKET_CLOSED_VIA, closed }, PERFORMED_BY),
       },
     }).catch((err) => logger.warn(`Approval close history row failed for ticket ${ticket.id} (non-fatal): ${err.message}`));
 

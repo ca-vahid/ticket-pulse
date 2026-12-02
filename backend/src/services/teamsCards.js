@@ -26,6 +26,7 @@ export const EVENT_META = {
   sla_pre_breach: { icon: '⏳', word: 'Due soon', heading: 'SLA about to breach', banner: 'warning' },
   sla_breach: { icon: '🔥', word: 'Overdue', heading: 'SLA breached', banner: 'attention' },
   approval_waiting: { icon: '✅', word: 'Approval', heading: 'Approval waiting for you', banner: 'accent' },
+  approval_question: { icon: '❓', word: 'Approval', heading: 'A question for you', banner: 'accent' },
   survey_response: { icon: '⭐', word: 'Survey', heading: 'Survey response', banner: 'accent' },
   // QA 11-17 #4 and #3.
   survey_result: { icon: '⭐', word: 'Survey', heading: 'Survey result', banner: 'accent' },
@@ -287,7 +288,7 @@ export function approvalCard(a, stage = 'ask', { error = null } = {}) {
 
   const actions = [];
   if (stage?.done) {
-    body.push(text(`**${stage.headline || (stage.done === 'approved' ? 'You approved this' : stage.done === 'rejected' ? 'You did not approve this' : 'Already decided')}**${stage.detail ? ` — ${stage.detail}` : ''}`, { spacing: 'Medium' }));
+    body.push(text(`**${stage.headline || (stage.done === 'approved' ? 'You approved this' : stage.done === 'rejected' ? 'You declined this' : 'Already decided')}**${stage.detail ? ` — ${stage.detail}` : ''}`, { spacing: 'Medium' }));
     actions.push({ type: 'Action.OpenUrl', title: 'Open the approval', url: a.decisionUrl });
   } else {
     const heading = `WHY ${String(a.askedByName || 'THE AGENT').split(' ')[0].toUpperCase()} IS ASKING`;
