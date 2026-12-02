@@ -1,6 +1,14 @@
-export const APP_VERSION = '4.4.35-preview';
+export const APP_VERSION = '4.4.36-preview';
 
 export const changelog = [
+  {
+    version: '4.4.36-preview',
+    date: 'December 1, 2026',
+    entries: [
+      { type: 'fixed', html: '<strong>First-Party Feedback lists every response</strong> &mdash; in Analytics &rarr; Quality, one low score (1 or 2) used to hide every other response in the range. The panel now shows the low scores first, then everything else newest first, and says how many there are, e.g. &ldquo;47 responses &middot; 1 low (1&ndash;2)&rdquo;. The CSAT drilldown beside it works the same way.' },
+      { type: 'improved', html: '<strong>Feedback tickets open from the list</strong> &mdash; the Ticket column in both panels shows the TP number and opens the ticket in a new tab.' },
+    ],
+  },
   {
     version: '4.4.35-preview',
     date: 'November 30, 2026',

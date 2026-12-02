@@ -2105,6 +2105,9 @@ export async function getQuality(workspaceId, query = {}) {
         select: {
           id: true,
           freshserviceTicketId: true,
+          nativeNumber: true,
+          origin: true,
+          mirrorState: true,
           subject: true,
           status: true,
           priority: true,
@@ -2145,6 +2148,9 @@ export async function getQuality(workspaceId, query = {}) {
             select: {
               id: true,
               freshserviceTicketId: true,
+              nativeNumber: true,
+              origin: true,
+              mirrorState: true,
               subject: true,
               status: true,
               priority: true,
@@ -2246,7 +2252,7 @@ export async function getQuality(workspaceId, query = {}) {
         trend: Array.from(csatTrendMap.values()).sort((a, b) => a.date.localeCompare(b.date)),
         lowScoreCount: lowCsat.length,
         lowScoreTickets: lowCsat.slice(0, 25).map((ticket) => compactCsatTicket(ticket, workspaceId)),
-        recentResponses: csatTickets.slice(0, 25).map((ticket) => compactCsatTicket(ticket, workspaceId)),
+        recentResponses: csatTickets.slice(0, 100).map((ticket) => compactCsatTicket(ticket, workspaceId)),
       },
       feedback: {
         responses: feedbackRecords.length,
@@ -2259,7 +2265,8 @@ export async function getQuality(workspaceId, query = {}) {
         trend: Array.from(feedbackTrendMap.values()).sort((a, b) => a.date.localeCompare(b.date)),
         lowScoreCount: lowFeedback.length,
         lowScoreTickets: lowFeedback.slice(0, 25).map((f) => compactFeedbackTicket(f, workspaceId)).filter(Boolean),
-        recentResponses: feedbackRecords.slice(0, 25).map((f) => compactFeedbackTicket(f, workspaceId)).filter(Boolean),
+        // 100 (was 25): the panel lists every response in range, low ones first (4.4.36).
+        recentResponses: feedbackRecords.slice(0, 100).map((f) => compactFeedbackTicket(f, workspaceId)).filter(Boolean),
       },
       satisfaction: {
         responses: unifiedRatings.length,
