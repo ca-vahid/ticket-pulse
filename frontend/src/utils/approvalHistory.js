@@ -82,7 +82,9 @@ const squash = (v) => s(v).replace(/\s+/g, ' ').toLowerCase();
  * details pane, minus what the sentence already says.
  */
 function preferSummary(row, d, performedBy) {
-  const sentence = summaryWithoutActor(d, performedBy);
+  // A row shown under its own actor ("Ticket Pulse" for superseded copies)
+  // keeps the whole sentence: the name at its start is the decider, not the actor.
+  const sentence = row?.actor ? s(d.summary) : summaryWithoutActor(d, performedBy);
   if (!row || !sentence) return row;
   const said = squash(sentence);
   const inSentence = (v) => {

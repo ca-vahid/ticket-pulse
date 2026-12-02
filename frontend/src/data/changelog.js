@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.4.38-preview';
+export const APP_VERSION = '4.4.39-preview';
 
 export const changelog = [
+  {
+    version: '4.4.39-preview',
+    date: 'December 1, 2026',
+    entries: [
+      { type: 'fixed', html: '<strong>&ldquo;No longer needed&rdquo; approval lines name who decided</strong> &mdash; the Activity line read &ldquo;Ticket Pulse approved, so &hellip;&rdquo;; it now names the approver who decided.' },
+    ],
+  },
   {
     version: '4.4.38-preview',
     date: 'December 1, 2026',
