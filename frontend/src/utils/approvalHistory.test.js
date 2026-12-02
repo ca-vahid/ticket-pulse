@@ -63,6 +63,15 @@ describe('Activity: approval rows', () => {
       .toBe('Sam Lee declined, so the other approvals are no longer needed');
   });
 
+  test('a superseded row with the server sentence keeps the decider\'s name (shown under Ticket Pulse)', () => {
+    const item = one('approval_superseded', {
+      decidedByName: 'Sam Lee', verdict: 'approved', people: [{ name: 'Ana Ruiz', email: 'ana@example.com' }],
+      summary: "Sam Lee approved, so Ana Ruiz's approval is no longer needed",
+    }, 'Sam Lee');
+    expect(item.actor).toBe('Ticket Pulse');
+    expect(item.verb).toBe("Sam Lee approved, so Ana Ruiz's approval is no longer needed");
+  });
+
   test('questions, answers and comments on the conversation', () => {
     const q = one('approval_message', { kind: 'question', toPeople: [{ name: 'Dana Fox', email: 'dana@example.com' }], excerpt: 'Which model?' }, 'Sam Lee');
     expect(q.verb).toBe('asked Dana Fox a question');
