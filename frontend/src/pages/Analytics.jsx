@@ -35,6 +35,7 @@ import MetricHint from '../components/analytics/MetricHint';
 import NoiseRepeatsLine from '../components/analytics/NoiseRepeatsLine';
 import { Switch } from '../components/ui/switch';
 import { metricHintText } from '../utils/metricsGlossary';
+import { feedbackPanelRows, feedbackPanelSummary } from '../utils/feedbackPanelRows';
 import { Link, useLocation } from 'react-router-dom';
 import Highcharts from 'highcharts';
 import 'highcharts/highcharts-more';
@@ -2385,9 +2386,8 @@ export default function Analytics({ view = 'standard' }) {
   }, [quality?.csat?.trend, palette]);
 
   const lowCsatCount = quality?.csat?.lowScoreCount ?? quality?.csat?.lowScoreTickets?.length ?? 0;
-  const csatDrilldownRows = (quality?.csat?.lowScoreTickets || []).length
-    ? quality.csat.lowScoreTickets
-    : (quality?.csat?.recentResponses || []);
+  // 4.4.37: low scores first, then the rest; one low survey no longer hides the others.
+  const csatDrilldownRows = feedbackPanelRows(quality?.csat);
   const showingRecentCsatFallback = lowCsatCount === 0 && (quality?.csat?.responses || 0) > 0;
 
   const opsFunnelRows = useMemo(() => (
@@ -3930,7 +3930,7 @@ export default function Analytics({ view = 'standard' }) {
         title="CSAT Response Drilldown"
         subtitle={
           lowCsatCount > 0
-            ? 'Showing low-score survey responses first.'
+            ? `${lowCsatCount} low-score response${lowCsatCount === 1 ? '' : 's'} first, then the newest.`
             : showingRecentCsatFallback
               ? 'No low-score responses in this range; showing the latest CSAT responses instead.'
               : 'No CSAT responses in this range.'
@@ -3945,7 +3945,15 @@ export default function Analytics({ view = 'standard' }) {
           <SimpleTable
             rows={csatDrilldownRows}
             columns={[
-              { key: 'freshserviceTicketId', label: 'Ticket' },
+              {
+                key: 'freshserviceTicketId',
+                label: 'Ticket',
+                render: (row) => (row.id ? (
+                  <a href={`/tickets/${row.id}`} target="_blank" rel="noopener noreferrer" className="tp-focus-ring rounded text-primary hover:underline">
+                    {row.displayRef || row.freshserviceTicketId || '—'}
+                  </a>
+                ) : (row.freshserviceTicketId || '—')),
+              },
               {
                 key: 'csatScore',
                 label: 'Score',
@@ -3967,15 +3975,23 @@ export default function Analytics({ view = 'standard' }) {
         title="First-Party Feedback"
         subtitle={
           (quality?.feedback?.responses || 0) > 0
-            ? 'Recent first-party satisfaction responses (lowest scores first). Coaching signal — frame as team balance, not a leaderboard.'
+            ? `${feedbackPanelSummary(quality.feedback, feedbackPanelRows(quality.feedback).length)}. Low scores first, then the newest. Coaching signal — frame as team balance, not a leaderboard.`
             : 'No first-party feedback in this range yet. Enable the “Give feedback” link on your resolved-ticket workflow to start collecting it.'
         }
       >
         {(quality?.feedback?.responses || 0) > 0 ? (
           <SimpleTable
-            rows={(quality?.feedback?.lowScoreTickets?.length ? quality.feedback.lowScoreTickets : quality?.feedback?.recentResponses) || []}
+            rows={feedbackPanelRows(quality?.feedback)}
             columns={[
-              { key: 'freshserviceTicketId', label: 'Ticket' },
+              {
+                key: 'freshserviceTicketId',
+                label: 'Ticket',
+                render: (row) => (row.id ? (
+                  <a href={`/tickets/${row.id}`} target="_blank" rel="noopener noreferrer" className="tp-focus-ring rounded text-primary hover:underline">
+                    {row.displayRef || row.freshserviceTicketId || '—'}
+                  </a>
+                ) : (row.freshserviceTicketId || '—')),
+              },
               { key: 'feedbackScore', label: 'Score', render: (row) => (row.feedbackScore != null ? `${row.feedbackScore}/5` : '—') },
               { key: 'feedbackComment', label: 'Comment', render: (row) => row.feedbackComment || '—' },
               { key: 'subject', label: 'Subject' },
