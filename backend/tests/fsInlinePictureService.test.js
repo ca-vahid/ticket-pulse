@@ -45,7 +45,7 @@ const prismaMock = {
   }),
   ticketAttachment: {
     findFirst: jest.fn(async ({ where }) => db.attachments.find((a) => a.ticketId === where.ticketId && a.source === where.source && a.blobName.startsWith(where.blobName.startsWith)) || null),
-    create: jest.fn(async ({ data }) => { db.attachments.push(data); return { id: db.attachments.length, ...data }; }),
+    create: jest.fn(async ({ data }) => { const row = { id: db.attachments.length + 1, ...data }; db.attachments.push(row); return row; }),
   },
   ticket: { update: jest.fn() },
 };
@@ -77,6 +77,8 @@ const NOON = new Date('2026-12-02T20:00:00Z');
 const url = (n) => `https://attachment.freshservice.com/inline/attachment?token=tok${n}.part`;
 const img = (n, extra = '') => `<img style="width: 100px" src="${url(n)}" class="inline-image" data-id = "10360000${n}" data-store-type = "1"${extra}>`;
 const state = () => JSON.parse(settings.get('fs_inline_pictures_state'));
+// The writer's tag, its FreshService link swapped for our attachment id.
+const kept = (n, id, extra = '') => `<img style="width: 100px" class="inline-image" data-id = "10360000${n}" data-store-type = "1"${extra} data-tp-picture="${id}" loading="lazy">`;
 const finalImport = (plan) => settings.set('fs_final_import_state', JSON.stringify({ plan, current: 0, done: false }));
 
 let svc;
@@ -101,10 +103,13 @@ describe('reading and rewriting a body', () => {
     expect(noId[0].key).toMatch(/^[0-9a-f]{16}$/);
   });
 
-  test('replaces only the stored pictures with "[Image: name]"; others stay', () => {
-    const html = `<p>A</p>${img(1)}<p>B</p>${img(2)}${img(1)}`;
-    const out = rewriteBody(html, new Map([[url(1), 'picture-103600001.png']]));
-    expect(out).toBe(`<p>A</p>[Image: picture-103600001.png]<p>B</p>${img(2)}[Image: picture-103600001.png]`);
+  test('keeps the writer’s tag (size, style, alt), swaps only the stored links for our attachment id; others stay', () => {
+    const html = `<p>A</p>${img(1, ' width="100" height="100" alt="Logo"')}<p>B</p>${img(2)}${img(1, ' width="100" height="100" alt="Logo"')}`;
+    const out = rewriteBody(html, new Map([[url(1), 41]]));
+    expect(out).toBe(`<p>A</p>${kept(1, 41, ' width="100" height="100" alt="Logo"')}<p>B</p>${img(2)}${kept(1, 41, ' width="100" height="100" alt="Logo"')}`);
+    expect(out).not.toContain('freshservice.com/inline/attachment?token=tok1');
+    // A tag that already says how to load, or closes with "/>", keeps that.
+    expect(rewriteBody(`<img src="${url(3)}" loading="eager"/>`, new Map([[url(3), 7]]))).toBe('<img loading="eager" data-tp-picture="7" />');
   });
 
   test('the type comes from the bytes; a web page is never a picture', () => {
@@ -130,8 +135,8 @@ describe('one ticket', () => {
     const t = await svc.processTicket({ id: 5, workspaceId: 1 });
 
     expect(t).toMatchObject({ tickets: 1, bodies: 2, pictures: 3, stored: 3, failed: 0, bytes: 3 * PNG.length });
-    expect(db.tickets.get(5).description).toBe('<p>Desc</p>[Image: picture-103600001.png]');
-    expect(db.entries.get(50).html).toBe('<p>Reply</p>[Image: picture-103600002.png][Image: picture-103600003.png]');
+    expect(db.tickets.get(5).description).toBe(`<p>Desc</p>${kept(1, 1)}`);
+    expect(db.entries.get(50).html).toBe(`<p>Reply</p>${kept(2, 2)}${kept(3, 3)}`);
     expect(db.attachments).toEqual([
       expect.objectContaining({ ticketId: 5, threadEntryId: null, fileName: 'picture-103600001.png', contentType: 'image/png', source: SOURCE, blobName: 'fs-inline/ws-1/t5-d-103600001.png' }),
       expect.objectContaining({ ticketId: 5, threadEntryId: 50, fileName: 'picture-103600002.png', source: SOURCE }),
@@ -149,7 +154,7 @@ describe('one ticket', () => {
     db.tickets.set(9, { id: 9, workspaceId: 1, description: `<p>D</p>${img(1)}` });
     db.entries.set(90, { id: 90, ticketId: 9, html: `<p>R</p>${img(2)}` });
     await svc.processTicket({ id: 9, workspaceId: 1 });
-    expect(db.tickets.get(9).description).toMatch(/\[Image: /);
+    expect(db.tickets.get(9).description).toContain('data-tp-picture=');
     expect((await svc.restore(9)).sort()).toEqual(['description', 'entry-90']);
     expect(db.tickets.get(9).description).toBe(`<p>D</p>${img(1)}`);
     expect(db.entries.get(90).html).toBe(`<p>R</p>${img(2)}`);
@@ -177,7 +182,7 @@ describe('one ticket', () => {
     expect(axiosGet).not.toHaveBeenCalled();
     expect(t).toMatchObject({ stored: 0, reused: 1 });
     expect(db.attachments).toHaveLength(1);
-    expect(db.tickets.get(7).description).toBe('<p>again</p>[Image: picture-103600001.png]');
+    expect(db.tickets.get(7).description).toBe(`<p>again</p>${kept(1, 1)}`);
     expect(JSON.parse(blobs.get('fs-inline-undo/ws-1/ticket-7/description.json').buf).html).toBe(`${img(1)}`);
   });
 
@@ -212,7 +217,7 @@ describe('the walk', () => {
     expect(await svc.tick(NIGHT)).toMatchObject({ skipped: 'waiting_for_final_import', floor: 40 });
     finalImport([{ workspaceId: 1, beforeId: 10, done: false }]);
     await svc.tick(NIGHT);
-    expect(db.tickets.get(30).description).toMatch(/^\[Image: picture-/);
+    expect(db.tickets.get(30).description).toContain('data-tp-picture=');
   });
 
   test('a workspace finishes when the final import is done there, then the plan moves on', async () => {

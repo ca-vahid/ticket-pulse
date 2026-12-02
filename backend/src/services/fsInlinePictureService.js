@@ -15,11 +15,14 @@ import { isQuietHours } from '../utils/quietHours.js';
  *      API call, so it does not touch the 500 a minute budget);
  *   2. stores it in our private storage as an attachment of the ticket, or of
  *      the reply it sits in (source 'fs_inline');
- *   3. replaces the <img> tag in the stored HTML with "[Image: <file name>]",
- *      the same placeholder e-mail intake uses. The app already shows such a
- *      picture in place, from the signed-in attachment download, and leaves it
- *      out of the strip under the message and out of a forward's default files.
- * Nothing new is served: no public link, no SAS link in stored HTML.
+ *   3. keeps the writer's <img> tag exactly (width, height, style, alt) but
+ *      drops its freshservice.com src and adds data-tp-picture="<attachment id>"
+ *      and loading="lazy". The ticket page fills it from the signed-in
+ *      attachment download, so it draws at the writer's size, as it did in
+ *      FreshService. (2 Dec 2026: an "[Image: name]" placeholder lost that size;
+ *      a 2400x2400 signature picture drawn at 100x100 is common.)
+ * Nothing new is served: no public link, no SAS link in stored HTML. The copied
+ * pictures are part of their message, so the app's attachment list leaves them out.
  *
  * Undo: before a body is changed, its original HTML is written to storage
  * (`fs-inline-undo/ws-<n>/ticket-<id>/<description|entry-<id>>.json`). The
@@ -68,11 +71,18 @@ export function findPictures(html) {
   return out;
 }
 
-/** Replace every <img> pointing at a stored link with "[Image: name]". Links not in `names` are left alone. */
-export function rewriteBody(html, names) {
+/**
+ * Point every <img> whose link was stored at its attachment: the src goes, and
+ * data-tp-picture="<id>" (plus loading="lazy") comes in; every other attribute
+ * stays. `stored` maps link -> attachment id. Links not in it are left alone.
+ */
+export function rewriteBody(html, stored) {
   return String(html || '').replace(IMG_RE, (tag, _q, rawUrl) => {
-    const name = names.get(rawUrl.replace(/&amp;/g, '&'));
-    return name ? `[Image: ${name}]` : tag;
+    const id = stored.get(rawUrl.replace(/&amp;/g, '&'));
+    if (!id) return tag;
+    const bare = tag.replace(/\ssrc\s*=\s*(["'])[^"']*\1/i, '').replace(/\sdata-tp-picture\s*=\s*(["'])[^"']*\1/gi, '');
+    const lazy = /\sloading\s*=/i.test(bare) ? '' : ' loading="lazy"';
+    return bare.replace(/\s*\/?>$/, (end) => ` data-tp-picture="${Number(id)}"${lazy}${end.includes('/') ? ' />' : '>'}`);
   });
 }
 
@@ -198,21 +208,21 @@ class FsInlinePictureService {
   }
 
   /**
-   * Store one body's pictures. Returns { names: Map(url -> file name), stored, reused, failed, bytes }.
+   * Store one body's pictures. Returns { ids: Map(url -> attachment id), stored, reused, failed, bytes }.
    * Resumable: the blob name is fixed per ticket, body and picture, so a picture stored on an
    * earlier run is found and reused instead of downloaded again.
    */
   async _storePictures(ticket, threadEntryId, pictures) {
     const attachments = await this._attachments();
-    const out = { names: new Map(), stored: 0, reused: 0, failed: 0, bytes: 0 };
+    const out = { ids: new Map(), stored: 0, reused: 0, failed: 0, bytes: 0 };
     const scope = threadEntryId ? `e${threadEntryId}` : 'd';
     const queue = [...pictures];
     const worker = async () => {
       while (queue.length) {
         const p = queue.shift();
         const prefix = `fs-inline/ws-${ticket.workspaceId}/t${ticket.id}-${scope}-${p.key}`;
-        const existing = await prisma.ticketAttachment.findFirst({ where: { ticketId: ticket.id, source: SOURCE, blobName: { startsWith: `${prefix}.` } }, select: { fileName: true } }).catch(() => null);
-        if (existing) { out.names.set(p.url, existing.fileName); out.reused += 1; continue; }
+        const existing = await prisma.ticketAttachment.findFirst({ where: { ticketId: ticket.id, source: SOURCE, blobName: { startsWith: `${prefix}.` } }, select: { id: true } }).catch(() => null);
+        if (existing) { out.ids.set(p.url, existing.id); out.reused += 1; continue; }
         try {
           const { buffer, contentType } = await this._download(p.url);
           const fileName = pictureFileName(p.key, contentType);
@@ -220,16 +230,16 @@ class FsInlinePictureService {
           await attachments._container().getBlockBlobClient(blobName).uploadData(buffer, {
             blobHTTPHeaders: { blobContentType: contentType, blobContentDisposition: `inline; filename="${fileName}"` },
           });
-          await prisma.ticketAttachment.create({
+          const created = await prisma.ticketAttachment.create({
             data: { workspaceId: ticket.workspaceId, ticketId: ticket.id, threadEntryId: threadEntryId || null, fileName, contentType, sizeBytes: buffer.length, blobName, source: SOURCE, uploadedBy: null },
           });
-          out.names.set(p.url, fileName);
+          out.ids.set(p.url, created.id);
           out.stored += 1;
           out.bytes += buffer.length;
         } catch (err) {
           if (err?.code === 'P2002') { // stored by a concurrent run: reuse it
-            const row = await prisma.ticketAttachment.findFirst({ where: { ticketId: ticket.id, source: SOURCE, blobName: { startsWith: `${prefix}.` } }, select: { fileName: true } }).catch(() => null);
-            if (row) { out.names.set(p.url, row.fileName); out.reused += 1; continue; }
+            const row = await prisma.ticketAttachment.findFirst({ where: { ticketId: ticket.id, source: SOURCE, blobName: { startsWith: `${prefix}.` } }, select: { id: true } }).catch(() => null);
+            if (row) { out.ids.set(p.url, row.id); out.reused += 1; continue; }
           }
           out.failed += 1;
           logger.debug(`FS pictures: ticket ${ticket.id} picture ${p.key} not stored: ${err.message}`);
@@ -270,8 +280,8 @@ class FsInlinePictureService {
       totals.reused += res.reused;
       totals.failed += res.failed;
       totals.bytes += res.bytes;
-      if (!res.names.size) continue;
-      const next = rewriteBody(b.html, res.names);
+      if (!res.ids.size) continue;
+      const next = rewriteBody(b.html, res.ids);
       if (next === b.html) continue;
       await this._writeUndo(row, b.kind === 'description' ? 'description' : `entry-${b.id}`, b.html);
       // Only if the body is still the one read; plain SQL, so updated_at stays and nothing fires.
@@ -337,7 +347,7 @@ class FsInlinePictureService {
   /**
    * Put a ticket's description and replies back as they were before their
    * pictures were rewritten, from the undo files. The copied pictures stay
-   * stored (they then show in the strip under the message). Returns the bodies restored.
+   * stored (and out of the attachment list). Returns the bodies restored.
    */
   async restore(ticketId) {
     const row = (await prisma.$queryRawUnsafe('SELECT id, workspace_id AS "workspaceId" FROM tickets WHERE id = $1', Number(ticketId)))[0];

@@ -35,7 +35,7 @@ import RequestApprovalModal from '../components/tickets/RequestApprovalModal';
 import ResolveReasonModal from '../components/tickets/ResolveReasonModal';
 import { ticketNeedsResolutionReason, reasonLabel } from '../utils/resolutionReasons';
 import { rememberTicket } from '../utils/recentSearches';
-import { RichBody, SentSignature, IMG_REF_RE, cleanRefName, openingMessageHtml, openingRepeatsDescription, picturesShownInBody } from '../components/tickets/InlineImageBody';
+import { RichBody, SentSignature, IMG_REF_RE, cleanRefName, openingMessageHtml, openingRepeatsDescription, picturesShownInBody, hasTicketPictures } from '../components/tickets/InlineImageBody';
 import { bareEmail, ccAddressesOf, forwardRecipientsOf, incomingAuthorRole, participantReplySubject, senderFirstName } from '../components/tickets/threadAuthorRole';
 import ForwardAttachmentPicker from '../components/tickets/ForwardAttachmentPicker';
 import { defaultForwardSelection, forwardAttachmentIds, groupForwardAttachments, includesInternal } from '../components/tickets/forwardAttachments';
@@ -248,7 +248,9 @@ const BODY_PREVIEW_PX = 800; // collapsed preview height
 function CollapsibleBody({ html, text, ticketId = null, inlineImages = null, onImageRef = null }) {
   // QA 10-13 #1: a description that names pictures ("[Image: file]") shows them where they were.
   // Any other description renders exactly as before.
-  const hasPictureRefs = Boolean(ticketId) && (inlineImages || []).length > 0 && new RegExp(IMG_REF_RE.source).test(`${html || ''}${text || ''}`);
+  const hasPictureRefs = Boolean(ticketId) && (((inlineImages || []).length > 0 && new RegExp(IMG_REF_RE.source).test(`${html || ''}${text || ''}`))
+    // Pictures copied from FreshService (data-tp-picture) are filled by RichBody (2 Dec 2026).
+    || hasTicketPictures(html));
   const bodyRef = useRef(null);
   const userToggled = useRef(false);
   const [collapsed, setCollapsed] = useState(false);
