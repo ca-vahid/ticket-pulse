@@ -116,6 +116,20 @@ router.get(
 );
 
 /**
+ * GET /api/sync/fs-final-import
+ * FreshService exit A4 final import (conversations and files): the plan, each
+ * workspace's cursor and totals, and how many tickets are left.
+ */
+router.get(
+  '/fs-final-import',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const { default: fsFinalImportService } = await import('../services/fsFinalImportService.js');
+    res.json({ success: true, data: await fsFinalImportService.status() });
+  }),
+);
+
+/**
  * GET /api/sync/logs
  * Get sync logs with pagination, filtering, and total count
  * Query params:

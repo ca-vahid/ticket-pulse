@@ -461,6 +461,13 @@ async function initialize() {
     } catch (e) {
       logger.warn('History backfill driver failed to start (non-fatal):', e.message);
     }
+    // FreshService exit A4: the final import of conversations and files (1 Dec 2026). Idle until a plan is armed.
+    try {
+      const { default: fsFinalImportService } = await import('./services/fsFinalImportService.js');
+      fsFinalImportService.start();
+    } catch (e) {
+      logger.warn('FS final import driver failed to start (non-fatal):', e.message);
+    }
 
     // Entra lookup for requesters that sync or the history import created (QA 09-25 #2).
     try {

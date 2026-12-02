@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.4.36-preview';
+export const APP_VERSION = '4.4.37-preview';
 
 export const changelog = [
+  {
+    version: '4.4.37-preview',
+    date: 'December 1, 2026',
+    entries: [
+      { type: 'new', html: '<strong>FreshService exit: the final import of conversations and files</strong> &mdash; before FreshService ends on 30 December, a night-time job reads every FreshService-born ticket once more, newest first, and copies in what Ticket Pulse does not hold yet: the replies and notes, and every attached file (on the ticket and on its replies), stored in Ticket Pulse so it opens without FreshService. It only reads FreshService, also for a workspace already switched off, and it changes nothing there. History it copies in sends no e-mail and starts no workflow, webhook or reopen. It runs in quiet hours only and makes way the moment people or the regular syncs need FreshService. Deleted, spam and noise tickets are left out. IT first, then Accounting. Pictures pasted inside descriptions and replies follow in a later release.' },
+    ],
+  },
   {
     version: '4.4.36-preview',
     date: 'December 1, 2026',

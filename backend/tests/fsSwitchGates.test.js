@@ -196,6 +196,24 @@ describe('attachments', () => {
     expect(blob.uploadData).toHaveBeenCalledTimes(2);
   });
 
+  // FreshService exit A4 (1 Dec 2026): the final import already holds fresh links, so no FreshService call and no gate.
+  test('storeFsFilesFromUrls stores the missing files from the links given, even when the workspace is Off', async () => {
+    prismaMock.ticketAttachment.findMany.mockResolvedValue([
+      { ...fsRow, id: 1, workspaceId: OFF, blobName: 'fs/ws-5/att-101-a.pdf', fileName: 'a.pdf' },
+      { ...fsRow, id: 2, workspaceId: OFF, blobName: 'fs/ws-5/att-102-b.png', fileName: 'b.png' },
+      { ...fsRow, id: 3, workspaceId: OFF, blobName: 'fs/ws-5/att-103-c.txt', fileName: 'c.txt' },
+    ]);
+    blob.exists.mockResolvedValueOnce(false).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    axiosGet.mockResolvedValue({ data: Buffer.from('12345') });
+    blob.uploadData.mockResolvedValue({});
+    const urls = new Map([[101, 'https://files.example.com/101'], [102, 'https://files.example.com/102']]);
+    await expect(attachmentService.storeFsFilesFromUrls(70, urls)).resolves.toEqual({ total: 3, stored: 1, alreadyStored: 1, failed: 1, bytes: 5 });
+    expect(axiosGet).toHaveBeenCalledTimes(1);
+    expect(axiosGet.mock.calls[0][0]).toBe('https://files.example.com/101');
+    expect(fsClient.getTicket).not.toHaveBeenCalled();
+    expect(gateCalls).toEqual([]);
+  });
+
   test('storeFsAttachmentsForTicket is best effort: a FreshService failure is counted, not thrown', async () => {
     prismaMock.ticketAttachment.findMany.mockResolvedValue([{ ...fsRow, id: 1 }]);
     blob.exists.mockResolvedValue(false);

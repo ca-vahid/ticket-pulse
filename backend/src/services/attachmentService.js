@@ -344,22 +344,60 @@ class AttachmentService {
       out.failed = missing.length;
       return { ...out, error: err.message };
     }
+    const done = await this._downloadFsRows(missing, urls);
+    out.stored = done.stored;
+    out.failed = done.failed;
+    logger.info(`FS attachments pre-stored for ticket ${ticketId}: ${out.stored} stored, ${out.alreadyStored} already stored, ${out.failed} failed`);
+    return out;
+  }
+
+  /**
+   * Store every FreshService file of ONE ticket that is not in storage yet,
+   * from links the caller already read (FreshService exit A4 final import: its
+   * one read of the ticket and conversations returns fresh links, so this makes
+   * no FreshService API call; the download links need no FreshService login).
+   * Returns { total, stored, alreadyStored, failed, bytes }.
+   */
+  async storeFsFilesFromUrls(ticketId, urlByFsId) {
+    const out = { total: 0, stored: 0, alreadyStored: 0, failed: 0, bytes: 0 };
+    if (!this.isConfigured()) return { ...out, skipped: 'storage_not_configured' };
+    const rows = await prisma.ticketAttachment.findMany({
+      where: { ticketId: Number(ticketId), source: 'freshservice' },
+      orderBy: { id: 'asc' },
+    });
+    out.total = rows.length;
+    const missing = [];
+    for (const row of rows) {
+      let exists = false;
+      try { exists = await this._container().getBlockBlobClient(row.blobName).exists(); } catch { /* treat as missing */ }
+      if (exists) out.alreadyStored += 1;
+      else missing.push(row);
+    }
+    if (!missing.length) return out;
+    const done = await this._downloadFsRows(missing, urlByFsId);
+    return { ...out, stored: done.stored, failed: done.failed, bytes: done.bytes };
+  }
+
+  /** Download and store each row's file from `urls` (fsAttachmentId -> link). A row with no link counts as failed. */
+  async _downloadFsRows(rows, urls) {
+    const out = { stored: 0, failed: 0, bytes: 0 };
     const { default: axios } = await import('axios');
-    for (const row of missing) {
+    for (const row of rows) {
       const fsAttId = Number((String(row.blobName).match(/\/att-(\d+)-/) || [])[1]);
       const url = urls.get(fsAttId);
       if (!url) { out.failed += 1; continue; }
       try {
         const response = await axios.get(url, { responseType: 'arraybuffer', timeout: 60_000, maxContentLength: MAX_ATTACHMENT_BYTES });
-        await this._storeFsBytes(row, Buffer.from(response.data));
+        const buffer = Buffer.from(response.data);
+        await this._storeFsBytes(row, buffer);
         out.stored += 1;
+        out.bytes += buffer.length;
       } catch (err) {
         out.failed += 1;
-        logger.warn(`FS attachment pre-store failed for "${row.fileName}" (id ${row.id}): ${err.message}`);
+        logger.warn(`FS attachment store failed for "${row.fileName}" (id ${row.id}): ${err.message}`);
       }
     }
-    if (out.stored > 0) this._forgetUnstoredCount(missing[0].workspaceId);
-    logger.info(`FS attachments pre-stored for ticket ${ticketId}: ${out.stored} stored, ${out.alreadyStored} already stored, ${out.failed} failed`);
+    if (out.stored > 0 && rows[0]) this._forgetUnstoredCount(rows[0].workspaceId);
     return out;
   }
 
