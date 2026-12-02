@@ -48,6 +48,9 @@ export const EVENTS = [
   { key: 'sla_pre_breach', label: 'SLA about to breach on my ticket', group: 'Deadlines', mode: 'teams' },
   { key: 'sla_breach', label: 'SLA breached on my ticket', group: 'Deadlines', mode: 'teams' },
   { key: 'approval_waiting', label: 'An approval is waiting for my decision', group: 'Approvals', mode: 'teams' },
+  // QA 12-01: a question on an approval asked of me (sent by notifyApprovalQuestion,
+  // also as the reminder while it waits). No Digest: a digest would be late.
+  { key: 'approval_question', label: 'Someone on an approval asks me a question', group: 'Approvals', mode: 'teams', modes: ['teams', 'off'] },
   { key: 'group_unassigned', label: 'A new unassigned ticket arrives in my groups', group: 'My team', mode: 'off' },
   // Availability (QA 10-13 #6) — sent by services/availability/availabilityTeams.js.
   { key: 'av_submitted', label: 'My time-away request is booked or sent for approval', group: 'Time away', mode: 'teams' },
@@ -932,6 +935,77 @@ class TeamsNotificationService {
     });
   }
 
+  /**
+   * QA 12-01 — an approval question reached only the asked person's inbox
+   * (one e-mail at 6:59 PM, then nothing). Now each person in To who is an
+   * active technician of the workspace also gets a short Teams card: who
+   * asked, the question's first lines, and a link to the ticket's Approvals
+   * tab. The reminder sweep sends the same card with "Reminder" on it.
+   *
+   * Their own choices hold, as for ticket notices: the 'approval_question'
+   * row (Teams | Off), a per-ticket mute, away / off shift and quiet hours.
+   * Never the author. Never throws.
+   *
+   * input: { workspaceId, ticket: { id, subject, origin, nativeNumber, freshserviceTicketId },
+   *          messageId, recipients: [{ email, name }], askedByName, askedByEmail,
+   *          excerpt, categoryName, reminder (0 = the question itself; n = reminder n) }
+   * @returns {Promise<Array<{ email, status: 'sent'|'skipped'|'off'|'not_a_team_member'|'teams_off'|'failed', reason? }>>}
+   */
+  async notifyApprovalQuestion({ workspaceId, ticket, messageId, recipients = [], askedByName = null, askedByEmail = null, excerpt = '', categoryName = null, reminder = 0 } = {}) {
+    const out = [];
+    try {
+      const people = (Array.isArray(recipients) ? recipients : []).filter((p) => p?.email && lc(p.email) !== lc(askedByEmail));
+      if (!people.length || !ticket?.id) return out;
+      if (!bot.isTeamsConfigured()) return people.map((p) => ({ email: lc(p.email), status: 'teams_off' }));
+      const ws = await this.workspaceSettings(workspaceId);
+      if (!ws.teamsEnabled) return people.map((p) => ({ email: lc(p.email), status: 'teams_off' }));
+      const ref = ticketDisplayRef(ticket);
+      const url = `${this._ticketUrl(ticket.id)}?tab=approvals`;
+      const asker = askedByName || 'Someone';
+      const heading = `${reminder ? 'Reminder: ' : ''}${asker} asked you a question`.slice(0, 150);
+      const lines = [
+        `**${ref}** ${textToCardMarkdown(ticket.subject || '')}`.trim(),
+        `> ${textToCardMarkdown(excerpt || '')}`,
+        reminder
+          ? `Still waiting for your answer${categoryName ? ` on the ${textToCardMarkdown(categoryName)} approval` : ''}. Answer in Ticket Pulse, or reply to the e-mail.`
+          : `${categoryName ? `About the ${textToCardMarkdown(categoryName)} approval. ` : ''}Answer in Ticket Pulse, or reply to the e-mail.`,
+      ];
+      const card = textCard(heading, lines, [{ type: 'Action.OpenUrl', title: 'Open the approval', url }], { icon: '❓', word: 'Approval' });
+      for (const p of people) {
+        const email = lc(p.email);
+        const tech = await prisma.technician.findFirst({
+          where: { workspaceId: Number(workspaceId), isActive: true, email: { equals: email, mode: 'insensitive' } },
+          select: { id: true, name: true, email: true, timezone: true, workStartTime: true, workEndTime: true },
+        }).catch(() => null);
+        if (!tech) { out.push({ email, status: 'not_a_team_member' }); continue; }
+        const base = { workspaceId: Number(workspaceId), email, technicianId: tech.id, ticketId: ticket.id, eventKey: 'approval_question', summary: `${heading} — ${ref}` };
+        const prefs = await this._prefsFor(workspaceId, tech.id, ws);
+        if (prefs.events.approval_question === 'off') { out.push({ email, status: 'off' }); continue; }
+        const mute = await prisma.ticketNotificationMute.findUnique({ where: { technicianId_ticketId: { technicianId: tech.id, ticketId: ticket.id } } }).catch(() => null);
+        if (mute && mute.until > new Date()) { await this._record({ ...base, status: 'skipped', reason: 'muted' }); out.push({ email, status: 'skipped', reason: 'muted' }); continue; }
+        if (prefs.options.respectAway) {
+          const away = await this._awayReason(tech, Number(workspaceId));
+          if (away) { await this._record({ ...base, status: 'skipped', reason: away }); out.push({ email, status: 'skipped', reason: away }); continue; }
+        }
+        if (await this._inQuietHours(tech)) { await this._record({ ...base, status: 'skipped', reason: 'quiet_hours' }); out.push({ email, status: 'skipped', reason: 'quiet_hours' }); continue; }
+        try {
+          const activityId = await this._send(tech.email, card, {
+            ...base, refKey: `approval-question:${messageId}:${reminder || 0}`,
+            bell: { title: heading, preview: String(excerpt || '').slice(0, 150), webUrl: url },
+          });
+          out.push(activityId === null ? { email, status: 'skipped', reason: 'disconnected' } : { email, status: 'sent' });
+        } catch (err) {
+          logger.warn(`Teams approval question card to ${email} failed: ${err.message}`);
+          await this._record({ ...base, status: 'failed', reason: String(err.message || 'send failed').slice(0, 120) });
+          out.push({ email, status: 'failed' });
+        }
+      }
+    } catch (err) {
+      logger.warn(`Teams approval question notice skipped (non-fatal): ${err.message}`);
+    }
+    return out;
+  }
+
   async _approvalModel(approvalId, ticketId, workspaceId, decisionUrl = null) {
     const ap = await prisma.ticketApproval.findFirst({ where: { id: Number(approvalId), ticketId: Number(ticketId), workspaceId: Number(workspaceId) } });
     if (!ap) return null;
@@ -1627,7 +1701,7 @@ export function approvalClosedStage(ap, email) {
     const verb = ap.status === 'approved' ? 'Approved' : 'Not approved';
     return {
       done: ap.status,
-      headline: mine ? (ap.status === 'approved' ? 'You approved this' : 'You did not approve this') : verb,
+      headline: mine ? (ap.status === 'approved' ? 'You approved this' : 'You declined this') : verb,
       detail: [`Recorded ${where}${when ? ` on ${when}` : ''}`, ap.conditionNote ? `Condition: ${ap.conditionNote}` : null].filter(Boolean).join('. '),
     };
   }

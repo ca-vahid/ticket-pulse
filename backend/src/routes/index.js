@@ -28,7 +28,7 @@ import analyticsRoutes from './analytics.routes.js';
 import summitRoutes, { summitPublicRouter } from './summit.routes.js';
 import { publicTicketStatusPublicRouter } from './publicTicketStatus.routes.js';
 import agentRoutes from './agent.routes.js';
-import ticketsRoutes, { ticketApprovalPublicRouter, approvalReplyPublicRouter } from './tickets.routes.js';
+import ticketsRoutes, { ticketApprovalPublicRouter, approvalReplyPublicRouter, approvalsRouter } from './tickets.routes.js';
 import statusesRoutes from './statuses.routes.js';
 import searchRoutes from './search.routes.js';
 import apiV1Routes from './apiV1.routes.js';
@@ -118,6 +118,8 @@ router.use('/availability', availabilityRoutes);
 // agent-role users (no workspace_access rows) are first-class here — the router
 // applies requireWorkspace + its own access resolution internally.
 router.use('/tickets', ticketsRoutes);
+// QA 12-01: GET /approvals/waiting-on-me, the same access model as /tickets.
+router.use('/approvals', approvalsRouter);
 // Multi-entity search (command palette): same access model as /tickets —
 // agent-role users (no workspace_access rows) search too, so the router
 // applies requireWorkspace + its own membership resolution internally.

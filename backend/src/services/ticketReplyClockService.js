@@ -83,9 +83,31 @@ export async function replyClockMinutes(ticketId, now = Date.now()) {
 }
 
 /**
- * Tickets whose LATEST public message is an agent's, older than `cutoff`,
- * in one of `statuses`, in one workspace. The requester has been silent for
- * at least (now - cutoff). Ordered oldest-silence first, capped.
+ * QA 12-01 #2 — where the reply clock starts: never before the ticket
+ * ENTERED its current status. Our last public reply on Monday, the ticket
+ * parked and reopened, set back to Pending a week later → the silence counts
+ * from that later status entry, not from the old reply. Pure (exported for
+ * tests): { silentSince, clockFrom } where clockFrom is 'agent_reply' (the
+ * reply is the later of the two, or no status entry is recorded) or
+ * 'status_entered' (the status entry is later).
+ */
+export function replyClockStart(lastAgentReplyAt, statusEnteredAt = null) {
+  const reply = validDate(lastAgentReplyAt);
+  const entered = validDate(statusEnteredAt);
+  if (entered && (!reply || entered > reply)) return { silentSince: entered, clockFrom: 'status_entered' };
+  return { silentSince: reply, clockFrom: 'agent_reply' };
+}
+
+/**
+ * Tickets whose LATEST public message is an agent's, in one of `statuses`,
+ * in one workspace, silent since at or before `cutoff`. The clock starts at
+ * the later of that agent message and the moment the ticket entered its
+ * current status (QA 12-01 #2: the newest status_changed activity whose
+ * details.newStatus is the ticket's status, same-status rows skipped as in
+ * the status-entry clock below). The dedupe stamp stays the agent message's
+ * id (silent:<h>h:<entryId>), so a ticket this workflow already fired for
+ * never fires again because of the later start. Ordered oldest-silence first,
+ * capped.
  */
 export async function requesterSilentCandidates(workspaceId, { statuses, cutoff, limit = 200, run = null } = {}) {
   const names = (Array.isArray(statuses) ? statuses : []).map((s) => String(s)).filter(Boolean);
@@ -96,9 +118,9 @@ export async function requesterSilentCandidates(workspaceId, { statuses, cutoff,
   const fired = alreadyRanSql(run, Prisma.sql`latest.ticket_id`, Prisma.sql`${`silent:${hours}h:`}::text || latest.entry_id::text`);
   try {
     const rows = await prisma.$queryRaw`
-      SELECT ticket_id, entry_id, occurred_at
+      SELECT latest.ticket_id, latest.entry_id, latest.occurred_at, sa.performed_at AS entered_at
       FROM (
-        SELECT DISTINCT ON (te.ticket_id) te.ticket_id, te.id AS entry_id, te.incoming, te.author_type, te.occurred_at
+        SELECT DISTINCT ON (te.ticket_id) te.ticket_id, te.id AS entry_id, te.incoming, te.author_type, te.occurred_at, t.status AS ticket_status
         FROM ticket_thread_entries te
         JOIN tickets t ON t.id = te.ticket_id
         WHERE t.workspace_id = ${Number(workspaceId)}
@@ -109,12 +131,34 @@ export async function requesterSilentCandidates(workspaceId, { statuses, cutoff,
           AND ${PUBLIC_MESSAGE_SQL}
         ORDER BY te.ticket_id, te.occurred_at DESC, te.id DESC
       ) latest
+      LEFT JOIN LATERAL (
+        SELECT a.performed_at
+        FROM ticket_activities a
+        WHERE a.ticket_id = latest.ticket_id
+          AND a."activityType" = 'status_changed'
+          AND a.details->>'newStatus' = latest.ticket_status
+          AND (a.details->>'oldStatus' IS NULL OR a.details->>'oldStatus' <> latest.ticket_status)
+        ORDER BY a.performed_at DESC, a.id DESC
+        LIMIT 1
+      ) sa ON true
       WHERE NOT (latest.incoming = true OR latest.author_type = 'requester')
         AND latest.occurred_at <= ${cutoff}
+        -- QA 12-01 #2: the clock never starts before the current status entry.
+        AND (sa.performed_at IS NULL OR sa.performed_at <= ${cutoff})
         AND ${fired}
-      ORDER BY latest.occurred_at ASC
+      ORDER BY GREATEST(latest.occurred_at, sa.performed_at) ASC
       LIMIT ${Math.max(1, Math.min(1000, Number(limit) || 200))}`;
-    return rows.map((r) => ({ ticketId: Number(r.ticket_id), lastAgentEntryId: Number(r.entry_id), lastAgentReplyAt: new Date(r.occurred_at) }));
+    return rows.map((r) => {
+      const lastAgentReplyAt = new Date(r.occurred_at);
+      const statusEnteredAt = validDate(r.entered_at);
+      return {
+        ticketId: Number(r.ticket_id),
+        lastAgentEntryId: Number(r.entry_id),
+        lastAgentReplyAt,
+        statusEnteredAt,
+        ...replyClockStart(lastAgentReplyAt, statusEnteredAt),
+      };
+    });
   } catch (err) {
     logger.warn(`requesterSilentCandidates failed (non-fatal): ${err.message}`);
     return [];

@@ -23,7 +23,7 @@ const tx = {
 };
 const prismaMock = {
   workspace: { findFirst: jest.fn(), findUnique: jest.fn(), findMany: jest.fn() },
-  appSettings: { findMany: jest.fn() },
+  appSettings: { findMany: jest.fn(), upsert: jest.fn().mockResolvedValue({}) },
   $transaction: jest.fn(async (fn) => fn(tx)),
 };
 const recordAccessEvent = jest.fn().mockResolvedValue({});
@@ -183,6 +183,25 @@ describe('seed', () => {
     expect(recordAccessEvent).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 12, action: 'workspace_created', actorEmail: 'root@example.com', targetLabel: expect.any(String) }));
     expect(recordAccessEvent).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 12, action: 'role_granted', targetEmail: 'root@example.com', newValue: 'admin' }));
     expect(out.creatorGranted).toBe(true);
+  });
+
+  // QA 12-01 #1: a new workspace starts on the modern category system.
+  test('the new workspace is stored as category_system modern (and the gates see it at once)', async () => {
+    const flags = await import('../src/utils/workspaceFeatureFlags.js');
+    await createNativeWorkspace({ name: 'Facilities', actorEmail: 'Root@Example.com' });
+    const call = prismaMock.appSettings.upsert.mock.calls.find((c) => c[0].where.key === 'category_system_ws12');
+    expect(call).toBeTruthy();
+    expect(JSON.parse(call[0].create.value)).toMatchObject({ mode: 'modern', changedBy: 'root@example.com' });
+    expect(flags.categorySystemSettingMode(12)).toBe('modern');
+    expect(flags.isCanonicalCategoryWorkspace(12)).toBe(true);
+    // FreshService taxonomy write-back is never switched on by it.
+    expect(flags.isFsTaxonomySyncWorkspace(12)).toBe(false);
+  });
+
+  test('a failed category-system write never fails the creation', async () => {
+    prismaMock.appSettings.upsert.mockRejectedValueOnce(new Error('db blip'));
+    const out = await createNativeWorkspace({ name: 'Facilities', actorEmail: 'root@example.com' });
+    expect(out.workspace.id).toBe(12);
   });
 
   test('explicit internal domains replace the copy; a slug race surfaces as a 409-class conflict', async () => {

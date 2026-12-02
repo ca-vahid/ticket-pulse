@@ -224,7 +224,15 @@ function ThreadItem({ item, viewerEmail, viewerRole, isDark, onAnswer, onAskRequ
   })() : null;
 
   return (
-    <li className="relative flex gap-3" data-kind={item.kind} data-audience={item.audience} data-latest={latest ? 'true' : undefined}>
+    <li
+      className="relative flex gap-3"
+      data-kind={item.kind}
+      data-audience={item.audience}
+      data-latest={latest ? 'true' : undefined}
+      // QA 12-01: the "asked you a question" banner scrolls to this question.
+      data-message-id={item.message?.id ?? undefined}
+      data-question-id={item.kind === 'question' && target?.id !== undefined ? target.id : undefined}
+    >
       {/* rail: avatar (or the hand-off arrow) + the line down to the next message */}
       <div className="relative flex flex-col items-center">
         {item.kind === 'handoff' ? (

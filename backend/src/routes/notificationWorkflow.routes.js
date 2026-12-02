@@ -2634,15 +2634,19 @@ router.get(
 router.post(
   '/templates/:key/install',
   asyncHandler(async (req, res) => {
-    const { WORKFLOW_TEMPLATES } = await import('../services/notificationWorkflowDefinition.js');
+    const { WORKFLOW_TEMPLATES, fittedTemplateDefinition } = await import('../services/notificationWorkflowDefinition.js');
     const template = WORKFLOW_TEMPLATES.find((t) => t.key === req.params.key);
     if (!template) throw new NotFoundError('Unknown workflow template');
     if (template.deprecated === true) throw new ValidationError(template.deprecatedNote || 'This template was retired');
+    // QA 12-01 #2: a trigger status list ("Pending Response") the workspace
+    // doesn't have is dropped, so the trigger falls back to its statusBase.
+    const { default: statusService } = await import('../services/statusService.js');
+    const definition = await fittedTemplateDefinition(template, async () => (await statusService.listStatuses(req.workspaceId)).map((s) => s.name));
     const workflow = await notificationWorkflowRepository.createWorkflowVariant(req.workspaceId, {
       triggerType: template.triggerType,
       name: template.name,
       description: template.description,
-      definition: template.build(),
+      definition,
       // Independent automation, not a competing email variant: additive +
       // rule-less = runs alongside the default workflow (QA 07-07 #4 — as an
       // exclusive rule-less variant it was silently suppressed forever).

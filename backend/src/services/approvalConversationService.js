@@ -258,9 +258,52 @@ class ApprovalConversationService {
     } else {
       await this._emailRecipients(approval, parts, message, { toList, ccList, authorName, authorRole });
     }
+    await this._auditMessage(approval, message, { authorName, toList, ccList });
+    // QA 12-01: a question also reaches the people asked on Teams (their own
+    // choices hold). Not awaited — posting never waits on Teams.
+    if (kind === 'question') this._notifyQuestionOnTeams(approval, parts, message, { toList, authorName });
     this._broadcast(approval);
     logger.info(`Approval ${kind} (${audience}) on ticket ${approval.ticketId} by ${authorName} → ${[...toList, ...ccList].map((p) => p.email).join(', ')}`);
     return this._shape(message);
+  }
+
+  /** QA 12-01 #3: one approval_message activity row per question / answer / comment. Never throws. */
+  async _auditMessage(approval, message, { authorName, toList = [], ccList = [] }) {
+    try {
+      // No message text on the row (review): the words are on the ticket note.
+      const { recordApprovalActivity, person } = await import('./approvalActivityLog.js');
+      await recordApprovalActivity({
+        ticketId: approval.ticketId,
+        type: 'approval_message',
+        performedBy: authorName || message.authorEmail,
+        performedAt: message.createdAt || new Date(),
+        details: {
+          approvalId: approval.id, requestGroupId: message.requestGroupId, messageId: message.id,
+          kind: message.kind, audience: message.audience, via: message.via,
+          author: { ...person(message.authorEmail, authorName), role: message.authorRole },
+          toPeople: toList.map((p) => person(p.email, p.name)), ccPeople: ccList.map((p) => person(p.email, p.name)),
+          ...(message.inReplyToId ? { inReplyToId: message.inReplyToId } : {}),
+        },
+      });
+    } catch (err) {
+      logger.warn(`Approval message activity row failed (non-fatal): ${err.message}`);
+    }
+  }
+
+  /** Fire-and-forget Teams card for a new question; never throws. */
+  _notifyQuestionOnTeams(approval, parts, message, { toList, authorName }) {
+    Promise.resolve().then(async () => {
+      const recipients = (toList || []).filter((p) => p.role !== 'requester').map((p) => ({ email: p.email, name: p.name }));
+      if (!recipients.length || !parts?.ticket) return;
+      const [{ default: teams }, { excerpt }] = await Promise.all([import('./teamsNotificationService.js'), import('./approvalActivityLog.js')]);
+      const category = approval.approvalCategoryId
+        ? await prisma.approvalCategory.findUnique({ where: { id: approval.approvalCategoryId }, select: { name: true } }).catch(() => null)
+        : null;
+      await teams.notifyApprovalQuestion({
+        workspaceId: approval.workspaceId, ticket: parts.ticket, messageId: message.id, recipients,
+        askedByName: authorName, askedByEmail: message.authorEmail, excerpt: excerpt(message.bodyText), categoryName: category?.name || null,
+      });
+    }).catch((err) => logger.warn(`Approval question Teams notice skipped (non-fatal): ${err.message}`));
   }
 
   /**
@@ -416,6 +459,7 @@ class ApprovalConversationService {
     } else {
       await this._notifyApproversOfAnswer(approval, parts, target, message, { name });
     }
+    await this._auditMessage(approval, message, { authorName: name, toList: asker ? [asker] : [] });
     this._broadcast(approval);
     logger.info(`Approval answer (${audience}, ${via}) on ticket ${approval.ticketId} by ${name}`);
     return { message: this._shape(message), approvalId: approval.id, requestGroupId: target.requestGroupId };
@@ -531,8 +575,8 @@ class ApprovalConversationService {
    * +ap plus-address Reply-To). `decideUrl` adds "Decide on this request →"
    * for an approver who now has to decide. Never throws.
    */
-  async _sendInternal(approval, parts, message, person, { from, signatureHtml, history, ingest, copied = [], decideUrl = null, webLink = false }) {
-    if (!mailable(person)) return;
+  async _sendInternal(approval, parts, message, person, { from, signatureHtml, history, ingest, copied = [], decideUrl = null, webLink = false, subjectPrefix = '' }) {
+    if (!mailable(person)) return false;
     const ticket = parts.ticket;
     try {
       const token = newToken();
@@ -559,18 +603,40 @@ class ApprovalConversationService {
       const { replySubject, plainTextOf, viaTicketPulse } = await import('./approvalReplyMail.js');
       const { refPositionFor } = await import('./mailSubjectService.js');
       const { deliverTransactionalEmail } = await import('./transactionalEmailService.js');
-      await deliverTransactionalEmail({
+      const sent = await deliverTransactionalEmail({
         workspaceId: approval.workspaceId, to: [person.email],
-        subject: replySubject(ticket.subject, ticketDisplayRef(ticket), await refPositionFor(ticket.workspaceId)),
+        subject: `${subjectPrefix}${replySubject(ticket.subject, ticketDisplayRef(ticket), await refPositionFor(ticket.workspaceId))}`,
         html: `${body}${history?.html || ''}`, text: `${plainTextOf(body)}${history?.text || ''}`, attachments: history?.attachments || [],
-        label: message.kind === 'answer' ? 'approval answer' : 'approval question',
+        label: subjectPrefix ? 'approval question reminder' : message.kind === 'answer' ? 'approval answer' : 'approval question',
         // `ticket` threads the mail under the ticket's conversation; only with
         // the plus-address, so a reply never falls back to the ticket's own
         // +tp address (a reply here answers the approval, not the ticket).
         replyTo, fromName: viaTicketPulse(from.name || from.email), ...(replyTo ? { ticket } : {}),
       });
+      return Boolean(sent) && sent.sent !== false && sent.via !== 'none';
     } catch (err) {
       logger.warn(`Approval ${message.kind} e-mail to ${person.email} failed (non-fatal): ${err.message}`);
+      return false;
+    }
+  }
+
+  /**
+   * QA 12-01: a reminder about an unanswered INTERNAL question, to one person
+   * in its To — the same internal e-mail they got the first time (the asker's
+   * words, signature and history) with a fresh reply token and "Reminder: "
+   * before the subject. Returns whether it went. Never throws.
+   */
+  async sendQuestionReminder(approval, parts, question, person, { reminder = 1 } = {}) {
+    if (process.env.TP_SUPPRESS_APPROVAL_EMAIL === '1') return false;
+    if (!parts?.ticket || !person?.email || person.role === 'requester' || question?.audience !== 'internal') return false;
+    try {
+      const from = { email: lc(question.authorEmail), name: question.authorName || lc(question.authorEmail).split('@')[0], role: question.authorRole || 'approver' };
+      const mail = await this._internalMail(approval, parts, question, { from });
+      logger.info(`Approval question ${question.id}: reminder ${reminder} to ${person.email}`);
+      return await this._sendInternal(approval, parts, question, person, { ...mail, from, webLink: true, subjectPrefix: 'Reminder: ' });
+    } catch (err) {
+      logger.warn(`Approval question ${question?.id} reminder e-mail failed (non-fatal): ${err.message}`);
+      return false;
     }
   }
 

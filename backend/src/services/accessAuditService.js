@@ -48,6 +48,8 @@ export const ACTIONS = Object.freeze({
   // Connected / Shadow / Off, and the open FreshService tickets adopted at Off.
   FRESHSERVICE_MODE_CHANGED: 'freshservice_mode_changed',
   FRESHSERVICE_TICKETS_ADOPTED: 'freshservice_tickets_adopted',
+  // QA 12-01 #1: a workspace admin switched the category system (modern / legacy).
+  CATEGORY_SYSTEM_CHANGED: 'category_system_changed',
 });
 
 // The changes that hand out a working secret, or switch one back on: these alert.

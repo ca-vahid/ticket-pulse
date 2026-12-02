@@ -289,6 +289,14 @@ class TicketMergeService {
         data: { status: 'cancelled', decidedAt: new Date(), decidedVia: 'app', decisionNote: `Auto-cancelled: ${srcRef} merged into ${tgtRef}` },
       });
       swept.approvals = cancelled.count;
+      // QA 12-01 #3: the approvals' own audit row on the merged ticket.
+      if (cancelled.count > 0) {
+        const { recordApprovalActivity } = await import('./approvalActivityLog.js');
+        await recordApprovalActivity({
+          ticketId: sourceId, type: 'approval_cancelled', performedBy: actor?.name || actor?.email || 'Ticket Pulse',
+          details: { via: 'merge', cancelled: cancelled.count, mergedInto: tgtRef, mergedIntoTicketId: targetId },
+        });
+      }
     } catch (err) {
       logger.warn(`Merge approval reconciliation failed (non-fatal): ${err.message}`);
     }

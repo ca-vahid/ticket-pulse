@@ -55,6 +55,7 @@ class NotificationTimeTriggerService {
       this.tick().catch((err) => logger.warn(`Time-trigger tick failed (non-fatal): ${err.message}`));
       this.processScheduled().catch((err) => logger.warn(`Scheduled-workflow sweep failed (non-fatal): ${err.message}`));
       this.scanTaskReminders().catch((err) => logger.warn(`Task-reminder scan failed (non-fatal): ${err.message}`));
+      this.scanApprovalQuestionReminders().catch((err) => logger.warn(`Approval question reminder scan failed (non-fatal): ${err.message}`));
       this.resumeDueRuns().catch(() => {});
     }, TICK_INTERVAL_MS);
     this._timer.unref?.();
@@ -272,6 +273,18 @@ class NotificationTimeTriggerService {
     return { candidates: candidates.length, sent };
   }
 
+  /**
+   * QA 12-01: unanswered approval questions are sent again to the people
+   * asked (e-mail + Teams), on business-day mornings, at most 3 times. Rides
+   * this worker's cadence; see approvalQuestionService.sweepQuestionReminders.
+   */
+  async scanApprovalQuestionReminders() {
+    // APPROVAL_QUESTION_REMINDERS_ENABLED=false turns only this sweep off.
+    if (!this.isEnabled() || process.env.APPROVAL_QUESTION_REMINDERS_ENABLED === 'false') return { skipped: true };
+    const { sweepQuestionReminders } = await import('./approvalQuestionService.js');
+    return sweepQuestionReminders();
+  }
+
   /** Delay-node resume rides the same tick cadence as the time triggers. */
   async resumeDueRuns() {
     try {
@@ -346,19 +359,28 @@ class NotificationTimeTriggerService {
     // Lets each scan leave out tickets this workflow version already fired for.
     const run = { workflowId: workflow.id, workflowVersion: workflow.publishedVersion ?? null, silentHours };
     const found = await clockService.requesterSilentCandidates(workflow.workspaceId, { statuses, cutoff, limit: MAX_TICKETS_PER_WORKFLOW_TICK, run });
-    const candidates = await this._dueByClock(workflow.workspaceId, config.clock, found, silentHours, (c) => new Date(c.lastAgentReplyAt), now);
+    // QA 12-01 #2: the reply clock starts at the later of our last public
+    // reply and the moment the ticket entered its current status (the scan
+    // hands back silentSince); the stamp stays the reply's, so nothing that
+    // already fired fires again.
+    const replySince = (c) => new Date(c.silentSince || c.lastAgentReplyAt);
+    const candidates = await this._dueByClock(workflow.workspaceId, config.clock, found, silentHours, replySince, now);
     const fired = new Set();
     let dispatched = 0;
     for (const c of candidates) {
       fired.add(c.ticketId);
+      const since = replySince(c);
       const result = await emitTicketEvent(workflow.triggerType, c.ticketId, {
         source: 'time_trigger',
         dedupeStamp: `silent:${silentHours}h:${c.lastAgentEntryId}`,
         extra: {
           thresholdHours: silentHours,
-          clockFrom: 'agent_reply',
+          // 'agent_reply' | 'status_entered' (re-entered the status after our reply)
+          clockFrom: c.clockFrom === 'status_entered' ? 'status_entered' : 'agent_reply',
           lastAgentReplyAt: new Date(c.lastAgentReplyAt).toISOString(),
-          silentForMs: now.getTime() - new Date(c.lastAgentReplyAt).getTime(),
+          statusEnteredAt: c.statusEnteredAt ? new Date(c.statusEnteredAt).toISOString() : null,
+          silentSince: since.toISOString(),
+          silentForMs: now.getTime() - since.getTime(),
         },
         onlyWorkflowId: workflow.id,
       });

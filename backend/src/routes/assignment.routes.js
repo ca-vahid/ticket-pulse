@@ -39,6 +39,7 @@ import appConfig from '../config/index.js';
 // set ships alongside as `canonicalCategoriesEnabled` for canonical-only
 // surfaces (e.g. the Reclassify batch UI).
 import { isCanonicalCategoryWorkspace, isFsTaxonomySyncWorkspace } from '../utils/workspaceFeatureFlags.js';
+import { getCategorySystem } from '../services/categorySystemSettingService.js';
 import noiseCloseDigestService from '../services/noiseCloseDigestService.js';
 import prisma from '../services/prisma.js';
 import logger from '../utils/logger.js';
@@ -149,6 +150,12 @@ router.get('/config', requireAdmin, asyncHandler(async (req, res) => {
     skillHierarchyEnabled: isFsTaxonomySyncWorkspace(req.workspaceId),
     fsTaxonomySyncEnabled: isFsTaxonomySyncWorkspace(req.workspaceId),
     canonicalCategoriesEnabled: isCanonicalCategoryWorkspace(req.workspaceId),
+    // QA 12-01 #1: the per-workspace switch. The caller is already an admin of
+    // this workspace (requireAdmin), so only an env lock stops a change.
+    categorySystem: (() => {
+      const { mode, source } = getCategorySystem(req.workspaceId);
+      return { mode, source, canChange: source !== 'env' };
+    })(),
   });
 }));
 

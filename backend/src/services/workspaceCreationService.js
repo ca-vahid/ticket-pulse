@@ -3,6 +3,7 @@ import logger from '../utils/logger.js';
 import { ConflictError, ValidationError } from '../utils/errors.js';
 import { RESERVED_WORKSPACE_SLUGS } from './ticketShortLinkService.js';
 import { recordAccessEvent, ACTIONS } from './accessAuditService.js';
+import { defaultNewWorkspaceToModern } from './categorySystemSettingService.js';
 
 /**
  * "New workspace" (QA 11-24, item 4): a super admin creates a workspace that
@@ -207,6 +208,9 @@ export async function createNativeWorkspace({ name, defaultTimezone, internalDom
   }
 
   logger.info(`Workspace created in Ticket Pulse: "${result.workspace.name}" (id=${result.workspace.id}, slug=${result.workspace.slug}) by ${creator || 'unknown'}`);
+
+  // QA 12-01 #1: new workspaces start on the modern category system.
+  await defaultNewWorkspaceToModern(result.workspace.id, creator);
 
   await recordAccessEvent({
     workspaceId: result.workspace.id,

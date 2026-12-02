@@ -19,6 +19,8 @@ const approvalCount = vi.fn(() => 0);
 vi.mock('../../hooks/useApprovalCount', () => ({ useApprovalCount: () => approvalCount() }));
 const availabilityCount = vi.fn(() => 0);
 vi.mock('../../hooks/useAvailabilityApprovalCount', () => ({ useAvailabilityApprovalCount: () => availabilityCount() }));
+const questionCount = vi.fn(() => 0);
+vi.mock('../../hooks/useApprovalsWaitingOnMe', () => ({ useApprovalsWaitingOnMe: () => ({ count: questionCount(), items: [] }) }));
 
 afterEach(() => {
   cleanup();
@@ -26,6 +28,7 @@ afterEach(() => {
   wsState.availableWorkspaces = [{ id: 1, role: 'admin' }];
   approvalCount.mockReturnValue(0);
   availabilityCount.mockReturnValue(0);
+  questionCount.mockReturnValue(0);
 });
 
 const asMember = (role) => {
@@ -211,6 +214,26 @@ describe('SideRail', () => {
     approvalCount.mockReturnValue(4);
     renderRail();
     expect(screen.getByText('4')).toBeInTheDocument();
+  });
+
+  // QA 12-01 add-on: approvers' questions waiting for my answer count on Approvals too.
+  test('questions waiting for my answer add to the Approvals badge, and the title says so', () => {
+    approvalCount.mockReturnValue(2);
+    questionCount.mockReturnValue(1);
+    renderRail();
+    expect(screen.getByTestId('rail-badge-approvals')).toHaveTextContent('3');
+    expect(screen.getByRole('button', { name: /Approvals/ }).getAttribute('title')).toMatch(/ · 3 waiting for you, including 1 question to answer$/);
+  });
+
+  test('a question alone shows the Approvals badge (the rail badge style, no new pill) and says so', () => {
+    questionCount.mockReturnValue(1);
+    renderRail();
+    const badge = screen.getByTestId('rail-badge-approvals');
+    expect(badge).toHaveTextContent('1');
+    expect(badge.className).toMatch(/bg-red-600/);
+    const title = screen.getByRole('button', { name: /Approvals/ }).getAttribute('title');
+    expect(title).toMatch(/ · 1 question waiting for your answer$/);
+    expect(title).not.toMatch(/[()]/);
   });
 
   // Vahid, 9 Nov 2026: a number on the time-away entry when time away waits for me.

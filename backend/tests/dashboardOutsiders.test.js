@@ -86,6 +86,7 @@ jest.unstable_mockModule('../src/routes/summit.routes.js', () => ({ default: stu
 jest.unstable_mockModule('../src/routes/publicTicketStatus.routes.js', () => ({ publicTicketStatusPublicRouter: stubRouter('ticket-status-public') }));
 jest.unstable_mockModule('../src/routes/tickets.routes.js', () => ({
   default: stubRouter('tickets'), ticketApprovalPublicRouter: stubRouter('approvals-public'), approvalReplyPublicRouter: stubRouter('approvals-reply'),
+  approvalsRouter: stubRouter('approvals'),
 }));
 
 // The Dashboard router: records every request that reaches it.

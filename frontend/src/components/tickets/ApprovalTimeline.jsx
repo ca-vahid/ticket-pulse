@@ -14,6 +14,7 @@ import RichTextEditor, { isRichContent } from './RichTextEditor';
 import { ticketsAPI } from '../../services/api';
 import { useRequesterPhoto } from '../../hooks/useRequesterPhoto';
 import { cleanNoteText } from '../../utils/noteText';
+import { motionReduced } from '../../utils/motionPreference';
 import { StatusIcon, ageText, rowToggleProps, spanText } from '../approvals/ApprovalRows';
 
 const firstName = (name) => String(name || '').trim().split(/\s+/)[0] || '';
@@ -27,7 +28,7 @@ const orList = (names) => {
  * heading says what is being written and who gets it. Here: an answer to an
  * open question. Folded to one line when the viewer was only copied.
  */
-function AnswerComposer({ message, heading, recipients, folded: startFolded = false, foldedText = null, busy, onSend, secondary = null }) {
+function AnswerComposer({ message, heading, recipients, folded: startFolded = false, foldedText = null, busy, onSend, secondary = null, autoFocusToken = null }) {
   const [text, setText] = useState('');
   const [html, setHtml] = useState('');
   const [folded, setFolded] = useState(startFolded);
@@ -48,6 +49,12 @@ function AnswerComposer({ message, heading, recipients, folded: startFolded = fa
   // Focus follows a click only — focusing on arrival scrolls the ticket page (23 Sep 2026).
   const [focusNext, setFocusNext] = useState(false);
   useEffect(() => { if (focusNext && !folded) { ref.current?.focus(); setFocusNext(false); } }, [focusNext, folded]);
+  // QA 12-01: "Answer" on the "asked you a question" banner opens this box with the cursor in it.
+  useEffect(() => {
+    if (autoFocusToken === null || autoFocusToken === undefined) return;
+    setFolded(false);
+    setFocusNext(true);
+  }, [autoFocusToken]);
   if (folded) {
     return (
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5" data-testid="answer-box" data-folded="true">
@@ -175,6 +182,9 @@ export default function ApprovalTimeline({
   onAnswerConditions = null,
   // Assetron (24 Sep 2026)
   canChangeHardware = () => false, onChangeHardware = null,
+  // QA 12-01: { questionId, key } — open that question's request, scroll to
+  // it and put the cursor in the answer box (the "asked you a question" banner).
+  focusQuestion = null,
 }) {
   // Assetron laptop holds for this ticket's requests — one read for the whole
   // timeline, refreshed when the approvals change. Never breaks the timeline.
@@ -237,8 +247,47 @@ export default function ApprovalTimeline({
     return [...map.values()].sort((a, b) => new Date(b[0].createdAt) - new Date(a[0].createdAt));
   }, [approvals]);
 
+  // QA 12-01: go to the question waiting for the viewer's answer, once per
+  // request (`focusQuestion.key`), as soon as the conversation has loaded.
+  const rootRef = useRef(null);
+  const handledFocusRef = useRef(null);
+  const [focusTarget, setFocusTarget] = useState(null); // { groupId, token, questionId }
+  useEffect(() => {
+    if (!focusQuestion || focusQuestion.questionId === null || focusQuestion.questionId === undefined) return;
+    const token = focusQuestion.key ?? String(focusQuestion.questionId);
+    if (handledFocusRef.current === token) return;
+    const qid = String(focusQuestion.questionId);
+    const msg = messages.find((m) => String(m?.id) === qid);
+    if (!msg) return; // the conversation is still loading
+    const rows = groups.find((g) => {
+      const gid = g[0].requestGroupId || `single-${g[0].id}`;
+      return msg.requestGroupId === gid || (msg.approvalId && g.some((r) => r.id === msg.approvalId));
+    });
+    if (!rows) return;
+    handledFocusRef.current = token;
+    const gid = rows[0].requestGroupId || `single-${rows[0].id}`;
+    const decided = TERMINAL.has(groupVerdict(rows));
+    setFlipped((prev) => { const next = new Set(prev); if (decided) next.add(gid); else next.delete(gid); return next; });
+    setAnswering(msg);
+    setFocusTarget({ groupId: gid, token, questionId: qid });
+  }, [focusQuestion, messages, groups]);
+  useEffect(() => {
+    if (!focusTarget) return undefined;
+    const t = setTimeout(() => {
+      const root = rootRef.current;
+      if (!root) return;
+      const qid = String(focusTarget.questionId).replace(/["\\]/g, '');
+      const gid = String(focusTarget.groupId).replace(/["\\]/g, '');
+      const el = root.querySelector(`li[data-question-id="${qid}"]`)
+        || root.querySelector(`li[data-message-id="${qid}"]`)
+        || root.querySelector(`[data-group-key="${gid}"]`);
+      el?.scrollIntoView?.({ block: 'center', behavior: motionReduced() ? 'auto' : 'smooth' });
+    }, 60);
+    return () => clearTimeout(t);
+  }, [focusTarget]);
+
   return (
-    <div className="mb-4 overflow-hidden rounded-xl border border-border bg-card" data-testid="ticket-approvals">
+    <div ref={rootRef} className="mb-4 overflow-hidden rounded-xl border border-border bg-card" data-testid="ticket-approvals">
       <div className="hidden grid-cols-[7.5rem_minmax(0,1fr)_auto_1rem] items-center gap-3 border-b border-border px-5 py-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground sm:grid" aria-hidden="true">
         <span>Status</span><span>Request</span><span className="text-right">Asked</span><span />
       </div>
@@ -379,7 +428,7 @@ export default function ApprovalTimeline({
                 : `${verdict === 'closed' ? closedWords(decider.closeReason) : vMeta.verb} by ${decider.approverName || decider.approverEmail}${decider.decidedAt ? ` ${formatDayTime(decider.decidedAt)}` : ''} · requested by ${agentName}`)
             : `${waiting ? waiting.line : 'Open'} · requested by ${agentName}`;
           return (
-            <li key={groupId} className={`border-t border-border/70 first:border-t-0 ${isOpen ? 'bg-muted/30' : ''}`} data-testid="ticket-approval" data-status={verdict} data-open={isOpen ? 'true' : 'false'}>
+            <li key={groupId} className={`border-t border-border/70 first:border-t-0 ${isOpen ? 'bg-muted/30' : ''}`} data-testid="ticket-approval" data-status={verdict} data-open={isOpen ? 'true' : 'false'} data-group-key={groupId}>
               <div
                 {...rowToggleProps(isOpen, toggle, `${isOpen ? 'Close' : 'Open'} the ${category || 'approval'} request`)}
                 className="tp-focus-ring grid cursor-pointer grid-cols-[minmax(0,1fr)_auto_1rem] items-start gap-x-3 gap-y-1 px-4 py-2.5 hover:bg-muted/40 sm:grid-cols-[7.5rem_minmax(0,1fr)_auto_1rem] sm:items-center sm:px-5"
@@ -694,6 +743,7 @@ export default function ApprovalTimeline({
                                       <AnswerComposer
                                         key={target.id}
                                         message={target}
+                                        autoFocusToken={focusTarget?.groupId === groupId ? focusTarget.token : null}
                                         heading={`Answer ${firstName(askerName)}'s question${!direct && toRequester ? ` for ${firstName(reqName)}` : ''}`}
                                         recipients={toRequester
                                           ? `Goes to ${askerName} and everyone on the e-mail.${backTo}`

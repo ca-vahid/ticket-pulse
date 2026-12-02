@@ -2,7 +2,7 @@ import { useId, useMemo, useState } from 'react';
 import {
   Activity, AlertTriangle, ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, BadgeCheck, BellRing, BookOpen, Bot, Building2,
   CalendarClock, Check, CheckSquare, ChevronDown, EyeOff, Forward, GitMerge, Hand, History, Inbox, Lock, Mail,
-  MessageSquare, Pencil, Play, Plug, Plus, RefreshCw, RotateCcw, Siren, SkipForward, Sparkles, Tag, VolumeX, Wand2, Workflow,
+  MessageSquare, Pencil, Play, Plug, Plus, RefreshCw, RotateCcw, Siren, SkipForward, Sparkles, Stamp, Tag, VolumeX, Wand2, Workflow, XCircle,
 } from 'lucide-react';
 import { ACTOR_KIND_META, spanLabel } from './activityKind.jsx';
 import { PersonAvatar, STATUS_COLORS } from './ticketUi.jsx';
@@ -75,6 +75,10 @@ const EVENT_STYLE = {
   // The workflow mark is the actor's picture; the event column says what it did.
   workflow: { icon: Pencil, tone: TONE.amber, label: 'Workflow change' },
   macro: { icon: Wand2, tone: TONE.violet, label: 'Macro' },
+  // QA 12-01 #3: approval steps (asked, decided, handed on, questions).
+  approval: { icon: Stamp, tone: TONE.violet, label: 'Approval' },
+  approvalYes: { icon: BadgeCheck, tone: TONE.emerald, label: 'Approved' },
+  approvalNo: { icon: XCircle, tone: TONE.red, label: 'Declined' },
   wfrun: { icon: Play, tone: TONE.amber, label: 'Workflow run' },
   wfFailed: { icon: AlertTriangle, tone: TONE.red, label: 'Workflow failed' },
   wfShadow: { icon: EyeOff, tone: TONE.muted, label: 'Shadow run' },
@@ -114,6 +118,11 @@ function styleFor(item) {
     if (item.shadow) return EVENT_STYLE.wfShadow;
     if (item.outcome === 'stopped') return EVENT_STYLE.wfSkipped;
     return EVENT_STYLE.wfrun;
+  }
+  if (item.event === 'approval') {
+    if (item.approvalOutcome === 'approved') return EVENT_STYLE.approvalYes;
+    if (item.approvalOutcome === 'rejected') return EVENT_STYLE.approvalNo;
+    return EVENT_STYLE.approval;
   }
   if (item.event === 'status' && key(item.to) === 'closed') return EVENT_STYLE.close;
   if (item.event === 'status' && key(item.to) === 'resolved') return EVENT_STYLE.resolve;

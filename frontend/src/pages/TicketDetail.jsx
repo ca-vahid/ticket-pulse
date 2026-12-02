@@ -21,6 +21,8 @@ import AttachmentPreviewModal from '../components/tickets/AttachmentPreviewModal
 import TicketTagEditor from '../components/tickets/TicketTagEditor';
 import AlertOccurrenceStrip from '../components/tickets/AlertOccurrenceStrip';
 import ApprovalTimeline from '../components/tickets/ApprovalTimeline';
+import { AskedYouBanner } from '../components/approvals/WaitingForYourAnswer';
+import { useApprovalsWaitingOnMe } from '../hooks/useApprovalsWaitingOnMe';
 import ProposedReplyCard from '../components/tickets/ProposedReplyCard';
 import { CustomFieldsCard, MacroMenu, TicketLinksCard } from '../components/tickets/TicketOpsCards';
 import FancySelect from '../components/common/FancySelect';
@@ -41,6 +43,7 @@ import { replyBodyParts } from '../utils/quotedHistory';
 import { EntryMenu, InlineAnswers, OriginalEmailDialog } from '../components/tickets/InlineAnswers';
 import { integrationIdentity, requesterIntegrationIdentity } from '../utils/integrationIdentity';
 import { buildHistoryItems, countMachine } from '../utils/ticketHistory';
+import { subcategoryFieldState } from '../utils/subcategoryField';
 import TicketHistoryTimeline from '../components/tickets/TicketHistoryTimeline';
 import { IntegrationAvatar } from '../components/tickets/IntegrationAvatar';
 import AppHeader from '../components/AppHeader';
@@ -1866,6 +1869,44 @@ export default function TicketDetail() {
     return null;
   }, [ticket?.approvals]);
 
+  // QA 12-01 add-on: an approver asked ME a question on this ticket's approval.
+  // The ticket's approvals payload (GET /tickets/:id/approvals/messages) says
+  // so in `waitingOnMe`; an older backend without it falls back to the app-wide
+  // list. Asked again whenever the approvals change; fails silently.
+  const hasOpenApproval = (ticket?.approvals || []).some((a) => a.status === 'pending' || a.status === 'info_requested');
+  const [ticketWaiting, setTicketWaiting] = useState({ known: false, value: null });
+  const { items: questionsForMe, refresh: refreshQuestionsForMe } = useApprovalsWaitingOnMe({ enabled: Boolean(workspaceId), workspaceId: workspaceId ?? null });
+  useEffect(() => {
+    if (!ticketId || !hasOpenApproval) { setTicketWaiting({ known: true, value: null }); return undefined; }
+    let alive = true;
+    setTicketWaiting((prev) => (prev.ticketId === ticketId ? prev : { known: false, value: null, ticketId }));
+    Promise.resolve()
+      .then(() => ticketsAPI.approvalMessages(ticketId))
+      .then((res) => {
+        if (!alive || !res || typeof res !== 'object' || !('waitingOnMe' in res)) return;
+        const w = res.waitingOnMe;
+        setTicketWaiting({ known: true, value: w && w.questionId !== null && w.questionId !== undefined ? w : null, ticketId });
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [ticketId, hasOpenApproval, ticket?.approvals]);
+  const approvalQuestionForMe = useMemo(() => {
+    if (ticketWaiting.known && (ticketWaiting.ticketId === undefined || ticketWaiting.ticketId === ticketId)) return ticketWaiting.value;
+    const hit = (questionsForMe || []).filter((i) => String(i.ticketId) === String(ticketId));
+    return hit.length ? hit[hit.length - 1] : null;
+  }, [ticketWaiting, questionsForMe, ticketId]);
+  // "Answer" (banner, or ?question= from the Approvals page): open the
+  // Approvals tab at that question with the cursor in the answer box.
+  const [focusApprovalQuestion, setFocusApprovalQuestion] = useState(() => {
+    const q = searchParams.get('question');
+    return q ? { questionId: q, key: `url-${q}` } : null;
+  });
+  const answerApprovalQuestion = useCallback(() => {
+    if (!approvalQuestionForMe) return;
+    setFocusApprovalQuestion({ questionId: approvalQuestionForMe.questionId, key: `banner-${approvalQuestionForMe.questionId}-${Date.now()}` });
+    setPageTab('approvals');
+  }, [approvalQuestionForMe]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // ---- FS write-back confirmation flow (write-verify-then-mirror) ----
   const [fsConfirm, setFsConfirm] = useState(null); // { changes, payload, resolve?, reject? }
   const [fsBusy, setFsBusy] = useState(false);
@@ -2039,6 +2080,8 @@ export default function TicketDetail() {
     const top = (meta?.categoryTree || []).find((c) => c.id === effectiveCategoryId);
     return top?.subcategories || [];
   }, [meta, effectiveCategoryId]);
+  // QA 12-01 #1: the field stays visible whenever the workspace has subcategories.
+  const subcategoryField = useMemo(() => subcategoryFieldState(meta?.categoryTree, effectiveCategoryId), [meta?.categoryTree, effectiveCategoryId]);
 
   // Category picker scoped by the ticket's group (gap plan P2.3): categories
   // mapped to OTHER groups drop out; unmapped categories stay visible to all.
@@ -3888,6 +3931,12 @@ export default function TicketDetail() {
               }}
             />
 
+            {/* QA 12-01 add-on: an approver asked me a question — said above the
+                tabs so it is not missed (the Approvals tab shows it at its top). */}
+            {approvalQuestionForMe && pageTab !== 'approvals' && (
+              <AskedYouBanner waiting={approvalQuestionForMe} onAnswer={answerApprovalQuestion} className="mb-3 print-hide" />
+            )}
+
             {/* Page tabs — folder-style: squared, bordered, sitting on a baseline;
                 scroll horizontally on narrow screens instead of clipping. */}
             <div role="tablist" aria-label="Ticket sections" className="flex items-end gap-1 border-b border-border mb-4 overflow-x-auto no-scrollbar print-hide">
@@ -4810,6 +4859,10 @@ export default function TicketDetail() {
                       </span>
                     </div>
 
+                    {approvalQuestionForMe && (
+                      <AskedYouBanner waiting={approvalQuestionForMe} onAnswer={answerApprovalQuestion} className="mb-3" />
+                    )}
+
                     {(ticket.approvals?.length || 0) === 0 && requestableApprovalCategories.length > 0 && (
                       <p className="text-sm text-muted-foreground/75">No approvals yet. Use the <span className="font-semibold text-primary">+</span> on the Approvals tab to request one.</p>
                     )}
@@ -4822,7 +4875,13 @@ export default function TicketDetail() {
                         requester={ticket.requester ? { name: ticket.requester.name || null, email: ticket.requester.email || null } : null}
                         onDecide={(apId, decision, note = null, extra = {}) => applyChange(`approval-${apId}`, () => ticketsAPI.decideApproval(ticketId, apId, decision, note, extra))}
                         onAsk={(apId, payload) => applyChange(`approval-${apId}`, () => ticketsAPI.askApproval(ticketId, apId, payload))}
-                        onAnswer={(messageId, payload) => applyChange(`approval-answer-${messageId}`, () => ticketsAPI.answerApprovalMessage(ticketId, messageId, payload))}
+                        onAnswer={async (messageId, payload) => {
+                          const ok = await applyChange(`approval-answer-${messageId}`, () => ticketsAPI.answerApprovalMessage(ticketId, messageId, payload));
+                          // The answered question leaves the banner and the rail badge.
+                          refreshQuestionsForMe();
+                          return ok;
+                        }}
+                        focusQuestion={focusApprovalQuestion}
                         onAskRequester={(messageId) => applyChange(`approval-answer-${messageId}`, () => ticketsAPI.askRequesterInstead(ticketId, messageId), { label: `Sent to ${ticket.requester?.name || 'the requester'}` })}
                         onAnswerConditions={async (apId, payload) => {
                           const ok = await applyChange(`approval-${apId}`, () => ticketsAPI.answerApprovalConditions(ticketId, apId, payload), { label: payload.submit ? 'Answers sent to the approver' : 'Answers saved' });
@@ -5324,10 +5383,10 @@ export default function TicketDetail() {
                           aria-label="Category"
                           options={[{ value: '', label: 'Uncategorized' }, ...scopedCategoryTree.map((c) => ({ value: c.id, label: c.name }))]}
                         />
-                        {subcategories.length > 0 && (
+                        {subcategoryField.show && (
                           <FancySelect
-                            value={effectiveSubcategoryId || ''}
-                            disabled={savingField === 'subcategory'}
+                            value={subcategories.length > 0 ? (effectiveSubcategoryId || '') : ''}
+                            disabled={savingField === 'subcategory' || subcategories.length === 0}
                             onChange={(raw) => {
                               const nextId = raw ? Number(raw) : null;
                               if (canWrite) {
@@ -5342,7 +5401,10 @@ export default function TicketDetail() {
                             }}
                             className="mt-1.5"
                             aria-label="Subcategory"
-                            options={[{ value: '', label: 'No subcategory' }, ...subcategories.map((sc) => ({ value: sc.id, label: sc.name }))]}
+                            title={subcategoryField.emptyLabel || undefined}
+                            options={subcategories.length > 0
+                              ? [{ value: '', label: 'No subcategory' }, ...subcategories.map((sc) => ({ value: sc.id, label: sc.name }))]
+                              : [{ value: '', label: subcategoryField.emptyLabel || 'No subcategories' }]}
                           />
                         )}
                         {fsEditable && (

@@ -6,7 +6,7 @@ import sanitizeHtml from 'sanitize-html';
 import prisma from './prisma.js';
 import logger from '../utils/logger.js';
 import { ValidationError, NotFoundError, ConflictError } from '../utils/errors.js';
-import ticketActivityRepository from './ticketActivityRepository.js';
+import { recordApprovalActivity, person, excerpt } from './approvalActivityLog.js';
 import { ticketDisplayRef } from '../utils/ticketOrigin.js';
 import { decodeBasicEntities } from '../utils/htmlContent.js';
 import { renderApproverRequestEmail, renderApproverRequestCard, renderRequesterDecisionEmail, renderRequesterClarificationEmail, renderRequesterHandoffEmail, normalizeNoteHtmlForEmail } from './approvalEmailTemplate.js';
@@ -319,6 +319,7 @@ class TicketApprovalService {
       }
     }
     const created = [];
+    const approverPeople = [];
     try {
       for (const email of managers) {
         const token = newToken();
@@ -347,6 +348,7 @@ class TicketApprovalService {
           } : {});
         }
         created.push({ id: approval.id, approverEmail: email });
+        approverPeople.push(person(email, approval.approverName));
       }
     } catch (err) {
       if (reserved.length) {
@@ -356,17 +358,21 @@ class TicketApprovalService {
       throw err;
     }
 
-    await ticketActivityRepository.create({
+    // QA 12-01 #3: who asked whom for what, readable on its own.
+    await recordApprovalActivity({
       ticketId,
-      activityType: 'approval_requested',
+      type: 'approval_requested',
       performedBy: actor?.name || actor?.email || 'Ticket Pulse',
-      performedAt: new Date(),
       details: {
-        requestGroupId, category: category.name, approvers: managers, note: note || null, notified: notifyApprover !== false,
+        requestGroupId, approvalIds: created.map((c) => c.id), category: category.name, approvalCategoryId: category.id,
+        approvers: managers, approverPeople,
+        requestedBy: person(actor?.email, actor?.name),
+        note: note || null, notified: notifyApprover !== false,
         ...(amountValue !== null ? { amount: amountValue, amountCurrency: category.amountCurrency || 'CAD' } : {}),
         ...(autoStart ? { startedAtTier: startTier, skippedTiers } : {}),
+        ...(hardwareItems.length ? { devices: hardwareItems.length } : {}),
       },
-    }).catch(() => {});
+    });
     // The request itself lives in the ticket story from now on (16 Sep 2026):
     // once the verdict lands, the card used to read "Approved by X" with the
     // agent's own words nowhere on the page. Private, never mirrored.
@@ -889,6 +895,13 @@ class TicketApprovalService {
       },
     });
     // Same-tier siblings step aside — the request now lives with the next rows.
+    // QA 12-01 #3: who stepped aside is named on the hand-off's activity row.
+    const steppedAside = await Promise.resolve()
+      .then(() => prisma.ticketApproval.findMany({
+        where: { requestGroupId, workspaceId: approval.workspaceId, status: { in: OPEN_STATUSES }, id: { not: approval.id }, tier: fromTier },
+        select: { id: true, approverEmail: true, approverName: true },
+      }))
+      .catch(() => []);
     await prisma.ticketApproval.updateMany({
       where: { requestGroupId, workspaceId: approval.workspaceId, status: { in: OPEN_STATUSES }, id: { not: approval.id }, tier: fromTier },
       data: {
@@ -940,16 +953,24 @@ class TicketApprovalService {
           logger.warn(`Approval hand-off e-mail failed (non-fatal): ${err.message}`);
         }
       }
-      created.push({ id: row.id, approverEmail: email });
+      created.push({ id: row.id, approverEmail: email, approverName: row.approverName || null });
     }
 
-    await ticketActivityRepository.create({
+    await recordApprovalActivity({
       ticketId: approval.ticketId,
-      activityType: kind === 'forwarded' ? 'approval_forwarded' : 'approval_escalated',
+      type: kind === 'forwarded' ? 'approval_forwarded' : 'approval_escalated',
       performedBy: actorName,
       performedAt: now,
-      details: { approvalId: approval.id, requestGroupId, kind, fromTier, toTier, to: targets, note: cleanNote, auto: kind === 'auto' },
-    }).catch(() => {});
+      details: {
+        approvalId: approval.id, requestGroupId, kind, fromTier, toTier, fromTierName, toTierName, via,
+        category: category?.name || null,
+        from: person(actorEmail, actorName),
+        to: targets, toPeople: created.map((c) => person(c.approverEmail, c.approverName)),
+        newApprovalIds: created.map((c) => c.id),
+        ...((steppedAside || []).length ? { steppedAside: steppedAside.map((s) => ({ approvalId: s.id, ...person(s.approverEmail, s.approverName) })) } : {}),
+        note: cleanNote, auto: kind === 'auto',
+      },
+    });
 
     if (ticket) {
       const body = kind === 'auto'
@@ -1105,13 +1126,19 @@ class TicketApprovalService {
       include: { requester: { select: { name: true, email: true } } },
     });
 
-    await ticketActivityRepository.create({
+    await recordApprovalActivity({
       ticketId,
-      activityType: 'approval_clarification_requested',
+      type: 'approval_clarification_requested',
       performedBy: actorLabel,
-      performedAt: new Date(),
-      details: { approvalId: approval.id, requestedBy: approval.requestedBy, note: question },
-    }).catch(() => {});
+      details: {
+        approvalId: approval.id, requestGroupId: approval.requestGroupId || null, via: actor?.via || 'app',
+        category: await this._approvalCategoryName(approval).catch(() => null),
+        approver: person(approval.approverEmail, approval.approverName || actorLabel),
+        requestedBy: approval.requestedBy,
+        requestedByName: (await this._resolvePersonName(approval.requestedBy).catch(() => null)) || prettifyLocalPart(approval.requestedBy),
+        note: question,
+      },
+    });
 
     if (ticket) {
       const clarificationNote = await prisma.ticketThreadEntry.create({
@@ -1212,13 +1239,16 @@ class TicketApprovalService {
       categoryName = cat?.name || null;
     }
 
-    await ticketActivityRepository.create({
+    await recordApprovalActivity({
       ticketId,
-      activityType: 'approval_resubmitted',
+      type: 'approval_resubmitted',
       performedBy: actor?.name || actor?.email || 'Ticket Pulse',
-      performedAt: new Date(),
-      details: { approvalId: approval.id, approverEmail: approval.approverEmail, note: answer },
-    }).catch(() => {});
+      details: {
+        approvalId: approval.id, requestGroupId: approval.requestGroupId || null, category: categoryName,
+        approverEmail: approval.approverEmail, approverName: approval.approverName || prettifyLocalPart(approval.approverEmail),
+        question: question ? excerpt(question) : null, note: answer,
+      },
+    });
 
     if (ticket) {
       if (answer) {
@@ -1300,13 +1330,18 @@ class TicketApprovalService {
     const header = `Approved with ${items.length === 1 ? 'a condition' : `${items.length} conditions`} by ${actorLabel}${prior ? ' (changed)' : ''} — not approved until ${technicianName || 'the technician'} answers ${items.length === 1 ? 'it' : 'each one'}:`;
     const body = `${header}\n${list}${note ? `\n\nNote: ${note}` : ''}`;
 
-    await ticketActivityRepository.create({
+    await recordApprovalActivity({
       ticketId: approval.ticketId,
-      activityType: 'approval_conditions_set',
+      type: 'approval_conditions_set',
       performedBy: actorLabel,
       performedAt: now,
-      details: { approvalId: approval.id, via, round: state.round, conditions: items.map((i) => i.text) },
-    }).catch(() => {});
+      details: {
+        approvalId: approval.id, requestGroupId: approval.requestGroupId || null, via, round: state.round,
+        category: await this._approvalCategoryName(approval),
+        approver: person(state.setBy, actorLabel), technician: person(technician, technicianName),
+        conditions: items.map((i) => i.text), note: note || null,
+      },
+    });
 
     try {
       const { default: conversation } = await import('./approvalConversationService.js');
@@ -1380,10 +1415,15 @@ class TicketApprovalService {
     const header = `${name} answered the conditions from ${state.setByName || 'the approver'}${cantMeet ? ` — ${cantMeet} can't be met as asked` : ''}. Back with ${state.setByName || 'the approver'} to decide:`;
     const body = `${header}\n${lines}`;
 
-    await ticketActivityRepository.create({
-      ticketId, activityType: 'approval_conditions_answered', performedBy: name, performedAt: now,
-      details: { approvalId: approval.id, round: next.round, cantMeet },
-    }).catch(() => {});
+    await recordApprovalActivity({
+      ticketId, type: 'approval_conditions_answered', performedBy: name, performedAt: now,
+      details: {
+        approvalId: approval.id, requestGroupId: approval.requestGroupId || null, round: next.round, cantMeet,
+        category: await this._approvalCategoryName(approval),
+        answeredBy: person(email, name), approver: person(approval.approverEmail, state.setByName || approval.approverName),
+        answers: items.map((i) => ({ condition: excerpt(i.text), response: i.response || null, answer: i.answer ? excerpt(i.answer) : null })),
+      },
+    });
 
     try {
       const { default: conversation } = await import('./approvalConversationService.js');
@@ -1710,18 +1750,26 @@ class TicketApprovalService {
     const cancelWhere = approval.requestGroupId
       ? { requestGroupId: approval.requestGroupId, workspaceId, status: { in: ['pending', 'info_requested'] } }
       : { id: approval.id };
+    const cancelledRows = await Promise.resolve()
+      .then(() => prisma.ticketApproval.findMany({ where: cancelWhere, select: { id: true, approverEmail: true, approverName: true } }))
+      .catch(() => []);
     await prisma.ticketApproval.updateMany({
       where: cancelWhere,
       data: { status: 'cancelled', decidedAt: new Date(), decidedVia: 'app', decisionNote: `Cancelled by ${actor?.email || 'unknown'}` },
     });
 
-    await ticketActivityRepository.create({
+    await recordApprovalActivity({
       ticketId,
-      activityType: 'approval_cancelled',
+      type: 'approval_cancelled',
       performedBy: actor?.name || actor?.email || 'Ticket Pulse',
-      performedAt: new Date(),
-      details: { approvalId: approval.id, requestGroupId: approval.requestGroupId || null },
-    }).catch(() => {});
+      details: {
+        approvalId: approval.id, requestGroupId: approval.requestGroupId || null, via: 'app',
+        category: await this._approvalCategoryName(approval),
+        cancelledBy: person(actor?.email, actor?.name),
+        approvalIds: (cancelledRows || []).map((r) => r.id),
+        approverPeople: (cancelledRows || []).map((r) => person(r.approverEmail, r.approverName)),
+      },
+    });
 
     const ticket = await prisma.ticket.findUnique({
       where: { id: ticketId },
@@ -1752,15 +1800,24 @@ class TicketApprovalService {
     const deleteWhere = approval.requestGroupId
       ? { requestGroupId: approval.requestGroupId, workspaceId }
       : { id: approval.id };
+    // Read before the rows go: the audit row keeps who was asked and how it stood.
+    const [categoryName, doomed] = await Promise.all([
+      this._approvalCategoryName(approval),
+      Promise.resolve().then(() => prisma.ticketApproval.findMany({ where: deleteWhere, select: { id: true, approverEmail: true, approverName: true, status: true } })).catch(() => []),
+    ]);
     const { count } = await prisma.ticketApproval.deleteMany({ where: deleteWhere });
 
-    await ticketActivityRepository.create({
+    await recordApprovalActivity({
       ticketId,
-      activityType: 'approval_deleted',
+      type: 'approval_deleted',
       performedBy: actor?.name || actor?.email || 'Ticket Pulse',
-      performedAt: new Date(),
-      details: { approvalId: approval.id, requestGroupId: approval.requestGroupId || null, removed: count },
-    }).catch(() => {});
+      details: {
+        approvalId: approval.id, requestGroupId: approval.requestGroupId || null, removed: count,
+        category: categoryName, deletedBy: person(actor?.email, actor?.name),
+        requestedBy: approval.requestedBy || null, requestNote: approval.requestNote ? excerpt(approval.requestNote) : null,
+        rows: (doomed || []).map((r) => ({ approvalId: r.id, status: r.status, ...person(r.approverEmail, r.approverName) })),
+      },
+    });
 
     const ticket = await prisma.ticket.findUnique({
       where: { id: ticketId },
@@ -2014,13 +2071,19 @@ class TicketApprovalService {
 
     // Any-one-approves: the first decision supersedes the sibling requests
     // created from the same request (same category, one row per manager).
+    let superseded = [];
     if (approval.requestGroupId) {
+      const siblingWhere = {
+        requestGroupId: approval.requestGroupId,
+        status: { in: ['pending', 'info_requested'] },
+        id: { not: approval.id },
+      };
+      // QA 12-01 #3: named on the "no longer needed" activity row below.
+      superseded = await Promise.resolve()
+        .then(() => prisma.ticketApproval.findMany({ where: siblingWhere, select: { id: true, approverEmail: true, approverName: true } }))
+        .catch(() => []);
       await prisma.ticketApproval.updateMany({
-        where: {
-          requestGroupId: approval.requestGroupId,
-          status: { in: ['pending', 'info_requested'] },
-          id: { not: approval.id },
-        },
+        where: siblingWhere,
         data: {
           status: 'cancelled',
           decidedAt: new Date(),
@@ -2035,13 +2098,34 @@ class TicketApprovalService {
       select: { id: true, workspaceId: true, origin: true, nativeNumber: true, freshserviceTicketId: true, subject: true, status: true },
     });
 
-    await ticketActivityRepository.create({
+    const auditCategory = await this._approvalCategoryName(approval);
+    const decidedBy = person(actorEmail || approval.approverEmail, actorLabel);
+    await recordApprovalActivity({
       ticketId: approval.ticketId,
-      activityType: changedFrom ? 'approval_decision_changed' : `approval_${normalized}`,
+      type: changedFrom ? 'approval_decision_changed' : `approval_${normalized}`,
       performedBy: actorLabel,
-      performedAt: new Date(),
-      details: { approvalId: approval.id, via, note: note || null, requesterNotified: notifyRequester, ...(closeReason ? { closeReason } : {}), ...(changedFrom ? { changedFrom, to: normalized } : {}) },
-    }).catch(() => {});
+      details: {
+        approvalId: approval.id, requestGroupId: approval.requestGroupId || null, via,
+        category: auditCategory, approver: decidedBy, requestedBy: approval.requestedBy || null,
+        note: note || null, condition: cleanCondition || null, requesterNotified: notifyRequester,
+        ...(approval.amount !== null && approval.amount !== undefined ? { amount: amountNumber(approval.amount), amountCurrency: approval.amountCurrency || 'CAD' } : {}),
+        ...(closeReason ? { closeReason } : {}), ...(changedFrom ? { changedFrom, to: normalized } : {}),
+      },
+    });
+    if (Array.isArray(superseded) && superseded.length) {
+      // One row per group: everyone else on the request steps aside.
+      await recordApprovalActivity({
+        ticketId: approval.ticketId,
+        type: 'approval_superseded',
+        performedBy: actorLabel,
+        details: {
+          approvalId: approval.id, requestGroupId: approval.requestGroupId, via, verdict: normalized,
+          category: auditCategory, decidedByName: actorLabel, decidedBy,
+          approvalIds: superseded.map((s) => s.id),
+          people: superseded.map((s) => person(s.approverEmail, s.approverName)),
+        },
+      });
+    }
 
     // Audit trail on the conversation only. Approvals are TP-only, so the note
     // is NEVER mirrored to the FreshService fallback copy (mirrorState: null).

@@ -55,12 +55,78 @@ function resolveSet(primaryEnv) {
   return set;
 }
 
+// QA 12-01 #1 — the per-workspace switch (app_settings `category_system_ws<id>`,
+// { mode: 'modern' | 'legacy', changedBy, changedAt }). The rows are loaded
+// into this map by services/categorySystemSettingService.js (at boot, every
+// 5 minutes, and at once on a write), so the helpers below stay synchronous.
+// 'modern' turns a workspace ON for the canonical + category-analytics gates;
+// 'legacy' never turns an env-listed workspace off (env stays authoritative).
+// The FreshService taxonomy write-back (FS_TAXONOMY_SYNC) never reads it.
+const settingModes = new Map(); // workspaceId -> 'modern' | 'legacy'
+
+export const CATEGORY_SYSTEM_MODES = Object.freeze(['modern', 'legacy']);
+
+/** Replace every stored mode (a full reload). `entries`: Map or [[id, mode]]. */
+export function setCategorySystemModes(entries) {
+  settingModes.clear();
+  for (const [id, mode] of (entries instanceof Map ? entries.entries() : (entries || []))) {
+    setCategorySystemMode(id, mode);
+  }
+}
+
+/** One workspace's stored mode (a write); anything but modern/legacy forgets it. */
+export function setCategorySystemMode(workspaceId, mode) {
+  const id = Number(workspaceId);
+  if (!Number.isInteger(id) || id <= 0) return;
+  if (CATEGORY_SYSTEM_MODES.includes(mode)) settingModes.set(id, mode);
+  else settingModes.delete(id);
+}
+
+/** The stored mode for a workspace, or null when it has no setting. */
+export function categorySystemSettingMode(workspaceId) {
+  return settingModes.get(Number(workspaceId)) || null;
+}
+
+/** Env-listed canonical workspace (the setting cannot change it). */
+export function isEnvCanonicalCategoryWorkspace(workspaceId) {
+  return resolveSet('CANONICAL_CATEGORY_WORKSPACE_IDS').has(Number(workspaceId));
+}
+
+function envAnalyticsSet() {
+  const raw = process.env.CATEGORY_ANALYTICS_WORKSPACE_IDS ?? '';
+  const key = `CATEGORY_ANALYTICS_WORKSPACE_IDS|${raw}`;
+  let set = cache.get(key);
+  if (!set) {
+    set = new Set(String(raw).split(',').map((value) => Number(value.trim())).filter((value) => Number.isInteger(value) && value > 0));
+    cache.set(key, set);
+  }
+  return set;
+}
+
+/**
+ * What the Settings switch shows for one workspace:
+ *   { mode: 'modern'|'legacy', source: 'env'|'setting'|'default' }
+ * source 'env' = CANONICAL_CATEGORY_WORKSPACE_IDS names the workspace: it is
+ * modern and locked. A workspace only on CATEGORY_ANALYTICS_WORKSPACE_IDS is
+ * not locked (review, QA 12-01): it reports its setting / default and can be
+ * switched (modern then makes it canonical too). Otherwise the stored
+ * setting, else 'legacy' by default (existing workspaces are not backfilled).
+ */
+export function categorySystemStatus(workspaceId) {
+  const id = Number(workspaceId);
+  if (isEnvCanonicalCategoryWorkspace(id)) return { mode: 'modern', source: 'env' };
+  const stored = categorySystemSettingMode(id);
+  if (stored) return { mode: stored, source: 'setting' };
+  return { mode: 'legacy', source: 'default' };
+}
+
 /**
  * Canonical-category workspace: analytics + classification + competency
  * machinery treat the internal 2-level taxonomy as the source of truth.
+ * Env list OR the workspace's category-system setting is 'modern'.
  */
 export function isCanonicalCategoryWorkspace(workspaceId) {
-  return resolveSet('CANONICAL_CATEGORY_WORKSPACE_IDS').has(Number(workspaceId));
+  return isEnvCanonicalCategoryWorkspace(workspaceId) || categorySystemSettingMode(workspaceId) === 'modern';
 }
 
 /**
@@ -83,15 +149,9 @@ export function isFsTaxonomySyncWorkspace(workspaceId) {
  * canonical competency rules work on subcategories). Unset → no extras.
  */
 export function isCategoryAnalyticsWorkspace(workspaceId) {
+  // Canonical covers the category-system setting too ('modern' → both gates).
   if (isCanonicalCategoryWorkspace(workspaceId)) return true;
-  const raw = process.env.CATEGORY_ANALYTICS_WORKSPACE_IDS ?? '';
-  const key = `CATEGORY_ANALYTICS_WORKSPACE_IDS|${raw}`;
-  let set = cache.get(key);
-  if (!set) {
-    set = new Set(String(raw).split(',').map((value) => Number(value.trim())).filter((value) => Number.isInteger(value) && value > 0));
-    cache.set(key, set);
-  }
-  return set.has(Number(workspaceId));
+  return envAnalyticsSet().has(Number(workspaceId));
 }
 
 /**

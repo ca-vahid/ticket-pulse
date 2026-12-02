@@ -250,7 +250,7 @@ describe('new unassigned ticket in my groups (QA 11-10 #1)', () => {
 });
 
 describe('Mail & alerts shows the workspace on screen (QA 11-10 #1)', () => {
-  const rows = [{ id: 9, name: 'Sam Okafor', email: 'sam@x.io', workspaceId: 1, workspace: { id: 1, name: 'IT' } }];
+  const rows = [{ id: 9, name: 'Robin Example', email: 'sam@x.io', workspaceId: 1, workspace: { id: 1, name: 'IT' } }];
   beforeEach(() => {
     prismaMock.technician.findMany.mockReset().mockResolvedValue(rows);
     prismaMock.workspace.findUnique.mockImplementation(async ({ where }) => ({ id: where.id, name: where.id === 1 ? 'IT' : 'Project Accounting', nativeTicketingEnabled: true }));
@@ -521,7 +521,7 @@ describe('approval cards follow the approval', () => {
   test('closed states read plainly', () => {
     expect(approvalClosedStage({ ...AP, status: 'pending' }, 'sam@x.io')).toBeNull();
     expect(approvalClosedStage({ ...AP, status: 'info_requested' }, 'sam@x.io')).toBeNull();
-    expect(approvalClosedStage({ ...AP, status: 'rejected', decidedVia: 'link' }, 'sam@x.io')).toMatchObject({ done: 'rejected', headline: 'You did not approve this', detail: expect.stringContaining('from the e-mail link') });
+    expect(approvalClosedStage({ ...AP, status: 'rejected', decidedVia: 'link' }, 'sam@x.io')).toMatchObject({ done: 'rejected', headline: 'You declined this', detail: expect.stringContaining('from the e-mail link') });
     expect(approvalClosedStage({ ...AP, status: 'cancelled', decisionNote: 'Superseded — approved by Jane Doe' }, 'sam@x.io')).toMatchObject({ done: 'closed', headline: 'No longer needed', detail: 'Superseded — approved by Jane Doe' });
     expect(approvalClosedStage({ ...AP, status: 'forwarded', escalationLog: [{ kind: 'forwarded', toEmails: ['cfo@x.io'], byName: 'Sam' }] }, 'sam@x.io'))
       .toMatchObject({ word: 'Handed on', detail: 'Forwarded to cfo@x.io by Sam. Nothing is needed from you.' });

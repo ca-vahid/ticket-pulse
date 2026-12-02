@@ -19,6 +19,8 @@ import FancySelect from '../components/common/FancySelect';
 import WhenFilter, { resolveWhen } from '../components/common/WhenFilter';
 import { ticketsAPI } from '../services/api';
 import { useSSE } from '../hooks/useSSE';
+import { useApprovalsWaitingOnMe } from '../hooks/useApprovalsWaitingOnMe';
+import WaitingForYourAnswer from '../components/approvals/WaitingForYourAnswer';
 import { useRequesterPhoto } from '../hooks/useRequesterPhoto';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../contexts/WorkspaceContext';
@@ -336,6 +338,11 @@ export default function ApprovalsInbox() {
   // Return address so /tickets/:id's Back control comes back to this inbox.
   const backState = { from: `${location.pathname}${location.search}` };
   const { currentWorkspace, isWorkspaceSelected } = useWorkspace();
+  // QA 12-01 add-on: approvers' questions waiting for MY answer, at the top of the page.
+  const { items: questionsForMe, refresh: refreshQuestionsForMe } = useApprovalsWaitingOnMe({
+    enabled: Boolean(isWorkspaceSelected),
+    workspaceId: currentWorkspace?.id ?? null,
+  });
   const { user } = useAuth();
   const viewerEmail = lower(user?.email);
   const { width: layoutWidth } = useLayoutWidth();
@@ -461,7 +468,11 @@ export default function ApprovalsInbox() {
   useEffect(() => { if (isWorkspaceSelected) load({ silent: firstLoadDone.current }); }, [load, isWorkspaceSelected, currentWorkspace?.id]);
   useEffect(() => { if (canReview && view === 'all') loadMeta(); }, [canReview, view, loadMeta]);
 
-  const onTicketChange = useCallback((data) => { if (data?.action === 'approval') load({ silent: true }); }, [load]);
+  const onTicketChange = useCallback((data) => {
+    if (data?.action !== 'approval') return;
+    load({ silent: true });
+    refreshQuestionsForMe();
+  }, [load, refreshQuestionsForMe]);
   // reconnectKey: deterministic stream re-key on workspace switch (realtime
   // plan Phase 1) — the context-subscribed id, not a render-time module read.
   useSSE({ onTicketChange, enabled: Boolean(isWorkspaceSelected), reconnectKey: currentWorkspace?.id });
@@ -641,6 +652,7 @@ export default function ApprovalsInbox() {
             <span className="font-semibold text-foreground">{pending.length}</span> to decide
             {' · '}<span className="font-semibold text-foreground">{waiting.length}</span> waiting on an answer
             {needsInfo.length > 0 && <>{' · '}<span className="font-semibold text-foreground">{needsInfo.length}</span> need your info</>}
+            {questionsForMe.length > 0 && <>{' · '}<span className="font-semibold text-foreground">{questionsForMe.length}</span> {questionsForMe.length === 1 ? 'question' : 'questions'} to answer</>}
           </p>
           <p className="text-[12px] text-muted-foreground/75 sm:ml-auto">A Ticket Pulse feature — not synced to FreshService</p>
         </div>
@@ -665,6 +677,9 @@ export default function ApprovalsInbox() {
           </div>
         )}
         {!canReview && <div className="mb-4" />}
+
+        {/* QA 12-01 add-on: questions an approver asked ME — first, so they are not missed. */}
+        {view !== 'categories' && <WaitingForYourAnswer items={questionsForMe} backState={backState} />}
 
         {error && (
           <div className="mb-4 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-200">

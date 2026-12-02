@@ -36,6 +36,7 @@
 import { activityActorKind, fsActorName, isMachineActivity } from '../components/tickets/activityKind.jsx';
 import { fsSystemEntryKind, fsSystemEntryLabel } from './fsSystemEntry.js';
 import { priorityChangeLine, priorityName } from './priorityReason.js';
+import { approvalHistoryRow } from './approvalHistory.js';
 
 const NEAR_MS = 3 * 60 * 1000;
 
@@ -206,6 +207,7 @@ export function buildHistoryItems({ activities = [], assignmentEpisodes = [], pi
     const t = a.activityType;
     let item;
     let priorityRow = null;
+    let approvalRow = null;
     if (t === 'status_changed') {
       const to = d.newStatus || null;
       const reopen = d.oldStatus && to && TERMINAL.has(norm(d.oldStatus)) && !TERMINAL.has(norm(to));
@@ -377,11 +379,28 @@ export function buildHistoryItems({ activities = [], assignmentEpisodes = [], pi
       const n = Number(d.closed) || (Array.isArray(d.approvalIds) ? d.approvalIds.length : 1);
       item = baseItem({
         event: 'system',
-        verb: d.note || 'Approval no longer needed: the ticket was closed',
+        // QA 12-01: the backend's sentence first; UI review wording as the fallback.
+        verb: d.summary || d.note || `The ticket closed, so ${n === 1 ? '1 open approval was' : `${n} open approvals were`} cancelled`,
         detail: n > 1 ? `${plural(n, 'approval')} closed as not needed. Nobody was told.` : 'Closed as not needed. Nobody was told.',
         importance: 2,
         machine: false,
       });
+    } else if (String(t || '').startsWith('approval_') && (approvalRow = approvalHistoryRow(t, d, a.performedBy))) {
+      // QA 12-01 #3: every approval step reads on its own (who asked whom to
+      // approve what, who decided, hand-offs, questions). Part of the ticket's
+      // story — never machine activity, except reminders.
+      item = baseItem({
+        event: 'approval',
+        verb: approvalRow.verb,
+        from: approvalRow.from || null,
+        to: approvalRow.to || null,
+        reason: approvalRow.reason || null,
+        detail: approvalRow.detail || null,
+        importance: 2,
+        machine: approvalRow.machine === true,
+      });
+      item.extra = Array.isArray(approvalRow.extra) ? approvalRow.extra.filter(Boolean) : [];
+      item.approvalOutcome = approvalRow.outcome || null;
     } else if (t === 'priority_changed') {
       // QA 11-23 #2: B1's priority audit row, one plain sentence per source
       // ("raised the priority to Urgent from their status link"). The levels
@@ -452,14 +471,15 @@ export function buildHistoryItems({ activities = [], assignmentEpisodes = [], pi
       item = baseItem({ event: 'system', verb: humanize(t), detail: d.note || null });
     }
     const shownActor = priorityRow ? priorityRow.actor
-      : t === 'urgent_response' || t === 'alert_sent'
-        ? 'Ticket Pulse'
-        : ((t === 'merged_from' || t === 'merged_into') && d.actorName) ? d.actorName : actor;
+      : approvalRow?.actor ? approvalRow.actor
+        : t === 'urgent_response' || t === 'alert_sent'
+          ? 'Ticket Pulse'
+          : ((t === 'merged_from' || t === 'merged_into') && d.actorName) ? d.actorName : actor;
     const rowKind = priorityRow ? priorityRow.actorKind : kind;
     const rowSource = priorityRow ? priorityRow.source : source;
     // A requester raising the priority is a person, whatever the row's actorKind says.
     const typeHint = priorityRow ? (priorityRow.source === 'freshservice' && priorityRow.machine === false ? 'human' : rowKind) : (fsName ? 'human' : kind);
-    items.push({ ...item, key: `a-${a.id}`, at, kind: rowKind, atype: t, actorType: actorTypeFor(shownActor, typeHint), machine: item.machine ?? machine, actor: shownActor, source: rowSource, sig: `a|${t}|${shownActor}|${item.from || ''}|${item.to || ''}|${item.detail || (t === 'urgent_response' || t === 'alert_sent' || priorityRow ? item.verb : '')}` });
+    items.push({ ...item, key: `a-${a.id}`, at, kind: rowKind, atype: t, actorType: actorTypeFor(shownActor, typeHint), machine: item.machine ?? machine, actor: shownActor, source: rowSource, sig: `a|${t}|${shownActor}|${item.from || ''}|${item.to || ''}|${item.detail || (t === 'urgent_response' || t === 'alert_sent' || priorityRow || approvalRow ? item.verb : '')}` });
   }
 
   // QA 11-05 #9: an episode is the ASSIGNER's action. "Ticket Pulse AI ·
