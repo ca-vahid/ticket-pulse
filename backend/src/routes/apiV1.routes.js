@@ -17,6 +17,7 @@ import rateLimiter from '../services/apiRateLimitService.js';
 import { withIdempotency } from '../middleware/apiIdempotency.js';
 import { apiProblemHandler, problems, ApiProblem } from '../utils/apiProblem.js';
 import { looksLikeRealHtml } from '../utils/htmlContent.js';
+import { htmlToText } from '../utils/descriptionRevisions.js';
 import { resolveCategoryNames } from '../services/categoryNameResolver.js';
 import ticketResubmissionService, { normalizeExternalRef } from '../services/ticketResubmissionService.js';
 import { buildOpenApiSpec, renderDocsPage } from './apiV1.openapi.js';
@@ -269,6 +270,23 @@ export function ticketShape(t) {
   };
 }
 
+/**
+ * Plain text that says where a picture copied from FreshService was (API Dev, 2 Dec 2026).
+ * The stored HTML keeps <img data-tp-picture="<attachment id>"> with no address; text has no
+ * picture at all, so readers (people's AI assistants, Simorgh) would never learn a screenshot
+ * was there. When the HTML holds such a picture, the text is derived from the HTML with
+ * "[Image: <name>]" at each one; otherwise the stored text is returned as it was.
+ */
+export function textWithPictures(html, storedText) {
+  const source = String(html || '');
+  if (!/\sdata-tp-picture\s*=/.test(source)) return storedText;
+  const marked = source.replace(/<img\b[^>]*\sdata-tp-picture\s*=\s*["']?(\d+)[^>]*>/gi, (tag, id) => {
+    const alt = (tag.match(/\salt\s*=\s*"([^"]*)"/i) || tag.match(/\salt\s*=\s*'([^']*)'/i) || [])[1];
+    return `\n[Image: ${String(alt || '').trim() || `picture-${id}.png`}]\n`;
+  });
+  return htmlToText(marked).replace(/[ \t]*\n[ \t]*/g, '\n').replace(/\n{3,}/g, '\n\n').trim() || storedText;
+}
+
 function threadEntryShape(e) {
   return {
     id: e.id,
@@ -279,7 +297,7 @@ function threadEntryShape(e) {
     stage: e.rawPayload?.stage || null,
     agent: e.rawPayload?.agent || null,
     isPrivate: e.isPrivate === true,
-    body: e.bodyText || e.content,
+    body: textWithPictures(e.bodyHtml, e.bodyText || e.content),
     at: e.occurredAt,
   };
 }
@@ -768,7 +786,7 @@ router.get('/tickets/:id', S('tickets:read'), asyncHandler(async (req, res) => {
     data: {
       ...ticketShape(ticket),
       relations,
-      description: ticket.descriptionText || null,
+      description: textWithPictures(ticket.description, ticket.descriptionText || null),
       conversations: (ticket.thread || []).filter((e) => (e.bodyText || e.content) && e.isPrivate !== true).map(threadEntryShape),
     },
   });

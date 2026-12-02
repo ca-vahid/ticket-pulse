@@ -78,7 +78,7 @@ const url = (n) => `https://attachment.freshservice.com/inline/attachment?token=
 const img = (n, extra = '') => `<img style="width: 100px" src="${url(n)}" class="inline-image" data-id = "10360000${n}" data-store-type = "1"${extra}>`;
 const state = () => JSON.parse(settings.get('fs_inline_pictures_state'));
 // The writer's tag, its FreshService link swapped for our attachment id.
-const kept = (n, id, extra = '') => `<img style="width: 100px" class="inline-image" data-id = "10360000${n}" data-store-type = "1"${extra} data-tp-picture="${id}" loading="lazy">`;
+const kept = (n, id, extra = '') => `<img style="width: 100px" class="inline-image" data-id = "10360000${n}" data-store-type = "1"${extra}${/alt=/.test(extra) ? '' : ` alt="picture-10360000${n}.png"`} data-tp-picture="${id}" loading="lazy">`;
 const finalImport = (plan) => settings.set('fs_final_import_state', JSON.stringify({ plan, current: 0, done: false }));
 
 let svc;
@@ -105,7 +105,7 @@ describe('reading and rewriting a body', () => {
 
   test('keeps the writer’s tag (size, style, alt), swaps only the stored links for our attachment id; others stay', () => {
     const html = `<p>A</p>${img(1, ' width="100" height="100" alt="Logo"')}<p>B</p>${img(2)}${img(1, ' width="100" height="100" alt="Logo"')}`;
-    const out = rewriteBody(html, new Map([[url(1), 41]]));
+    const out = rewriteBody(html, new Map([[url(1), { id: 41, fileName: 'picture-103600001.png' }]]));
     expect(out).toBe(`<p>A</p>${kept(1, 41, ' width="100" height="100" alt="Logo"')}<p>B</p>${img(2)}${kept(1, 41, ' width="100" height="100" alt="Logo"')}`);
     expect(out).not.toContain('freshservice.com/inline/attachment?token=tok1');
     // A tag that already says how to load, or closes with "/>", keeps that.
@@ -228,5 +228,14 @@ describe('the walk', () => {
     expect(await svc.tick(NIGHT)).toEqual({ finished: 1, done: false });
     expect(await svc.tick(NIGHT)).toEqual({ finished: 2, done: true });
     expect(state().plan[0].totals).toMatchObject({ tickets: 1, stored: 1 });
+  });
+});
+
+describe('names for readers (API Dev, 2 Dec 2026)', () => {
+  test('a picture with no alt gets its file name as alt; the writer’s alt is kept', () => {
+    const out = rewriteBody(`<img src="${url(5)}" width="10">${img(6, ' alt="Chart"')}`, new Map([[url(5), { id: 9, fileName: 'picture-x5.png' }], [url(6), { id: 10, fileName: 'picture-103600006.png' }]]));
+    expect(out).toContain('<img width="10" alt="picture-x5.png" data-tp-picture="9" loading="lazy">');
+    expect(out).toContain('alt="Chart" data-tp-picture="10"');
+    expect(out).not.toContain('alt="picture-103600006.png"');
   });
 });

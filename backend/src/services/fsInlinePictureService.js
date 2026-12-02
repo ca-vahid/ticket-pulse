@@ -78,11 +78,15 @@ export function findPictures(html) {
  */
 export function rewriteBody(html, stored) {
   return String(html || '').replace(IMG_RE, (tag, _q, rawUrl) => {
-    const id = stored.get(rawUrl.replace(/&amp;/g, '&'));
+    const hit = stored.get(rawUrl.replace(/&amp;/g, '&'));
+    const id = hit && typeof hit === 'object' ? hit.id : hit;
     if (!id) return tag;
+    // The writer's alt stays; without one, the file name, so text readers and stripped HTML show a name.
+    const name = hit && typeof hit === 'object' ? hit.fileName : null;
+    const alt = name && !/\salt\s*=/i.test(tag) ? ` alt="${String(name).replace(/"/g, '')}"` : '';
     const bare = tag.replace(/\ssrc\s*=\s*(["'])[^"']*\1/i, '').replace(/\sdata-tp-picture\s*=\s*(["'])[^"']*\1/gi, '');
     const lazy = /\sloading\s*=/i.test(bare) ? '' : ' loading="lazy"';
-    return bare.replace(/\s*\/?>$/, (end) => ` data-tp-picture="${Number(id)}"${lazy}${end.includes('/') ? ' />' : '>'}`);
+    return bare.replace(/\s*\/?>$/, (end) => `${alt} data-tp-picture="${Number(id)}"${lazy}${end.includes('/') ? ' />' : '>'}`);
   });
 }
 
@@ -221,8 +225,8 @@ class FsInlinePictureService {
       while (queue.length) {
         const p = queue.shift();
         const prefix = `fs-inline/ws-${ticket.workspaceId}/t${ticket.id}-${scope}-${p.key}`;
-        const existing = await prisma.ticketAttachment.findFirst({ where: { ticketId: ticket.id, source: SOURCE, blobName: { startsWith: `${prefix}.` } }, select: { id: true } }).catch(() => null);
-        if (existing) { out.ids.set(p.url, existing.id); out.reused += 1; continue; }
+        const existing = await prisma.ticketAttachment.findFirst({ where: { ticketId: ticket.id, source: SOURCE, blobName: { startsWith: `${prefix}.` } }, select: { id: true, fileName: true } }).catch(() => null);
+        if (existing) { out.ids.set(p.url, { id: existing.id, fileName: existing.fileName }); out.reused += 1; continue; }
         try {
           const { buffer, contentType } = await this._download(p.url);
           const fileName = pictureFileName(p.key, contentType);
@@ -233,13 +237,13 @@ class FsInlinePictureService {
           const created = await prisma.ticketAttachment.create({
             data: { workspaceId: ticket.workspaceId, ticketId: ticket.id, threadEntryId: threadEntryId || null, fileName, contentType, sizeBytes: buffer.length, blobName, source: SOURCE, uploadedBy: null },
           });
-          out.ids.set(p.url, created.id);
+          out.ids.set(p.url, { id: created.id, fileName });
           out.stored += 1;
           out.bytes += buffer.length;
         } catch (err) {
           if (err?.code === 'P2002') { // stored by a concurrent run: reuse it
-            const row = await prisma.ticketAttachment.findFirst({ where: { ticketId: ticket.id, source: SOURCE, blobName: { startsWith: `${prefix}.` } }, select: { id: true } }).catch(() => null);
-            if (row) { out.ids.set(p.url, row.id); out.reused += 1; continue; }
+            const row = await prisma.ticketAttachment.findFirst({ where: { ticketId: ticket.id, source: SOURCE, blobName: { startsWith: `${prefix}.` } }, select: { id: true, fileName: true } }).catch(() => null);
+            if (row) { out.ids.set(p.url, { id: row.id, fileName: row.fileName }); out.reused += 1; continue; }
           }
           out.failed += 1;
           logger.debug(`FS pictures: ticket ${ticket.id} picture ${p.key} not stored: ${err.message}`);

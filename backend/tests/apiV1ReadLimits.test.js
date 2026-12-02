@@ -221,6 +221,25 @@ describe('read limits on the credential', () => {
     expect(prismaMock.ticketAttachment.findFirst).not.toHaveBeenCalled();
   });
 
+  // 2 Dec 2026 (API Dev): pictures copied from FreshService are named in the text where they were.
+  test('a copied FreshService picture reads [Image: name] in the description and conversation text; other text is unchanged', async () => {
+    prismaMock.ticket.findFirst.mockResolvedValue({ internalCategoryId: 52, internalSubcategoryId: 22 });
+    ticketServiceMock.getTicket.mockResolvedValue({
+      id: 901, subject: 'Printer error',
+      description: '<p>The screen says:</p><p><img width="600" alt="picture-1037.png" data-tp-picture="77" loading="lazy"></p><p>Help</p>',
+      descriptionText: 'The screen says: Help',
+      thread: [
+        { id: 1, eventType: 'reply', bodyText: 'See below Thanks', bodyHtml: '<p>See below</p><img data-tp-picture="78"><p>Thanks</p>', isPrivate: false },
+        { id: 2, eventType: 'reply', bodyText: 'Plain reply.', bodyHtml: '<p>Plain <b>reply</b>.</p>', isPrivate: false },
+      ],
+    });
+    const t = await request(app()).get('/api/v1/tickets/901').expect(200);
+    expect(t.body.data.description).toBe('The screen says:\n\n[Image: picture-1037.png]\n\nHelp');
+    const c = await request(app()).get('/api/v1/tickets/901/conversations').expect(200);
+    expect(c.body.data[0].body).toBe('See below\n\n[Image: picture-78.png]\nThanks');
+    expect(c.body.data[1].body).toBe('Plain reply.');
+  });
+
   test('similar-search hits in a hidden category are dropped', async () => {
     apiKey = LIMITED;
     similarMock.search.mockResolvedValue({ results: { text: [{ id: 45790, score: 0.8 }, { id: 45791, score: 0.7 }] }, meta: {} });
