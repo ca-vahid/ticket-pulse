@@ -22,6 +22,10 @@ import { freshserviceWillIngest } from './fsHelpdeskAddressService.js';
 import { judgeMeetingMail } from '../utils/meetingInvite.js';
 import { longNumbersDiffer, maskCounters } from '../utils/subjectIdentity.js';
 import { ticketEndedAt } from '../utils/ticketEndedAt.js';
+import {
+  automaticMailReason, distinctReference, mailReferenceSet, pickSameInvoiceTicket, referenceBodyHead, referencesInText,
+  sameInvoiceThreadVerdict, senderAuthentication, threadingIds,
+} from '../utils/mailReferences.js';
 import { looksAutomated } from './ticketGrouping/rules.js';
 import { DEFAULT_MESSAGE_ID_DOMAIN } from './emailThreadingService.js';
 import { ValidationError } from '../utils/errors.js';
@@ -56,6 +60,41 @@ export async function setSelfSendReplyFiling(workspaceId, enabled) {
   const { default: settingsRepository } = await import('./settingsRepository.js');
   await settingsRepository.set(selfSendFilingKey(workspaceId), enabled ? 'true' : 'false');
   return enabled === true;
+}
+
+/**
+ * Repeat invoice reminders (2 Dec 2026), per workspace:
+ *   off     held as possible_follow_up, as before
+ *   shadow  still held; the row's decision says whether it would have been added (default)
+ *   live    added to its ticket like Mail review's "Add to ticket", with a row filed as attached
+ */
+export const SAME_INVOICE_ATTACH_MODES = Object.freeze(['off', 'shadow', 'live']);
+export const sameInvoiceAttachKey = (workspaceId) => `same_invoice_attach_mode_ws${Number(workspaceId)}`;
+export const SAME_INVOICE_ACTOR = Object.freeze({ email: 'auto:same_invoice_thread', name: 'Ticket Pulse (same invoice, same thread)', role: 'system', technicianId: null });
+
+/** Unset = shadow; a failed read or an unknown value = off. */
+export async function sameInvoiceAttachMode(workspaceId) {
+  try {
+    const { default: settingsRepository } = await import('./settingsRepository.js');
+    const raw = await settingsRepository.get(sameInvoiceAttachKey(workspaceId));
+    if (raw === null || raw === undefined || raw === '') return 'shadow';
+    const mode = String(raw).trim().toLowerCase();
+    return SAME_INVOICE_ATTACH_MODES.includes(mode) ? mode : 'off';
+  } catch {
+    return 'off';
+  }
+}
+
+// A mail's reference numbers, read once per mail object (the burst guard and the follow-up check share them).
+const MAIL_REFERENCES = new WeakMap();
+function referencesOf(email) {
+  if (!email || typeof email !== 'object') return mailReferenceSet(email);
+  let refs = MAIL_REFERENCES.get(email);
+  if (!refs) {
+    refs = mailReferenceSet(email);
+    MAIL_REFERENCES.set(email, refs);
+  }
+  return refs;
 }
 
 /**
@@ -1331,8 +1370,11 @@ class MailboxIngestService {
     if (mayBeFollowUp || (forwardLike && invoiceMatches.length)) {
       const found = await this._followUpCandidates(connection, email, ctx, invoiceMatches);
       if (found) {
-        logger.info(`Mailbox ingest: "${email.subject}" from ${email.from} looks like a follow-up (${found.rules.join(' + ')}; ${found.total} ticket(s)) — held instead of a new ticket`);
-        return this._holdOrFallback(connection, email, {
+        // 2 Dec 2026: a repeat reminder for the same invoice, from the ticket's own
+        // sender, answering a message on that ticket (same_invoice_attach_mode_ws<id>:
+        // shadow records the verdict on the held row; live adds it like Mail review).
+        const sameInvoice = agent ? null : await this._sameInvoiceThread(connection, email, found);
+        const held = {
           ...intake,
           bestGuessTicketId: found.bestGuessTicketId,
           candidates: found.candidates,
@@ -1344,11 +1386,18 @@ class MailboxIngestService {
               candidateCount: found.total,
               bestGuessOpen: found.bestGuessOpen,
               insteadOf: intake.decision.rule,
+              ...(sameInvoice?.record ? { sameInvoice: sameInvoice.record } : {}),
             },
             // What the match saw, for Mail triage (it reads the file names from here).
             ...(invoice ? { invoiceMatch: { mode: 'live', matches: invoiceMatches, attachmentNames: invoice.attachmentNames } } : {}),
           },
-        }, 'possible_follow_up', senderCreates);
+        };
+        if (sameInvoice?.attachTo) {
+          const outcome = await this._attachSameInvoice(connection, email, held, sameInvoice);
+          if (outcome) return outcome;
+        }
+        logger.info(`Mailbox ingest: "${email.subject}" from ${email.from} looks like a follow-up (${found.rules.join(' + ')}; ${found.total} ticket(s)) — held instead of a new ticket`);
+        return this._holdOrFallback(connection, email, held, 'possible_follow_up', senderCreates);
       }
     }
 
@@ -1373,6 +1422,138 @@ class MailboxIngestService {
 
     // A ticket for one of our own mailboxes is refused in _createWithCap (held).
     return this._createWithCap(connection, email, relatedTicketId ? { ...intake, relatedTicketId } : intake, senderCreates);
+  }
+
+  /**
+   * A repeat reminder for an invoice that already has a ticket (2 Dec 2026).
+   * Every follow-up candidate is judged (utils/mailReferences.js
+   * sameInvoiceThreadVerdict); the mail joins a ticket only when exactly one
+   * passes. Returns null (mode off, or no invoice number on the mail), else
+   * { record, attachTo }: `record` goes on the held row's decision
+   * (details.sameInvoice), `attachTo` is set only in live mode, with a passing
+   * ticket and a sender whose domain passed DMARC. Read-only; never throws.
+   */
+  async _sameInvoiceThread(connection, email, found) {
+    try {
+      const mode = await sameInvoiceAttachMode(connection.workspaceId);
+      if (mode === 'off') return null;
+      const refs = referencesOf(email);
+      if (!refs.invoice.length) return null;
+      const ids = [...new Set([found?.bestGuessTicketId, ...(found?.candidates || []).map((c) => c?.ticketId)]
+        .map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 6);
+      if (!ids.length) return null;
+      const senderIsOurs = await this.isOwnMailboxAddress(connection, email.from);
+      const results = [];
+      for (const ticketId of ids) results.push(await this._sameInvoiceVerdictFor(connection, email, ticketId, { senderIsOurs, refs }));
+      const pick = pickSameInvoiceTicket(results);
+      const chosen = pick.attach ? results.find((r) => r.ticketId === pick.ticketId) : null;
+      const auth = senderAuthentication(email.authenticationResults);
+      const record = {
+        mode,
+        wouldAttach: pick.attach,
+        ticketId: pick.attach ? pick.ticketId : null,
+        refs: refs.invoice,
+        ...(pick.attach ? { evidence: pick.verdict.evidence, quiet: pick.verdict.quiet } : { why: pick.why }),
+        ...(pick.ticketIds ? { ticketIds: pick.ticketIds } : {}),
+        checked: results.map((r) => ({ ticketId: r.ticketId, why: r.verdict.why })),
+        auth,
+      };
+      if (mode !== 'live' || !chosen) return { record, attachTo: null };
+      if (auth !== 'pass') {
+        logger.info(`Mailbox ingest: "${email.subject}" from ${email.from} would join ticket ${chosen.ticketId} (same invoice, same thread) but the sender's domain did not pass DMARC (${auth}) — held`);
+        return { record: { ...record, heldBecause: 'sender_not_authenticated' }, attachTo: null };
+      }
+      return { record, attachTo: { ticket: chosen.ticket, quiet: Boolean(chosen.verdict.quiet) } };
+    } catch (err) {
+      logger.warn(`Mailbox ingest: same-invoice check failed for "${email.subject}" (${err.message}) — holding as before`);
+      return null;
+    }
+  }
+
+  /** The facts about one candidate ticket, and its verdict. Every read is soft: a failed one counts against attaching. */
+  async _sameInvoiceVerdictFor(connection, email, ticketId, { senderIsOurs, refs }) {
+    const soft = (fn, fallback) => Promise.resolve().then(fn).catch((err) => {
+      logger.warn(`Mailbox ingest: same-invoice check read failed (${err.message}) — holding as before`);
+      return fallback;
+    });
+    const ticket = await soft(() => prisma.ticket.findFirst({
+      where: { id: Number(ticketId), workspaceId: connection.workspaceId },
+      include: { requester: { select: { id: true, email: true, name: true } } },
+    }), null);
+    if (!ticket) return { ticketId, ticket: null, verdict: { attach: false, why: 'no_ticket' } };
+    const where = { workspaceId: connection.workspaceId, resolvedTicketId: ticket.id };
+    const [baseStatus, link, entries, filed] = await Promise.all([
+      soft(() => statusService.resolveBaseStatus(ticket.workspaceId, ticket.status), null),
+      soft(() => prisma.ticketLink.findFirst({ where: { ticketId: ticket.id, kind: { in: ['merged_into', 'duplicate_of'] } }, select: { id: true } }), { id: 'unknown' }),
+      soft(() => prisma.ticketThreadEntry.findMany({
+        where: { ticketId: ticket.id, workspaceId: connection.workspaceId },
+        select: { emailMessageId: true, actorEmail: true, incoming: true, authorType: true },
+        orderBy: { id: 'asc' },
+        take: 300,
+      }), []),
+      // Mail filed on the ticket from Mail review (attached), or the held mail that opened it (created).
+      soft(() => prisma.mailboxHeldMessage.findMany({ where: { ...where, status: { in: ['attached', 'created'] } }, select: { internetMessageId: true, status: true }, take: 100 }), []),
+    ]);
+    const filedRows = Array.isArray(filed) ? filed : [];
+    // The opening mail's own In-Reply-To / References, when it was filed from the hold queue.
+    const opener = filedRows.some((h) => h.status === 'created')
+      ? await soft(() => prisma.mailboxHeldMessage.findFirst({ where: { ...where, status: 'created' }, select: { emailPayload: true } }), null)
+      : null;
+    const list = Array.isArray(entries) ? entries : [];
+    const verdict = sameInvoiceThreadVerdict({
+      workspaceId: connection.workspaceId,
+      ticket,
+      baseStatus,
+      endedAt: ticketEndedAt(ticket),
+      merged: Boolean(link),
+      sender: email.from,
+      senderIsOurs: Boolean(senderIsOurs),
+      ticketSenders: [
+        ticket.requester?.email,
+        ...list.filter((e) => e.incoming === true && e.authorType !== 'agent').map((e) => e.actorEmail),
+      ].filter(Boolean),
+      mailInvoiceRefs: refs.invoice,
+      ticketRefs: [...referencesInText(ticket.subject), ...referencesInText(String(ticket.descriptionText || '').slice(0, 2048))],
+      threadIds: threadingIds(email),
+      ticketMessageIds: [
+        ...list.map((e) => e.emailMessageId),
+        ...filedRows.map((h) => h.internetMessageId),
+        ...(opener?.emailPayload ? threadingIds(opener.emailPayload) : []),
+      ].filter(Boolean),
+    });
+    return { ticketId: ticket.id, ticket, verdict };
+  }
+
+  /**
+   * Live mode: the reminder is filed as a held row and added to its ticket
+   * through the hold queue's own "Add to ticket" (mailboxHoldService.attach), so
+   * it is a public requester entry under the normal reopen and notify rules and
+   * shows in Mail review's Done list (resolved by auto:same_invoice_thread). A
+   * ticket whose base status is Resolved or Closed gets it quietly (no reopen,
+   * no "Requester replied"). Returns 'reply', 'held' when the row was written but
+   * the add failed (a person decides), or null to hold as usual.
+   */
+  async _attachSameInvoice(connection, email, held, sameInvoice) {
+    const { ticket, quiet } = sameInvoice.attachTo;
+    let row = null;
+    try {
+      const { default: holdService } = await import('./mailboxHoldService.js');
+      if (typeof holdService?.holdMessage !== 'function' || typeof holdService?.attach !== 'function') return null;
+      row = await holdService.holdMessage(connection, email, {
+        reason: 'possible_follow_up',
+        bestGuessTicketId: ticket.id,
+        candidates: held.candidates || [],
+        decision: { ...held.decision, details: { ...held.decision.details, sameInvoice: { ...sameInvoice.record, applied: true } } },
+      });
+      this._rememberHeld(email.internetMessageId);
+      if (row?.duplicate) return 'held';
+      await holdService.attach(row.id, ticket.id, SAME_INVOICE_ACTOR, { workspaceId: connection.workspaceId, ...(quiet ? { reopen: false } : {}) });
+      logger.info(`Mailbox ingest: "${email.subject}" from ${email.from} is the same invoice (${sameInvoice.record.refs.join(', ')}) answering a message on ${ticketDisplayRef(ticket)} — added to it${quiet ? ' quietly (closed)' : ''}, held row #${row.id} filed as attached`);
+      return 'reply';
+    } catch (err) {
+      logger.warn(`Mailbox ingest: adding "${email.subject}" to ${ticketDisplayRef(ticket)} failed (${err.message}) — ${row?.id ? `held row #${row.id} stays for a person` : 'holding as usual'}`);
+      return row?.id ? 'held' : null;
+    }
   }
 
   /** Tickets this mail may be following up on (followUpCandidateService), or null. Never throws. */
@@ -1438,7 +1619,26 @@ class MailboxIngestService {
     const sameSubject = senderCreates.get(subjectKey) || 0;
     const sameShape = shapeKey ? (senderCreates.get(shapeKey) || 0) : 0;
     const total = senderCreates.get(senderKey) || 0;
-    const over = sameSubject >= MAX_SAME_SUBJECT_CREATES_PER_CYCLE
+    // 2 Dec 2026: an invoicing platform sends one mail per invoice, every one titled
+    // "New Invoice from <vendor>". A mail whose reference numbers (subject + body head)
+    // none of this look-alike run's earlier mails carried is a new invoice, not a
+    // repeat. The run remembers every reference it saw, created or held. At most 10
+    // such passes per look-alike subject per cycle (the same-words cap), and never for
+    // mail that says it is automatic or reads like a helpdesk acknowledgement.
+    const refsKey = `${subjectKey}\u0000refs`;
+    const passKey = `${subjectKey}\u0000distinct`;
+    const seenRefs = senderCreates.get(refsKey) || [];
+    const mailRefs = referencesOf(email).all;
+    senderCreates.set(refsKey, [...seenRefs, ...mailRefs].slice(-200));
+    const passes = senderCreates.get(passKey) || 0;
+    const distinct = sameSubject >= MAX_SAME_SUBJECT_CREATES_PER_CYCLE && mailRefs.length && passes < MAX_SAME_SHAPE_CREATES_PER_CYCLE
+      && !automaticMailReason(email) && !looksLikeHelpdeskAck({ subject: email.subject, text: referenceBodyHead(email) })
+      ? distinctReference(mailRefs, seenRefs) : null;
+    if (distinct) {
+      senderCreates.set(passKey, passes + 1);
+      logger.info(`Mailbox ingest: burst guard: distinct reference ${distinct}, not a duplicate ("${email.subject}" from ${senderKey})`);
+    }
+    const over = sameSubject >= MAX_SAME_SUBJECT_CREATES_PER_CYCLE && !distinct
       ? { kind: 'same_subject', cap: MAX_SAME_SUBJECT_CREATES_PER_CYCLE }
       : sameShape >= MAX_SAME_SHAPE_CREATES_PER_CYCLE ? { kind: 'same_shape', cap: MAX_SAME_SHAPE_CREATES_PER_CYCLE }
         : total >= MAX_CREATES_PER_SENDER_PER_CYCLE ? { kind: 'sender_total', cap: MAX_CREATES_PER_SENDER_PER_CYCLE } : null;
