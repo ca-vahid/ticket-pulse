@@ -3,7 +3,7 @@
  *
  * Every response in the range, not just the low ones: low scores (1–2) come
  * first so they get attention, then everything else newest first. Before
- * 4.4.37 a single low score hid every other response (1 Dec 2026: IT showed
+ * 4.4.36 a single low score hid every other response (1 Dec 2026: IT showed
  * one 1/5 while 46 other responses were in range).
  */
 export function feedbackPanelRows(feedback) {

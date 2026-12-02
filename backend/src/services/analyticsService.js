@@ -2265,7 +2265,7 @@ export async function getQuality(workspaceId, query = {}) {
         trend: Array.from(feedbackTrendMap.values()).sort((a, b) => a.date.localeCompare(b.date)),
         lowScoreCount: lowFeedback.length,
         lowScoreTickets: lowFeedback.slice(0, 25).map((f) => compactFeedbackTicket(f, workspaceId)).filter(Boolean),
-        // 100 (was 25): the panel lists every response in range, low ones first (4.4.37).
+        // 100 (was 25): the panel lists every response in range, low ones first (4.4.36).
         recentResponses: feedbackRecords.slice(0, 100).map((f) => compactFeedbackTicket(f, workspaceId)).filter(Boolean),
       },
       satisfaction: {

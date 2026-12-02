@@ -2386,7 +2386,7 @@ export default function Analytics({ view = 'standard' }) {
   }, [quality?.csat?.trend, palette]);
 
   const lowCsatCount = quality?.csat?.lowScoreCount ?? quality?.csat?.lowScoreTickets?.length ?? 0;
-  // 4.4.37: low scores first, then the rest; one low survey no longer hides the others.
+  // 4.4.36: low scores first, then the rest; one low survey no longer hides the others.
   const csatDrilldownRows = feedbackPanelRows(quality?.csat);
   const showingRecentCsatFallback = lowCsatCount === 0 && (quality?.csat?.responses || 0) > 0;
 
