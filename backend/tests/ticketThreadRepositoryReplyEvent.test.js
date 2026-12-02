@@ -64,6 +64,17 @@ describe('bulkUpsert → ticket.reply_received for FS-born requester replies (RO
     prismaMock.technician.findMany.mockResolvedValue([]);
   });
 
+  // FreshService exit A4 (1 Dec 2026): the final import copies history in silently.
+  test('silent: the rows are stored, and nothing fires (no event, no sentiment refresh)', async () => {
+    const { default: sentiment } = await import('../src/services/ticketSentimentService.js');
+    const out = await repo.bulkUpsert([customerReply()], { silent: true });
+    await flush();
+    expect(out.upserted).toBe(1);
+    expect(prismaMock.ticketThreadEntry.upsert).toHaveBeenCalledTimes(1);
+    expect(emitTicketEventMock).not.toHaveBeenCalled();
+    expect(sentiment.scheduleRefresh).not.toHaveBeenCalled();
+  });
+
   test('a NEW customer reply emits exactly once, stamped with its externalEntryId', async () => {
     await repo.bulkUpsert([customerReply()]);
     await flush();

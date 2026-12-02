@@ -133,7 +133,13 @@ class TicketThreadRepository {
     return new Set((Array.isArray(rows) ? rows : []).map((r) => r.id));
   }
 
-  async bulkUpsert(entries = []) {
+  /**
+   * `silent` (FreshService exit A4 final import, 1 Dec 2026): history being copied in
+   * fires nothing: no sentiment refresh, no "Requester replied" event (workflows,
+   * webhooks, notifications, reopen) and no thread-pull hand-off. Rows and files are
+   * stored exactly as on a normal sync.
+   */
+  async bulkUpsert(entries = [], { silent = false } = {}) {
     if (!Array.isArray(entries) || entries.length === 0) {
       return { upserted: 0 };
     }
@@ -282,7 +288,7 @@ class TicketThreadRepository {
     // that just gained a genuinely new, recent customer reply. The 24h recency
     // guard keeps historical preheats/backfills from burning AI calls, and the
     // service's own debounce coalesces multi-entry bursts.
-    try {
+    if (!silent) try {
       const cutoff = Date.now() - 24 * 60 * 60 * 1000;
       const refreshTickets = new Map(); // ticketId -> workspaceId
       for (const entry of keyed) {
@@ -306,7 +312,7 @@ class TicketThreadRepository {
     // for them. New customer_reply rows only: not private, not a CSAT survey
     // response, not an agent replying from Outlook. Stable per-entry stamp =
     // externalEntryId, so a re-sync can never double-fire.
-    try {
+    if (!silent) try {
       const cutoff = Date.now() - 24 * 60 * 60 * 1000;
       const candidates = keyed.filter((entry) => {
         if (entry.eventType !== 'customer_reply') return false;
@@ -353,7 +359,7 @@ class TicketThreadRepository {
     // FS thread gap (24 Sep 2026): the activity feed says "X added a private
     // note" within a minute, the conversation itself used to wait for someone
     // to open the ticket. A NEW note/reply/forward line queues a pull.
-    try {
+    if (!silent) try {
       const fresh = entries.filter((e) => e.source === 'freshservice_activity'
         && !(e.externalEntryId && existingKeys.has(`${e.ticketId}:${e.externalEntryId}`)));
       if (fresh.length) {
