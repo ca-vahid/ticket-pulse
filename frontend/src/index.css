@@ -849,6 +849,15 @@ code {
     background: none;
     cursor: zoom-in;
   }
+  /* Pictures copied from FreshService keep the writer's size (2 Dec 2026), but
+     never overflow a narrow column, and keep their shape when they shrink. */
+  .tp-rich-body img[data-tp-picture] {
+    max-width: 100%;
+    height: auto !important;
+  }
+  .tp-rich-body img[data-tp-picture][data-filled='yes'] {
+    cursor: zoom-in;
+  }
   .tp-rich-body .tp-inline-img {
     display: block;
     width: auto;

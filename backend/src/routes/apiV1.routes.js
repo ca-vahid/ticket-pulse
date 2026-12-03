@@ -17,6 +17,7 @@ import rateLimiter from '../services/apiRateLimitService.js';
 import { withIdempotency } from '../middleware/apiIdempotency.js';
 import { apiProblemHandler, problems, ApiProblem } from '../utils/apiProblem.js';
 import { looksLikeRealHtml } from '../utils/htmlContent.js';
+import { htmlToText } from '../utils/descriptionRevisions.js';
 import { resolveCategoryNames } from '../services/categoryNameResolver.js';
 import ticketResubmissionService, { normalizeExternalRef } from '../services/ticketResubmissionService.js';
 import { buildOpenApiSpec, renderDocsPage } from './apiV1.openapi.js';
@@ -269,6 +270,23 @@ export function ticketShape(t) {
   };
 }
 
+/**
+ * Plain text that says where a picture copied from FreshService was (API Dev, 2 Dec 2026).
+ * The stored HTML keeps <img data-tp-picture="<attachment id>"> with no address; text has no
+ * picture at all, so readers (people's AI assistants, Simorgh) would never learn a screenshot
+ * was there. When the HTML holds such a picture, the text is derived from the HTML with
+ * "[Image: <name>]" at each one; otherwise the stored text is returned as it was.
+ */
+export function textWithPictures(html, storedText) {
+  const source = String(html || '');
+  if (!/\sdata-tp-picture\s*=/.test(source)) return storedText;
+  const marked = source.replace(/<img\b[^>]*\sdata-tp-picture\s*=\s*["']?(\d+)[^>]*>/gi, (tag, id) => {
+    const alt = (tag.match(/\salt\s*=\s*"([^"]*)"/i) || tag.match(/\salt\s*=\s*'([^']*)'/i) || [])[1];
+    return `\n[Image: ${String(alt || '').trim() || `picture-${id}.png`}]\n`;
+  });
+  return htmlToText(marked).replace(/[ \t]*\n[ \t]*/g, '\n').replace(/\n{3,}/g, '\n\n').trim() || storedText;
+}
+
 function threadEntryShape(e) {
   return {
     id: e.id,
@@ -279,7 +297,7 @@ function threadEntryShape(e) {
     stage: e.rawPayload?.stage || null,
     agent: e.rawPayload?.agent || null,
     isPrivate: e.isPrivate === true,
-    body: e.bodyText || e.content,
+    body: textWithPictures(e.bodyHtml, e.bodyText || e.content),
     at: e.occurredAt,
   };
 }
@@ -768,7 +786,7 @@ router.get('/tickets/:id', S('tickets:read'), asyncHandler(async (req, res) => {
     data: {
       ...ticketShape(ticket),
       relations,
-      description: ticket.descriptionText || null,
+      description: textWithPictures(ticket.description, ticket.descriptionText || null),
       conversations: (ticket.thread || []).filter((e) => (e.bodyText || e.content) && e.isPrivate !== true).map(threadEntryShape),
     },
   });
@@ -1150,9 +1168,23 @@ router.delete('/tickets/:id/tasks/:taskId', S('tasks:write'), asyncHandler(async
 
 // ------------------------------------------------------------ attachments
 
+// Files of private notes stay with private notes (API Dev, 2 Dec 2026): a credential that
+// may not read private notes (readPrivateNotes=false) neither lists nor downloads files
+// whose thread entry is private. Ticket-level files and files of public entries stay.
+async function privateEntryIds(ticketId) {
+  const rows = await prisma.ticketThreadEntry.findMany({ where: { ticketId, isPrivate: true }, select: { id: true } });
+  return rows.map((r) => r.id);
+}
+
 router.get('/tickets/:id/attachments', S('attachments:read'), asyncHandler(async (req, res) => {
+  const ticketId = await tid(req);
+  const hidden = readScope(req).privateNotes ? [] : await privateEntryIds(ticketId);
   const rows = await prisma.ticketAttachment.findMany({
-    where: { ticketId: (await tid(req)), workspaceId: req.workspaceId },
+    where: {
+      ticketId, workspaceId: req.workspaceId,
+      // NOT IN drops NULLs in SQL, so ticket-level files (no entry) are named explicitly.
+      ...(hidden.length ? { OR: [{ threadEntryId: null }, { threadEntryId: { notIn: hidden } }] } : {}),
+    },
     orderBy: { id: 'asc' },
     select: { id: true, fileName: true, contentType: true, sizeBytes: true, createdAt: true },
   });
@@ -1161,8 +1193,16 @@ router.get('/tickets/:id/attachments', S('attachments:read'), asyncHandler(async
 
 router.get('/tickets/:id/attachments/:attachmentId', S('attachments:read'), asyncHandler(async (req, res) => {
   const { default: attachmentService } = await import('../services/attachmentService.js');
+  const ticketId = await tid(req);
+  if (!readScope(req).privateNotes) {
+    const row = await prisma.ticketAttachment.findFirst({ where: { id: Number(req.params.attachmentId), ticketId, workspaceId: req.workspaceId }, select: { threadEntryId: true } });
+    // A private note's file answers like a missing one.
+    if (row?.threadEntryId && (await privateEntryIds(ticketId)).includes(row.threadEntryId)) {
+      throw problems.notFound('Attachment not found');
+    }
+  }
   const { attachment, stream } = await attachmentService.openDownload(
-    Number(req.params.attachmentId), (await tid(req)), req.workspaceId,
+    Number(req.params.attachmentId), ticketId, req.workspaceId,
   );
   res.setHeader('Content-Type', attachment.contentType || 'application/octet-stream');
   res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(attachment.fileName)}"`);

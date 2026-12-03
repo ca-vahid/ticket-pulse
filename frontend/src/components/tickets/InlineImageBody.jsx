@@ -107,6 +107,56 @@ export function _resetPictureCache() {
 }
 
 /**
+ * Pictures copied from FreshService messages (FreshService exit, 2 Dec 2026).
+ * The writer's <img> tag is kept as it was (size, style, alt); its
+ * freshservice.com address was replaced by data-tp-picture="<attachment id>".
+ * Here the address is filled from the app's signed-in attachment download of
+ * THIS ticket, so the picture draws at the writer's size as it did in
+ * FreshService. An id that is not this ticket's file is refused by the server
+ * and the picture shows its alt text.
+ */
+export const TP_PICTURE_SELECTOR = 'img[data-tp-picture]';
+export const hasTicketPictures = (html) => /\sdata-tp-picture\s*=/.test(String(html || ''));
+
+export function fillTicketPictures(root, ticketId) {
+  if (!root || !ticketId) return;
+  root.querySelectorAll(`${TP_PICTURE_SELECTOR}:not([data-filled])`).forEach((img) => {
+    const id = Number(img.getAttribute('data-tp-picture'));
+    if (!Number.isInteger(id) || id <= 0) { img.setAttribute('data-filled', 'failed'); return; }
+    img.setAttribute('data-filled', 'pending');
+    pictureUrl(ticketId, id).then((url) => {
+      if (!img.isConnected) return;
+      img.src = url;
+      img.setAttribute('data-filled', 'yes');
+      img.setAttribute('role', 'button');
+      img.setAttribute('tabindex', '0');
+      if (!img.getAttribute('alt')) img.setAttribute('alt', 'picture');
+    }).catch(() => {
+      img.setAttribute('data-filled', 'failed');
+      if (!img.getAttribute('alt')) img.setAttribute('alt', 'Picture not available');
+    });
+  });
+}
+
+/** The attachment a filled FreshService picture stands for, for the preview (name and type as the picture says). */
+export function copiedPictureFor(img) {
+  const id = Number(img?.getAttribute?.('data-tp-picture'));
+  if (!Number.isInteger(id) || id <= 0 || img.getAttribute('data-filled') !== 'yes') return null;
+  const alt = String(img.getAttribute('alt') || '').trim();
+  return { id, fileName: /\.\w{2,4}$/.test(alt) ? alt : `picture-${id}.png`, contentType: 'image/png' };
+}
+
+/**
+ * Plain message HTML with its copied FreshService pictures filled in (the
+ * ticket list's preview drawer). Same sanitising as SafeHtml.
+ */
+export function TicketHtml({ html, ticketId, className = '' }) {
+  const rootRef = useRef(null);
+  useEffect(() => { fillTicketPictures(rootRef.current, ticketId); });
+  return <div ref={rootRef}><SafeHtml html={html} className={className} /></div>;
+}
+
+/**
  * Renders a message body.
  *  - `inlineImages` + `ticketId`: picture attachments that may be shown in
  *    place of their "[Image: name]" text (thumbnail, click to open).
@@ -168,6 +218,7 @@ export function RichBody({ html, text, onImageRef, className = '', shownImages =
   // pictures back from the cache without a second download.
   useEffect(() => {
     const root = rootRef.current;
+    if (root && ticketId) fillTicketPictures(root, ticketId);
     if (!root || !ticketId || inlineByName.size === 0) return;
     root.querySelectorAll('.tp-img-ref--inline:not([data-filled])').forEach((el) => {
       const attachment = pictureFor(el.getAttribute('data-img'), Number(el.getAttribute('data-img-index')));
@@ -199,12 +250,21 @@ export function RichBody({ html, text, onImageRef, className = '', shownImages =
     const hit = el.hasAttribute('data-img-index') ? pictureFor(name, Number(el.getAttribute('data-img-index'))) : null;
     onImageRef?.(name, hit);
   };
+  // A copied FreshService picture opens in the same attachment preview.
+  const openCopied = (img) => {
+    const hit = copiedPictureFor(img);
+    if (hit) onImageRef?.(hit.fileName, hit);
+    return Boolean(hit);
+  };
   const handleClick = (e) => {
+    if (e.target.matches?.(TP_PICTURE_SELECTOR) && openCopied(e.target)) { e.preventDefault(); return; }
     const el = e.target.closest?.('.tp-img-ref');
     if (el) { e.preventDefault(); open(el); }
   };
   const handleKey = (e) => {
-    if ((e.key === 'Enter' || e.key === ' ') && e.target.classList?.contains('tp-img-ref')) {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    if (e.target.matches?.(TP_PICTURE_SELECTOR) && openCopied(e.target)) { e.preventDefault(); return; }
+    if (e.target.classList?.contains('tp-img-ref')) {
       e.preventDefault(); open(e.target);
     }
   };

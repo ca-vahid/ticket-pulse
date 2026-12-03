@@ -26,6 +26,7 @@ const T = {
     properties: {
       id: { type: 'integer' }, ref: { type: 'string', example: 'TP-1042' },
       url: { type: 'string', nullable: true, description: 'The ticket in the Ticket Pulse app, for people.' },
+      description: { type: 'string', nullable: true, description: 'GET /tickets/{id} only: the opening message as plain text. A picture copied from FreshService reads [Image: picture-N.png]: that file is in GET /tickets/{id}/attachments (same fileName) and downloads from GET /tickets/{id}/attachments/{attachmentId}, subject to the private-note filter.' },
       matchedIn: { type: 'string', enum: ['subject', 'description', 'conversations'], description: 'GET /search/tickets with `in` only: where the best match was.' },
       snippet: { type: 'string', nullable: true, description: 'GET /search/tickets with `in` only: about 300 characters of the description around the first query word.' },
       externalRef: {
@@ -86,7 +87,7 @@ const T = {
     properties: {
       id: { type: 'integer' }, type: { type: 'string' }, author: { type: 'string' },
       authorType: { type: 'string', nullable: true }, isPrivate: { type: 'boolean' },
-      body: { type: 'string' }, at: { type: 'string', format: 'date-time' },
+      body: { type: 'string', description: 'Plain text. A picture copied from FreshService reads [Image: picture-N.png]: that file is in GET /tickets/{id}/attachments (same fileName) and downloads from GET /tickets/{id}/attachments/{attachmentId}, subject to the private-note filter.' }, at: { type: 'string', format: 'date-time' },
     },
   },
   CreateTicket: {

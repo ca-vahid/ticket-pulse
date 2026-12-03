@@ -468,6 +468,13 @@ async function initialize() {
     } catch (e) {
       logger.warn('FS final import driver failed to start (non-fatal):', e.message);
     }
+    // FreshService exit A4 part 2: pictures pasted in descriptions and replies (2 Dec 2026). Idle until armed.
+    try {
+      const { default: fsInlinePictureService } = await import('./services/fsInlinePictureService.js');
+      fsInlinePictureService.start();
+    } catch (e) {
+      logger.warn('FS pictures driver failed to start (non-fatal):', e.message);
+    }
 
     // Entra lookup for requesters that sync or the history import created (QA 09-25 #2).
     try {

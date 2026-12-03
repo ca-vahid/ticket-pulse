@@ -11,11 +11,12 @@ import {
   Loader2, Lock, Mail, MapPin, Pencil, Phone, Sparkles, Trash2, VolumeX, X,
 } from 'lucide-react';
 import {
-  ExternalChip, MirrorChip, OriginChip, LinkedText, PersonAvatar, PriorityDot, ProvenanceChip, SafeHtml, SlaChip, SlaTargetChip, StateChip, StatusPill,
+  ExternalChip, MirrorChip, OriginChip, LinkedText, PersonAvatar, PriorityDot, ProvenanceChip, SlaChip, SlaTargetChip, StateChip, StatusPill,
   TagChip, TypePill, PRIORITY_LABELS, formatDayTime, isConversationEntry, pipelineRunLabel, pipelineTriggerLabel,
   ticketCategoryLabels, timeAgo, freshserviceEnabledFrom,
 } from './ticketUi';
 import FsProvenanceLine from './FsProvenanceLine';
+import { TicketHtml } from './InlineImageBody';
 import AssigneePicker from './AssigneePicker';
 import EscalationNote from './EscalationNote';
 import AiAssignModal from './AiAssignModal';
@@ -661,7 +662,7 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
                 <RecipientsLine to={ticket.toEmails} cc={ticket.ccEmails} compact className="mb-1" />
                 <div className="rounded-lg border border-border/60 bg-card p-2.5 max-h-64 overflow-y-auto settings-scrollbar">
                   {looksLikeHtml(ticket.description) ? (
-                    <SafeHtml html={ticket.description} className="!text-xs" />
+                    <TicketHtml html={ticket.description} ticketId={ticketId} className="!text-xs" />
                   ) : (
                     <LinkedText className="text-xs text-muted-foreground" text={(ticket.descriptionText || ticket.description || '').replace(/\n{3,}/g, '\n\n').trim()} />
                   )}
@@ -839,7 +840,7 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
                   </div>
                   {e.bodyHtml && looksLikeHtml(e.bodyHtml) ? (
                     <div className="max-h-44 overflow-y-auto settings-scrollbar">
-                      <SafeHtml html={e.bodyHtml} className="!text-xs" />
+                      <TicketHtml html={e.bodyHtml} ticketId={ticketId} className="!text-xs" />
                     </div>
                   ) : (
                     <LinkedText className="text-xs text-muted-foreground max-h-44 overflow-y-auto settings-scrollbar" text={String(e.bodyText || e.content || '').replace(/\n{2,}/g, '\n').trim()} />

@@ -198,3 +198,55 @@ describe('SentSignature: the signature that went out with an agent reply', () =>
     expect(container).toBeEmptyDOMElement();
   });
 });
+
+// FreshService exit (2 Dec 2026): pictures copied from FreshService messages keep the writer's tag.
+describe('copied FreshService pictures (data-tp-picture)', () => {
+  const COPIED = '<p>See below</p><img width="100" height="100" style="width:100px;height:100px" alt="Logo" class="inline-image" data-tp-picture="884" loading="lazy"><p>Thanks</p>';
+
+  test('filled from the signed-in download of THIS ticket, at the writer\'s size, nothing else changed', async () => {
+    render(<RichBody html={COPIED} ticketId={60405} onImageRef={() => {}} />);
+    const img = await screen.findByAltText('Logo');
+    await waitFor(() => expect(img).toHaveAttribute('src', 'blob:ticket-60405-file-884'));
+    expect(attachmentObjectUrl).toHaveBeenCalledWith(60405, 884);
+    expect(img).toHaveAttribute('width', '100');
+    expect(img).toHaveAttribute('height', '100');
+    expect(img).toHaveAttribute('loading', 'lazy');
+    expect(img).toHaveAttribute('data-filled', 'yes');
+    expect(img).not.toHaveClass('tp-inline-img');
+    expect(screen.getByText('Thanks')).toBeInTheDocument();
+  });
+
+  test('a click or Enter opens it in the attachment preview with its own id', async () => {
+    const onImageRef = vi.fn();
+    render(<RichBody html={COPIED} ticketId={60405} onImageRef={onImageRef} />);
+    const img = await screen.findByAltText('Logo');
+    await waitFor(() => expect(img).toHaveAttribute('data-filled', 'yes'));
+    fireEvent.click(img);
+    expect(onImageRef).toHaveBeenCalledWith('picture-884.png', { id: 884, fileName: 'picture-884.png', contentType: 'image/png' });
+    fireEvent.keyDown(img, { key: 'Enter' });
+    expect(onImageRef).toHaveBeenCalledTimes(2);
+  });
+
+  test('a picture the server refuses keeps its alt text; one without alt says it is not available', async () => {
+    attachmentObjectUrl.mockRejectedValue(Object.assign(new Error('Not found'), { response: { status: 404 } }));
+    const onImageRef = vi.fn();
+    const { container } = render(<RichBody html={`${COPIED}<img data-tp-picture="885">`} ticketId={60405} onImageRef={onImageRef} />);
+    await waitFor(() => expect(container.querySelectorAll('img[data-filled="failed"]')).toHaveLength(2));
+    expect(container.querySelector('img[data-tp-picture="885"]')).toHaveAttribute('alt', 'Picture not available');
+    expect(container.querySelector('img[data-tp-picture="884"]')).not.toHaveAttribute('src');
+    fireEvent.click(screen.getByAltText('Logo'));
+    expect(onImageRef).not.toHaveBeenCalled();
+  });
+
+  test('without a ticket (no signed-in context) nothing is fetched', () => {
+    render(<RichBody html={COPIED} onImageRef={() => {}} />);
+    expect(attachmentObjectUrl).not.toHaveBeenCalled();
+  });
+
+  test('TicketHtml fills them in the preview drawer the same way', async () => {
+    const { TicketHtml } = await import('./InlineImageBody');
+    render(<TicketHtml html={COPIED} ticketId={77} className="!text-xs" />);
+    const img = await screen.findByAltText('Logo');
+    await waitFor(() => expect(img).toHaveAttribute('src', 'blob:ticket-77-file-884'));
+  });
+});

@@ -18,6 +18,10 @@ prismaMock.$queryRawUnsafe = jest.fn();
 prismaMock.ticketTag = { findFirst: jest.fn(), create: jest.fn() };
 prismaMock.ticketTagLink = { findMany: jest.fn() };
 prismaMock.ticket = { findFirst: jest.fn(), findUnique: jest.fn(), findMany: jest.fn() };
+prismaMock.ticketAttachment = { findMany: jest.fn(), findFirst: jest.fn() };
+prismaMock.ticketThreadEntry = { findMany: jest.fn() };
+const attachmentServiceMock = { openDownload: jest.fn() };
+jest.unstable_mockModule('../src/services/attachmentService.js', () => ({ default: attachmentServiceMock }));
 const similarMock = { search: jest.fn() };
 const fsStatusMock = { isFreshServiceBorn: jest.fn(), changeFsBornStatus: jest.fn() };
 const alertMock = { record: jest.fn() };
@@ -180,6 +184,60 @@ describe('read limits on the credential', () => {
     await request(app()).get('/api/v1/search/tickets?q=phone&in=conversations').expect(200);
     expect(prismaMock.$queryRawUnsafe.mock.calls[0][0]).not.toContain('is_private');
     expect(prismaMock.ticket.findFirst).not.toHaveBeenCalled();
+  });
+
+  // 2 Dec 2026 (API Dev): files of private notes stay with private notes.
+  test('private notes off: private-note files are neither listed nor downloadable; ticket-level and public files are', async () => {
+    apiKey = LIMITED;
+    prismaMock.ticket.findFirst.mockResolvedValue({ internalCategoryId: 52, internalSubcategoryId: 22 });
+    prismaMock.ticketThreadEntry.findMany.mockResolvedValue([{ id: 2 }]);
+    prismaMock.ticketAttachment.findMany.mockResolvedValue([{ id: 11, fileName: 'invoice.pdf' }]);
+    await request(app()).get('/api/v1/tickets/901/attachments').expect(200);
+    expect(prismaMock.ticketThreadEntry.findMany).toHaveBeenCalledWith({ where: { ticketId: 901, isPrivate: true }, select: { id: true } });
+    expect(prismaMock.ticketAttachment.findMany.mock.calls[0][0].where).toEqual({ ticketId: 901, workspaceId: 8, OR: [{ threadEntryId: null }, { threadEntryId: { notIn: [2] } }] });
+
+    prismaMock.ticketAttachment.findFirst.mockResolvedValue({ threadEntryId: 2 });
+    await request(app()).get('/api/v1/tickets/901/attachments/12').expect(404);
+    expect(attachmentServiceMock.openDownload).not.toHaveBeenCalled();
+
+    const { Readable } = await import('node:stream');
+    attachmentServiceMock.openDownload.mockResolvedValue({ attachment: { fileName: 'a.png', contentType: 'image/png' }, stream: Readable.from([Buffer.from('x')]) });
+    prismaMock.ticketAttachment.findFirst.mockResolvedValue({ threadEntryId: null });
+    await request(app()).get('/api/v1/tickets/901/attachments/13').expect(200);
+    prismaMock.ticketAttachment.findFirst.mockResolvedValue({ threadEntryId: 1 });
+    await request(app()).get('/api/v1/tickets/901/attachments/14').expect(200);
+    expect(attachmentServiceMock.openDownload).toHaveBeenCalledTimes(2);
+  });
+
+  test('private notes on (the default): every file is listed and downloadable, with no extra lookups', async () => {
+    prismaMock.ticketAttachment.findMany.mockResolvedValue([{ id: 11 }, { id: 12 }]);
+    const res = await request(app()).get('/api/v1/tickets/901/attachments').expect(200);
+    expect(res.body.data).toHaveLength(2);
+    expect(prismaMock.ticketAttachment.findMany.mock.calls[0][0].where).toEqual({ ticketId: 901, workspaceId: 8 });
+    const { Readable } = await import('node:stream');
+    attachmentServiceMock.openDownload.mockResolvedValue({ attachment: { fileName: 'n.png', contentType: 'image/png' }, stream: Readable.from([Buffer.from('x')]) });
+    await request(app()).get('/api/v1/tickets/901/attachments/12').expect(200);
+    expect(prismaMock.ticketThreadEntry.findMany).not.toHaveBeenCalled();
+    expect(prismaMock.ticketAttachment.findFirst).not.toHaveBeenCalled();
+  });
+
+  // 2 Dec 2026 (API Dev): pictures copied from FreshService are named in the text where they were.
+  test('a copied FreshService picture reads [Image: name] in the description and conversation text; other text is unchanged', async () => {
+    prismaMock.ticket.findFirst.mockResolvedValue({ internalCategoryId: 52, internalSubcategoryId: 22 });
+    ticketServiceMock.getTicket.mockResolvedValue({
+      id: 901, subject: 'Printer error',
+      description: '<p>The screen says:</p><p><img width="600" alt="picture-1037.png" data-tp-picture="77" loading="lazy"></p><p>Help</p>',
+      descriptionText: 'The screen says: Help',
+      thread: [
+        { id: 1, eventType: 'reply', bodyText: 'See below Thanks', bodyHtml: '<p>See below</p><img data-tp-picture="78"><p>Thanks</p>', isPrivate: false },
+        { id: 2, eventType: 'reply', bodyText: 'Plain reply.', bodyHtml: '<p>Plain <b>reply</b>.</p>', isPrivate: false },
+      ],
+    });
+    const t = await request(app()).get('/api/v1/tickets/901').expect(200);
+    expect(t.body.data.description).toBe('The screen says:\n\n[Image: picture-1037.png]\n\nHelp');
+    const c = await request(app()).get('/api/v1/tickets/901/conversations').expect(200);
+    expect(c.body.data[0].body).toBe('See below\n\n[Image: picture-78.png]\nThanks');
+    expect(c.body.data[1].body).toBe('Plain reply.');
   });
 
   test('similar-search hits in a hidden category are dropped', async () => {

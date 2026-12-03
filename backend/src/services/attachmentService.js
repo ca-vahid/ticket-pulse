@@ -610,7 +610,9 @@ class AttachmentService {
 
   async listForTicket(ticketId, workspaceId) {
     const rows = await prisma.ticketAttachment.findMany({
-      where: { ticketId, workspaceId },
+      // Pictures copied from FreshService messages (source 'fs_inline', 2 Dec 2026) are part of
+      // their message: shown where the writer put them, never in the attachment list.
+      where: { ticketId, workspaceId, source: { not: 'fs_inline' } },
       orderBy: { id: 'asc' },
       select: {
         id: true, fileName: true, contentType: true, sizeBytes: true,
