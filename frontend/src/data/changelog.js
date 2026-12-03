@@ -1,6 +1,14 @@
-export const APP_VERSION = '4.4.39-preview';
+export const APP_VERSION = '4.4.40-preview';
 
 export const changelog = [
+  {
+    version: '4.4.40-preview',
+    date: 'December 2, 2026',
+    entries: [
+      { type: 'fixed', html: '<strong>Separate invoices are no longer held as a flood</strong> &mdash; when a billing platform sends one e-mail per invoice with the same subject, each mail with an invoice number not seen earlier in the run now becomes its own ticket instead of waiting in Mail review (at most 10 extra per subject at a time; automatic replies and acknowledgements are still held).' },
+      { type: 'improved', html: '<strong>Repeat invoice reminders: a careful look first</strong> &mdash; a reminder from the same sender, with the same invoice number, on the same e-mail thread as one ticket can be added to that ticket automatically. It starts in Shadow: the mail is still held, and Mail review records what would have happened.' },
+    ],
+  },
   {
     version: '4.4.39-preview',
     date: 'December 1, 2026',

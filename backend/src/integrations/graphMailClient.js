@@ -799,6 +799,9 @@ export function mapGraphMessageForIngest(e) {
     references: headers.references || null,
     autoSubmitted: headers['auto-submitted'] || null,
     precedence: headers.precedence || null,
+    // 2 Dec 2026: what the receiving server found about the sender's domain (dmarc=, compauth=).
+    // Adding a repeat invoice reminder to its ticket on its own needs a pass here.
+    authenticationResults: headers['authentication-results'] || null,
     // 24 Nov 2026 (mail loop): Ticket Pulse's own mark — `X-Ticket-Pulse-Mail`
     // on workflow e-mails, or any `X-Ticket-Pulse-*` header (the SMTP lane's
     // delivery ids). Intake never makes a ticket of its own mail.
