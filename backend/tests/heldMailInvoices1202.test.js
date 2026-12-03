@@ -61,6 +61,8 @@ jest.unstable_mockModule('../src/services/ticketActivityRepository.js', () => ({
 jest.unstable_mockModule('../src/services/mailboxHoldService.js', () => ({ default: holdMock }));
 jest.unstable_mockModule('../src/routes/sse.routes.js', () => ({ default: {}, sseManager: { broadcast: jest.fn() } }));
 jest.unstable_mockModule('../src/utils/logger.js', () => ({ default: loggerMock }));
+const neverNoiseMock = { evaluateNeverNoise: jest.fn(async () => ({ vetoed: false, ruleId: null, ruleName: null })) };
+jest.unstable_mockModule('../src/services/noiseRuleService.js', () => ({ default: neverNoiseMock }));
 
 const { default: ingest, sameInvoiceAttachKey, sameInvoiceAttachMode } = await import('../src/services/mailboxIngestService.js');
 const {
@@ -254,6 +256,28 @@ describe('1. burst guard: distinct invoices are not a burst', () => {
     for (let i = 0; i < 5; i += 1) outcomes.push(await ingest.processEmail(front, mail({ subject: 'Backup job failed', bodyText: 'The nightly job failed.' }), senderCreates));
     expect(outcomes).toEqual(['created', 'created', 'created', 'held', 'held']);
     expect(holdMock.holdMessage.mock.calls[0][2]).toMatchObject({ reason: 'sender_burst', decision: { rule: 'sender_burst', details: { kind: 'same_subject', cap: 3 } } });
+  });
+
+  test('a sender a never_noise rule vouches for is never held as a burst (outage backup alerts)', async () => {
+    neverNoiseMock.evaluateNeverNoise.mockResolvedValue({ vetoed: true, ruleId: 9, ruleName: 'Monitoring backup' });
+    try {
+      const senderCreates = new Map();
+      const outcomes = [];
+      for (let i = 0; i < 5; i += 1) outcomes.push(await ingest.processEmail(front, mail({ subject: 'Backup job failed', bodyText: 'The nightly job failed.' }), senderCreates));
+      expect(outcomes).toEqual(Array(5).fill('created'));
+      expect(holdMock.holdMessage).not.toHaveBeenCalled();
+      expect(loggerMock.info).toHaveBeenCalledWith(expect.stringContaining('never-noise rule "Monitoring backup"'));
+    } finally {
+      neverNoiseMock.evaluateNeverNoise.mockResolvedValue({ vetoed: false, ruleId: null, ruleName: null });
+    }
+  });
+
+  test('a failed never-noise lookup keeps the burst hold', async () => {
+    neverNoiseMock.evaluateNeverNoise.mockRejectedValueOnce(new Error('db down'));
+    const senderCreates = new Map();
+    const outcomes = [];
+    for (let i = 0; i < 4; i += 1) outcomes.push(await ingest.processEmail(front, mail({ subject: 'Backup job failed', bodyText: 'The nightly job failed.' }), senderCreates));
+    expect(outcomes).toEqual(['created', 'created', 'created', 'held']);
   });
 
   test('repeats of the same invoice number are still a burst', async () => {

@@ -1638,10 +1638,27 @@ class MailboxIngestService {
       senderCreates.set(passKey, passes + 1);
       logger.info(`Mailbox ingest: burst guard: distinct reference ${distinct}, not a duplicate ("${email.subject}" from ${senderKey})`);
     }
-    const over = sameSubject >= MAX_SAME_SUBJECT_CREATES_PER_CYCLE && !distinct
+    let over = sameSubject >= MAX_SAME_SUBJECT_CREATES_PER_CYCLE && !distinct
       ? { kind: 'same_subject', cap: MAX_SAME_SUBJECT_CREATES_PER_CYCLE }
       : sameShape >= MAX_SAME_SHAPE_CREATES_PER_CYCLE ? { kind: 'same_shape', cap: MAX_SAME_SHAPE_CREATES_PER_CYCLE }
         : total >= MAX_CREATES_PER_SENDER_PER_CYCLE ? { kind: 'sender_total', cap: MAX_CREATES_PER_SENDER_PER_CYCLE } : null;
+    // 2 Dec 2026 (API Dev): a sender a never_noise rule vouches for (a monitoring
+    // backup channel) writes most during a real outage — exactly when the cap trips.
+    // Its mail is never held as a burst. A failed rule lookup keeps the hold.
+    if (over) {
+      const veto = await Promise.resolve()
+        .then(async () => {
+          const { default: noiseRuleService } = await import('./noiseRuleService.js');
+          return noiseRuleService.evaluateNeverNoise(connection.workspaceId, {
+            subject: email.subject || null, description: referenceBodyHead(email), requesterEmail: senderKey,
+          });
+        })
+        .catch(() => null);
+      if (veto?.vetoed) {
+        logger.info(`Mailbox ingest: burst guard: never-noise rule "${veto.ruleName}" vouches for ${senderKey}, not held ("${email.subject}")`);
+        over = null;
+      }
+    }
     if (over) {
       const what = over.kind === 'same_subject' ? 'look-alike' : over.kind === 'same_shape' ? 'same-words' : 'per-sender';
       // Never dropped, on any mailbox: a person decides (30 days of IT had two such bursts).
