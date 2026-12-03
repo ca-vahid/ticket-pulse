@@ -6,6 +6,17 @@ import logger from '../utils/logger.js';
 import { paragraphSpacing, prepareOutboundEmail } from '../utils/emailHtmlHardening.js';
 import { rememberSentMessageId } from '../utils/recentSentMessageIds.js';
 
+/**
+ * File name for an e-mail attached to an e-mail: its subject plus .eml, with the
+ * characters Windows and our storage refuse taken out ("FW: Invoice 4/12" ->
+ * "FW_ Invoice 4_12.eml").
+ */
+export function attachedEmailFileName(subject) {
+  // eslint-disable-next-line no-control-regex -- strip control characters from a subject
+  const base = String(subject || '').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_').replace(/\s+/g, ' ').trim().slice(0, 150);
+  return `${base || 'Attached e-mail'}.eml`;
+}
+
 class GraphMailClient {
   constructor() {
     this._client = null;
@@ -129,8 +140,37 @@ class GraphMailClient {
   }
 
   /**
-   * File attachments for a message (base64 content). Item/reference
-   * attachments are skipped; oversized files are reported but not fetched.
+   * Every message in a folder received in [since, until], oldest first, paged
+   * (4.4.41). For the re-check and the nightly safety net: the newest-N read
+   * above can't reach back past a busy day, so a window is read in full up to
+   * `max` messages. folder: 'inbox' | 'junkemail'.
+   */
+  async getFolderMessagesInWindow(mailbox, { folder = 'inbox', since, until = null, max = 2000 } = {}) {
+    const client = this._getClient();
+    const filters = [`receivedDateTime ge ${since.toISOString()}`];
+    if (until) filters.push(`receivedDateTime le ${until.toISOString()}`);
+    const out = [];
+    let response = await client
+      .api(`/users/${mailbox}/mailFolders/${folder}/messages`)
+      .filter(filters.join(' and '))
+      .orderby('receivedDateTime asc')
+      .top(Math.min(max, 250))
+      .select(INGEST_MESSAGE_SELECT)
+      .get();
+    for (;;) {
+      out.push(...(response.value || []).map(mapGraphMessageForIngest));
+      const next = response['@odata.nextLink'];
+      if (!next || out.length >= max) break;
+      response = await client.api(next).get();
+    }
+    return { emails: out.slice(0, max), truncated: out.length >= max };
+  }
+
+  /**
+   * File attachments for a message (base64 content). An e-mail attached to the
+   * e-mail (Outlook item attachment, 4.4.41) is saved as a .eml file from its
+   * MIME; reference (cloud link) attachments are skipped; oversized files are
+   * reported but not fetched.
    */
   async getMessageAttachments(mailbox, messageId, { maxBytes = 25 * 1024 * 1024 } = {}) {
     const client = this._getClient();
@@ -142,6 +182,31 @@ class GraphMailClient {
       const files = [];
       const skipped = [];
       for (const a of all) {
+        // 2 Dec 2026 (TP-14871): 20 attached e-mails in 30 days were dropped, most of
+        // them AP/AR invoice threads. Graph gives an attached message's MIME at $value.
+        if (a['@odata.type'] === '#microsoft.graph.itemAttachment') {
+          if ((a.size || 0) > maxBytes) { skipped.push({ name: a.name, reason: 'too_large' }); continue; }
+          try {
+            const raw = await client
+              .api(`/users/${mailbox}/messages/${messageId}/attachments/${a.id}/$value`)
+              .responseType('arraybuffer') // ResponseType.ARRAYBUFFER
+              .get();
+            const buffer = Buffer.from(raw);
+            if (!buffer.length) throw new Error('empty item');
+            files.push({
+              name: attachedEmailFileName(a.name),
+              contentType: 'message/rfc822',
+              sizeBytes: buffer.length,
+              buffer,
+              contentId: null,
+              isInline: false,
+            });
+          } catch (err) {
+            logger.warn('Graph API: attached e-mail could not be read', { mailbox, messageId, name: a.name, error: err.message });
+            skipped.push({ name: a.name, reason: 'item_unreadable' });
+          }
+          continue;
+        }
         const isFile = a['@odata.type'] === '#microsoft.graph.fileAttachment' && a.contentBytes;
         if (!isFile) { skipped.push({ name: a.name, reason: 'not_a_file' }); continue; }
         if ((a.size || 0) > maxBytes) { skipped.push({ name: a.name, reason: 'too_large' }); continue; }

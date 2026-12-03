@@ -48,6 +48,7 @@ export const HOLD_REASONS = Object.freeze([
   'sender_burst', // helpdesk mailbox: more new mail from one sender in a cycle than the cap; never dropped
   'ingest_error', // helpdesk mailbox: creating the ticket or the reply failed; a person decides, nothing is lost
   'meeting_invite', // QA 11-09 #8: a plain meeting invite or response; not a ticket unless a person makes it one
+  'junk_folder', // 4.4.41: Outlook put it in Junk; the nightly check brings it here so a person decides
   // 11 Nov 2026: it would have become a new ticket, but a ticket about the same matter exists
   // (same subject, or a shared invoice / PO number), open or closed. candidates = [{ ticketId, why }].
   'possible_follow_up',
@@ -66,6 +67,7 @@ export const HOLD_REASON_LABELS = Object.freeze({
   sender_burst: 'Many look-alike e-mails at once',
   ingest_error: 'Could not be filed',
   meeting_invite: 'Meeting invite',
+  junk_folder: 'Found in Junk',
   possible_follow_up: 'Looks like a follow-up to an existing ticket',
   own_mailbox_requester: 'From one of our own team mailboxes',
 });
@@ -900,6 +902,7 @@ export const REASON_WORDS = {
   sender_burst: 'many look-alike e-mails arrived at once, so the extra ones wait',
   ingest_error: 'it could not be filed',
   meeting_invite: 'a meeting invite',
+  junk_folder: 'Outlook put it in the Junk folder',
   possible_follow_up: 'it looks like a follow-up to an existing ticket',
   own_mailbox_requester: 'it would have been a ticket for one of our own team mailboxes',
 };

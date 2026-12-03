@@ -1,6 +1,18 @@
-export const APP_VERSION = '4.4.40-preview';
+export const APP_VERSION = '4.4.41-preview';
 
 export const changelog = [
+  {
+    version: '4.4.41-preview',
+    date: 'December 2, 2026',
+    entries: [
+      { type: 'fixed', html: '<strong>E-mails attached to e-mails are kept</strong> &mdash; when someone attaches an Outlook e-mail to their message (a forwarded agreement, an invoice thread), it now lands on the ticket as a .eml file you can download and open in Outlook. Before, it was dropped; 21 were missed in the last 30 days, most of them in Accounts Payable and Receivable, and all 21 have been put back.' },
+      { type: 'fixed', html: '<strong>Mail that fails to file is kept in every mailbox</strong> &mdash; when filing an e-mail fails (a database hiccup, a timeout), it now goes to Mail review in Accounting too, as it already did in IT. Before, Accounting&rsquo;s intake moved past it for good; that is how some invoices from 12 November never became tickets.' },
+      { type: 'fixed', html: '<strong>Files on mail read the moment it arrives</strong> &mdash; an e-mail read a second after it landed could still say it had no attachments while Outlook finished the file, so its invoice was never saved (TP-11478). Ticket Pulse now always checks for files.' },
+      { type: 'new', html: '<strong>Nightly mailbox safety net</strong> &mdash; every night at 2:40 AM, Ticket Pulse re-reads the last two days of each ticket mailbox and files anything intake missed. E-mail that Outlook put in <em>Junk</em> goes to Mail review as &ldquo;Found in Junk&rdquo; for a person to check; it is never filed on its own.' },
+      { type: 'improved', html: '<strong>&ldquo;Attachments not saved&rdquo; note</strong> &mdash; when a file can&rsquo;t be saved (over 25 MB, a cloud link, an unreadable attached e-mail), the ticket gets a private note naming each file and the mailbox that still has the original. Before, the warning was hidden in the plain-text copy.' },
+      { type: 'improved', html: '<strong>Skipped mail is recorded in every mailbox</strong> &mdash; Mail review &rarr; Skipped now lists what Accounting&rsquo;s intake left alone and why, as IT&rsquo;s does. Settings &rarr; Ticket Mailboxes &rarr; Re-check can now read a closed window (from and to) and the Junk folder.' },
+    ],
+  },
   {
     version: '4.4.40-preview',
     date: 'December 2, 2026',

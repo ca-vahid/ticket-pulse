@@ -54,6 +54,8 @@ function whyHeld(row) {
     return 'This mailbox is set to never open new tickets from emails it cannot match.';
   case 'ingest_error':
     return 'Ticket Pulse tried to file it and the step failed. Nothing was lost.';
+  case 'junk_folder':
+    return 'Outlook put it in Junk. Check it is genuine before you file it.';
   default:
     return HOLD_REASON_META[row?.reason]?.help || 'It could not be filed automatically.';
   }

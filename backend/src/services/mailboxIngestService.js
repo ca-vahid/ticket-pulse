@@ -692,6 +692,9 @@ class MailboxIngestService {
   async _ingestBatch(connection, emails, since) {
     const senderCreates = new Map();
     let latest = since;
+    // 2 Dec 2026: the earliest message we could neither file nor hold. The cursor stops
+    // just before it so the next pass tries again (accounting lost invoices on 12 Nov).
+    let firstUnkept = null;
     const results = { matchedReplies: 0, created: 0, held: 0, skipped: 0 };
     for (const email of emails) {
       if (email.receivedAt > latest) latest = email.receivedAt;
@@ -703,16 +706,23 @@ class MailboxIngestService {
         else results.skipped += 1;
       } catch (err) {
         logger.warn(`Mailbox ingest failed for message ${email.id} (${connection.address}): ${err.message}`);
-        if (isHelpdeskMailbox(connection)) {
-          // The cursor moves on after this batch, so a failure here used to lose the mail for good.
-          const outcome = await this._holdOrFallback(connection, email, {
-            kind: 'ingest_error', decision: { rule: 'ingest_error', details: { error: String(err.message).slice(0, 400) } },
-          }, 'ingest_error', new Map()).catch(() => 'skipped');
-          if (outcome === 'held') results.held += 1; else results.skipped += 1;
+        // Every mailbox, not only help desks (2 Dec 2026): the cursor moves on after this
+        // batch, so a failure here lost the mail for good in Accounting.
+        const outcome = await this._holdOrFallback(connection, email, {
+          kind: 'ingest_error', decision: { rule: 'ingest_error', details: { error: String(err.message).slice(0, 400) } },
+        }, 'ingest_error', new Map()).catch(() => 'skipped');
+        if (outcome === 'held' || outcome === 'created') {
+          if (outcome === 'held') results.held += 1; else results.created += 1;
         } else {
           results.skipped += 1;
+          if (email.receivedAt && (!firstUnkept || email.receivedAt < firstUnkept)) firstUnkept = email.receivedAt;
         }
       }
+    }
+    if (firstUnkept) {
+      const back = new Date(new Date(firstUnkept).getTime() - 1);
+      if (back < latest) latest = back > since ? back : since;
+      logger.warn(`Mailbox ${connection.address}: a message from ${new Date(firstUnkept).toISOString()} could not be filed or held — the next pass reads again from there`);
     }
     return { results, latest };
   }
@@ -1277,7 +1287,8 @@ class MailboxIngestService {
     if (match?.skip) {
       recordIngestSkip(connection.workspaceId, match.reason);
       logger.info(`Mailbox ingest decision: skip (${match.reason}) for "${email.subject}" from ${email.from}${match.ticketId ? ` — FreshService ticket ${match.ticketId} receives this mail itself` : ''}`);
-      if (helpdesk) await this._recordSkipped(connection, email, match.reason);
+      // Every mailbox keeps a record (2 Dec 2026): Accounting's skips left no trace at all.
+      await this._recordSkipped(connection, email, match.reason);
       return 'skipped';
     }
     if (match?.hold) {
@@ -1331,6 +1342,7 @@ class MailboxIngestService {
       if (await fsTakesThisMail(connection.workspaceId, email, ticket)) {
         recordIngestSkip(connection.workspaceId, 'freshservice_ref');
         logger.info(`Mailbox ingest decision: skip (freshservice_ref, body) for "${email.subject}" from ${email.from} — FreshService ticket ${ticket.id} receives this mail itself`);
+        await this._recordSkipped(connection, email, 'freshservice_ref');
         return 'skipped';
       }
       await this.ingestReply(connection, ticket, email, 'fs_body_ref', { agent, ctx });
@@ -1944,17 +1956,42 @@ class MailboxIngestService {
    * dropped — everything that WAS ingested or held dedupes on its Message-ID.
    * dryRun reports what each message WOULD do and writes nothing.
    */
-  async recheckInbox(connection, { since, dryRun = true, top = 250, asOfArrival = false } = {}) {
+  async recheckInbox(connection, { since, until = null, folder = 'inbox', dryRun = true, top = 250, asOfArrival = false } = {}) {
     const sinceDate = since instanceof Date ? since : new Date(since);
     if (Number.isNaN(sinceDate.getTime())) throw Object.assign(new Error('since must be a date'), { statusCode: 400 });
+    const untilDate = until ? (until instanceof Date ? until : new Date(until)) : null;
+    if (untilDate && Number.isNaN(untilDate.getTime())) throw Object.assign(new Error('until must be a date'), { statusCode: 400 });
+    const junk = folder === 'junkemail';
     connection = await this._withAliases(connection);
-    const emails = await graphMailClient.getInboxMessagesForIngest(connection.address, sinceDate, Math.min(Math.max(Number(top) || 250, 1), 500));
+    // 4.4.41: with `until` (or for Junk) the whole window is read, oldest first. Without it,
+    // the newest `top` since `since` (the old behaviour, which can't reach back past a busy day).
+    let emails;
+    let truncated = false;
+    if (untilDate || junk) {
+      const got = await graphMailClient.getFolderMessagesInWindow(connection.address, { folder: junk ? 'junkemail' : 'inbox', since: sinceDate, until: untilDate, max: 2000 });
+      emails = got.emails;
+      truncated = got.truncated;
+    } else {
+      emails = await graphMailClient.getInboxMessagesForIngest(connection.address, sinceDate, Math.min(Math.max(Number(top) || 250, 1), 500));
+    }
     const results = [];
     const senderCreates = new Map();
     for (const email of emails) {
       const base = { subject: email.subject, from: email.from, receivedAt: email.receivedAt || null, internetMessageId: email.internetMessageId || null };
       try {
         if (await this._alreadyIngested(connection, email.internetMessageId)) { results.push({ ...base, outcome: 'already_ingested' }); continue; }
+        if (junk) {
+          // Junk is never filed on its own: a person looks at it in Mail review (2 Dec 2026,
+          // a vendor's "Updated Banking Details" form sat in Junk unseen).
+          if (await this._heldRowExists(connection, email)) { results.push({ ...base, outcome: 'already_held' }); continue; }
+          if (dryRun) { results.push({ ...base, outcome: 'would_hold', reason: 'junk_folder' }); continue; }
+          // Straight to the hold queue: never the "create when the queue is down" fallback.
+          const { default: holdService } = await import('./mailboxHoldService.js');
+          await holdService.holdMessage(connection, email, { reason: 'junk_folder', decision: { rule: 'junk_folder', details: { folder: 'Junk Email' } } });
+          this._rememberHeld(email.internetMessageId);
+          results.push({ ...base, outcome: 'held', reason: 'junk_folder' });
+          continue;
+        }
         if (!dryRun) {
           const outcome = await this.ingestSingleMessage(connection, email, senderCreates);
           results.push({ ...base, outcome });
@@ -1996,7 +2033,7 @@ class MailboxIngestService {
     }
     const counts = {};
     for (const r of results) counts[r.outcome] = (counts[r.outcome] || 0) + 1;
-    return { scanned: emails.length, since: sinceDate.toISOString(), dryRun: Boolean(dryRun), counts, results };
+    return { scanned: emails.length, since: sinceDate.toISOString(), until: untilDate ? untilDate.toISOString() : null, folder: junk ? 'junkemail' : 'inbox', truncated, dryRun: Boolean(dryRun), counts, results };
   }
 
   /** Rung 1b lookup — OR over provider_message_id + message_id, falling back pre-RL-5. */
@@ -2082,19 +2119,33 @@ class MailboxIngestService {
   }
 
   async _captureAttachments(connection, email, ticket, threadEntryId = null, prefetched = null, stored = null) {
-    if (!email.hasAttachments && !prefetched) return '';
+    // 2 Dec 2026 (TP-11478, Sandman invoice): a message read a second after it arrived can
+    // still say hasAttachments=false while Exchange finishes the file, so the flag is not
+    // trusted any more. Without it, only real (non-inline) files are kept.
+    const flagged = Boolean(email.hasAttachments || prefetched);
     try {
       const { default: attachmentService } = await import('./attachmentService.js');
       if (!attachmentService.isConfigured()) {
-        return '\n\n[This email had attachments — attachment storage is not configured, view the original in the mailbox.]';
+        return flagged ? '\n\n[This email had attachments — attachment storage is not configured, view the original in the mailbox.]' : '';
       }
-      const { files: all, skipped } = prefetched || await graphMailClient.getMessageAttachments(connection.address, email.id);
+      const got = prefetched || await graphMailClient.getMessageAttachments(connection.address, email.id);
+      if (!got) return '';
+      const { files: all, skipped = [] } = got;
+      if (!flagged && got.error) return '';
+      if (got.error) {
+        // The list itself could not be read: say so on the ticket instead of filing it bare.
+        await this._noteAttachmentsNotSaved(connection, email, ticket, [{ name: 'the attachments', reason: 'capture_failed' }]);
+        return '\n\n[This email had attachments — they could not be imported. View the original in the mailbox.]';
+      }
       // With the body's pictures resolved: keep real files and the pictures the body shows; an
       // inline part the body never points at (or a dropped logo) is not an attachment anyone sent.
       // 16 Nov 2026 (FS #251107, TP-11488): the e-mail's own inline flag decides, not the
       // content id. Outlook gives every attachment a content id, so a 278 KB invoice PDF
       // (isInline false) was read as an unused inline picture and dropped since 4.2.56.
-      const files = prefetched ? (all || []).filter((f) => (f.isInline === true ? Boolean(f.inlineName) : true)) : all;
+      const files = prefetched
+        ? (all || []).filter((f) => (f.isInline === true ? Boolean(f.inlineName) : true))
+        : (flagged ? all : (all || []).filter((f) => f.isInline !== true));
+      if (!flagged && !files.length && !(skipped || []).length) return '';
       // 4.4.08: how many documents this mail carried (a subject's invoice number
       // belongs to one of them). Only body pictures (`inlineName`) count as inline:
       // Apple Mail flags attached PDFs inline too.
@@ -2125,11 +2176,14 @@ class MailboxIngestService {
         });
       }
       if (skipped.length > 0) {
+        await this._noteAttachmentsNotSaved(connection, email, ticket, skipped);
         return `\n\n[${skipped.length} attachment(s) could not be imported: ${skipped.map((s) => s.name).join(', ')}]`;
       }
       return '';
     } catch (err) {
       logger.warn(`Email attachment capture failed (non-fatal): ${err.message}`);
+      if (!flagged) return '';
+      await this._noteAttachmentsNotSaved(connection, email, ticket, [{ name: 'the attachments', reason: 'capture_failed' }]).catch(() => {});
       return '\n\n[This email had attachments — they could not be imported. View the original in the mailbox.]';
     }
   }
@@ -3259,6 +3313,42 @@ class MailboxIngestService {
 
     logger.info(`Inbound email created ${ticket.displayRef} (from ${email.from}: "${subject}"${intake?.decision?.rule ? `, rule ${intake.decision.rule}` : ''}${heldReply ? `, from held #${heldReply.heldMessageId} by ${heldReply.resolvedBy || '?'}${forcedRequester ? ` for ${forcedRequester}` : ''}` : ''})`);
     return ticket;
+  }
+
+  /**
+   * A private note on the ticket for files the e-mail carried that we could not
+   * save (2 Dec 2026). The "[N attachment(s) could not be imported]" line only
+   * reached the plain-text copy, which the ticket page never shows.
+   */
+  async _noteAttachmentsNotSaved(connection, email, ticket, skipped) {
+    if (!ticket?.id || !Array.isArray(skipped) || !skipped.length) return;
+    const why = (r) => ({
+      too_large: 'over 25 MB',
+      not_a_file: 'a cloud link, not a file',
+      item_unreadable: "an attached e-mail that couldn't be read",
+      capture_failed: 'Outlook could not hand them over just then',
+    }[r] || "couldn't be stored");
+    const list = skipped.map((f) => `${f.name || 'attachment'} (${why(f.reason)})`).join('; ');
+    const text = `Ticket Pulse couldn't save ${skipped.length === 1 ? 'a file' : `${skipped.length} files`} from ${email.from || 'this e-mail'}: ${list}. The original e-mail is still in ${connection.address}; open it in Outlook to get ${skipped.length === 1 ? 'it' : 'them'}.`;
+    await prisma.ticketThreadEntry.create({
+      data: {
+        ticketId: ticket.id,
+        workspaceId: connection.workspaceId,
+        source: 'email_inbound',
+        eventType: 'note',
+        actorName: SYSTEM_ACTOR.name,
+        actorEmail: SYSTEM_ACTOR.email,
+        authorType: 'system',
+        incoming: false,
+        isPrivate: true,
+        visibility: 'private',
+        bodyText: text,
+        content: text,
+        occurredAt: new Date(),
+        title: 'Attachments not saved',
+        rawPayload: { attachmentsNotSaved: { messageId: email.internetMessageId || null, mailbox: connection.address, files: skipped.map((f) => ({ name: f.name || null, reason: f.reason || null })) } },
+      },
+    }).catch((err) => logger.warn(`Attachments-not-saved note failed for ticket ${ticket.id} (non-fatal): ${err.message}`));
   }
 
   async _noteUnparsedForward(connection, ticket, email, intake) {

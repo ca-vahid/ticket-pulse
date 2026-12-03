@@ -48,6 +48,12 @@ export const HOLD_REASON_META = {
     tone: 'slate',
     help: 'Creating the ticket or adding the reply failed. Nothing was lost; a person decides.',
   },
+  // 4.4.41: the nightly check found it in Junk; a person decides whether it is real.
+  junk_folder: {
+    label: 'Found in Junk',
+    tone: 'amber',
+    help: 'Outlook put this e-mail in the Junk folder, so it never reached intake. Check it is genuine before you attach it or create a ticket; banking-change requests in Junk are a common fraud.',
+  },
   // QA 11-09: meeting invitations sent to a ticket mailbox are held, not ticketed.
   meeting_invite: {
     label: 'Meeting invite',
