@@ -77,6 +77,7 @@ class ScheduledSyncService {
       this.startUrgentResponseDigest();
       this.startPersonalKeyExpirySweep();
       this.startAttachmentNamingCatchUp();
+      this.startMailboxSafetyNet();
 
       this._started = true;
       logger.info(`Scheduled sync started for ${workspaces.length} workspace(s)`);
@@ -761,6 +762,30 @@ class ScheduledSyncService {
     }
   }
 
+  /**
+   * Nightly mailbox safety net (4.4.41): 02:40 Pacific, re-reads the last 48 hours
+   * of every ingest mailbox through normal intake and sends Junk mail to Mail
+   * review (mailboxSafetyNetService). Production only unless MAILBOX_SAFETY_NET=true;
+   * MAILBOX_SAFETY_NET=false is the kill switch.
+   */
+  startMailboxSafetyNet() {
+    this.stopMailboxSafetyNet();
+    this.mailboxSafetyNetJob = null;
+    import('./mailboxSafetyNetService.js').then(({ safetyNetEnabled, SAFETY_NET_CRON, runMailboxSafetyNet }) => {
+      if (!safetyNetEnabled()) return;
+      this.mailboxSafetyNetJob = cron.schedule(SAFETY_NET_CRON, () => {
+        runMailboxSafetyNet().catch((error) => logger.warn(`Mailbox safety net failed (non-fatal): ${error.message}`));
+      }, { scheduled: true, timezone: 'America/Vancouver' });
+    }).catch((error) => logger.warn(`Mailbox safety net not scheduled: ${error.message}`));
+  }
+
+  stopMailboxSafetyNet() {
+    if (this.mailboxSafetyNetJob) {
+      this.mailboxSafetyNetJob.stop();
+      this.mailboxSafetyNetJob = null;
+    }
+  }
+
   stopMailboxHoldDigest() {
     if (this.mailboxHoldDigestJob) {
       this.mailboxHoldDigestJob.stop();
@@ -777,6 +802,7 @@ class ScheduledSyncService {
     this.stopUrgentResponseDigest();
     this.stopPersonalKeyExpirySweep();
     this.stopAttachmentNamingCatchUp();
+    this.stopMailboxSafetyNet();
     if (this.cronJobs.size > 0) {
       logger.info(`Stopping all ${this.cronJobs.size} scheduled sync(s)`);
       for (const [wsId] of this.cronJobs) {

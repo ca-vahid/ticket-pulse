@@ -1340,10 +1340,23 @@ describe('helpdesk mailbox: nothing is lost silently', () => {
     const { results } = await mailboxIngestService._ingestBatch(front, [baseEmail], new Date(0));
     expect(results).toMatchObject({ created: 0, held: 1, skipped: 0 });
     expect(holdMock.holdMessage).toHaveBeenCalledWith(front, baseEmail, expect.objectContaining({ reason: 'ingest_error' }));
-    // A side mailbox keeps today's behaviour.
+    // 4.4.41: every mailbox now (Accounting lost invoices this way on 12 Nov 2026).
     ticketServiceMock.createTicket.mockRejectedValueOnce(new Error('database is busy'));
     const side = await mailboxIngestService._ingestBatch(connection, [{ ...baseEmail, internetMessageId: '<side@example.com>' }], new Date(0));
-    expect(side.results).toMatchObject({ held: 0, skipped: 1 });
+    expect(side.results).toMatchObject({ held: 1, skipped: 0 });
+  });
+
+  test('a message that can be neither filed nor held keeps the cursor before it', async () => {
+    const t1 = new Date('2026-11-12T18:16:00Z');
+    const t2 = new Date('2026-11-12T18:33:00Z');
+    const first = { ...baseEmail, internetMessageId: '<cursor-1@example.com>', receivedAt: t1 };
+    const second = { ...baseEmail, internetMessageId: '<cursor-2@example.com>', receivedAt: t2, subject: 'Invoice 908225' };
+    ticketServiceMock.createTicket.mockRejectedValueOnce(new Error('database is busy'));
+    holdMock.holdMessage.mockRejectedValueOnce(new Error('hold queue down'));
+    ticketServiceMock.createTicket.mockResolvedValueOnce({ id: 702, displayRef: 'TP-1102', workspaceId: 1 });
+    const since = new Date('2026-11-12T18:00:00Z');
+    const { latest } = await mailboxIngestService._ingestBatch(connection, [first, second], since);
+    expect(latest.getTime()).toBe(t1.getTime() - 1);
   });
 
   test('a sender the directory does not list as a person (a shared mailbox, a device) still gets a ticket', async () => {
@@ -1457,6 +1470,30 @@ describe('helpdesk mailbox: the ticket behind a FreshService number', () => {
   });
 });
 
+describe('attachments that could not be saved (4.4.41)', () => {
+  test('a private note on the ticket names each file and says where the original is', async () => {
+    graphMock.getMessageAttachments.mockResolvedValueOnce({
+      files: [],
+      skipped: [{ name: 'FW: Consulting Agreement', reason: 'item_unreadable' }, { name: 'drawings.zip', reason: 'too_large' }],
+    });
+    prismaMock.ticketThreadEntry.create.mockClear();
+    const notice = await mailboxIngestService._captureAttachments(connection, { ...baseEmail, hasAttachments: true }, { id: 77, workspaceId: 1 }, 5);
+    expect(notice).toContain('2 attachment(s) could not be imported');
+    const note = prismaMock.ticketThreadEntry.create.mock.calls.map((c) => c[0].data).find((d) => d.title === 'Attachments not saved');
+    expect(note).toMatchObject({ ticketId: 77, eventType: 'note', isPrivate: true, authorType: 'system' });
+    expect(note.bodyText).toContain("FW: Consulting Agreement (an attached e-mail that couldn't be read)");
+    expect(note.bodyText).toContain('drawings.zip (over 25 MB)');
+    expect(note.bodyText).toContain(connection.address);
+  });
+
+  test('nothing skipped, no note', async () => {
+    graphMock.getMessageAttachments.mockResolvedValueOnce({ files: [], skipped: [] });
+    prismaMock.ticketThreadEntry.create.mockClear();
+    expect(await mailboxIngestService._captureAttachments(connection, { ...baseEmail, hasAttachments: true }, { id: 77, workspaceId: 1 }, 5)).toBe('');
+    expect(prismaMock.ticketThreadEntry.create).not.toHaveBeenCalled();
+  });
+});
+
 describe('helpdesk mailbox: pictures pasted into the mail', () => {
   const front = { id: 9, workspaceId: 1, address: 'helpdesk-pilot@example.com', intakeProfile: 'helpdesk' };
   const big = Buffer.alloc(20 * 1024, 1);
@@ -1495,11 +1532,12 @@ describe('helpdesk mailbox: pictures pasted into the mail', () => {
     expect(uploaded).not.toContain('logo.png');
   });
 
-  test('a side mailbox is untouched: the body is stored as it arrived', async () => {
+  test('a side mailbox: the body is stored as it arrived, and a real file is kept even when the mail says it has none', async () => {
     graphMock.getMessageAttachments.mockResolvedValue({ files: files(), skipped: [] });
     await mailboxIngestService.processEmail(connection, { ...baseEmail, bodyHtml: body, hasAttachments: false });
     expect(ticketServiceMock.createTicket.mock.calls[0][1].description).toBe(body);
-    expect(graphMock.getMessageAttachments).not.toHaveBeenCalled();
+    // 4.4.41 (TP-11478): hasAttachments can be false a second after arrival; inline pictures stay out.
+    expect(attachmentMock.upload.mock.calls.map((c) => c[0].fileName)).toEqual(['invoice.pdf']);
   });
 
   test('a reply resolves the pictures the person wrote, and the hourly line counts every outcome', async () => {

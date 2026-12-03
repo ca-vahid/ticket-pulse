@@ -1987,9 +1987,13 @@ router.post('/mailboxes/:mailboxId/recheck', requireTicketingAdmin, asyncHandler
   const since = req.body?.since ? new Date(req.body.since) : new Date(Date.now() - 24 * 60 * 60 * 1000);
   if (Number.isNaN(since.getTime())) throw new ValidationError('since must be an ISO date');
   const dryRun = req.body?.dryRun !== false;
+  // 4.4.41: `until` reads the whole [since, until] window oldest first; folder 'junkemail' holds Junk for review.
+  const until = req.body?.until ? new Date(req.body.until) : null;
+  if (until && Number.isNaN(until.getTime())) throw new ValidationError('until must be an ISO date');
+  const folder = req.body?.folder === 'junkemail' ? 'junkemail' : 'inbox';
   const { default: mailboxIngestService } = await import('../services/mailboxIngestService.js');
-  const report = await mailboxIngestService.recheckInbox(connection, { since, dryRun, top: req.body?.top });
-  logger.info(`Mailbox re-check ${dryRun ? 'dry run' : 'APPLIED'} on ${connection.address} since ${since.toISOString()} by ${req.ticketActor?.email || 'admin'}: ${JSON.stringify(report.counts)}`);
+  const report = await mailboxIngestService.recheckInbox(connection, { since, until, folder, dryRun, top: req.body?.top });
+  logger.info(`Mailbox re-check ${dryRun ? 'dry run' : 'APPLIED'} on ${connection.address} (${folder}) since ${since.toISOString()}${until ? ` until ${until.toISOString()}` : ''} by ${req.ticketActor?.email || 'admin'}: ${JSON.stringify(report.counts)}`);
   res.json({ success: true, data: report });
 }));
 
