@@ -4750,7 +4750,7 @@ export function AssignmentConfigPanel({ workspaceTimezone = 'America/Vancouver' 
           onChange={() => setConfig({ ...config, duplicateBurstEnabled: config.duplicateBurstEnabled === false })}
         />
         <ConfigToggle
-          label="Show AI Suggestions to Standard, Read-Only and Basic-Access Members"
+          label="Show AI suggestions to Standard, Read-only and Basic members"
           description="When off, only reviewers and admins see the suggested assignee and AI runs, in the list, the preview and the ticket page. Everyone else sees the ticket as plainly Unassigned."
           checked={config.aiSuggestionsForBasic !== false}
           onChange={() => setConfig({ ...config, aiSuggestionsForBasic: config.aiSuggestionsForBasic === false })}
