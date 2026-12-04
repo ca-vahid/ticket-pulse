@@ -51,6 +51,11 @@ describe('configWarnings', () => {
     expect(list[0].text).toBe('Shadow: the AI suggests but never assigns. Turn Shadow off to let it assign.');
   });
 
+  test('Shadow with the pipeline off speaks of "once on"', () => {
+    const list = configWarnings({ isEnabled: false, dryRunMode: true }, COVERED);
+    expect(list.find((w) => w.key === 'shadow').text).toBe('Shadow: once on, the AI suggests but never assigns. Turn Shadow off to let it assign.');
+  });
+
   test('Shadow on, Auto-Categorize on: says it fills in categories', () => {
     const [w] = configWarnings({ isEnabled: true, dryRunMode: true, autoCategorizeEnabled: true }, COVERED);
     expect(w.text).toBe('Shadow: the AI suggests but never assigns, and fills in categories. Turn Shadow off to let it assign.');

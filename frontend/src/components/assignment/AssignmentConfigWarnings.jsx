@@ -46,7 +46,9 @@ export function configWarnings(config, coverage, { saved = config } = {}) {
   }
   if (config.dryRunMode) {
     const categories = config.autoCategorizeEnabled ? ', and fills in categories' : '';
-    out.push({ key: 'shadow', tone: 'muted', text: `Shadow: the AI suggests but never assigns${categories}. Turn Shadow off to let it assign.` });
+    // While the pipeline is off nothing runs at all, so the Shadow line speaks of "once on".
+    const lead = config.isEnabled ? 'Shadow: the AI suggests' : 'Shadow: once on, the AI suggests';
+    out.push({ key: 'shadow', tone: 'muted', text: `${lead} but never assigns${categories}. Turn Shadow off to let it assign.` });
   }
   if (coverage && Number(coverage.activeTechnicians) > 0 && Number(coverage.withCompetencies) === 0) {
     out.push({
