@@ -187,10 +187,13 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
   // reviewer-gated server-side, so agents/viewers must not get clickable
   // affordances. SEEING the pending suggestion is member-wide (read/act split,
   // QA 08-19 #2): any signed-in role reaches this drawer, so canSeeAi keys off
-  // having a workspace role at all.
+  // having a workspace role at all — unless the workspace keeps suggestions to
+  // reviewers and admins (QA 12-03 #1). The server already strips the AI runs
+  // then (aiSuggestionsHidden); this is the second lock, same rule as the list.
   const wsRole = useWorkspaceRole();
   const canReview = wsRole === 'admin' || wsRole === 'reviewer';
-  const canSeeAi = Boolean(wsRole);
+  const canSeeAi = Boolean(wsRole) && ticket?.aiSuggestionsHidden !== true
+    && (canReview || meta?.aiSuggestionsForBasic !== false);
   const canPickUp = canWrite && meta?.actor?.technicianId && ticket?.assignedTechId !== meta.actor.technicianId;
   // DS hand-over (Nov 2026): "Hand over to <team>" in the picker opens the dialog here.
   const [handOverTeam, setHandOverTeam] = useState(null);

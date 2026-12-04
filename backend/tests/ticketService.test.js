@@ -1374,6 +1374,44 @@ describe('ticketService.deriveQueueState (Phase QX)', () => {
     // Exactly one raw query (the shared last-entry lookup) — no new round trips.
     expect(prismaMock.$queryRaw).toHaveBeenCalledTimes(1);
   });
+
+  // QA 12-03 #1 (review): a viewer the workspace hides AI from gets no `ai`
+  // block, no AI lookups are run for them, and ?aiState=suggested is ignored.
+  test('listTickets for a hidden viewer: aiState dropped, AI lookups skipped, ai null', async () => {
+    const { invalidateAiSuggestionSetting } = await import('../src/services/aiSuggestionVisibility.js');
+    invalidateAiSuggestionSetting();
+    jest.clearAllMocks();
+    prismaMock.workspace.findUnique.mockResolvedValue({ id: 1, internalDomains: [] });
+    prismaMock.ticket.count.mockResolvedValue(1);
+    prismaMock.ticket.findMany.mockResolvedValue([
+      { id: 1, origin: 'ticketpulse', status: 'Open', assignedTechId: null, requester: null, tagLinks: [] },
+    ]);
+    prismaMock.$queryRaw.mockResolvedValue([]);
+    prismaMock.assignmentPipelineRun.findMany = jest.fn().mockResolvedValue([]);
+    prismaMock.ticketProposedReply = { findMany: jest.fn().mockResolvedValue([]) };
+    prismaMock.ticketAssignmentEpisode.findMany = jest.fn().mockResolvedValue([]);
+    const savedConfig = prismaMock.assignmentConfig;
+    prismaMock.assignmentConfig = { findUnique: jest.fn().mockResolvedValue({ aiSuggestionsForBasic: false }) };
+    try {
+      const standard = { kind: 'member', role: 'viewer', workspaceRole: 'viewer', email: 'stan@example.com' };
+      const { items } = await ticketService.listTickets(1, { aiState: 'suggested' }, { actor: standard });
+      expect(items[0].ai).toBeNull();
+      expect(items[0].aiBypass).toBeNull();
+      // The "awaiting AI approval" clause never reached the query.
+      expect(JSON.stringify(prismaMock.ticket.findMany.mock.calls[0][0].where)).not.toMatch(/pending_review/);
+      // Neither AI lookup ran (both read assignment_pipeline_runs).
+      expect(prismaMock.assignmentPipelineRun.findMany).not.toHaveBeenCalled();
+
+      // A reviewer keeps the filter.
+      prismaMock.ticket.findMany.mockClear();
+      const reviewer = { kind: 'member', role: 'viewer', workspaceRole: 'reviewer', email: 'rae@example.com' };
+      await ticketService.listTickets(1, { aiState: 'suggested' }, { actor: reviewer });
+      expect(JSON.stringify(prismaMock.ticket.findMany.mock.calls[0][0].where)).toMatch(/pending_review/);
+    } finally {
+      prismaMock.assignmentConfig = savedConfig;
+      invalidateAiSuggestionSetting();
+    }
+  });
 });
 
 describe('ticketService.buildListWhere q matching', () => {

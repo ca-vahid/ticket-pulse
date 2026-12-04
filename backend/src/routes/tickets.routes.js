@@ -16,6 +16,7 @@ import { heartbeatPresence, leavePresence, presenceSnapshot } from '../services/
 import prisma from '../services/prisma.js';
 import logger from '../utils/logger.js';
 import { scopeMentions } from '../utils/mentionScope.js';
+import { hideAiSuggestionsFor, withoutAiSuggestions, withoutAwaitingApproval } from '../services/aiSuggestionVisibility.js';
 
 // Files one reply / note / forward may carry. QA 11-16 #3: it was 5, and the
 // composer dropped every pasted screenshot after the fifth while the text kept
@@ -402,7 +403,20 @@ router.get('/meta', asyncHandler(async (req, res) => {
 // moment and each ran 17 counts on the 9-connection pool — 2-3.5 s in the
 // slow-request log (26 Sep). Identical requests now share one computation;
 // the 2 s window keeps cards honest right after an assign or status change.
-router.get('/stats', readCache(2000), asyncHandler(async (req, res) => {
+// QA 12-03 #1 (review): "N awaiting AI approval" is a suggestion count, so a
+// viewer the workspace hides AI from never gets it. Stripped on the way OUT:
+// this runs before readCache, so its res.json wrapper also covers cache hits
+// and coalesced replies, and the cache (keyed on workspace + URL, shared by
+// every role) keeps the full body.
+const stripAwaitingApprovalForHidden = asyncHandler(async (req, res, next) => {
+  if (await hideAiSuggestionsFor(req.workspaceId, req.ticketActor)) {
+    const send = res.json.bind(res);
+    res.json = (body) => send(withoutAwaitingApproval(body));
+  }
+  next();
+});
+
+router.get('/stats', stripAwaitingApprovalForHidden, readCache(2000), asyncHandler(async (req, res) => {
   // ?createdWithin=7d|30d|90d (QA 10-16 #7): the list's date window, so the
   // All / Resolved / Deleted / Noise counts match what their click lists.
   const stats = await ticketService.getQueueStats(req.workspaceId, { createdWithin: req.query.createdWithin || null });
@@ -698,7 +712,8 @@ router.get('/export.csv', asyncHandler(async (req, res) => {
   const result = await ticketService.listTickets(
     req.workspaceId,
     { ...scopeMentions(req.query, req), page: 1, pageSize: 5000 },
-    { maxPageSize: 5000 },
+    // The actor: AI visibility (and the aiState filter) follow the person exporting.
+    { maxPageSize: 5000, actor: req.ticketActor },
   );
   // Custom-field columns (Custom Fields Activation Phase 2): one column per
   // ACTIVE definition, capped at 10 by sortOrder (listDefinitions' order),
@@ -2061,7 +2076,16 @@ router.get('/:id', asyncHandler(async (req, res) => {
   const reconcile = req.query.reconcile !== '0';
   const ticketId = parseTicketId(req);
   try {
-    const ticket = await ticketService.getTicket(ticketId, req.workspaceId, { reconcile });
+    // QA 12-03 #1: the same AI-suggestion gate as the list. A workspace that
+    // keeps suggestions to reviewers and admins never ships the AI runs (each
+    // carries the ranked recommendation) to anyone else — View as included.
+    // The check runs beside the read, not after it.
+    const [loaded, hideAi] = await Promise.all([
+      ticketService.getTicket(ticketId, req.workspaceId, { reconcile }),
+      hideAiSuggestionsFor(req.workspaceId, req.ticketActor),
+    ]);
+    let ticket = loaded;
+    if (ticket && hideAi) ticket = withoutAiSuggestions(ticket);
     // Parked (plans/PARKED_BUILD_PLAN.md): the active park rides on the ticket.
     if (ticket?.parkedUntil) ticket.park = parkView(await ticketParkService.activePark(ticketId));
     // QA 10-26 #2: the zone a park wakes in (the assignee's, else the

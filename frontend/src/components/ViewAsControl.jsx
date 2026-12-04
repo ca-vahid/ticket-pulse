@@ -17,7 +17,7 @@ import { PersonAvatar } from './tickets/ticketUi';
 
 const VIEW_AS_ROLES = [
   { id: 'readonly', label: 'Read-only', hint: 'Sees Dashboard, Analytics, Timeline, Knowledge and tickets. Changes nothing.' },
-  { id: 'viewer', label: 'Standard', hint: 'Works tickets and approvals. Sees AI suggestions but cannot act on them.' },
+  { id: 'viewer', label: 'Standard', hint: 'Works tickets and approvals. Sees AI suggestions, unless the workspace hides them, but cannot act on them.' },
   { id: 'reviewer', label: 'Reviewer', hint: 'Standard, plus approving or dismissing AI suggestions and Auto-help review.' },
   { id: 'admin', label: 'Workspace admin', hint: 'Everything in this workspace, without the super-admin sections.' },
   { id: 'agent', label: 'Agent', hint: 'A technician with no access row: tickets, approvals, Vacation Pulse, own profile.' },

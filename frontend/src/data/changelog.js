@@ -1,6 +1,14 @@
-export const APP_VERSION = '4.4.42-preview';
+export const APP_VERSION = '4.4.43-preview';
 
 export const changelog = [
+  {
+    version: '4.4.43-preview',
+    date: 'December 3, 2026',
+    entries: [
+      { type: 'fixed', html: '<strong>Hidden AI suggestions stay hidden for Standard members</strong> &mdash; when a workspace hides AI suggestions, only reviewers and admins see them: in the list, the preview, the ticket page and the &ldquo;awaiting AI approval&rdquo; count, including under View as. Before, the switch only covered Basic access and the preview did not check it.' },
+      { type: 'improved', html: '<strong>Assignment settings say why the AI is idle</strong> &mdash; Configuration now warns when the pipeline is off while Auto-Assign or Auto-Categorize are on (with a Turn it on button), when Shadow keeps it from assigning, and when nobody in the workspace has competencies to match.' },
+    ],
+  },
   {
     version: '4.4.42-preview',
     date: 'December 2, 2026',
