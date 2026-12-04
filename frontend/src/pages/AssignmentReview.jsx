@@ -18,6 +18,7 @@ import LevelMatchTab from '../components/assignment/LevelMatchTab';
 import PriorityRaisesTab from '../components/assignment/PriorityRaisesTab';
 import RunEscalationLine from '../components/assignment/RunEscalationLine';
 import SettledBacklogButton from '../components/assignment/SettledBacklogButton';
+import AssignmentConfigWarnings from '../components/assignment/AssignmentConfigWarnings';
 import { formatDateTimeInTimezone } from '../utils/dateHelpers';
 import LivePipelineView from '../components/assignment/LivePipelineView';
 import FilterDropdown from '../components/FilterDropdown';
@@ -4659,12 +4660,18 @@ export function AssignmentConfigPanel({ workspaceTimezone = 'America/Vancouver' 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
+  // QA 12-03 #2: who the AI can match to, and the config as the server has it
+  // (the warnings read the SAVED switches, not unsaved edits).
+  const [coverage, setCoverage] = useState(null);
+  const [savedConfig, setSavedConfig] = useState(null);
 
   const fetchConfig = useCallback(async () => {
     try {
       setLoading(true);
       const res = await assignmentAPI.getConfig();
       const cfg = res?.data || {};
+      setCoverage(res?.competencyCoverage || null);
+      setSavedConfig(cfg);
       setConfig({
         isEnabled: false, autoAssign: false, autoCloseNoise: false, duplicateBurstEnabled: true, dryRunMode: true,
         llmModel: 'claude-sonnet-5-5', maxRecommendations: 3, scoringWeights: null,
@@ -4685,7 +4692,7 @@ export function AssignmentConfigPanel({ workspaceTimezone = 'America/Vancouver' 
   useEffect(() => { fetchConfig(); }, [fetchConfig]);
 
   const handleSave = async () => {
-    try { setSaving(true); setSaveSuccess(false); const res = await assignmentAPI.updateConfig(config); setConfig(res?.data || config); setSaveSuccess(true); setTimeout(() => setSaveSuccess(false), 3000); }
+    try { setSaving(true); setSaveSuccess(false); const res = await assignmentAPI.updateConfig(config); const saved = res?.data || config; setConfig(saved); setSavedConfig(saved); setSaveSuccess(true); setTimeout(() => setSaveSuccess(false), 3000); }
     catch { /* keep current config visible on save failure */ }
     finally { setSaving(false); }
   };
@@ -4694,6 +4701,12 @@ export function AssignmentConfigPanel({ workspaceTimezone = 'America/Vancouver' 
 
   return (
     <div className="space-y-4 max-w-2xl">
+      <AssignmentConfigWarnings
+        config={config}
+        coverage={coverage}
+        saved={savedConfig}
+        onTurnOn={() => setConfig({ ...config, isEnabled: true })}
+      />
       {/* Section 1: Pipeline */}
       <ConfigSection icon={Brain} title="Pipeline">
         <ConfigToggle label="Enable Assignment Pipeline" description="When enabled, incoming tickets will be analyzed for technician assignment" checked={config.isEnabled} onChange={() => setConfig({ ...config, isEnabled: !config.isEnabled })} />
@@ -4737,8 +4750,8 @@ export function AssignmentConfigPanel({ workspaceTimezone = 'America/Vancouver' 
           onChange={() => setConfig({ ...config, duplicateBurstEnabled: config.duplicateBurstEnabled === false })}
         />
         <ConfigToggle
-          label="Show AI Suggestions to Basic-Access and Read-Only Members"
-          description="When off, the Suggested-assignee chip and AI runs are shown only to reviewers and admins in this workspace; basic-access technicians and read-only members see the ticket as plainly Unassigned. Reviewers and admins always see suggestions."
+          label="Show AI Suggestions to Standard, Read-Only and Basic-Access Members"
+          description="When off, only reviewers and admins see the suggested assignee and AI runs, in the list, the preview and the ticket page. Everyone else sees the ticket as plainly Unassigned."
           checked={config.aiSuggestionsForBasic !== false}
           onChange={() => setConfig({ ...config, aiSuggestionsForBasic: config.aiSuggestionsForBasic === false })}
         />

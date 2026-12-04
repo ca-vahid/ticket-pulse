@@ -305,9 +305,12 @@ export default function Tickets() {
   const [facets, setFacets] = useState(null);
   // QA 09-15 #1: a workspace can keep AI suggestions to reviewers/admins
   // (meta.aiSuggestionsForBasic). The API already withholds the `ai` block for
-  // basic-access and read-only actors when the switch is off; this keeps the
+  // Standard, read-only and basic-access actors when the switch is off; this keeps the
   // row on the plain "Unassigned" path even if a stale block is around.
   const canSeeAi = Boolean(user) && (canReview || meta?.aiSuggestionsForBasic !== false);
+  // Read inside the stable SSE callback (onTicketChange), which must not re-subscribe.
+  const canSeeAiRef = useRef(canSeeAi);
+  useEffect(() => { canSeeAiRef.current = canSeeAi; }, [canSeeAi]);
   const [metaError, setMetaError] = useState(null);
   const [stats, setStats] = useState(null);
   // Unmatched replies (Phase RL, RL-4): held inbound mail waiting for a
@@ -1115,6 +1118,13 @@ export default function Tickets() {
     // sustained request storm. The one exception: a step ping for a row the
     // page doesn't yet SHOW as analyzing falls through and arms it below.
     const isStepPing = data?.action === 'pipeline' && data?.status === 'running' && data?.step;
+    // QA 12-03 #1 (review): a viewer the workspace hides AI from never gets a
+    // row `ai` block, so every step ping used to fall through to a stats load
+    // and a full list refetch. Their rows don't change while a run is in
+    // flight — only a finished run (completed/synced/failed…) can move one.
+    if (isStepPing && !canSeeAiRef.current) return;
+    const nonFinalPipelinePing = data?.action === 'pipeline' && (data?.status === 'running' || data?.status === 'queued');
+    if (nonFinalPipelinePing && !canSeeAiRef.current) return;
     if (isStepPing) {
       const tid = Number(data.ticketId);
       const row = ticketsRef.current.find((t) => t.id === tid);
@@ -2280,7 +2290,7 @@ export default function Tickets() {
             {/* Docked filter rail | main column (rail width animates; the grid
                 auto track follows, so collapsing reclaims the space smoothly) */}
             <div className={docked ? 'grid min-h-0 flex-1 grid-cols-[auto_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] gap-4' : 'lg:grid lg:grid-cols-[auto_minmax(0,1fr)] lg:gap-4 lg:items-start'}>
-              <TicketFilterRail meta={meta} stats={stats} facets={facets} docked={docked} tucked={docked && railTucked} pull={docked && railTucked && !cardsFolded ? railPull : null} createdWindow={createdWin} onCreatedWindow={pickCreatedWindow} />
+              <TicketFilterRail meta={meta} stats={stats} facets={facets} canSeeAi={canSeeAi} docked={docked} tucked={docked && railTucked} pull={docked && railTucked && !cardsFolded ? railPull : null} createdWindow={createdWin} onCreatedWindow={pickCreatedWindow} />
 
               <div className={docked ? 'flex min-h-0 min-w-0 flex-col' : 'min-w-0'}>
                 {/* The requester filter is a rail section + a chip in this bar
@@ -2408,7 +2418,7 @@ export default function Tickets() {
                     </div>
                   )}
                   {/* Right end: AI-approval worklist connector + pagination */}
-                  {!panelView && !loadingBlank && !loadError && (tickets.length > 0 || (stats?.awaitingApproval || 0) > 0 || heldCount > 0 || triageOn) && (
+                  {!panelView && !loadingBlank && !loadError && (tickets.length > 0 || (canSeeAi && (stats?.awaitingApproval || 0) > 0) || heldCount > 0 || triageOn) && (
                     <div className="order-2 ml-auto flex flex-wrap items-center gap-2">
                       {/* Held e-mail (17 Oct 2026): in this row instead of a row of
                           its own. Since 11 Nov 2026 it opens the Mail review page
@@ -2431,7 +2441,8 @@ export default function Tickets() {
                           )}
                         </button>
                       )}
-                      {(stats?.awaitingApproval || 0) > 0 && (
+                      {/* QA 12-03 #1: never for a viewer the workspace hides AI from. */}
+                      {canSeeAi && (stats?.awaitingApproval || 0) > 0 && (
                         <button
                           onClick={() => setParams({ aiState: aiState === 'suggested' ? null : 'suggested', segment: null })}
                           aria-pressed={aiState === 'suggested'}
@@ -3100,7 +3111,7 @@ export default function Tickets() {
       )}
 
       {/* Mobile filter bottom sheet (vaul) — always mounted so it animates in/out */}
-      <TicketFilterRail meta={meta} stats={stats} facets={facets} sheet mobileOpen={mobileFilters} onMobileClose={() => setMobileFilters(false)} createdWindow={createdWin} onCreatedWindow={pickCreatedWindow} />
+      <TicketFilterRail meta={meta} stats={stats} facets={facets} canSeeAi={canSeeAi} sheetmobileOpen={mobileFilters} onMobileClose={() => setMobileFilters(false)} createdWindow={createdWin} onCreatedWindow={pickCreatedWindow} />
 
       {/* Instant-save toast with Undo (QA 07-06 #3) */}
       {toast && (

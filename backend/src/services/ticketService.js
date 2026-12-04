@@ -32,6 +32,7 @@ import { isFsReplyAsAgentEnabled } from './fsReplyAsAgentService.js';
 import { isFsBornRepliesViaTicketPulseEnabled } from './fsBornReplyLaneService.js';
 import { createHash } from 'node:crypto';
 import { handOverClearedOnReopen, HAND_OVER_CLEARED } from '../utils/handOverMarker.js';
+import { hideAiSuggestionsFor } from './aiSuggestionVisibility.js';
 
 // FS agent id by (workspace, e-mail) for reply attribution — see _fsAgentIdByEmail.
 const FS_AGENT_ID_CACHE = new Map();
@@ -2337,12 +2338,20 @@ class TicketService {
     return where;
   }
 
-  async listTickets(workspaceId, query = {}, { maxPageSize = 100, actor = null } = {}) {
-    const page = Math.max(1, Number(query.page) || 1);
+  async listTickets(workspaceId, rawQuery = {}, { maxPageSize = 100, actor = null } = {}) {
     // QA 09-15 #1: a workspace may keep AI assignment suggestions to reviewers
     // and admins. Enforced here — the `ai` block never leaves the server for a
-    // basic-access (technician-only) or read-only actor when the switch is off.
+    // Standard, read-only or basic-access (technician-only) actor when the
+    // switch is off (QA 12-03 #1 added Standard), on both paging paths. The
+    // "awaiting AI approval" filter is dropped too (it would list exactly the
+    // tickets with a suggestion), so ?aiState=suggested reads as the plain list.
     const hideAi = await this._hideAiSuggestionsFor(workspaceId, actor);
+    let query = rawQuery || {};
+    if (hideAi && query.aiState !== undefined) {
+      query = { ...query };
+      delete query.aiState;
+    }
+    const page = Math.max(1, Number(query.page) || 1);
     const pageSize = Math.min(maxPageSize, Math.max(1, Number(query.pageSize) || 25));
     const where = await this.buildListWhere(workspaceId, query);
     const internalDomains = await workspaceInternalDomains(workspaceId);
@@ -2370,8 +2379,8 @@ class TicketService {
       const items = hasMore ? rows.slice(0, pageSize) : rows;
       const [incoming, ai, bypass, proposed, approvals] = await Promise.all([
         this._lastPublicEntryIncoming(items.map((t) => t.id)),
-        this._aiRunStateByTicket(items.map((t) => t.id)),
-        this._aiBypassByTicket(items),
+        hideAi ? new Map() : this._aiRunStateByTicket(items.map((t) => t.id)),
+        hideAi ? new Map() : this._aiBypassByTicket(items),
         this._openProposalTicketIds(items.map((t) => t.id)),
         this._approvalStateByTicket(items.map((t) => t.id)),
       ]);
@@ -2385,7 +2394,7 @@ class TicketService {
           isExternal: isExternalRequester(t.requester?.email, internalDomains),
           stateChip: deriveStateChip(t, incoming.get(t.id) === true, statusSets),
           state: deriveQueueState(t, incoming.get(t.id) === true, statusSets, { lastAgentReplyAt: incoming.lastAgentReplyAt?.get(t.id) }),
-          ai: ai.get(t.id) || null, aiBypass: bypass.get(t.id) || null,
+          ai: hideAi ? null : (ai.get(t.id) || null), aiBypass: hideAi ? null : (bypass.get(t.id) || null),
           hasProposedReply: proposed.has(t.id),
           approvalState: approvals.get(t.id) || null,
         })),
@@ -2459,8 +2468,9 @@ class TicketService {
 
     const [incomingByTicket, aiByTicket, bypassByTicket, proposedTicketIds, approvalByTicket, combinedByTicket, mentionsByTicket] = await Promise.all([
       this._lastPublicEntryIncoming(items.map((t) => t.id)),
-      this._aiRunStateByTicket(items.map((t) => t.id)),
-      this._aiBypassByTicket(items),
+      // Nothing to look up for a viewer who never gets the `ai` block.
+      hideAi ? new Map() : this._aiRunStateByTicket(items.map((t) => t.id)),
+      hideAi ? new Map() : this._aiBypassByTicket(items),
       this._openProposalTicketIds(items.map((t) => t.id)),
       this._approvalStateByTicket(items.map((t) => t.id)),
       this._combinedIntoByTicket(items.map((t) => t.id), workspaceId),
@@ -2823,17 +2833,13 @@ class TicketService {
   // "Requester replied" before anyone had touched it. The opening message is
   // excluded here and in _awaitingReplyTicketIds; a genuine later reply from
   // the requester still counts.
-  /** True when this actor must not see AI suggestions in this workspace (QA 09-15 #1). */
+  /**
+   * True when this actor must not see AI suggestions in this workspace (QA 09-15 #1).
+   * QA 12-03 #1: Standard members are covered too — only reviewers and admins
+   * always see them (see aiSuggestionVisibility.js).
+   */
   async _hideAiSuggestionsFor(workspaceId, actor) {
-    if (!actor) return false;
-    const basic = actor.kind === 'agent' || actor.workspaceRole === 'readonly';
-    if (!basic) return false;
-    try {
-      const cfg = await prisma.assignmentConfig.findUnique({ where: { workspaceId }, select: { aiSuggestionsForBasic: true } });
-      return cfg?.aiSuggestionsForBasic === false;
-    } catch {
-      return false;
-    }
+    return hideAiSuggestionsFor(workspaceId, actor);
   }
 
   /**

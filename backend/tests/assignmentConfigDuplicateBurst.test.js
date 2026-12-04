@@ -74,7 +74,8 @@ jest.unstable_mockModule('../src/utils/workspaceFeatureFlags.js', () => ({
   isFsTaxonomySyncWorkspace: () => true,
   categorySystemStatus: categoryStatusMock,
 }));
-jest.unstable_mockModule('../src/services/prisma.js', () => ({ default: {} }));
+const prismaMock = { technician: { count: jest.fn() } };
+jest.unstable_mockModule('../src/services/prisma.js', () => ({ default: prismaMock }));
 jest.unstable_mockModule('../src/utils/logger.js', () => ({ default: loggerMock }));
 
 const { default: assignmentRouter } = await import('../src/routes/assignment.routes.js');
@@ -129,6 +130,28 @@ describe('assignment config duplicateBurstEnabled', () => {
     categoryStatusMock.mockReturnValueOnce({ mode: 'modern', source: 'env' });
     res = await request(app).get('/assignment/config');
     expect(res.body.categorySystem).toEqual({ mode: 'modern', source: 'env', canChange: false });
+  });
+
+  // QA 12-03 #2: the panel warns when no active technician has a competency.
+  test('GET /config reports competencyCoverage { activeTechnicians, withCompetencies }', async () => {
+    assignmentRepositoryMock.getConfig.mockResolvedValue({ isEnabled: false, autoAssign: true });
+    prismaMock.technician.count
+      .mockResolvedValueOnce(5) // active
+      .mockResolvedValueOnce(0); // with ≥1 competency
+    const res = await request(app).get('/assignment/config');
+    expect(res.status).toBe(200);
+    expect(res.body.competencyCoverage).toEqual({ activeTechnicians: 5, withCompetencies: 0 });
+    expect(prismaMock.technician.count).toHaveBeenCalledWith({ where: { workspaceId: 1, isActive: true } });
+    expect(prismaMock.technician.count).toHaveBeenCalledWith({ where: { workspaceId: 1, isActive: true, competencies: { some: { competencyCategory: { isActive: true } } } } });
+  });
+
+  test('GET /config: a failed count is null, never a failed panel', async () => {
+    assignmentRepositoryMock.getConfig.mockResolvedValue(null);
+    prismaMock.technician.count.mockRejectedValue(new Error('db down'));
+    const res = await request(app).get('/assignment/config');
+    expect(res.status).toBe(200);
+    expect(res.body.competencyCoverage).toBeNull();
+    prismaMock.technician.count.mockReset();
   });
 
   test('PUT /config round-trips the toggle with boolean coercion', async () => {

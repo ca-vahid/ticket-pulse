@@ -512,7 +512,7 @@ function SortableFacet({ id, order, dragKey, setDragKey, onDropOn, children }) {
  * desktop, collapsible to a slim bar, every facet URL-persisted. On mobile it
  * becomes a slide-over drawer behind the Filters button.
  */
-export default function TicketFilterRail({ meta, stats = null, facets = null, mobileOpen = false, onMobileClose, sheet = false, docked = false, tucked = false, pull = null, createdWindow = null, onCreatedWindow = null }) {
+export default function TicketFilterRail({ meta, stats = null, facets = null, canSeeAi = true, mobileOpen = false, onMobileClose, sheet = false, docked = false, tucked = false, pull = null, createdWindow = null, onCreatedWindow = null }) {
   const [findQuery, setFindQuery] = useState('');
   const find = normFind(findQuery);
   // QA 09-18 #2: Source counts follow the current view when the list sent
@@ -905,7 +905,8 @@ export default function TicketFilterRail({ meta, stats = null, facets = null, mo
       { key: 'mentions', label: 'Mentions', params: { mentioned: 'me', status: 'any' }, icon: AtSign },
     ] : []),
     { key: 'unassigned', label: 'Unassigned', params: { segment: 'unassigned' } },
-    { key: 'awaiting_approval', label: 'Awaiting AI approval', params: { aiState: 'suggested' }, icon: Sparkles },
+    // QA 12-03 #1: not for a viewer the workspace hides AI suggestions from.
+    ...(canSeeAi ? [{ key: 'awaiting_approval', label: 'Awaiting AI approval', params: { aiState: 'suggested' }, icon: Sparkles }] : []),
     { key: 'awaiting', label: 'Awaiting reply', params: { segment: 'awaiting' } },
     // Re-opened (QA 09-25 #1): open tickets that came back from Resolved/Closed
     // and stayed open (10-minute automation flips never count).

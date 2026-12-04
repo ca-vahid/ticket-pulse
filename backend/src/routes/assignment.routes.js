@@ -44,6 +44,7 @@ import noiseCloseDigestService from '../services/noiseCloseDigestService.js';
 import prisma from '../services/prisma.js';
 import logger from '../utils/logger.js';
 import { resolveApiPublicBase } from '../utils/apiPublicBase.js';
+import { invalidateAiSuggestionSetting } from '../services/aiSuggestionVisibility.js';
 
 const router = express.Router();
 const ASSIGNMENT_STATS_TIMEZONE = 'America/Vancouver';
@@ -105,8 +106,30 @@ router.get('/freshservice-domain', requireAdmin, (req, res) => {
 
 // ─── Assignment Config ──────────────────────────────────────────────────
 
+/**
+ * QA 12-03 #2: how many active technicians the AI can match tickets to — the
+ * config panel warns when nobody has a competency yet. Two cheap counts; null
+ * on any failure (the panel then shows no warning rather than a wrong one).
+ */
+export async function competencyCoverage(workspaceId) {
+  try {
+    const [activeTechnicians, withCompetencies] = await Promise.all([
+      prisma.technician.count({ where: { workspaceId, isActive: true } }),
+      // Only competencies in ACTIVE categories: a retired category matches nothing.
+      prisma.technician.count({ where: { workspaceId, isActive: true, competencies: { some: { competencyCategory: { isActive: true } } } } }),
+    ]);
+    return { activeTechnicians, withCompetencies };
+  } catch (err) {
+    logger.warn(`Competency coverage count failed (ws ${workspaceId}): ${err.message}`);
+    return null;
+  }
+}
+
 router.get('/config', requireAdmin, asyncHandler(async (req, res) => {
-  const config = await assignmentRepository.getConfig(req.workspaceId);
+  const [config, coverage] = await Promise.all([
+    assignmentRepository.getConfig(req.workspaceId),
+    competencyCoverage(req.workspaceId),
+  ]);
   res.json({
     success: true,
     data: config || {
@@ -141,6 +164,8 @@ router.get('/config', requireAdmin, asyncHandler(async (req, res) => {
     anthropicConfigured: providerGateway.isConfigured('anthropic'),
     openAiConfigured: providerGateway.isConfigured('openai'),
     graphConfigured: graphMailClient.isConfigured(),
+    // QA 12-03 #2: { activeTechnicians, withCompetencies } or null.
+    competencyCoverage: coverage,
     // Env-driven category-system flags, mirroring the backend service gates so
     // the UI can't drift from what the API allows (split in Phase PA):
     // - skillHierarchyEnabled (legacy name): FS taxonomy sync — gates the FS
@@ -247,6 +272,8 @@ router.put('/config', requireAdmin, asyncHandler(async (req, res) => {
   }
 
   const config = await assignmentRepository.upsertConfig(req.workspaceId, data);
+  // The AI-suggestion switch is cached briefly for ticket reads; a save applies now.
+  if (data.aiSuggestionsForBasic !== undefined) invalidateAiSuggestionSetting(req.workspaceId);
 
   // monitoredMailbox / emailPollingEnabled / emailPollingIntervalSec are still
   // persisted above (retire-don't-delete, MB-1f) but no longer start or stop

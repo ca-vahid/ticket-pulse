@@ -190,6 +190,10 @@ class GlobalSearchService {
     // QA 11-09 #5: "TP-11639" must find TP-11639 even when grouping closed it
     // into another ticket (a grouped copy carries is_noise) — exactRefAnyState
     // lets a bare ticket number past the noise / Deleted / window defaults.
+    // No actor on purpose (QA 12-03 #1): with none, listTickets hides AI
+    // suggestions (fail closed) and skips their lookups. Search rows never
+    // carry AI fields, and one search may span workspaces where the caller's
+    // role differs, so no single actor would be right here anyway.
     const { items, total } = await ticketService.listTickets(workspaceId, { q, pageSize: SECTION_TAKE, exactRefAnyState: true });
     const rows = items.map((t) => ({
       id: t.id,

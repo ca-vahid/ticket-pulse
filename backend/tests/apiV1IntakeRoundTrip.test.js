@@ -106,6 +106,7 @@ jest.unstable_mockModule('../src/services/mirrorService.js', () => ({ default: m
 
 const { default: apiV1Routes } = await import('../src/routes/apiV1.routes.js');
 const { default: ticketService } = await import('../src/services/ticketService.js');
+const { invalidateAiSuggestionSetting } = await import('../src/services/aiSuggestionVisibility.js');
 const { invalidateStatusCache } = await import('../src/services/statusService.js');
 
 function buildApp() {
@@ -445,12 +446,15 @@ describe('POST /api/v1/tickets — group placement (QA 08-06 #1)', () => {
 describe('ticketService — AI suggestions hidden for basic-access / read-only when the workspace says so (QA 09-15 #1)', () => {
   beforeEach(() => {
     prismaMock.assignmentConfig = { findUnique: jest.fn() };
+    invalidateAiSuggestionSetting(); // the switch is cached per workspace
   });
 
   test('switch off: agent-kind and read-only actors are hidden, reviewers are not', async () => {
     prismaMock.assignmentConfig.findUnique.mockResolvedValue({ aiSuggestionsForBasic: false });
     expect(await ticketService._hideAiSuggestionsFor(5, { kind: 'agent', workspaceRole: null })).toBe(true);
     expect(await ticketService._hideAiSuggestionsFor(5, { kind: 'member', workspaceRole: 'readonly' })).toBe(true);
+    // QA 12-03 #1: Standard ('viewer') is hidden too — only reviewers and admins always see them.
+    expect(await ticketService._hideAiSuggestionsFor(5, { kind: 'member', role: 'viewer', workspaceRole: 'viewer' })).toBe(true);
     expect(await ticketService._hideAiSuggestionsFor(5, { kind: 'member', workspaceRole: 'reviewer' })).toBe(false);
     expect(await ticketService._hideAiSuggestionsFor(5, { kind: 'admin', workspaceRole: 'admin' })).toBe(false);
   });
@@ -458,9 +462,11 @@ describe('ticketService — AI suggestions hidden for basic-access / read-only w
   test('switch on (default) or unknown: nobody is hidden', async () => {
     prismaMock.assignmentConfig.findUnique.mockResolvedValue({ aiSuggestionsForBasic: true });
     expect(await ticketService._hideAiSuggestionsFor(5, { kind: 'agent' })).toBe(false);
+    invalidateAiSuggestionSetting(5);
     prismaMock.assignmentConfig.findUnique.mockResolvedValue(null);
     expect(await ticketService._hideAiSuggestionsFor(5, { kind: 'agent' })).toBe(false);
-    expect(await ticketService._hideAiSuggestionsFor(5, null)).toBe(false);
+    // QA 12-03 #1 (review): no actor fails closed — hidden.
+    expect(await ticketService._hideAiSuggestionsFor(5, null)).toBe(true);
   });
 });
 
