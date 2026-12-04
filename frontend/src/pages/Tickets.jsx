@@ -3111,7 +3111,7 @@ export default function Tickets() {
       )}
 
       {/* Mobile filter bottom sheet (vaul) — always mounted so it animates in/out */}
-      <TicketFilterRail meta={meta} stats={stats} facets={facets} canSeeAi={canSeeAi} sheetmobileOpen={mobileFilters} onMobileClose={() => setMobileFilters(false)} createdWindow={createdWin} onCreatedWindow={pickCreatedWindow} />
+      <TicketFilterRail meta={meta} stats={stats} facets={facets} canSeeAi={canSeeAi} sheet mobileOpen={mobileFilters} onMobileClose={() => setMobileFilters(false)} createdWindow={createdWin} onCreatedWindow={pickCreatedWindow} />
 
       {/* Instant-save toast with Undo (QA 07-06 #3) */}
       {toast && (

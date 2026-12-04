@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.4.43-preview';
+export const APP_VERSION = '4.4.44-preview';
 
 export const changelog = [
+  {
+    version: '4.4.44-preview',
+    date: 'December 4, 2026',
+    entries: [
+      { type: 'fixed', html: '<strong>The ticket list no longer comes up blank</strong> &mdash; since 4.4.43 the mobile filter panel was drawn as a second filter rail on every screen, which could leave the list empty until the view was switched.' },
+    ],
+  },
   {
     version: '4.4.43-preview',
     date: 'December 3, 2026',
