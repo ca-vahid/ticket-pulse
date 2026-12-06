@@ -78,6 +78,7 @@ class ScheduledSyncService {
       this.startPersonalKeyExpirySweep();
       this.startAttachmentNamingCatchUp();
       this.startMailboxSafetyNet();
+      this.startRequesterEntraNightly();
 
       this._started = true;
       logger.info(`Scheduled sync started for ${workspaces.length} workspace(s)`);
@@ -786,6 +787,29 @@ class ScheduledSyncService {
     }
   }
 
+  /**
+   * Nightly requester Entra refresh (Dec 2026): 02:20 Pacific, refreshes up to
+   * 400 active requesters on our own domains whose directory profile is
+   * missing or over 7 days old (requesterEntraNightlyService). On by default;
+   * REQUESTER_ENTRA_NIGHTLY=false is the kill switch.
+   */
+  startRequesterEntraNightly() {
+    this.stopRequesterEntraNightly();
+    import('./requesterEntraNightlyService.js').then(({ nightlyEnabled, ENTRA_NIGHTLY_CRON, runNightlyEntraRefresh }) => {
+      if (!nightlyEnabled()) return;
+      this.requesterEntraNightlyJob = cron.schedule(ENTRA_NIGHTLY_CRON, () => {
+        runNightlyEntraRefresh().catch((error) => logger.warn(`Requester Entra nightly refresh failed (non-fatal): ${error.message}`));
+      }, { scheduled: true, timezone: 'America/Vancouver' });
+    }).catch((error) => logger.warn(`Requester Entra nightly refresh not scheduled: ${error.message}`));
+  }
+
+  stopRequesterEntraNightly() {
+    if (this.requesterEntraNightlyJob) {
+      this.requesterEntraNightlyJob.stop();
+      this.requesterEntraNightlyJob = null;
+    }
+  }
+
   stopMailboxHoldDigest() {
     if (this.mailboxHoldDigestJob) {
       this.mailboxHoldDigestJob.stop();
@@ -803,6 +827,7 @@ class ScheduledSyncService {
     this.stopPersonalKeyExpirySweep();
     this.stopAttachmentNamingCatchUp();
     this.stopMailboxSafetyNet();
+    this.stopRequesterEntraNightly();
     if (this.cronJobs.size > 0) {
       logger.info(`Stopping all ${this.cronJobs.size} scheduled sync(s)`);
       for (const [wsId] of this.cronJobs) {

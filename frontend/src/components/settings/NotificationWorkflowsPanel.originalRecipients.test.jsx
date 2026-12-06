@@ -52,6 +52,16 @@ describe('the Recipients picker', () => {
     expect(screen.getByRole('checkbox', { name: ORIGINAL_RECIPIENTS_LABEL })).toBeChecked();
   });
 
+  // DS hand-over relay (Dec 2026): `conversation_participants`.
+  test('offers "Everyone on the conversation" in Cc; ticking it saves the token', () => {
+    const onChange = vi.fn();
+    render(<RecipientsNodeEditor data={{ to: ['requester'], cc: [] }} onChange={onChange} />);
+    const box = screen.getByRole('checkbox', { name: 'Everyone on the conversation' });
+    expect(box).toHaveAccessibleDescription(/someone added on a later reply-all too/);
+    fireEvent.click(box);
+    expect(onChange).toHaveBeenCalledWith({ cc: ['conversation_participants'] });
+  });
+
   test('the wording', () => {
     expect(ORIGINAL_RECIPIENTS_LABEL).toBe('Everyone on the original e-mail');
     expect(ORIGINAL_RECIPIENTS_HELP).toBe(HELP);

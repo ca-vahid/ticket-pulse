@@ -2219,6 +2219,11 @@ export function sampleEventContext(triggerType = 'ticket.created') {
       profileSyncedAt: '2026-05-29T18:30:00.000Z',
       onStraightTalkList: false,
     },
+    // {{ conversation.greetingNames }} (DS hand-over relay): the sample
+    // requester's greeting name; a preview never reads a real thread for it.
+    conversation: {
+      greetingNames: 'Requester',
+    },
     assignedAgent: {
       id: 17,
       name: 'Agent Name',
@@ -2380,10 +2385,12 @@ export function notificationVariableCatalog(extraOutputFields = [], { customFiel
     variable('requester.name', 'Requester name', 'Requester', 'Requester display name.', 'Requester Name'),
     variable('requester.firstName', 'Requester first name', 'Requester', 'The first name from the requester\'s display name ("Sam" for "Sam Khadem" or "Khadem, Sam"). Blank when the name is missing.', 'Sam'),
     variable('requester.greetingName', 'Requester greeting name', 'Requester', 'For "Hi …,": the requester\'s real first name, or "there" when the display name is missing, an e-mail address or just the address\'s first part.', 'Sam'),
+    // DS hand-over relay (Dec 2026): "Hi Alice and Priya," on a conversation several people wrote on.
+    variable('conversation.greetingNames', 'Everyone who wrote on the conversation (first names)', 'Requester', 'For "Hi …,": the requester\'s first name, then everyone else who wrote on the ticket\'s e-mail conversation, in the order they first wrote ("Alice and Priya", "Alice, Priya and Bob"; "everyone" for five or more). Never our agents, our mailboxes, automated senders or the team the ticket was handed over to. People only copied are not named. Falls back to the requester greeting name ("there" when unknown).', 'Alice and Priya'),
     variable('requester.email', 'Requester email', 'Requester', 'Requester email address.', 'requester@example.com'),
     variable('requester.department', 'Requester FreshService department/location', 'Requester', 'FreshService requester department_names value. In this workspace it is often an office/location label.', 'Vancouver'),
     variable('requester.freshserviceDepartment', 'Requester FreshService department/location', 'Requester', 'Explicit alias for the FreshService requester department/location label.', 'Vancouver'),
-    variable('requester.jobTitle', 'Requester job title', 'Requester', 'Best available requester job title; FreshService value first, then Entra fallback.', 'Project Manager'),
+    variable('requester.jobTitle', 'Requester job title', 'Requester', 'Best available requester job title: the Entra (directory) title first, then the FreshService value when Entra has none.', 'Project Manager'),
     variable('requester.freshserviceJobTitle', 'Requester FreshService job title', 'Requester', 'FreshService requester job title where synced.', 'Project Manager'),
     variable('requester.entraDepartment', 'Requester Entra department', 'Requester', 'Microsoft Entra department value when available.', 'Operations'),
     variable('requester.entraJobTitle', 'Requester Entra job title', 'Requester', 'Microsoft Entra job title value when available.', 'Project Manager'),

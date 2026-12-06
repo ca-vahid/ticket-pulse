@@ -1189,12 +1189,18 @@ export async function emitTicketEvent(eventType, ticketId, {
   // never counts as "Requester replied" — whichever road brought it (the mail
   // intake files it as a note before this; the FreshService sync comes here).
   // No reopen, no acknowledgement. A ticket never handed over is not touched.
+  // DS hand-over relay (Dec 2026): a member of the team the ticket was handed
+  // over to, writing from their own address, counts as the team too — unless
+  // they are this ticket's requester (their own request stays theirs).
   if (eventType === 'ticket.reply_received' && !onlyWorkflowId && ticket.handedOverTo) {
     const sender = extra?.fromEmail || extra?.from || null;
     if (sender) {
-      const partner = await import('./teamForwardService.js')
-        .then(({ default: teamForwardService }) => teamForwardService.partnerForAddress(ticket.workspaceId, sender))
+      const found = await import('./teamForwardService.js')
+        .then(({ default: teamForwardService }) => teamForwardService.partnerForTicketAddress(ticket.workspaceId, ticket, sender))
         .catch(() => null);
+      const requesterEmail = String(ticket.requester?.email || '').trim().toLowerCase();
+      const senderBare = String(sender).match(/[^\s<>"',;]+@[^\s<>"',;]+/)?.[0]?.toLowerCase() || '';
+      const partner = found?.matchedBy === 'member' && requesterEmail && senderBare === requesterEmail ? null : found;
       if (partner) {
         logger.info(`Ticket ${ticket.id}: reply from ${sender} (${partner.label}) is a partner team's mail — "Requester replied" not fired`);
         return { status: 'skipped', reason: `Reply from ${partner.label} (a partner team) on a ticket handed over to it`, skippedReason: 'partner_team' };

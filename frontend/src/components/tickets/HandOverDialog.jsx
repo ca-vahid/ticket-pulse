@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Activity, AlertTriangle, ArrowRightLeft, Check, Paperclip, X } from 'lucide-react';
+import { Activity, AlertTriangle, ArrowRightLeft, Check, Info, Paperclip, X } from 'lucide-react';
 import { ticketsAPI } from '../../services/api';
 import useDialogFocus from '../../hooks/useDialogFocus';
+import { teamOnConversation, teamOnConversationLine } from '../../utils/handOver';
 import { fitsInMail, groupForwardAttachments, includesInternal } from './forwardAttachments';
 
 /**
@@ -67,6 +68,12 @@ export default function HandOverDialog({ ticketId, ticket = null, team, onClose,
     return groupForwardAttachments(files, null, Array.isArray(source.thread) ? source.thread : []);
   }, [source.attachments, source.thread]);
   const shared = useMemo(() => [...groups.files, ...groups.pictures], [groups]);
+  // DS hand-over relay: the team (or one of its people) is already on the
+  // conversation. Said calmly; the forward still goes to the team inbox.
+  const alreadyOnLine = useMemo(
+    () => (team ? teamOnConversationLine(teamOnConversation(loaded || ticket || {}, team), team.label) : ''),
+    [loaded, ticket, team],
+  );
   // Ticked by default: every shared file that fits in an e-mail. Internal-note files never.
   useEffect(() => {
     if (picked || !loaded) return;
@@ -165,6 +172,11 @@ export default function HandOverDialog({ ticketId, ticket = null, team, onClose,
             ? `This forwards the request to ${team.email} with its attachments, tells ${requesterName} it's now with ${team.label}, and closes the ticket here.`
             : `This forwards the request to ${team.email} with its attachments and closes the ticket here. No notice will be sent to the requester.`}
         </p>
+        {alreadyOnLine && (
+          <p data-testid="hand-over-already-on" className="mt-2 flex items-start gap-1.5 text-xs text-muted-foreground">
+            <Info className="mt-0.5 h-3.5 w-3.5 flex-none" aria-hidden="true" /> {alreadyOnLine}
+          </p>
+        )}
 
         <label htmlFor="hand-over-note" className="mt-4 block text-xs font-medium text-muted-foreground">Note to {team.label} (optional)</label>
         <textarea
