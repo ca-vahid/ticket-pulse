@@ -3,6 +3,7 @@ import logger from '../utils/logger.js';
 import { deliverTransactionalEmail } from './transactionalEmailService.js';
 import { placeVoiceCall, sendSms, sendWhatsApp } from './twilioNotificationService.js';
 import { resolveFromName } from './workspaceEmailIdentityService.js';
+import { withWorkflowDarkMode } from '../utils/emailHtmlHardening.js';
 
 function payloadValue(payload, key) {
   return payload && typeof payload === 'object' ? payload[key] : null;
@@ -55,6 +56,8 @@ async function deliveryTicket(delivery) {
         // 22 Nov 2026: the team mailbox pick (group → internal group → primary).
         groupId: true, internalGroupId: true,
         requester: { select: { email: true } },
+        // DS hand-over relay: a member of the team it went to gets no workflow e-mail about it.
+        handedOverTo: true,
       },
     }) || null;
   } catch (err) {
@@ -78,6 +81,12 @@ function requesterFacing(ticket, toRecipients, ccRecipients) {
  */
 function isWorkflowEmail(delivery) {
   return Boolean(delivery.workflowRunId) || delivery.notificationType === 'notification_workflow_test_email';
+}
+
+/** The HTML a workflow e-mail leaves with: its body, plus the opt-in dark-mode head. */
+export function workflowSendHtml(delivery, html) {
+  if (!html || !isWorkflowEmail(delivery)) return html;
+  return withWorkflowDarkMode(html);
 }
 
 /**
@@ -195,14 +204,27 @@ const bareOf = (value) => {
  */
 export async function partnerSplitForDelivery(delivery, to = [], cc = [], bcc = []) {
   try {
-    const { default: teamForwardService } = await import('./teamForwardService.js');
+    const { default: teamForwardService, handedOverToTeam } = await import('./teamForwardService.js');
     const teams = await teamForwardService.partnerTeams(delivery.workspaceId);
     if (!Array.isArray(teams) || teams.length === 0) return { to, cc, bcc, removed: [] };
     const partner = new Map(teams.map((t) => [t.email, t]));
-    const listed = [...to, ...cc, ...bcc].map(bareOf).filter((a) => partner.has(a));
+    // DS hand-over relay (Dec 2026): members' own addresses, candidates only
+    // until the ticket shows it is handed over to their team.
+    const memberOf = new Map();
+    for (const t of teams) for (const m of (Array.isArray(t.memberEmails) ? t.memberEmails : [])) if (!memberOf.has(m)) memberOf.set(m, t);
+    const listed = [...to, ...cc, ...bcc].map(bareOf).filter((a) => partner.has(a) || memberOf.has(a));
     if (listed.length === 0) return { to, cc, bcc, removed: [] };
     // Only now (a partner address is on it) is the ticket read.
     const ticket = await deliveryTicket(delivery);
+    // A member comes off every workflow e-mail about a ticket handed over to
+    // their team (they get the hand-over itself, not IT's notices about it) —
+    // never the ticket's own requester (their own request stays theirs).
+    const requesterAddress = bareOf(ticket?.requester?.email);
+    const memberTeam = (address) => {
+      if (requesterAddress && address === requesterAddress) return null;
+      const team = memberOf.get(address);
+      return team && handedOverToTeam(ticket, team) ? team : null;
+    };
     const requesterSide = new Set([
       ticket?.requester?.email,
       ...(Array.isArray(ticket?.ccEmails) ? ticket.ccEmails : []),
@@ -219,9 +241,16 @@ export async function partnerSplitForDelivery(delivery, to = [], cc = [], bcc = 
     const keep = (list, field) => list.filter((raw) => {
       const address = bareOf(raw);
       const team = partner.get(address);
-      if (!team || (!senderFacing && !requesterSide.has(address))) return true;
-      removed.push({ address, field, team: team.label });
-      return false;
+      if (team && (senderFacing || requesterSide.has(address))) {
+        removed.push({ address, field, team: team.label });
+        return false;
+      }
+      const asMember = team ? null : memberTeam(address);
+      if (asMember) {
+        removed.push({ address, field, team: asMember.label, member: true });
+        return false;
+      }
+      return true;
     });
     return { to: keep(to, 'to'), cc: keep(cc, 'cc'), bcc: keep(bcc, 'bcc'), removed };
   } catch (err) {
@@ -363,8 +392,11 @@ async function sendDelivery(delivery) {
       from: rich ? (delivery.fromAddress || payloadValue(delivery.payload, 'fromAddress')) : null,
       fromName,
       subject: buildEmailSubject(delivery),
+      // Dark mode (Dec 2026): a workflow e-mail whose template opts in with a
+      // tp-dm-* class gets the code-owned dark-mode head here, at the hand-off
+      // to Graph / SendGrid — never in the stored body the app renders.
       html: rich
-        ? (delivery.htmlBody || payloadValue(delivery.payload, 'htmlBody') || payloadValue(delivery.payload, 'html'))
+        ? workflowSendHtml(delivery, delivery.htmlBody || payloadValue(delivery.payload, 'htmlBody') || payloadValue(delivery.payload, 'html'))
         : (alertMail?.html || null),
       text: alertMail?.text || message,
       label: rich ? 'workflow' : 'assignment',

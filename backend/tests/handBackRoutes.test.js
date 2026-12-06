@@ -69,8 +69,8 @@ describe('PUT /api/settings/technicians/:id/assignable-only', () => {
   const admin = { email: 'ada@x.io', role: 'admin' };
 
   test('admin toggles a same-workspace technician', async () => {
-    prismaMock.technician.findFirst.mockResolvedValue({ id: 40, name: 'Juan Gonzalez', isActive: false });
-    prismaMock.technician.update.mockResolvedValue({ id: 40, name: 'Juan Gonzalez', isActive: false, assignableOnly: true });
+    prismaMock.technician.findFirst.mockResolvedValue({ id: 40, name: 'Rafael Example', isActive: false });
+    prismaMock.technician.update.mockResolvedValue({ id: 40, name: 'Rafael Example', isActive: false, assignableOnly: true });
     const res = await request(app(admin)).put('/api/settings/technicians/40/assignable-only').send({ assignableOnly: true }).expect(200);
     expect(res.body.data.assignableOnly).toBe(true);
     expect(prismaMock.technician.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 40, workspaceId: 1 } }));
@@ -101,7 +101,7 @@ describe('PUT /api/settings/team-forwards', () => {
     // DS hand-over (Nov 2026): the hand-over switches are saved too (off by default).
     expect(prismaMock.teamForward.create).toHaveBeenCalledWith({
       data: {
-        workspaceId: 1, label: 'Digital Solutions Team', email: null, enabled: true, handoverEnabled: false, showInAssignee: false, notifyRequester: true,
+        workspaceId: 1, label: 'Digital Solutions Team', email: null, enabled: true, handoverEnabled: false, showInAssignee: false, notifyRequester: true, memberEmails: [],
       },
     });
     expect(res.body.data).toHaveLength(1);

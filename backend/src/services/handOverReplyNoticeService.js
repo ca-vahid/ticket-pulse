@@ -57,17 +57,23 @@ export function replyExcerpt(text, max = EXCERPT_CHARS) {
 }
 
 /** The notice's subject and HTML. Pure. */
-export function renderHandOverReplyNotice({ teamLabel, ref, subject, appUrl, excerpt, workspaceName = null }) {
+export function renderHandOverReplyNotice({
+  teamLabel, ref, subject, appUrl, excerpt, workspaceName = null, requesterName = null,
+}) {
   const team = String(teamLabel || 'The other team').trim();
   const about = String(subject || '').replace(/[\r\n]+/g, ' ').trim();
   const whose = String(workspaceName || '').trim() || 'your team';
+  const requester = String(requesterName || '').trim();
   const font = 'font-family:Calibri,\'Segoe UI\',Arial,sans-serif;font-size:14.5px;line-height:21px;color:#111827;';
   const quote = excerpt
     ? `<div style="margin:0;padding:2px 0 2px 12px;border-left:3px solid #d1d5db;color:#374151;">${
       excerpt.split(/\n{2,}/).map((p) => `<p style="margin:0 0 8px;">${escapeHtml(p)}</p>`).join('')}</div>`
     : '';
   const html = `<div style="${font}">`
-    + `<p style="margin:0 0 14px;">${escapeHtml(team)} replied on ${escapeHtml(ref)}${about ? ` (${escapeHtml(about.slice(0, 160))})` : ''} after you handed it over. `
+    // DS hand-over relay (Dec 2026): the requester's reply-all that still copied the team.
+    + (requester
+      ? `<p style="margin:0 0 14px;">${escapeHtml(requester)} replied on ${escapeHtml(ref)}${about ? ` (${escapeHtml(about.slice(0, 160))})` : ''} after it was handed over to ${escapeHtml(team)} (the team was copied). `
+      : `<p style="margin:0 0 14px;">${escapeHtml(team)} replied on ${escapeHtml(ref)}${about ? ` (${escapeHtml(about.slice(0, 160))})` : ''} after you handed it over. `)
     + `It's on the ticket as a note: open it to see whether it needs ${escapeHtml(whose)} again.</p>`
     + quote
     + '</div>'
@@ -79,7 +85,7 @@ export function renderHandOverReplyNotice({ teamLabel, ref, subject, appUrl, exc
   // ticket by its subject (the [TP-n] / FreshService-number rungs).
   const subjectWords = about.replace(/\[[^\]]*\]/g, ' ').replace(/\bTP-\d+\b/gi, ' ').replace(/#\d+/g, ' ').replace(/\s+/g, ' ').trim();
   return {
-    subject: `${team} replied on a ticket you handed over${subjectWords ? `: ${subjectWords}` : ''}`.slice(0, 250),
+    subject: `${requester || team} replied on a ticket you handed over${subjectWords ? `: ${subjectWords}` : ''}`.slice(0, 250),
     html,
   };
 }
@@ -104,7 +110,9 @@ async function requesterEmailOf(ticket) {
  * note just filed, `email` the inbound mail, `text` what they wrote as plain
  * text). Returns { sent, reason?, to? }.
  */
-export async function notifyHanderOfPartnerReply({ ticket, entry = null, email = {}, team = {}, text = '', automatic = null } = {}) {
+export async function notifyHanderOfPartnerReply({
+  ticket, entry = null, email = {}, team = {}, text = '', automatic = null, requesterName = null,
+} = {}) {
   const ref = ticketDisplayRef(ticket);
   try {
     if (automatic) {
@@ -137,7 +145,7 @@ export async function notifyHanderOfPartnerReply({ ticket, entry = null, email =
       const workspace = await prisma.workspace.findUnique({ where: { id: ticket.workspaceId }, select: { name: true } }).catch(() => null);
       const { subject, html } = renderHandOverReplyNotice({
         teamLabel: team.label, ref, subject: ticket.subject, appUrl: ticketLinkUrl(base, ticket),
-        excerpt: replyExcerpt(text), workspaceName: workspace?.name || null,
+        excerpt: replyExcerpt(text), workspaceName: workspace?.name || null, requesterName,
       });
       const { sendTransactionalEmail } = await import('./transactionalEmailService.js');
       const result = await sendTransactionalEmail({
@@ -160,7 +168,7 @@ export async function notifyHanderOfPartnerReply({ ticket, entry = null, email =
         performedAt: new Date(),
         details: {
           sentence: sent
-            ? `${who} was told by e-mail that ${team.label} replied (they handed the ticket over)`
+            ? `${who} was told by e-mail that ${requesterName ? `${requesterName} (the requester)` : team.label} replied (they handed the ticket over)`
             : `${who} could not be told by e-mail that ${team.label} replied`,
           kind: HANDOVER_REPLY_ACTIVITY_KIND,
           technicianId: hander.id,

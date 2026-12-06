@@ -4147,6 +4147,9 @@ model TeamForward {
   handoverEnabled Boolean  @default(false) @map("handover_enabled")
   showInAssignee  Boolean  @default(false) @map("show_in_assignee")
   notifyRequester Boolean  @default(true) @map("notify_requester")
+  // DS hand-over relay (Dec 2026): the team members' own addresses. They count
+  // as the team only on a ticket handed over to it (teamForwardService).
+  memberEmails    String[] @default([]) @map("member_emails")
   createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 

@@ -2186,6 +2186,19 @@ export async function resolveDynamicRecipientTokens(tokens, context) {
       out.last_replying_agent = [];
     }
   }
+  // "Everyone on the conversation" (DS hand-over relay, Dec 2026): requester,
+  // To/Cc and everyone on the public thread's mail, cleaned
+  // (conversationParticipantsService). Nobody when a safety check fails.
+  if (wanted.has('conversation_participants')) {
+    try {
+      const { resolveConversationParticipants } = await import('./conversationParticipantsService.js');
+      const res = await resolveConversationParticipants(context, { workspaceId: context?.workspace?.id ?? context?.ticket?.workspaceId ?? null });
+      out.conversation_participants = Array.isArray(res?.list) ? res.list : [];
+    } catch (error) {
+      logger.warn(`conversation_participants recipient resolution failed (non-fatal): ${error.message}`);
+      out.conversation_participants = [];
+    }
+  }
   if (wanted.has('watchers')) {
     try {
       const workspaceId = Number(context?.workspace?.id);
@@ -2994,11 +3007,11 @@ async function executeNode({
       }
     }
     const recipientContext = original ? { ...eventContext, originalRecipients: original.list } : eventContext;
-    const resolveWithGroups = (tokens, fallbackTokens, ctx = recipientContext) => {
+    const resolveWithGroups = (tokens, fallbackTokens, ctx = recipientContext, dyn = dynamic) => {
       const list = Array.isArray(tokens) ? tokens : (fallbackTokens || []);
       const direct = resolveRecipientList(list, ctx, customEmails);
       const hasGroupToken = list.some((t) => /^internal_group:\d+$/.test(String(t || '')));
-      const extra = list.flatMap((t) => dynamic[String(t || '')] || []);
+      const extra = list.flatMap((t) => dyn[String(t || '')] || []);
       return hasGroupToken || extra.length ? uniqueEmails([direct, hasGroupToken ? groupEmails : [], extra]) : direct;
     };
     // Exclusions: the editing agent on fields_updated (unless the trigger's
@@ -3065,11 +3078,38 @@ async function executeNode({
         ...(original.unavailable ? { unavailable: original.unavailable } : {}),
       };
     }
+    // "Everyone on the conversation" (DS hand-over relay): like the original
+    // e-mail's list, people who are here only through this token are left out
+    // (last first) so one e-mail stays within the recipient cap.
+    let participantsSummary = null;
+    const participants = Array.isArray(dynamic.conversation_participants) ? dynamic.conversation_participants : null;
+    if (participants) {
+      let participantsTrimmed = 0;
+      if (participants.length) {
+        const withoutParticipants = { ...dynamic, conversation_participants: [] };
+        const keepOthers = new Set(uniqueEmails([
+          resolveWithGroups(node.data?.to || ['requester'], undefined, recipientContext, withoutParticipants),
+          resolveWithGroups(node.data?.cc || [], undefined, recipientContext, withoutParticipants),
+          resolveWithGroups(node.data?.bcc || [], undefined, recipientContext, withoutParticipants),
+          ccCustom, bccCustom, alsoFor,
+        ]).map((email) => email.toLowerCase()));
+        const { trimOriginalToCap } = await import('./originalRecipientsService.js');
+        const trimmed = trimOriginalToCap(recipients, participants, MAX_EMAIL_RECIPIENTS, keepOthers);
+        participantsTrimmed = trimmed.trimmed;
+        if (participantsTrimmed) recipients = { to: trimmed.to, cc: trimmed.cc, bcc: trimmed.bcc };
+      }
+      const sentNow = new Set([...recipients.to, ...recipients.cc, ...recipients.bcc].map((email) => String(email).toLowerCase()));
+      participantsSummary = {
+        count: participants.filter((email) => sentNow.has(String(email).toLowerCase())).length,
+        ...(participantsTrimmed ? { overRecipientLimit: participantsTrimmed } : {}),
+      };
+    }
     state.recipients = recipients;
     return {
       recipients,
       ...(alsoFor.length ? { additionalRequesters: alsoFor } : {}),
       ...(originalSummary ? { originalRecipients: originalSummary } : {}),
+      ...(participantsSummary ? { conversationParticipants: participantsSummary } : {}),
       ...exclusions.output,
     };
   }
@@ -3570,6 +3610,9 @@ async function executeNode({
     // Padded-anchor "buttons" become table-cell buttons for classic Outlook
     // (QA 09-22 #3) — every template, at send time. One base font, so Preview
     // and every inbox show the same letters (QA 10-21 #10).
+    // Dark mode (Dec 2026) is added at the transport hand-off only
+    // (notificationDeliveryService), never here: this body is also what the
+    // app shows (run results, Preview), and a <style> block must not reach it.
     const htmlBody = email.html ? bulletproofButtons(withBaseFont(email.html)) : null;
     const textBody = email.text || stripHtml(htmlBody);
     const actionLinks = compactActionLinkDiagnostics(email.actionLinks || {});
@@ -3896,6 +3939,16 @@ export async function executeDefinition({
     normalizedContext.ticket.mailSubject = ticketMailSubject(normalizedContext.ticket.subject, normalizedContext.ticket.displayRef, position);
   }
   normalizedContext = await enrichEventContextWithRequesterProfile(normalizedContext);
+  // {{ conversation.greetingNames }} (DS hand-over relay, Dec 2026): worked out
+  // only for a workflow that uses it (one thread read, one requester lookup).
+  if (JSON.stringify(normalizedDefinition || {}).includes('conversation.greetingNames')) {
+    try {
+      const { enrichEventContextWithGreetingNames } = await import('./conversationGreetingService.js');
+      normalizedContext = await enrichEventContextWithGreetingNames(normalizedContext, { workspaceId: workflow?.workspaceId ?? normalizedContext?.workspace?.id ?? null });
+    } catch (err) {
+      logger.warn(`conversation.greetingNames not added (non-fatal): ${err.message}`);
+    }
+  }
   normalizedContext = await enrichEventContextWithPublicStatusUrl(normalizedContext);
   normalizedContext = await enrichEventContextWithAgentNotes(normalizedContext);
   normalizedContext = await enrichEventContextWithStatusBase(normalizedContext);

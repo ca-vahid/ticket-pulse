@@ -47,6 +47,9 @@ import { zonedStartOfMonth, zonedStartOfWeek, zonedStartOfYear, isDateOnly, zone
 import { createdWindowDays, createdWindowStart } from '../utils/createdWindow.js';
 import { resolveCategoryNames } from './categoryNameResolver.js';
 import { decodeBasicEntities, looksLikeRealHtml, plainTextToHtml } from '../utils/htmlContent.js';
+import {
+  buildHandOverForwardHtml, escapeForwardText, forwardBlockHtml, formatPacificLong, handOverOpeningHtml, HAND_OVER_INLINE_CAP,
+} from './handOverForward.js';
 import { EMAIL_SANITIZE_OPTIONS } from './notificationWorkflowSignatureService.js';
 import { appendSignatureToEmail, getEnabledSignatureForSend, signatureAsSent, trimTrailingBlankHtml, closeLastParagraphTight } from './userSignatureService.js';
 import { createInlineBudget, inlinePictures, faceFor, inlineAttachments } from './replyEmailPictures.js';
@@ -612,24 +615,11 @@ function sanitizeBodyHtml(html) {
 export const MAIL_FILE_BYTES = 3 * 1024 * 1024;
 export const MAIL_TOTAL_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
-const FORWARD_BLOCK_CAP = 20000;
-const escapeForwardText = (s) => String(s || '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
-
-/**
- * "Friday, November 27, 2026 9:14 AM Pacific" — the Sent line of a hand-over's
- * original-message header (Outlook's shape, always BC Pacific time). '' for a
- * missing or bad date.
- */
-export function formatPacificLong(value) {
-  const at = value ? new Date(value) : null;
-  if (!at || Number.isNaN(at.getTime())) return '';
-  const text = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/Vancouver',
-    weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit',
-  }).format(at);
-  // en-US puts "at" (newer ICU) or ", " before the time; Outlook writes a space.
-  return `${text.replace(/,? at /, ' ').replace(/(\d{4}), (\d)/, '$1 $2')} Pacific`;
-}
+// escapeForwardText, formatPacificLong ("Friday, November 27, 2026 9:14 AM
+// Pacific") and forwardBlockHtml live in handOverForward.js (DS hand-over
+// relay, Dec 2026) so the hand-over body can be built without this module;
+// formatPacificLong and forwardBlockHtml are re-exported from here as before.
+export { formatPacificLong, forwardBlockHtml };
 
 // Hand-overs in flight, per workspace:ticket (a double-click, two tabs). The
 // already-handed-over check in the database covers everything after the first.
@@ -652,25 +642,6 @@ const HAND_OVER_STEP_WORDS = Object.freeze({
   freshservice_note: 'the note on the FreshService ticket',
   record: 'saving the outcome on the hand-over entry',
 });
-
-/**
- * One message of a forwarded thread as e-mail HTML (QA 11-16 #1). The forward
- * used to flatten every message to plain text, so a link written into a reply
- * ("click here") arrived as a bare word. The stored HTML is sanitized with the
- * same allowlist the reply lane uses and capped (never cut inside a tag);
- * entries with no HTML fall back to escaped text.
- */
-export function forwardBlockHtml(html, text, cap = FORWARD_BLOCK_CAP) {
-  const clean = html ? sanitizeHtml(String(html), EMAIL_SANITIZE_OPTIONS).trim() : '';
-  if (clean) {
-    if (clean.length <= cap) return clean;
-    let cut = clean.slice(0, cap);
-    if (cut.lastIndexOf('<') > cut.lastIndexOf('>')) cut = cut.slice(0, cut.lastIndexOf('<'));
-    return `${cut}<p>[…]</p>`;
-  }
-  const plain = String(text || '').slice(0, 4000);
-  return plain ? escapeForwardText(plain).replace(/\n/g, '<br/>') : '';
-}
 
 /**
  * A "Reply to <name>" subject always carries the ticket's `[TP-n]` token (the
@@ -7072,8 +7043,11 @@ class TicketService {
       allowPrivate: includePrivateAttachments === true,
     });
 
-    const entries = await ticketThreadRepository.listForTicket(ticket.id, { limit: 300 });
-    const publicEntries = entries
+    // A hand-over relays the WHOLE public conversation (DS hand-over relay, Dec
+    // 2026); a plain forward keeps its last five public entries.
+    // A hand-over reads public entries only, the newest 1,000 (a long thread keeps its latest messages).
+    const entries = await ticketThreadRepository.listForTicket(ticket.id, handover ? { limit: 1000, publicOnly: true, newest: true } : { limit: 300 });
+    const publicEntries = handover ? [] : entries
       .filter((e) => (e.bodyText || e.content || e.bodyHtml) && !e.isPrivate)
       .slice(-5);
     const ref = ticketDisplayRef(ticket);
@@ -7084,11 +7058,35 @@ class TicketService {
     const description = ticket.description && looksLikeRealHtml(ticket.description)
       ? forwardBlockHtml(ticket.description, ticket.descriptionText)
       : forwardBlockHtml(null, ticket.descriptionText);
-    // A hand-over (DS hand-over, Nov 2026) is a standard forward: the note, then
-    // the original message under an Outlook-style header block, so the other
-    // team's help desk sees who asked and when. A plain forward keeps its shape.
+    // A hand-over (DS hand-over, Nov 2026) reads like Outlook's forward of the
+    // whole conversation (relay, Dec 2026): the note, every public message
+    // newest first under its own header block, the original request last. A
+    // long conversation also rides as an .html file, in whatever room the
+    // ticket's files leave in the message. A plain forward keeps its shape.
+    let relay = null;
+    if (handover) {
+      const encodedBytes = (n) => Math.ceil((Number(n) || 0) / 3) * 4;
+      const usedPayload = originals.reduce((sum, { buffer }) => sum + encodedBytes(buffer?.length), 0)
+        + uploads.filter((f) => f.buffer && f.buffer.length <= MAIL_FILE_BYTES).reduce((sum, f) => sum + encodedBytes(f.buffer.length), 0);
+      const fileRoom = Math.max(0, Math.min(MAIL_FILE_BYTES, Math.floor(((MAIL_TOTAL_ATTACHMENT_BYTES - usedPayload) * 3) / 4)));
+      // The agreed opening for the team, then the agent's own note (if any).
+      const opening = handOverOpeningHtml({
+        teamLabel: handover.teamLabel,
+        requesterName: ticket.requester?.name || '',
+        requesterNotified: handover.requesterNotified === true,
+        agentNoteHtml: noteBlock,
+      });
+      relay = await this._handOverForwardHtml(ticket, {
+        noteBlock: opening, description, entries, maxFileBytes: fileRoom,
+      });
+      if (relay.attachment) {
+        logger.info(`Hand-over of ticket ${ticket.id}: ${relay.messageCount} messages, ${relay.inlineCount} inline; the whole conversation is attached as ${relay.attachment.name}`);
+      } else if (relay.inlineCount < relay.messageCount) {
+        logger.warn(`Hand-over of ticket ${ticket.id}: ${relay.messageCount - relay.inlineCount} older messages left out (no room for the conversation file)`);
+      }
+    }
     const html = handover
-      ? await this._handOverForwardHtml(ticket, { noteBlock, description, publicEntries })
+      ? relay.html
       : [
         noteBlock ? `${noteBlock}<hr/>` : '',
         `<p><b>${esc(ticket.subject || '(no subject)')}</b> (${ref}) — forwarded from Ticket Pulse by ${esc(actor?.name || actor?.email || '')}</p>`,
@@ -7113,6 +7111,12 @@ class TicketService {
           contentType: f.mimetype || 'application/octet-stream',
           contentBytes: f.buffer.toString('base64'),
         })),
+      // A long hand-over conversation, in full (sized to the room left above).
+      ...(relay?.attachment ? [{
+        name: relay.attachment.name,
+        contentType: relay.attachment.contentType,
+        contentBytes: Buffer.from(relay.attachment.content, 'utf8').toString('base64'),
+      }] : []),
     ];
 
     let sent;
@@ -7188,6 +7192,9 @@ class TicketService {
             requesterNotice: handover.requesterNotice || 'off_for_team',
             ...(noteText ? { note: noteText.slice(0, 2000) } : {}),
             ...(Array.isArray(handover.leftOut) && handover.leftOut.length ? { filesLeftOut: handover.leftOut } : {}),
+            // How much of the conversation went (DS hand-over relay).
+            ...(relay ? { messages: relay.messageCount, messagesInline: relay.inlineCount } : {}),
+            ...(relay?.attachment ? { conversationFile: relay.attachment.name } : {}),
           } : {}),
         },
       },
@@ -7606,19 +7613,17 @@ class TicketService {
   }
 
   /**
-   * The body of a hand-over forward (DS hand-over, Nov 2026): the agent's note,
-   * then an Outlook-style original-message header block — From (the
-   * requester), Sent (when the ticket was created, Pacific time), To (the
-   * mailbox it came in to), Subject — then the original description and the
-   * latest public replies (the same cap as any forward).
+   * The body of a hand-over forward (DS hand-over, Nov 2026; relay, Dec 2026):
+   * the agent's note, every public message newest first under its own
+   * Outlook-style header block, then the original request under its header —
+   * From the requester, Sent when the ticket was created (Pacific), To the
+   * mailbox it came in to, Cc the original Cc. Built by the pure
+   * handOverForward.buildHandOverForwardHtml; this only finds the mailbox.
+   * Returns { html, attachment, messageCount, inlineCount }.
    */
-  async _handOverForwardHtml(ticket, { noteBlock, description, publicEntries }) {
-    const esc = escapeForwardText;
-    const requester = ticket.requester || null;
-    const from = requester
-      ? `${esc(requester.name || requester.email || '')}${requester.email && requester.name ? ` &lt;${esc(requester.email)}&gt;` : ''}`
-      : '';
-    const sent = ticket.createdAt ? formatPacificLong(ticket.createdAt) : '';
+  async _handOverForwardHtml(ticket, {
+    noteBlock, description, entries = [], maxFileBytes = MAIL_FILE_BYTES,
+  }) {
     let toAddress = '';
     try {
       const { pickMailboxForTicket } = await import('./mailboxPicker.js');
@@ -7626,20 +7631,16 @@ class TicketService {
       toAddress = box?.address || '';
     } catch { /* the original To below, or no To line */ }
     if (!toAddress) toAddress = (Array.isArray(ticket.toEmails) && ticket.toEmails[0]) || '';
-    const headerLines = [
-      from ? `<b>From:</b> ${from}` : null,
-      sent ? `<b>Sent:</b> ${esc(sent)}` : null,
-      toAddress ? `<b>To:</b> ${esc(toAddress)}` : null,
-      `<b>Subject:</b> ${esc(ticket.subject || '(no subject)')}`,
-    ].filter(Boolean);
-    const quoteStyle = 'border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0 0 0';
-    return [
-      noteBlock || '',
-      `<div style="${quoteStyle}"><p>${headerLines.join('<br/>')}</p></div>`,
-      description ? `<div>${description}</div>` : '',
-      ...publicEntries.map((e) => `<hr/><p><b>${esc(e.actorName || 'Unknown')}</b> · ${esc(formatPacificLong(e.occurredAt))}</p>`
-        + `<div>${forwardBlockHtml(e.bodyHtml, e.bodyText || e.content)}</div>`),
-    ].join('');
+    return buildHandOverForwardHtml({
+      ticket,
+      entries,
+      noteBlock,
+      descriptionHtml: description || null,
+      toAddress,
+      formatDate: formatPacificLong,
+      maxChars: Math.min(MAX_BODY_CHARS - 20000, HAND_OVER_INLINE_CAP),
+      maxFileBytes,
+    });
   }
 
   /**

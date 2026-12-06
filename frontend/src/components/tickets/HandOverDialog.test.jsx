@@ -113,6 +113,48 @@ describe('HandOverDialog', () => {
   });
 });
 
+// DS hand-over relay (Dec 2026): a calm line when the team is already on the conversation.
+describe('HandOverDialog: the team is already on the conversation', () => {
+  const MEMBER_TEAM = { ...TEAM, memberEmails: ['rafael.example@personal.example'] };
+
+  test('a member who wrote on the thread is named; the forward still goes to the team inbox', () => {
+    const ticket = {
+      ...TICKET,
+      ccEmails: ['rafael.example@personal.example', 'carol@example.com'],
+      thread: [
+        ...TICKET.thread,
+        { id: 62, eventType: 'reply', isPrivate: false, actorName: 'Rafael Example', actorEmail: 'Rafael.Example@personal.example', rawPayload: { cc_emails: ['bob@example.com'] } },
+      ],
+    };
+    render(<HandOverDialog ticketId={501} ticket={ticket} team={MEMBER_TEAM} onClose={vi.fn()} onDone={vi.fn()} />);
+    expect(screen.getByTestId('hand-over-already-on')).toHaveTextContent(
+      'Rafael Example (Example Solutions Team) is already on this conversation — the forward still goes to the team inbox.',
+    );
+    // No new "don't forward" choice: the one action is still "Hand over and close".
+    expect(screen.getByRole('button', { name: 'Hand over and close' })).toBeInTheDocument();
+  });
+
+  test('only an address is known (a Cc, or the team inbox itself): the address is used', () => {
+    render(<HandOverDialog ticketId={501} ticket={{ ...TICKET, ccEmails: ['solutions@example.com'] }} team={TEAM} onClose={vi.fn()} onDone={vi.fn()} />);
+    expect(screen.getByTestId('hand-over-already-on')).toHaveTextContent(
+      'solutions@example.com (Example Solutions Team) is already on this conversation — the forward still goes to the team inbox.',
+    );
+  });
+
+  test('two of them: both named, "are"', () => {
+    const ticket = { ...TICKET, ccEmails: ['rafael.example@personal.example', 'solutions@example.com'] };
+    render(<HandOverDialog ticketId={501} ticket={ticket} team={MEMBER_TEAM} onClose={vi.fn()} onDone={vi.fn()} />);
+    expect(screen.getByTestId('hand-over-already-on')).toHaveTextContent(
+      'rafael.example@personal.example and solutions@example.com (Example Solutions Team) are already on this conversation',
+    );
+  });
+
+  test('nobody from the team on it: no line', () => {
+    render(<HandOverDialog ticketId={501} ticket={TICKET} team={MEMBER_TEAM} onClose={vi.fn()} onDone={vi.fn()} />);
+    expect(screen.queryByTestId('hand-over-already-on')).not.toBeInTheDocument();
+  });
+});
+
 describe('HandOverEventCard words', () => {
   const words = (raw) => handOverCardParts({ actorName: 'Ada Agent', rawPayload: { teamLabel: 'Example Solutions Team', files: 1, closed: true, ...raw } }).facts;
   test('says truthfully whether the requester was told', () => {

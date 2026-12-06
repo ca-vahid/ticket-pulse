@@ -1,6 +1,18 @@
-export const APP_VERSION = '4.4.44-preview';
+export const APP_VERSION = '4.4.45-preview';
 
 export const changelog = [
+  {
+    version: '4.4.45-preview',
+    date: 'December 6, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>Hand-overs send the whole conversation</strong> &mdash; when a ticket is handed over to a partner team (Digital Solutions in IT), the forward now carries every public message, newest first, each under its own From / Sent / To / Cc header like an Outlook forward, with the original request last. Before, only the last five replies went. It opens with a short note to the team (who was told and where to reply); a very long thread also rides as an attached file.' },
+      { type: 'new', html: '<strong>Team members on hand-over teams</strong> &mdash; Settings &rarr; Team forwards takes the team members&rsquo; own addresses. On a ticket handed over to their team, their replies count as the team&rsquo;s (filed as a note, no reopen) and they are not sent the requester notice. The hand-over screen says when one of them is already on the conversation.' },
+      { type: 'new', html: '<strong>&ldquo;Everyone on the conversation&rdquo; for workflow e-mails</strong> &mdash; a new recipient option reaches the requester and everyone who was on any message of the thread, including people added later on a reply-all, leaving out our own mailboxes, active IT staff, the hand-over team and automatic senders. A new greeting, <code>{{ conversation.greetingNames }}</code>, names everyone who wrote (&ldquo;Hi Sam and Lee,&rdquo;).' },
+      { type: 'fixed', html: '<strong>Reply-all after a hand-over no longer reopens the ticket</strong> &mdash; a reply that still copies IT and also went to the partner team is saved on the closed ticket as a note. A message to IT alone reopens it as before; when the requester replies-all, the agent who handed it over is told.' },
+      { type: 'improved', html: '<strong>Job titles stay current</strong> &mdash; a nightly job refreshes people&rsquo;s Entra profiles (titles, departments, offices), oldest first, so titles no longer go months out of date.' },
+      { type: 'improved', html: '<strong>Workflow e-mails can support dark mode</strong> &mdash; a template can mark its coloured boxes so phones in dark mode drop the fills and switch to light text. Templates that don&rsquo;t use it look exactly as before.' },
+    ],
+  },
   {
     version: '4.4.44-preview',
     date: 'December 4, 2026',

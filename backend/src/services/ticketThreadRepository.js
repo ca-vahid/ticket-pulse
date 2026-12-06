@@ -424,10 +424,25 @@ class TicketThreadRepository {
     }
   }
 
-  async listForTicket(ticketId, { limit = 200 } = {}) {
+  /**
+   * The ticket's thread, oldest first. `publicOnly` leaves private entries out
+   * in the query; `newest` keeps the NEWEST `limit` entries (still returned
+   * oldest first) instead of the oldest — the hand-over forward of a long
+   * thread wants the latest messages (DS hand-over relay, Dec 2026).
+   */
+  async listForTicket(ticketId, { limit = 200, publicOnly = false, newest = false } = {}) {
     try {
+      const where = publicOnly ? { ticketId, OR: [{ isPrivate: false }, { isPrivate: null }] } : { ticketId };
+      if (newest) {
+        const rows = await prisma.ticketThreadEntry.findMany({
+          where,
+          orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
+          take: limit,
+        });
+        return (Array.isArray(rows) ? rows : []).reverse();
+      }
       return await prisma.ticketThreadEntry.findMany({
-        where: { ticketId },
+        where,
         orderBy: { occurredAt: 'asc' },
         take: limit,
       });

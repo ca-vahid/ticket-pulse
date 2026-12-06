@@ -186,6 +186,8 @@ describe('handOverTicket: the happy path (TP-born)', () => {
     expect(html).toContain('<b>To:</b> it@example.com');
     expect(html).toContain('<b>Subject:</b> Power app form fails');
     expect(html).toContain('The form errors on submit.');
+    // DS hand-over relay: the thread is read public-only, newest first up to the cap.
+    expect(ticketThreadRepositoryMock.listForTicket).toHaveBeenCalledWith(501, { limit: 1000, publicOnly: true, newest: true });
     // Default files: the ticket's own, never an internal note's, never one too big to mail.
     expect(mail.attachments.map((a) => a.name)).toEqual(['error-screenshot.png', 'form-export.xlsx']);
 
@@ -527,18 +529,22 @@ describe('teamForwardService: the hand-over fields', () => {
     ]);
     expect(prismaMock.teamForward.update).toHaveBeenCalledWith({
       where: { id: 3 },
-      data: { label: 'Example Solutions Team', email: 'solutions@example.com', enabled: true, handoverEnabled: true, showInAssignee: true, notifyRequester: false },
+      data: {
+        label: 'Example Solutions Team', email: 'solutions@example.com', enabled: true, handoverEnabled: true, showInAssignee: true, notifyRequester: false, memberEmails: [],
+      },
     });
     // "Show in assignee list" needs hand-over on.
     expect(prismaMock.teamForward.create).toHaveBeenCalledWith({
-      data: { workspaceId: 1, label: 'Facilities', email: 'facilities@example.com', enabled: true, handoverEnabled: false, showInAssignee: false, notifyRequester: true },
+      data: {
+        workspaceId: 1, label: 'Facilities', email: 'facilities@example.com', enabled: true, handoverEnabled: false, showInAssignee: false, notifyRequester: true, memberEmails: [],
+      },
     });
     expect(saved[1]).toMatchObject({ handoverEnabled: false, showInAssignee: false });
 
     prismaMock.teamForward.findMany.mockResolvedValueOnce([{ ...TEAM }, { id: 4, label: 'Facilities', email: 'facilities@example.com', enabled: true, handoverEnabled: false, showInAssignee: false, notifyRequester: true }]);
     expect(await teamForwardService.listForMeta(1)).toEqual([
-      { id: 3, label: 'Example Solutions Team', email: 'solutions@example.com', handover: true, showInAssignee: true, notifyRequester: true, notifiesRequester: true },
-      { id: 4, label: 'Facilities', email: 'facilities@example.com', handover: false, showInAssignee: false, notifyRequester: true, notifiesRequester: false },
+      { id: 3, label: 'Example Solutions Team', email: 'solutions@example.com', handover: true, showInAssignee: true, notifyRequester: true, notifiesRequester: true, memberEmails: [] },
+      { id: 4, label: 'Facilities', email: 'facilities@example.com', handover: false, showInAssignee: false, notifyRequester: true, notifiesRequester: false, memberEmails: [] },
     ]);
   });
 

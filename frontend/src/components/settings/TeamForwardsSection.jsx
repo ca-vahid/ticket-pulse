@@ -2,13 +2,26 @@ import { useCallback, useEffect, useState } from 'react';
 import { Check, Forward, Activity, Plus, Trash2 } from 'lucide-react';
 import { settingsAPI } from '../../services/api';
 import { Switch } from '../ui/switch';
+import { parseMemberEmails } from '../../utils/handOver';
 
 /**
  * Team forwards (QA 09-25 item 6): "Forward to <team>" destinations — e.g.
  * Digital Solutions Team in IT. Each row shows up in the ticket page's More
  * menu once it is enabled and has an address; a row without one waits here
  * until the team has an inbox.
+ *
+ * DS hand-over relay (Dec 2026): a hand-over row also lists its members' own
+ * e-mail addresses (one per line or comma-separated). On a ticket handed over
+ * to the team, their replies count as the team's and they get no requester
+ * notice; the server validates and lowercases the list.
  */
+
+const toRow = (r) => ({
+  ...r,
+  email: r.email || '',
+  membersText: (Array.isArray(r.memberEmails) ? r.memberEmails : []).join('\n'),
+});
+
 export default function TeamForwardsSection() {
   const [rows, setRows] = useState([]);
   const [loaded, setLoaded] = useState(false);
@@ -20,7 +33,7 @@ export default function TeamForwardsSection() {
   const load = useCallback(() => {
     // Promise.resolve().then: a partial API mock (panel tests) must not throw.
     Promise.resolve().then(() => settingsAPI.getTeamForwards())
-      .then((res) => setRows((res?.data || []).map((r) => ({ ...r, email: r.email || '' }))))
+      .then((res) => setRows((res?.data || []).map(toRow)))
       .catch(() => setRows([]))
       .finally(() => { setLoaded(true); setDirty(false); });
   }, []);
@@ -31,7 +44,7 @@ export default function TeamForwardsSection() {
     setDirty(true);
   };
   const add = () => {
-    setRows((list) => [...list, { id: null, label: '', email: '', enabled: true, handoverEnabled: false, showInAssignee: false, notifyRequester: true }]);
+    setRows((list) => [...list, { id: null, label: '', email: '', enabled: true, handoverEnabled: false, showInAssignee: false, notifyRequester: true, membersText: '' }]);
     setDirty(true);
   };
   const remove = (i) => { setRows((list) => list.filter((_, idx) => idx !== i)); setDirty(true); };
@@ -47,8 +60,10 @@ export default function TeamForwardsSection() {
         handoverEnabled: r.handoverEnabled === true,
         showInAssignee: r.handoverEnabled === true && r.showInAssignee === true,
         notifyRequester: r.notifyRequester !== false,
+        // Kept as saved when hand-over is off (the field is only shown for hand-over rows).
+        memberEmails: parseMemberEmails(r.membersText),
       })));
-      setRows((res?.data || []).map((r) => ({ ...r, email: r.email || '' })));
+      setRows((res?.data || []).map(toRow));
       setDirty(false);
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
@@ -145,6 +160,26 @@ export default function TeamForwardsSection() {
                   <span className="text-[11px] text-destructive">Hand-over needs the team&rsquo;s address</span>
                 )}
               </div>
+              {r.handoverEnabled === true && (
+                <div className="w-full pb-3 pl-0.5" data-testid="team-forward-members">
+                  <label htmlFor={`tf-members-${i}`} className="block text-xs font-medium text-foreground">
+                    Team members&rsquo; e-mail addresses
+                  </label>
+                  <p id={`tf-members-help-${i}`} className="mt-0.5 text-[11px] text-muted-foreground">
+                    Replies from these people on a handed-over ticket count as the team&rsquo;s, and they don&rsquo;t get the requester notice.
+                    One per line, or separated by commas.
+                  </p>
+                  <textarea
+                    id={`tf-members-${i}`}
+                    value={r.membersText || ''}
+                    onChange={(e) => update(i, { membersText: e.target.value })}
+                    aria-describedby={`tf-members-help-${i}`}
+                    rows={2}
+                    placeholder="first.last@example.com"
+                    className="tp-focus-ring mt-1.5 w-full max-w-xl rounded-lg border border-input bg-card px-3 py-1.5 text-sm text-foreground placeholder:text-muted-foreground/75"
+                  />
+                </div>
+              )}
             </div>
           ))}
           <div className="flex items-center gap-2 pt-1">

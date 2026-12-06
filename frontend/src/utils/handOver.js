@@ -68,6 +68,58 @@ export function ticketMayHandOver(ticket, meta, baseOf = null) {
   return actorMayHandOver(meta);
 }
 
+/** A team row's typed member list → addresses (new lines, commas, semicolons or spaces between). */
+export function parseMemberEmails(text) {
+  return [...new Set(String(text || '').split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean))];
+}
+
+const bareEmail = (value) => {
+  const m = String(value || '').match(/[^\s<>"',;]+@[^\s<>"',;]+/);
+  return m ? m[0].toLowerCase() : '';
+};
+
+/**
+ * DS hand-over relay (Dec 2026): the hand-over team's people already on this
+ * ticket's conversation — the team's own address or a member's
+ * (`team.memberEmails`) among the requester, the ticket's To/Cc and the thread
+ * entries' senders and stored To/Cc. [{ email, name }] in first-seen order;
+ * `name` is the person's name when the ticket knows it, else null.
+ */
+export function teamOnConversation(ticket, team) {
+  if (!ticket || !team) return [];
+  const teamSide = new Set([team.email, ...(Array.isArray(team.memberEmails) ? team.memberEmails : [])].map(bareEmail).filter(Boolean));
+  if (!teamSide.size) return [];
+  const names = new Map();
+  const seen = [];
+  const note = (address, name = null) => {
+    const email = bareEmail(address);
+    if (!email) return;
+    const clean = String(name || '').trim();
+    if (clean && !clean.includes('@') && !names.has(email)) names.set(email, clean);
+    if (teamSide.has(email) && !seen.includes(email)) seen.push(email);
+  };
+  note(ticket.requester?.email, ticket.requester?.name);
+  for (const a of [...(ticket.toEmails || []), ...(ticket.ccEmails || []), ...(ticket.replyCcEmails || [])]) note(a);
+  for (const e of Array.isArray(ticket.thread) ? ticket.thread : []) {
+    note(e?.actorEmail, e?.actorName);
+    const raw = e?.rawPayload && typeof e.rawPayload === 'object' ? e.rawPayload : {};
+    for (const a of [...(raw.to_emails || []), ...(raw.cc_emails || [])]) note(a);
+  }
+  return seen.map((email) => ({ email, name: names.get(email) || null }));
+}
+
+/**
+ * The dialog's calm line: "Rafael Example (Example Team) is already on this
+ * conversation — the forward still goes to the team inbox." '' when nobody is.
+ */
+export function teamOnConversationLine(people, teamLabel) {
+  const list = Array.isArray(people) ? people : [];
+  if (!list.length) return '';
+  const who = list.map((p) => p.name || p.email);
+  const joined = who.length === 1 ? who[0] : `${who.slice(0, -1).join(', ')} and ${who[who.length - 1]}`;
+  return `${joined} (${teamLabel}) ${who.length === 1 ? 'is' : 'are'} already on this conversation — the forward still goes to the team inbox.`;
+}
+
 /** "Handed over to Example Team" for the marker; '' when not handed over. */
 export function handedOverLabel(ticket) {
   const team = String(ticket?.handedOverTo || '').trim();

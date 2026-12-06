@@ -103,6 +103,55 @@ export function withBaseFont(html) {
 }
 
 /**
+ * Dark mode for workflow e-mails (Dec 2026). Templates are sanitized (no
+ * <style>, but `class` survives), so the e-mail itself carries a fixed,
+ * code-owned style block with opt-in classes that change nothing in light
+ * mode. In dark mode fills are dropped and only text and lines change:
+ * Outlook for Android honours prefers-color-scheme and then lightens any dark
+ * background, so a dark fill would come out grey (approvalEmailTemplate's
+ * approverCss follows the same rule). `[data-ogsb]` / `[data-ogsc]` are the
+ * attributes Outlook.com puts on the message when it darkens it.
+ */
+export const WORKFLOW_DARK_MODE_CSS = [
+  ':root{color-scheme:light dark;supported-color-schemes:light dark}',
+  '@media (prefers-color-scheme:dark){',
+  ' .tp-dm-clear{background:transparent!important;background-color:transparent!important}',
+  ' .tp-dm-text{color:#E8EDF5!important}',
+  ' .tp-dm-muted{color:#A3AEBB!important}',
+  ' .tp-dm-accent{color:#9CC0FF!important}',
+  ' .tp-dm-amber{color:#FBBF24!important}',
+  ' .tp-dm-green{color:#6EE7B7!important}',
+  ' .tp-dm-line{border-color:#3A4350!important}',
+  '}',
+  '[data-ogsb] .tp-dm-clear{background:transparent!important;background-color:transparent!important}',
+  '[data-ogsc] .tp-dm-text{color:#E8EDF5!important} [data-ogsc] .tp-dm-muted{color:#A3AEBB!important} [data-ogsc] .tp-dm-accent{color:#9CC0FF!important} [data-ogsc] .tp-dm-amber{color:#FBBF24!important} [data-ogsc] .tp-dm-green{color:#6EE7B7!important}',
+].join('\n');
+const DARK_MODE_MARK = 'data-tp-dark-mode';
+const DARK_MODE_HEAD = '<meta name="color-scheme" content="light dark"><meta name="supported-color-schemes" content="light dark">'
+  + `<style type="text/css" ${DARK_MODE_MARK}="1">\n${WORKFLOW_DARK_MODE_CSS}\n</style>`;
+
+/**
+ * The dark-mode head (the two color-scheme metas and WORKFLOW_DARK_MODE_CSS)
+ * on a workflow e-mail: into its <head>, or a <head> added to its <html>, or —
+ * a fragment, which is what templates are — the fragment wrapped in a minimal
+ * document. OPT-IN: only a body that uses a tp-dm-* class gets it; anything
+ * else comes back unchanged. Idempotent (the style tag is marked), so a resend
+ * of a stored body never adds a second copy. Called at the transport hand-off
+ * only (notificationDeliveryService), so the app's own pages never render it.
+ */
+export function withWorkflowDarkMode(html) {
+  const input = String(html || '');
+  if (!input.trim() || input.includes(DARK_MODE_MARK)) return input;
+  if (!/\btp-dm-[a-z]/.test(input)) return input;
+  const head = /<head\b[^>]*>/i.exec(input);
+  if (head) return input.replace(head[0], `${head[0]}${DARK_MODE_HEAD}`);
+  const htmlTag = /<html\b[^>]*>/i.exec(input);
+  if (htmlTag) return input.replace(htmlTag[0], `${htmlTag[0]}<head>${DARK_MODE_HEAD}</head>`);
+  const body = /<body\b[^>]*>/i.test(input);
+  return `<!DOCTYPE html><html><head><meta charset="utf-8">${DARK_MODE_HEAD}</head>${body ? input : `<body>${input}</body>`}</html>`;
+}
+
+/**
  * A paragraph that does not set its own margin gets the client's default: about
  * a line above and below in a browser, classic Outlook and a message opened in its
  * own window, but NONE in the new Outlook / Outlook on the web reading pane — the
@@ -184,4 +233,6 @@ export function prepareOutboundEmail({ html, attachments = [] } = {}) {
   };
 }
 
-export default { bulletproofButtons, withBaseFont, paragraphSpacing, inlineDataImages, prepareOutboundEmail };
+export default {
+  bulletproofButtons, withBaseFont, withWorkflowDarkMode, paragraphSpacing, inlineDataImages, prepareOutboundEmail,
+};

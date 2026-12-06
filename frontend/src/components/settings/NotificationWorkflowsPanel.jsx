@@ -2599,6 +2599,10 @@ const ORIGINAL_TO_LINE_REASONS = {
   too_long: 'To line not used: more than 10 people on it',
 };
 export const ORIGINAL_RECIPIENTS_HELP = 'Everyone on the original e-mail\'s To and Cc lines, plus anyone added to Cc since. Leaves out our own mailboxes, our agents, the requester, automated addresses and anyone on our own domains who isn\'t a person. The To line is used only when the e-mail came straight to us with 10 people or fewer.';
+// `conversation_participants` (DS hand-over relay, Dec 2026): everyone who was
+// on the ticket's e-mail conversation, including people added on a later reply-all.
+export const CONVERSATION_PARTICIPANTS_LABEL = 'Everyone on the conversation';
+export const CONVERSATION_PARTICIPANTS_HELP = 'The requester and everyone on the ticket\'s To and Cc, plus everyone who wrote or was copied on its public e-mails since — someone added on a later reply-all too. Leaves out our own mailboxes, our agents, automated addresses, anyone an agent took off the Cc and, on a handed-over ticket, the team it went to.';
 // Why a run reached nobody from the original e-mail: a check that protects people could not be done.
 const ORIGINAL_UNAVAILABLE_REASONS = {
   mailboxes: 'our mailbox list could not be read',
@@ -2668,6 +2672,7 @@ export function RecipientsNodeEditor({ data = {}, onChange, customFieldDefs = []
       options: [
         // Token value kept as `original_ccs` for saved workflows (24 Nov 2026).
         ['original_ccs', ORIGINAL_RECIPIENTS_LABEL, ORIGINAL_RECIPIENTS_HELP],
+        ['conversation_participants', CONVERSATION_PARTICIPANTS_LABEL, CONVERSATION_PARTICIPANTS_HELP],
       ],
       custom: { key: 'ccCustomEmails', list: ccCustomEmails, show: true, label: 'Cc custom email recipients' },
     },

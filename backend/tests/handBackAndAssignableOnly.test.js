@@ -246,7 +246,7 @@ describe('assignable-only people (QA 09-25 item 6)', () => {
 
   test('getMeta lists the team first, then assignable-only people flagged', async () => {
     prismaMock.technician.findMany.mockImplementation(({ where }) => Promise.resolve(where.assignableOnly
-      ? [{ id: 40, name: 'Jordan Example', email: 'juan@x.io', photoUrl: null, origin: 'freshservice' }]
+      ? [{ id: 40, name: 'Jordan Example', email: 'rafael@x.io', photoUrl: null, origin: 'freshservice' }]
       : [{ id: 7, name: 'Terry Tech', email: 'terry@x.io', photoUrl: null, origin: 'freshservice' }]));
     prismaMock.teamForward.findMany.mockResolvedValue([
       { id: 1, label: 'Digital Solutions Team', email: 'ds@x.io', enabled: true },
@@ -259,7 +259,7 @@ describe('assignable-only people (QA 09-25 item 6)', () => {
     expect(prismaMock.technician.findMany.mock.calls[0][0].where).toEqual({ workspaceId: 1, isActive: true });
     // DS hand-over (Nov 2026): each row also says whether it hands over.
     expect(meta.teamForwards).toEqual([{
-      id: 1, label: 'Digital Solutions Team', email: 'ds@x.io', handover: false, showInAssignee: false, notifyRequester: true, notifiesRequester: false,
+      id: 1, label: 'Digital Solutions Team', email: 'ds@x.io', handover: false, showInAssignee: false, notifyRequester: true, notifiesRequester: false, memberEmails: [],
     }]);
   });
 

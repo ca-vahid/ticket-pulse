@@ -131,4 +131,27 @@ describe('a partner team\'s reply never fires "Requester replied" on a ticket ha
     expect(res?.skippedReason).not.toBe('partner_team');
     expect(prismaMock.teamForward.findMany).not.toHaveBeenCalled();
   });
+
+  // DS hand-over relay (Dec 2026): a member writing from their own address.
+  test('a team member\'s own address on a ticket handed over to their team: skipped too', async () => {
+    prismaMock.ticket.findUnique.mockResolvedValue(ticket());
+    prismaMock.teamForward.findMany.mockResolvedValue([{
+      id: 3, label: 'Example Solutions Team', email: 'helpdesk@solutions.example', memberEmails: ['rafael.example@personal.example'],
+    }]);
+    const res = await emitTicketEvent('ticket.reply_received', 880, {
+      source: 'freshservice_sync', dedupeStamp: 'x3', extra: { fromEmail: 'Rafael Example <Rafael.Example@personal.example>' },
+    });
+    expect(res).toMatchObject({ status: 'skipped', skippedReason: 'partner_team' });
+  });
+
+  test('…but not when that member is the ticket\'s own requester', async () => {
+    prismaMock.ticket.findUnique.mockResolvedValue(ticket({ requester: { id: 6, name: 'Rafael Example', email: 'rafael.example@personal.example' } }));
+    prismaMock.teamForward.findMany.mockResolvedValue([{
+      id: 3, label: 'Example Solutions Team', email: 'helpdesk@solutions.example', memberEmails: ['rafael.example@personal.example'],
+    }]);
+    const res = await emitTicketEvent('ticket.reply_received', 880, {
+      source: 'freshservice_sync', dedupeStamp: 'x4', extra: { fromEmail: 'rafael.example@personal.example' },
+    });
+    expect(res?.skippedReason).not.toBe('partner_team');
+  });
 });
