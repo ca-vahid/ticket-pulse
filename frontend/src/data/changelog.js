@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.4.50-preview';
+export const APP_VERSION = '4.4.51-preview';
 
 export const changelog = [
+  {
+    version: '4.4.51-preview',
+    date: 'December 7, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>&ldquo;Similar tickets&rdquo; is much lighter on the database</strong> &mdash; the keyword part of the similar-ticket search now ranks only the newest matches instead of every ticket that shares a word, so a search that could take over 15 seconds takes a fraction of a second. Mail review&rsquo;s triage looks for look-alikes in the last 12 months.' },
+    ],
+  },
   {
     version: '4.4.50-preview',
     date: 'December 7, 2026',

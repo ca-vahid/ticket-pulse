@@ -747,7 +747,10 @@ class MailTriageService {
     let near = [];
     if (semantic && (String(email.subject || '').trim().length + text.length) >= 12) {
       near = await soft(async () => {
-        const res = await (await this._similarity()).search(workspaceId, [{ key: 'mail', text: `${email.subject || ''}\n${text}` }], { limit: 4, minScore: 0.6, status: ['open', 'pending', 'resolved', 'closed'] });
+        // Look-alikes from the last 12 months only: older history (now imported in
+        // full) never decides a held mail, and searching all of it was costly.
+        const updatedFrom = new Date(Date.now() - 365 * DAY).toISOString();
+        const res = await (await this._similarity()).search(workspaceId, [{ key: 'mail', text: `${email.subject || ''}\n${text}` }], { limit: 4, minScore: 0.6, status: ['open', 'pending', 'resolved', 'closed'], updatedFrom });
         return res?.results?.mail || [];
       }, []);
     }

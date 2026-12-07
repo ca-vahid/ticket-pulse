@@ -398,7 +398,11 @@ describe('finding candidates without a model', () => {
     const near = ticket({ subject: 'Cannot open the vendor portal', requester: { name: 'X', email: 'x@other.example' } });
     similarity.search.mockResolvedValue({ results: { mail: [{ id: near.id, score: 0.82, matchedOn: 'semantic' }] } });
     const res = await svc.findCandidates(held({ subject: 'Vendor portal login is broken', fromEmail: 'nobody@elsewhere.example' }));
-    expect(similarity.search).toHaveBeenCalledWith(WS, [{ key: 'mail', text: expect.stringContaining('Vendor portal login is broken') }], { limit: 4, minScore: 0.6, status: ['open', 'pending', 'resolved', 'closed'] });
+    expect(similarity.search).toHaveBeenCalledWith(WS, [{ key: 'mail', text: expect.stringContaining('Vendor portal login is broken') }], { limit: 4, minScore: 0.6, status: ['open', 'pending', 'resolved', 'closed'], updatedFrom: expect.any(String) });
+    // Look-alikes come from the last 12 months only.
+    const { updatedFrom } = similarity.search.mock.calls[0][2];
+    expect(Date.now() - Date.parse(updatedFrom)).toBeGreaterThan(364 * 24 * 3600 * 1000);
+    expect(Date.now() - Date.parse(updatedFrom)).toBeLessThan(366 * 24 * 3600 * 1000);
     expect(res.candidates[0]).toMatchObject({ hard: false, strong: false, sources: ['similar'], why: ['similar wording'] });
     // The probe and the detail panel can ask for no embedding call.
     similarity.search.mockClear();

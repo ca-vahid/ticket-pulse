@@ -72,6 +72,8 @@ export const LIMITS = Object.freeze({
 
 const SEMANTIC_SHORTLIST = 30; // raw-cosine leaders that get the full feature treatment
 const KEYWORD_TAKE = 15;
+// Newest keyword matches that get ranked (the rest are older look-alikes).
+export const KEYWORD_CANDIDATES = 400;
 const REFRESH_EVERY_MS = 60 * 1000;
 const QUERY_CACHE_MAX = 1000;
 
@@ -346,13 +348,23 @@ class TicketSimilaritySearchService {
     if (opts.updatedFrom) { params.push(opts.updatedFrom); extra += ` AND t.updated_at >= $${params.length}`; }
     if (opts.excludeExternalRefPrefix) { params.push(`${opts.excludeExternalRefPrefix}%`); extra += ` AND (t.external_ref IS NULL OR t.external_ref NOT LIKE $${params.length})`; }
     try {
+      // Two steps (Dec 2026): the full-text index finds the matches cheaply, but
+      // ts_rank_cd re-parses each match's whole description. With 148k tickets a
+      // common word matched thousands and one call took ~18 s, so rank only the
+      // newest KEYWORD_CANDIDATES matches.
       const rows = await prisma.$queryRawUnsafe(`
+        WITH cand AS MATERIALIZED (
+          SELECT t.id
+          FROM tickets t
+          WHERE t.workspace_id = $1 AND t.is_noise = false AND t.status = ANY($2)
+            AND to_tsvector('english', coalesce(t.subject, '') || ' ' || coalesce(t.description_text, '')) @@ websearch_to_tsquery('english', $3)
+            ${extra}
+          ORDER BY t.id DESC
+          LIMIT ${KEYWORD_CANDIDATES}
+        )
         SELECT t.id, ts_rank_cd(to_tsvector('english', coalesce(t.subject, '') || ' ' || coalesce(t.description_text, '')),
                                 websearch_to_tsquery('english', $3), 32) AS r
-        FROM tickets t
-        WHERE t.workspace_id = $1 AND t.is_noise = false AND t.status = ANY($2)
-          AND to_tsvector('english', coalesce(t.subject, '') || ' ' || coalesce(t.description_text, '')) @@ websearch_to_tsquery('english', $3)
-          ${extra}
+        FROM tickets t JOIN cand c ON c.id = t.id
         ORDER BY r DESC LIMIT ${KEYWORD_TAKE}`, ...params);
       return rows.map((r) => ({ id: Number(r.id), r: Number(r.r) || 0 }));
     } catch (err) {
