@@ -30,14 +30,27 @@ export function StatusDot({ tone = 'grey', label, className = '' }) {
 }
 
 /**
- * Dec 2026: an admin's one-time exception, as a quiet word beside the status
- * (plain small text, never a pill). The reason is in the request's details.
+ * "Exception · approved by Sam Admin: Fixed holiday stretch" (Dec 2026).
+ * `by` is the admin's e-mail, named the way History names actors (the
+ * people list, `nameOf`), else the name kept on the request, else from the
+ * e-mail. Without a reason it ends after the name.
  */
-export function ExceptionLabel({ testId = undefined, className = '' }) {
+export function exceptionWords({ by = null, byName = null, reason = null } = {}, nameOf = null) {
+  const listed = by && typeof nameOf === 'function' ? nameOf(by) : null;
+  const who = listed || byName || (by ? nameFromEmail(by) : null);
+  const head = who ? `Exception · approved by ${who}` : 'Exception';
+  return reason ? `${head}: ${reason}` : head;
+}
+
+/**
+ * Dec 2026: an admin's one-time exception, as a quiet word beside the status
+ * (plain small text, never a pill). Its tooltip is `exceptionWords`.
+ */
+export function ExceptionLabel({ testId = undefined, className = '', title = null }) {
   return (
     <span
       className={`whitespace-nowrap text-xs font-medium text-muted-foreground ${className}`}
-      title="One-time exception: booked by an admin, skipped the rules and doesn't count toward office limits"
+      title={title || 'One-time exception: booked by an admin, skipped the rules and doesn\'t count toward office limits'}
       data-testid={testId}
     >
       Exception

@@ -18,6 +18,8 @@ const config = {
   people: [
     { email: 'mo@example.com', name: 'Mo Example', inWorkspace: true },
     { email: 'away@example.com', name: 'Other Team', inWorkspace: false },
+    // An admin of another team (not offered in the Person filter, still named in the trail).
+    { email: 'sam.admin@example.com', name: 'Sam Admin', inWorkspace: false },
   ],
 };
 
@@ -89,7 +91,7 @@ describe('RequestHistoryPanel (QA 10-21 #1)', () => {
       id: 162,
       leaveTypeId: 1,
       decidedBy: 'sam.admin@example.com',
-      decision: { outcome: 'exception', exception: true, reason: 'Fixed holiday stretch', fired: [] },
+      decision: { outcome: 'exception', exception: true, reason: 'Fixed holiday stretch', fired: [], by: 'sam.admin@example.com' },
       events: [
         { kind: 'created', actor: 'sam.admin@example.com', createdAt: '2026-12-07T19:21:09.434Z' },
         { kind: 'exception_approved', actor: 'sam.admin@example.com', details: { reason: 'Fixed holiday stretch' }, createdAt: '2026-12-07T19:21:09.434Z' },
@@ -99,6 +101,10 @@ describe('RequestHistoryPanel (QA 10-21 #1)', () => {
     render(<RequestHistoryPanel me={{ leaveTypes: [] }} config={config} />);
     const row = await screen.findByTestId('history-162');
     expect(within(row).getByTestId('history-162-exception')).toHaveTextContent('Exception');
+    // The admin named as the trail names actors (the people list), with their reason.
+    const words = 'Exception · approved by Sam Admin: Fixed holiday stretch';
+    expect(within(row).getByTestId('history-162-exception')).toHaveAttribute('title', words);
+    expect(within(row).getByTestId('history-162-exception-words')).toHaveTextContent(words);
     expect(within(await screen.findByTestId('history-161')).queryByText('Exception')).not.toBeInTheDocument();
     fireEvent.click(within(row).getByRole('button', { name: /Show the history/ }));
     const trail = within(row).getByRole('list', { name: 'Request history' });

@@ -3,7 +3,7 @@ import { PersonAvatar } from '../tickets/ticketUi';
 import { availabilityAPI, getWorkspaceId } from '../../services/api';
 import {
   COLOR_BAR, COLOR_BAR_PENDING, COLOR_DOT, ColorSwatch, HATCH, HOLIDAY_BG, WEEKEND_BG,
-  fmtDay, fmtRange, leaveLabel, nameFromEmail, parseDay, todayKey,
+  exceptionWords, fmtDay, fmtRange, leaveLabel, nameFromEmail, parseDay, todayKey,
 } from './availabilityUi';
 import { WEEKDAY_SHORT } from './calendarModel';
 
@@ -71,12 +71,21 @@ export function entryLabel(entry) {
 }
 
 /** A leave's words for tooltips and screen readers. */
-export function entryWords(entry, name) {
+export function entryWords(entry, name, byEmail = null) {
   const parts = [name, entryLabel(entry), fmtRange(entry)];
   if (entry.status === 'pending') parts.push('waiting for approval');
-  // Dec 2026: an admin's one-time exception (only admins get the flag).
-  if (entry.exception) parts.push('one-time exception');
+  // Dec 2026: an admin's one-time exception (only the people who may open it get it).
+  if (entry.exception) parts.push(entryExceptionWords(entry, byEmail));
   return parts.filter(Boolean).join(', ');
+}
+
+/** "Exception · approved by Sam Admin: <reason>" for a calendar entry; the roster names the admin. */
+export function entryExceptionWords(entry, byEmail = null) {
+  if (!entry?.exception) return null;
+  return exceptionWords(
+    { by: entry.exceptionBy, byName: entry.exceptionByName, reason: entry.exceptionReason },
+    (e) => byEmail?.get?.(e)?.name || byEmail?.get?.(String(e).toLowerCase())?.name || null,
+  );
 }
 
 /** Class + style for a bar: solid when approved, dashed when waiting, hatched for part of a day. */

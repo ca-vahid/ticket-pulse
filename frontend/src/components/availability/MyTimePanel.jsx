@@ -54,13 +54,13 @@ export default function MyTimePanel({ me, onChanged, toast, bookType = null, onO
   const [people, setPeople] = useState(null);
   useEffect(() => {
     let live = true;
-    if (!me.isAdmin || typeof availabilityAPI.roster !== 'function') return undefined;
+    if (me.adminHere !== true || typeof availabilityAPI.roster !== 'function') return undefined;
     Promise.resolve()
       .then(() => availabilityAPI.roster())
       .then((res) => { if (live) setPeople(Array.isArray(res?.data?.people) ? res.data.people : []); })
       .catch(() => {});
     return () => { live = false; };
-  }, [me.isAdmin]);
+  }, [me.adminHere]);
   useEffect(() => {
     const leave = () => setEditing(null);
     window.addEventListener(BOOK_NEW_EVENT, leave);

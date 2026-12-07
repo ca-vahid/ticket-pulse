@@ -251,6 +251,9 @@ describe('#2 cancelling an imported leave', () => {
   test('an admin who manages the person can cancel it', async () => {
     wbMock.pushCancelled.mockResolvedValue({ ok: true });
     const admin = { email: 'ops.admin@example.com', role: 'admin' };
+    // An app admin is on the admin list (Dec 2026: the session role alone no longer manages anyone).
+    const before = settingsMock.get.getMockImplementation();
+    settingsMock.get.mockImplementation(async (k) => (k === 'admin_emails' ? admin.email : before(k)));
     const out = await svc.cancelRequest(301, admin);
     expect(out.vacationTracker.updated).toBe(true);
   });

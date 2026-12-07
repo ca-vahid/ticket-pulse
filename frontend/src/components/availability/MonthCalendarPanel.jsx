@@ -104,7 +104,7 @@ export default function MonthCalendarPanel({ me }) {
               {shown.map(({ entry, start, end, lane }) => {
                 const name = personName(entry.email, byEmail);
                 const look = barLook(entry);
-                const words = entryWords(entry, name);
+                const words = entryWords(entry, name, byEmail);
                 return (
                   <span
                     key={`${entry.id ?? entry.email}-${entry.startDate}-${start}`}
@@ -121,7 +121,7 @@ export default function MonthCalendarPanel({ me }) {
               {hidden.length > 0 && (
                 <span
                   className="absolute bottom-1 left-2 text-[11px] text-muted-foreground"
-                  title={hidden.map((x) => entryWords(x.entry, personName(x.entry.email, byEmail))).join('\n')}
+                  title={hidden.map((x) => entryWords(x.entry, personName(x.entry.email, byEmail), byEmail)).join('\n')}
                 >
                   +{hidden.length} more this week
                 </span>

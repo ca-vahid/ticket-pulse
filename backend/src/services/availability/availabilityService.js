@@ -316,14 +316,20 @@ class AvailabilityService {
    * May this person open, cancel, book for or adjust `email`? Super admins for
    * anyone; a workspace admin only for the people of a workspace they
    * administer (QA 10-13 #8: it used to be any admin of any workspace).
+   *
+   * Dec 2026 (review of the booking exception): "administer" means an admin
+   * workspace-access row (or a super admin, or View as admin), never a session
+   * role alone; and the people are the ACTIVE agents of those workspaces, or
+   * their admins. An assignable-only agent row (isActive false) or a viewer /
+   * member access row no longer makes someone yours to manage.
    */
   async canManagePerson(user, email) {
-    const ids = await this._adminWorkspaceIds(user);
+    const ids = await this._ownedWorkspaceIds(user);
     if (ids === null) return true;
     if (!ids.length || !lc(email)) return false;
     const [tech, access] = await Promise.all([
-      prisma.technician.findFirst({ where: { workspaceId: { in: ids }, email: { equals: lc(email), mode: 'insensitive' } }, select: { id: true } }),
-      prisma.workspaceAccess.findFirst({ where: { workspaceId: { in: ids }, email: lc(email) }, select: { id: true } }),
+      prisma.technician.findFirst({ where: { workspaceId: { in: ids }, isActive: true, email: { equals: lc(email), mode: 'insensitive' } }, select: { id: true } }),
+      prisma.workspaceAccess.findFirst({ where: { workspaceId: { in: ids }, email: lc(email), role: 'admin' }, select: { id: true } }),
     ]);
     return Boolean(tech || access);
   }
@@ -998,13 +1004,14 @@ class AvailabilityService {
   }
 
   /** Normalise input and compute dates/size. Throws ValidationError on bad input. */
-  async _shape(person, input, { keepTypeId = null } = {}) {
+  async _shape(person, input, { keepTypeId = null, forName = null } = {}) {
     const leaveType = await prisma.avLeaveType.findUnique({ where: { id: Number(input.leaveTypeId) } });
     if (!leaveType || !leaveType.isActive) throw new ValidationError('Pick a leave type');
     // 26 Nov 2026: a type switched off for every workspace of this person can't
     // be booked, through the API either. A waiting request keeps its own type.
+    // Booked by an admin for someone else, it names whose workspace (Dec 2026).
     if (leaveType.id !== Number(keepTypeId) && !(await this.isTypeBookableFor(person.email, leaveType.id))) {
-      throw new ValidationError(`${leaveType.name} isn't available in your workspace`);
+      throw new ValidationError(`${leaveType.name} isn't available in ${forName ? `${forName}'s` : 'your'} workspace`);
     }
     const startDate = toDay(input.startDate);
     const endDate = toDay(input.endDate || input.startDate);
@@ -1165,7 +1172,7 @@ class AvailabilityService {
     return { ...verdict, remaining };
   }
 
-  async preview(user, input) {
+  async preview(user, input, { workspaceId = null } = {}) {
     let person = await this.ensurePerson(user);
     // Changing a waiting request (Nov 2026): the dry run leaves that request
     // out of balances and per-week counts, so it is not counted twice.
@@ -1180,12 +1187,19 @@ class AvailabilityService {
       // Dec 2026: an admin booking for someone sees that person's check.
       person = await this._personToBookFor(user, input.onBehalfOf);
     }
-    const shaped = await this._shape(person, input, { keepTypeId });
+    const shaped = await this._shape(person, input, { keepTypeId, forName: this._otherName(user, person) });
     if (!input?.requestId && wantsException(input)) {
-      this._assertExceptionAllowed(user, person);
+      await this._assertExceptionAllowed(user, person, { workspaceId });
+      // No rule runs, but the days still come off a tracked balance: say what is left.
+      let remaining = null;
+      if (shaped.leaveType.tracksBalance) {
+        const settings = await this.getSettings();
+        const b = await this._balanceFor(person, shaped.leaveType, leaveYearOf(shaped.startDate, settings.yearStartMonth), settings);
+        remaining = b.remaining;
+      }
       return {
         outcome: 'exception', reason: null, fired: [], warnings: [],
-        days: shaped.days, hours: shaped.hours, dates: shaped.dates, remaining: null,
+        days: shaped.days, hours: shaped.hours, dates: shaped.dates, remaining,
       };
     }
     const verdict = await this._decideFor(person, shaped, { excludeRequestId });
@@ -1202,37 +1216,57 @@ class AvailabilityService {
     return this.ensurePerson({ email });
   }
 
+  /** The person's name when someone else is booking for them (for "isn't available in Lee Park's workspace"). */
+  _otherName(user, person) {
+    return lc(person?.email) !== lc(user?.email) ? (person?.name || person?.email || null) : null;
+  }
+
   /**
    * A one-time exception (Dec 2026) is an admin's call about someone else:
-   * never on your own booking (that would be approving yourself).
+   * never on your own booking (that would be approving yourself), and only by
+   * an admin of the workspace on screen for a person on its active roster
+   * (review, Dec 2026: not just anyone canManagePerson would allow).
    */
-  _assertExceptionAllowed(user, person) {
+  async _assertExceptionAllowed(user, person, { workspaceId = null } = {}) {
     if (lc(person?.email) === lc(user?.email)) {
       throw new AuthorizationError('A one-time exception is only for time an admin books for someone else', 'availability_exception_on_behalf');
     }
+    const ws = Number(workspaceId);
+    const admin = Number.isInteger(ws) && ws > 0 && await this.canAdministerWorkspace(user, ws);
+    if (!admin || !(await this.rosterFor(user, ws)).has(lc(person?.email))) {
+      throw new AuthorizationError('A one-time exception is for the people of a workspace you administer, booked from that workspace', 'availability_exception_roster');
+    }
   }
 
-  async submit(user, input, { onBehalfOf = null } = {}) {
-    let person = await this.ensurePerson(user);
+  async submit(user, input, { onBehalfOf = null, workspaceId = null } = {}) {
+    const self = await this.ensurePerson(user);
+    let person = self;
     if (onBehalfOf && lc(onBehalfOf) !== lc(user.email)) {
       person = await this._personToBookFor(user, onBehalfOf);
     }
+    const onBehalf = lc(person.email) !== lc(user.email);
+    // Outlook events and automatic replies are the person's own choices (review, Dec 2026).
+    if (onBehalf) input = { ...input, wantsOutlookEvent: false, wantsAutoReply: false };
     const exception = wantsException(input);
     let exceptionReason = null;
     if (exception) {
-      this._assertExceptionAllowed(user, person);
+      await this._assertExceptionAllowed(user, person, { workspaceId });
       exceptionReason = String(input.exception?.reason ?? '').trim();
       if (exceptionReason.length < 3) throw new ValidationError('Say why this is a one-time exception (at least 3 characters)');
       if (exceptionReason.length > 500) throw new ValidationError('Keep the exception reason to 500 characters');
     }
-    const shaped = await this._shape(person, input);
+    const shaped = await this._shape(person, input, { forName: this._otherName(user, person) });
     const site = await this._siteFields(shaped.leaveType, input, { required: true });
     const overlap = await prisma.avRequest.findFirst({
       where: { email: person.email, status: { in: ACTIVE }, startDate: { lte: shaped.endDate }, endDate: { gte: shaped.startDate }, leaveTypeId: shaped.leaveType.id },
       select: { id: true },
     });
-    if (overlap) throw new ValidationError('You already have a request of this type on those dates — change or cancel that one');
-    if (exception) return this._submitException(user, person, shaped, site, input, exceptionReason);
+    if (overlap) {
+      throw new ValidationError(onBehalf
+        ? `${person.name || person.email} already has a request of this type on those dates — change or cancel that one`
+        : 'You already have a request of this type on those dates — change or cancel that one');
+    }
+    if (exception) return this._submitException(user, person, shaped, site, input, exceptionReason, { byName: self?.name || user.name || null });
     const verdict = await this._decideFor(person, shaped);
     if (verdict.outcome === 'refused') {
       const err = new ValidationError(verdict.reason);
@@ -1290,7 +1324,7 @@ class AvailabilityService {
    * approved booking. Changing it means cancel and book again, as for any
    * approved request.
    */
-  async _submitException(user, person, shaped, site, input, reason) {
+  async _submitException(user, person, shaped, site, input, reason, { byName = null } = {}) {
     const settings = await this.getSettings();
     const admin = lc(user.email);
     const request = await prisma.avRequest.create({
@@ -1307,7 +1341,8 @@ class AvailabilityService {
         note: shaped.note,
         ...(isSiteVisitType(shaped.leaveType) ? site : {}),
         status: 'approved',
-        decision: { outcome: 'exception', reason, fired: [], exception: true, by: admin, approvers: [] },
+        // byName: the admin's name as the people list had it then, for "approved by …" where no directory is at hand.
+        decision: { outcome: 'exception', reason, fired: [], exception: true, by: admin, byName: byName || null, approvers: [] },
         decidedBy: admin,
         decidedAt: new Date(),
         wantsOutlookEvent: Boolean(settings.outlookEventsEnabled && input.wantsOutlookEvent),
@@ -1596,12 +1631,25 @@ class AvailabilityService {
    */
   async requestHistory(user, { email = null, status = null, leaveTypeId = null, from = null, to = null, workspaceId = null, limit = 200 } = {}) {
     await this.assertAdmin(user);
+    // Review, Dec 2026: other people's requests (exception reasons among them)
+    // only where the viewer administers that workspace, manages the person, or
+    // is their approver. Being a member of the workspace on screen is not enough.
+    const viewer = lc(user.email);
+    const isApprover = async (e) => (await this.approversFor(e)).includes(viewer);
     let emails;
     if (email) {
-      if (!(await this.canManagePerson(user, email))) throw new AuthorizationError('You can look up people in the workspaces you administer', 'availability_not_your_team');
-      emails = [lc(email)];
+      const e = lc(email);
+      if (e !== viewer && !(await this.canManagePerson(user, e)) && !(await isApprover(e))) {
+        throw new AuthorizationError('You can look up people in the workspaces you administer', 'availability_not_your_team');
+      }
+      emails = [e];
     } else {
       emails = [...(await this.rosterFor(user, workspaceId))].map(lc);
+      if (!(await this.canAdministerWorkspace(user, workspaceId))) {
+        const mine = [];
+        for (const e of emails) if (e === viewer || await isApprover(e)) mine.push(e);
+        emails = mine;
+      }
     }
     if (!emails.length) return { requests: [], truncated: false };
     const where = { email: { in: emails, mode: 'insensitive' } };
@@ -1807,8 +1855,13 @@ class AvailabilityService {
         color: redact ? 'slate' : t.color,
         availability: t.availability,
         source: r.source || 'app',
-        // A one-time exception says so to the people who may open it (not the reason).
-        ...(privileged && r.decision?.exception === true ? { exception: true } : {}),
+        // A one-time exception says so (who approved it, and why) to the people who may open it.
+        ...(privileged && r.decision?.exception === true ? {
+          exception: true,
+          exceptionBy: r.decision.by || null,
+          exceptionByName: r.decision.byName || null,
+          exceptionReason: r.decision.reason || null,
+        } : {}),
       });
     }
     const holidayNames = await this._holidayNames(start, end);

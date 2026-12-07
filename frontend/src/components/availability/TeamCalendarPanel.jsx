@@ -145,7 +145,7 @@ export function Wallchart({
                     const leftDays = seg.start + (e.dayPart === 'pm' ? 0.5 : 0);
                     const widthDays = half ? 0.5 : len;
                     const hours = e.dayPart === 'hours';
-                    const words = entryWords(e, p.name);
+                    const words = entryWords(e, p.name, byEmail);
                     return (
                       <span
                         key={`${e.id ?? ei}-${seg.start}`}
