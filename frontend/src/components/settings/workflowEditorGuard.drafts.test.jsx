@@ -37,7 +37,7 @@ describe('listStoredWorkflowDrafts', () => {
 describe('UnpublishedChangesLine', () => {
   test('says when and by whom, in Pacific time, with Publish', () => {
     const onPublish = vi.fn();
-    render(<UnpublishedChangesLine savedAt="2026-11-05T23:12:00.000Z" savedBy="Alex Rivera" onPublish={onPublish} />);
+    render(<UnpublishedChangesLine savedAt="2026-11-05T22:12:00.000Z" savedBy="Alex Rivera" onPublish={onPublish} />);
     const line = screen.getByTestId('workflow-unpublished-line');
     expect(line).toHaveTextContent('This workflow has unpublished changes (saved Thu 5 Nov, 3:12 PM by Alex Rivera).');
     expect(line).toHaveAttribute('role', 'status');
@@ -52,7 +52,7 @@ describe('UnpublishedChangesLine', () => {
   });
 
   test('Publish is turned off, with the reason, when the graph has blocking errors', () => {
-    render(<UnpublishedChangesLine savedAt="2026-11-05T23:12:00.000Z" onPublish={() => {}} publishDisabledReason="Connect the stop step" />);
+    render(<UnpublishedChangesLine savedAt="2026-11-05T22:12:00.000Z" onPublish={() => {}} publishDisabledReason="Connect the stop step" />);
     const button = screen.getByRole('button', { name: 'Publish' });
     expect(button).toBeDisabled();
     expect(button).toHaveAttribute('title', 'Connect the stop step');

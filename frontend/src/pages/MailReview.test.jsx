@@ -29,7 +29,7 @@ const { default: MailReview } = await import('./MailReview');
 const CLOSED = { id: 9001, ref: '249132', subject: 'Reminder: invoice 4053377', status: 'Closed', statusBase: 'closed', closedAt: '2026-10-27T19:00:00Z', requesterName: 'Dana Whitlock' };
 const OPEN = { id: 9002, ref: 'TP-11340', subject: 'Statement request', status: 'Open', statusBase: 'open', closedAt: null, requesterName: 'Lee Marsh' };
 const mail = (heldId, suggestion, over = {}) => ({
-  heldId, receivedAt: '2026-11-10T20:36:00Z', from: { email: 'robin.vale@example.com', name: 'Robin Vale' },
+  heldId, receivedAt: '2026-11-10T19:36:00Z', /* 12:36 PM Pacific (UTC-7) */ from: { email: 'robin.vale@example.com', name: 'Robin Vale' },
   to: ['dana.whitlock@client.example.com', 'ar@example.com'], cc: [], subject: `Subject ${heldId}`, snippet: `Snippet ${heldId}`,
   holdReason: 'agent_bcc_mailbox', holdReasonLabel: 'The mailbox was not on the To or Cc line', suggestion, resolution: null, ...over,
 });

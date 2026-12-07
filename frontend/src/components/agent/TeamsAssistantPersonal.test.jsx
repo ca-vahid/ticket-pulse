@@ -7,7 +7,7 @@ import TeamsAssistantPersonal from './TeamsAssistantPersonal';
 const agentAPI = vi.hoisted(() => ({ getTeamsAssistant: vi.fn(), saveTeamsAssistant: vi.fn() }));
 vi.mock('../../services/api', () => ({ agentAPI }));
 
-const turns = Array.from({ length: 7 }, (_, i) => ({ id: i + 1, question: `Question ${i + 1}`, answer: `Answer ${i + 1}`, at: '2026-11-05T17:14:00Z' }));
+const turns = Array.from({ length: 7 }, (_, i) => ({ id: i + 1, question: `Question ${i + 1}`, answer: `Answer ${i + 1}`, at: '2026-11-05T16:14:00Z' }));
 
 afterEach(cleanup);
 

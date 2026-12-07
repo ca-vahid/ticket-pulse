@@ -76,8 +76,8 @@ describe('Teams settings: who is blocked', () => {
     ...STATUS,
     agents: [
       { id: 7, name: 'Alex Rivera', email: 'alex@example.com', connected: true, disconnected: false, status: 'connected', missed7d: 0 },
-      { id: 8, name: 'Sam Ortiz', email: 'sam@example.com', connected: false, disconnected: false, status: 'blocked', lastError: 'App is blocked by app permission policy. TenantId: x', lastBlockedAt: '2026-11-13T22:53:12Z', missed7d: 12, backoffUntil: null },
-      { id: 9, name: 'Jo Park', email: 'jo@example.com', connected: false, disconnected: false, status: 'blocked', lastBlockedAt: '2026-11-12T18:54:17Z', missed7d: 3, backoffUntil: '2026-11-13T18:54:17Z' },
+      { id: 8, name: 'Sam Ortiz', email: 'sam@example.com', connected: false, disconnected: false, status: 'blocked', lastError: 'App is blocked by app permission policy. TenantId: x', lastBlockedAt: '2026-11-13T21:53:12Z', missed7d: 12, backoffUntil: null },
+      { id: 9, name: 'Jo Park', email: 'jo@example.com', connected: false, disconnected: false, status: 'blocked', lastBlockedAt: '2026-11-12T17:54:17Z', missed7d: 3, backoffUntil: '2026-11-13T17:54:17Z' },
       { id: 10, name: 'Kim Lee', email: 'kim@example.com', connected: false, disconnected: true, disconnectedBy: 'admin@example.com', status: 'disconnected', missed7d: 4 },
       { id: 11, name: 'Pat Ruiz', email: 'pat@example.com', connected: false, disconnected: false, status: 'not_connected', lastError: 'timeout of 15000ms exceeded' },
     ],

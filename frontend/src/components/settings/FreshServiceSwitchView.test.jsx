@@ -10,7 +10,8 @@ import { describeAccessEvent } from './AccessHistory';
 // FreshService switch (25 Nov 2026): Settings → Workspaces → a workspace.
 // The view is props-in only, so every state renders without a fetch.
 
-const NOW = new Date('2026-11-25T20:00:00Z'); // Wed 12:00 PM PT
+// Times are Pacific: BC is permanent UTC-7 from 1 Nov 2026.
+const NOW = new Date('2026-11-25T19:00:00Z'); // Wed 12:00 PM PT
 const WS = { id: 5, name: 'Project Accounting', freshserviceWorkspaceId: '9' };
 
 const READY_PREFLIGHT = {
@@ -31,12 +32,12 @@ const BLOCKED_PREFLIGHT = {
   items: [{ key: 'mail_intake', state: 'block', text: 'No mailbox is connected to Ticket Pulse, and 4 e-mails arrived through FreshService in the last 7 days.', link: 'ticket-mailboxes' }],
 };
 const SHADOW = {
-  since: '2026-11-24T17:12:00.000Z', // Tue 9:12 AM PT
+  since: '2026-11-24T16:12:00.000Z', // Tue 9:12 AM PT
   total: 214,
   counts: {
-    sync: { n: 180, first: '2026-11-24T17:13:00.000Z', last: '2026-11-25T19:50:00.000Z' },
-    mirror: { n: 30, first: '2026-11-24T17:20:00.000Z', last: '2026-11-25T19:40:00.000Z' },
-    writeback: { n: 4, first: '2026-11-24T18:00:00.000Z', last: '2026-11-25T18:00:00.000Z' },
+    sync: { n: 180, first: '2026-11-24T16:13:00.000Z', last: '2026-11-25T18:50:00.000Z' },
+    mirror: { n: 30, first: '2026-11-24T16:20:00.000Z', last: '2026-11-25T18:40:00.000Z' },
+    writeback: { n: 4, first: '2026-11-24T17:00:00.000Z', last: '2026-11-25T17:00:00.000Z' },
   },
 };
 
@@ -60,8 +61,8 @@ afterEach(() => cleanup());
 
 describe('words', () => {
   test('Pacific times and the Shadow sentence in plain words', () => {
-    expect(pacificWhen('2026-11-24T17:12:00.000Z', NOW)).toBe('Tue 9:12 AM');
-    expect(pacificWhen('2026-11-10T17:12:00.000Z', NOW)).toBe('Tue 10 Nov, 9:12 AM');
+    expect(pacificWhen('2026-11-24T16:12:00.000Z', NOW)).toBe('Tue 9:12 AM');
+    expect(pacificWhen('2026-11-10T16:12:00.000Z', NOW)).toBe('Tue 10 Nov, 9:12 AM');
     expect(shadowSentence(SHADOW, NOW)).toBe('In Shadow since Tue 9:12 AM: 214 FreshService calls Off would stop — sync 180, copies 30, write-backs 4.');
     expect(shadowSentence({ since: SHADOW.since, counts: {} }, NOW)).toBe('Nothing has called FreshService since Tue 9:12 AM.');
   });
@@ -124,7 +125,7 @@ describe('panel states', () => {
       mode: 'shadow', changedBy: 'morgan.reyes@example.com', changedByName: 'Morgan Reyes', changedAt: SHADOW.since,
       history: [
         { from: 'connected', to: 'shadow', by: 'morgan.reyes@example.com', byName: 'Morgan Reyes', at: SHADOW.since },
-        { from: 'shadow', to: 'connected', by: 'stranger@example.com', byName: null, at: '2026-11-23T17:12:00.000Z' },
+        { from: 'shadow', to: 'connected', by: 'stranger@example.com', byName: null, at: '2026-11-23T16:12:00.000Z' },
       ],
     } }) });
     expect(screen.getByText(/since Tue 9:12 AM by Morgan Reyes/)).toBeInTheDocument();
@@ -158,7 +159,7 @@ describe('panel states', () => {
   });
 
   test('off: says adopted tickets stay Ticket Pulse tickets; no preflight', () => {
-    renderView({ data: data({ mode: 'off', preflight: null, record: { mode: 'off', changedBy: 'root@example.com', changedAt: '2026-11-25T18:00:00.000Z', adoptedCount: 1, history: [] }, job: { state: 'done', step: 'done', total: 1, adopted: 1, failed: [] } }) });
+    renderView({ data: data({ mode: 'off', preflight: null, record: { mode: 'off', changedBy: 'root@example.com', changedAt: '2026-11-25T17:00:00.000Z', adoptedCount: 1, history: [] }, job: { state: 'done', step: 'done', total: 1, adopted: 1, failed: [] } }) });
     expect(screen.getByRole('radio', { name: /^off/i })).toBeChecked();
     expect(screen.getByTestId('fs-off-note')).toHaveTextContent('Adopted tickets stay Ticket Pulse tickets.');
     expect(screen.queryByTestId('fs-preflight')).not.toBeInTheDocument();

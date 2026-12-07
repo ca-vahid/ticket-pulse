@@ -12,8 +12,8 @@ import { priorityChangeLine, priorityReasonText, pacificWhen } from '../../utils
 
 afterEach(cleanup);
 
-// 10:17 AM Pacific on Mon 23 Nov 2026 (PST, UTC-8).
-const AT = '2026-11-23T18:17:00Z';
+// 10:17 AM Pacific on Mon 23 Nov 2026 (BC is permanent UTC-7 from 1 Nov 2026).
+const AT = '2026-11-23T17:17:00Z';
 const row = (id, details, extra = {}) => ({ id, activityType: 'priority_changed', performedBy: details.actorName || 'Ticket Pulse', performedAt: AT, details, ...extra });
 
 describe('priorityChangeLine: one sentence per source', () => {

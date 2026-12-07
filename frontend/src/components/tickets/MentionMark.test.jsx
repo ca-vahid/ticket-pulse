@@ -4,15 +4,15 @@ import { afterEach, expect, test } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import MentionMark from './MentionMark';
 
-/** MEGA 11-14 Part H: the row's @ mark — who mentioned me and when, on hover. */
+/** MEGA 11-14 Part H: the row's @ mark — who mentioned me and when, on hover.\n * Times are Pacific: BC is permanent UTC-7 from 1 Nov 2026. */
 
 afterEach(cleanup);
 
 const mentions = {
   unseen: 1,
   latest: [
-    { by: 'Alex Rivera', at: '2026-11-13T17:14:00Z', seen: false },
-    { by: 'Jordan Lee', at: '2026-11-10T22:05:00Z', seen: true },
+    { by: 'Alex Rivera', at: '2026-11-13T16:14:00Z', seen: false },
+    { by: 'Jordan Lee', at: '2026-11-10T21:05:00Z', seen: true },
   ],
 };
 
@@ -40,7 +40,7 @@ test('hover shows who and when (Pacific); the label says it without hovering', (
 });
 
 test('keyboard focus shows it too; a seen mention is quiet', () => {
-  render(<MentionMark mentions={{ unseen: 0, latest: [{ by: 'Jordan Lee', at: '2026-11-10T22:05:00Z', seen: true }] }} />);
+  render(<MentionMark mentions={{ unseen: 0, latest: [{ by: 'Jordan Lee', at: '2026-11-10T21:05:00Z', seen: true }] }} />);
   const mark = screen.getByTestId('mention-mark');
   expect(mark).toHaveAttribute('data-unseen', 'false');
   fireEvent.focus(mark);

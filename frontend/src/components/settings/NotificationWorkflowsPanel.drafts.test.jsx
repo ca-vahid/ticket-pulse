@@ -46,7 +46,7 @@ const definition = (body, triggerType = 'ticket.created') => ({
   metadata: {},
 });
 
-const SAVED_AT = '2026-11-05T23:12:00.000Z'; // Thu 5 Nov, 3:12 PM Pacific
+const SAVED_AT = '2026-11-05T22:12:00.000Z'; // Thu 5 Nov, 3:12 PM Pacific
 
 function live() {
   return {
@@ -91,7 +91,7 @@ const { workflowDraftStorageKey } = await import('./workflowEditorGuard.jsx');
 
 function seedLocal(workflowId, body = '<p>Typed on this computer</p>', triggerType = 'ticket.created') {
   window.localStorage.setItem(workflowDraftStorageKey(5, workflowId), JSON.stringify({
-    workflowId, definition: definition(body, triggerType), savedAt: '2026-11-05T22:40:00.000Z', baseHash: null, basePublishedVersion: 4,
+    workflowId, definition: definition(body, triggerType), savedAt: '2026-11-05T21:40:00.000Z', baseHash: null, basePublishedVersion: 4,
   }));
 }
 

@@ -63,9 +63,9 @@ describe('TeamsNotificationsPanel — blocked by a Teams policy', () => {
     enabled: true,
     connection: {
       connected: false, disconnected: false, lastError: 'App is blocked by app permission policy. TenantId: x',
-      status: 'blocked', lastBlockedAt: '2026-11-13T22:53:12Z', missed7d: 12, emailedInstead7d: 0, backoffUntil: null,
+      status: 'blocked', lastBlockedAt: '2026-11-13T21:53:12Z', missed7d: 12, emailedInstead7d: 0, backoffUntil: null,
     },
-    recent: [{ eventKey: 'assigned', status: 'failed', reason: 'App is blocked by app permission policy. TenantId: x', summary: 'TP-11777 Printer', createdAt: '2026-11-13T22:53:12Z' }],
+    recent: [{ eventKey: 'assigned', status: 'failed', reason: 'App is blocked by app permission policy. TenantId: x', summary: 'TP-11777 Printer', createdAt: '2026-11-13T21:53:12Z' }],
   });
 
   test('says what is wrong, what to ask the Teams admin, and keeps Connect', async () => {

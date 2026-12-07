@@ -109,12 +109,15 @@ jobs:
 
       - name: Vitest
         working-directory: frontend
-        run: npx vitest run
+        run: node scripts/run-vitest.mjs run
         env:
-          # Pacific clock, with Node's built-in tz data: the frontend formats
-          # times in each person's browser, whose tz data is not ours to set,
-          # and its tests are written against the built-in data (as run locally).
+          # Pacific clock with BC's permanent UTC-7 (from 1 Nov 2026), as current
+          # browsers already have it: the tests expect that rule, so load the
+          # same ICU time-zone files production does (backend/tzdata/README.md).
+          # Node reads ICU_TIMEZONE_FILES_DIR at process start; the launcher
+          # sets both for local runs too.
           TZ: America/Vancouver
+          ICU_TIMEZONE_FILES_DIR: ${{ github.workspace }}/backend/tzdata/2026e
 
       - name: Dark-token lint
         run: npm run lint:dark --prefix frontend
