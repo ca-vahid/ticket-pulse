@@ -79,6 +79,7 @@ class ScheduledSyncService {
       this.startAttachmentNamingCatchUp();
       this.startMailboxSafetyNet();
       this.startRequesterEntraNightly();
+      this.startSyncLogCleanup();
 
       this._started = true;
       logger.info(`Scheduled sync started for ${workspaces.length} workspace(s)`);
@@ -810,6 +811,34 @@ class ScheduledSyncService {
     }
   }
 
+  /**
+   * sync_logs retention (perf plan Phase 1 / D6, 6 Dec 2026): daily at 03:55
+   * Pacific, delete sync log rows older than 30 days in batches. The table had
+   * never been pruned (345k rows since Oct 2025) and its scans read 66 billion
+   * rows. SYNC_LOG_RETENTION_DAYS changes the window; SYNC_LOG_CLEANUP=false
+   * is the kill switch.
+   */
+  startSyncLogCleanup() {
+    this.stopSyncLogCleanup();
+    if (process.env.SYNC_LOG_CLEANUP === 'false') return;
+    const days = Math.max(7, Number(process.env.SYNC_LOG_RETENTION_DAYS) || 30);
+    this.syncLogCleanupJob = cron.schedule('55 3 * * *', async () => {
+      try {
+        const { default: syncLogRepository } = await import('./syncLogRepository.js');
+        await syncLogRepository.cleanOldLogs(days);
+      } catch (error) {
+        logger.warn(`Sync log cleanup failed (non-fatal): ${error.message}`);
+      }
+    }, { scheduled: true, timezone: 'America/Vancouver' });
+  }
+
+  stopSyncLogCleanup() {
+    if (this.syncLogCleanupJob) {
+      this.syncLogCleanupJob.stop();
+      this.syncLogCleanupJob = null;
+    }
+  }
+
   stopMailboxHoldDigest() {
     if (this.mailboxHoldDigestJob) {
       this.mailboxHoldDigestJob.stop();
@@ -818,6 +847,7 @@ class ScheduledSyncService {
   }
 
   stopAll() {
+    this.stopSyncLogCleanup();
     this.stopHolidayAutoload();
     this.stopAvailabilityVtImport();
     this.stopGraphSubscriptionMaintenance();

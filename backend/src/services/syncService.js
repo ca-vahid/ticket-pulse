@@ -1059,11 +1059,15 @@ class SyncService {
         where: {
           workspaceId,
           origin: TICKET_ORIGIN.FRESHSERVICE, // preheat fetches FS activities/conversations; TP-born threads are local
+          // Perf Phase 1 (6 Dec 2026): two indexed columns instead of five.
+          // assignedAt / resolvedAt / closedAt were dropped from the OR: every
+          // assignment, resolution or close of a FreshService ticket — made in
+          // FreshService or written back from Ticket Pulse — bumps FreshService's
+          // updated_at, which sync stores in freshserviceUpdatedAt, so those
+          // tickets are already in the cohort. Three unindexed date columns
+          // forced a scan of the workspace's tickets on every sync cycle.
           OR: [
             { createdAt: { gte: startOfDay } },
-            { assignedAt: { gte: startOfDay } },
-            { resolvedAt: { gte: startOfDay } },
-            { closedAt: { gte: startOfDay } },
             // FreshService's own updated_at (QA 09-09 #5) — NOT Prisma's
             // local `updatedAt`, which the caveat above rightly warns about.
             // This is the only signal that catches a ticket whose sole change

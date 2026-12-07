@@ -58,9 +58,12 @@ router.get('/', asyncHandler(async (req, res) => {
     workspaceIds = (resolved?.availableWorkspaces || []).map((w) => Number(w.id)).filter(Number.isFinite);
     if (!workspaceIds.includes(Number(req.workspaceId))) workspaceIds.push(Number(req.workspaceId));
   }
+  // Perf Phase 1 (D1): tickets default to open work + the last 12 months;
+  // ?history=all is the results panel's "Search all history".
   const result = await globalSearchService.search(req.workspaceId, {
     q: req.query.q,
     types: req.query.types,
+    history: String(req.query.history || '') === 'all' ? 'all' : 'recent',
     ...(workspaceIds ? { workspaceIds } : {}),
   });
   res.json({ success: true, data: result });

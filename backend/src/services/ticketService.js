@@ -927,6 +927,14 @@ const TICKET_INCLUDE = {
   tagLinks: { select: { tag: { select: { id: true, name: true, color: true } } } },
 };
 
+// Perf Phase 1: list rows carry no assignee photo (a base64 data URL, up to
+// ~11 KB, repeated on every row). The web app merges photos from the cached
+// GET /tickets/meta/photos map; ticket detail keeps TICKET_INCLUDE.
+const LIST_INCLUDE = {
+  ...TICKET_INCLUDE,
+  assignedTech: { select: { id: true, name: true, email: true, isActive: true, origin: true } },
+};
+
 /** Flatten the tagLinks relation into a plain tags array for API payloads. */
 function ticketTags(t) {
   return (t?.tagLinks || []).map((l) => l.tag).filter(Boolean)
@@ -962,13 +970,65 @@ function queueStatsDefaultTtl() {
   if (raw !== undefined && raw !== '') return Math.max(0, Number(raw) || 0);
   return process.env.NODE_ENV === 'test' ? 0 : 15_000;
 }
-/** A ticket in this workspace changed — the next stats ask recomputes. */
-export function markQueueStatsDirty(workspaceId) {
+// Perf Phase 1 (6 Dec 2026): the history counts (all / resolved / closed /
+// deleted / noise / created this week·month·year) need a scan of the whole
+// workspace (98k IT tickets) and every ticket change used to force one. They
+// now recompute at most once per floor; inside it a change refreshes only the
+// open-work counts (an indexed open/parked read) and keeps the history numbers.
+function queueStatsHistoryFloor() {
+  const raw = process.env.QUEUE_STATS_HISTORY_FLOOR_MS;
+  if (raw !== undefined && raw !== '') return Math.max(0, Number(raw) || 0);
+  return 20_000;
+}
+const QUEUE_HISTORY_FIELDS = ['all', 'resolved', 'closed', 'deleted', 'noise', 'createdThisWeek', 'createdThisMonth', 'createdThisYear'];
+
+/**
+ * A ticket in this workspace changed — the next stats ask recomputes the
+ * open-work counts. The cached entry stays (its version no longer matches) so
+ * its history counts can be reused inside the floor.
+ */
+export function markQueueStatsDirty(workspaceId, { history = false } = {}) {
   const key = Number(workspaceId);
   if (!Number.isFinite(key)) return;
   queueStatsVersion.set(key, (queueStatsVersion.get(key) || 0) + 1);
-  // One entry per date window (QA 10-16 #7): `${ws}` or `${ws}:${days}`.
-  for (const k of [...queueStatsCache.keys()]) if (k === key || String(k).startsWith(`${key}:`)) queueStatsCache.delete(k);
+  // Review fix: a write in Ticket Pulse that moves the history counts
+  // (create, status / resolve / close, noise, delete) skips the floor, so the
+  // person who acted sees their own change in the cards at once.
+  // Per workspace, so every date-window entry (`ws`, `ws:days`) sees it.
+  if (history) queueStatsHistoryVersion.set(key, (queueStatsHistoryVersion.get(key) || 0) + 1);
+}
+const queueStatsHistoryVersion = new Map();
+// _broadcast actions that can change all / resolved / closed / deleted / noise / created-this-* counts.
+const HISTORY_ACTIONS = new Set(['created', 'deleted', 'status', 'noise', 'updated', 'fs_update']);
+
+// List facets (QA 09-18 #2) per (workspace, query), 15 s: a rail re-render or
+// a quick back-and-forth between views reads the same counts again.
+const LIST_FACETS_TTL_MS = 15_000;
+const LIST_FACETS_MAX_ENTRIES = 500;
+const listFacetsCache = new Map(); // key -> { value, at }
+// Paging and sorting never change a facet count.
+const FACET_IRRELEVANT_KEYS = new Set(['page', 'pageSize', 'sort', 'dir', 'cursor', 'useCursor', 'fresh']);
+function listFacetsKey(workspaceId, query) {
+  const entries = Object.keys(query || {})
+    .filter((k) => !FACET_IRRELEVANT_KEYS.has(k) && query[k] !== undefined && query[k] !== null && query[k] !== '')
+    .sort()
+    .map((k) => [k, query[k]]);
+  return `${Number(workspaceId)}|${JSON.stringify(entries, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))}`;
+}
+/** Test hook. */
+export function _resetListFacetsCache() {
+  listFacetsCache.clear();
+}
+
+// /tickets/meta per workspace, 60 s (see getMeta). A generation counter makes
+// an invalidation during a build drop that build's result.
+const TICKET_META_TTL_MS = 60_000;
+const ticketMetaCache = new Map(); // workspaceId -> { value, at, generation } | { pending, generation }
+let ticketMetaGeneration = 0;
+/** Forget cached /tickets/meta (every workspace — writes are rare, rebuilding is cheap). */
+export function invalidateTicketMetaCache() {
+  ticketMetaGeneration += 1;
+  ticketMetaCache.clear();
 }
 
 /** A requester with this many tickets in 30 days is a sender (a team mailbox, an alert), not one person's history. */
@@ -1176,7 +1236,7 @@ class TicketService {
   }
 
   _broadcast(workspaceId, action, ticket, extra = {}) {
-    markQueueStatsDirty(workspaceId);
+    markQueueStatsDirty(workspaceId, { history: HISTORY_ACTIONS.has(action) });
     try {
       sseManager.broadcast('ticket-change', {
         action,
@@ -1841,9 +1901,21 @@ class TicketService {
   async _listFacets(workspaceId, query = {}) {
     const wanted = String(query.facets || '').split(',').map((s) => s.trim()).filter(Boolean);
     if (!['source', 'parked', 'status', 'priority'].some((k) => wanted.includes(k))) return null;
-    try {
-      const out = {};
-      if (wanted.includes('source')) {
+    // Perf Phase 1: 15 s per (workspace, query) — paging/sorting excluded from the key.
+    // Off under tests unless a test sets listFacetsTtlMs (same posture as queue stats).
+    const ttl = this.listFacetsTtlMs ?? (process.env.NODE_ENV === 'test' ? 0 : LIST_FACETS_TTL_MS);
+    const cacheKey = listFacetsKey(workspaceId, query);
+    // ?fresh=1 (review fix): the page just changed a ticket — skip the cached
+    // counts for this read (the fresh result replaces them). Facets only.
+    const fresh = String(query.fresh || '') === '1';
+    const cached = ttl && !fresh ? listFacetsCache.get(cacheKey) : null;
+    if (cached && Date.now() - cached.at < ttl) return cached.value;
+    // Perf Phase 1: the four facet groups used to run one after another (up
+    // to four round trips after the list); they are independent, so they run
+    // together now.
+    const groups = [];
+    if (wanted.includes('source')) {
+      groups.push((async () => {
         const rest = { ...query };
         delete rest.source;
         delete rest.facets;
@@ -1853,11 +1925,13 @@ class TicketService {
           where: { ...where, source: { not: null } },
           _count: { _all: true },
         });
-        out.sources = rows.map((r) => ({ value: r.source, count: r._count._all }));
-      }
-      // Parked facet: counts per park kind + not parked, the view's other
-      // filters applied (its own dimension dropped, like Source).
-      if (wanted.includes('parked')) {
+        return { sources: rows.map((r) => ({ value: r.source, count: r._count._all })) };
+      })());
+    }
+    // Parked facet: counts per park kind + not parked, the view's other
+    // filters applied (its own dimension dropped, like Source).
+    if (wanted.includes('parked')) {
+      groups.push((async () => {
         const rest = { ...query };
         delete rest.parked;
         delete rest.facets;
@@ -1869,20 +1943,24 @@ class TicketService {
           prisma.ticket.count({ where: { ...where, parkedUntil: { not: null, lte: new Date(Date.now() + 7 * 86400e3) } } }),
         ]);
         const byKind = Object.fromEntries(kinds.map((r) => [r.parkKind, r._count._all]));
-        out.parked = {
-          any: kinds.reduce((n, r) => n + r._count._all, 0),
-          none,
-          until_date: byKind.until_date || 0,
-          waiting_on: byKind.waiting_on || 0,
-          eta: byKind.eta || 0,
-          auto_help: byKind.auto_help || 0,
-          waking7,
+        return {
+          parked: {
+            any: kinds.reduce((n, r) => n + r._count._all, 0),
+            none,
+            until_date: byKind.until_date || 0,
+            waiting_on: byKind.waiting_on || 0,
+            eta: byKind.eta || 0,
+            auto_help: byKind.auto_help || 0,
+            waking7,
+          },
         };
-      }
-      // Status facet (1 Oct 2026, QA: "how many I have open, pending…"):
-      // per-status counts of NOT-parked tickets + the parked count, the
-      // view's other filters applied and its own status pick dropped.
-      if (wanted.includes('status')) {
+      })());
+    }
+    // Status facet (1 Oct 2026, QA: "how many I have open, pending…"):
+    // per-status counts of NOT-parked tickets + the parked count, the
+    // view's other filters applied and its own status pick dropped.
+    if (wanted.includes('status')) {
+      groups.push((async () => {
         const rest = { ...query };
         delete rest.status;
         delete rest.facets;
@@ -1898,16 +1976,28 @@ class TicketService {
             ? Promise.resolve(0)
             : prisma.ticket.count({ where: { ...where, parkedUntil: { not: null } } }),
         ]);
-        out.statuses = rows.map((r) => ({ value: r.status, count: r._count._all }));
-        out.statusParked = parked;
-      }
-      if (wanted.includes('priority')) {
+        return { statuses: rows.map((r) => ({ value: r.status, count: r._count._all })), statusParked: parked };
+      })());
+    }
+    if (wanted.includes('priority')) {
+      groups.push((async () => {
         const rest = { ...query };
         delete rest.priority;
         delete rest.facets;
         const where = await this.buildListWhere(workspaceId, rest);
         const rows = await prisma.ticket.groupBy({ by: ['priority'], where, _count: { _all: true } });
-        out.priorities = rows.map((r) => ({ value: r.priority, count: r._count._all }));
+        return { priorities: rows.map((r) => ({ value: r.priority, count: r._count._all })) };
+      })());
+    }
+    try {
+      const out = Object.assign({}, ...(await Promise.all(groups)));
+      if (ttl) {
+        listFacetsCache.delete(cacheKey); // re-insert so the oldest-first eviction stays true
+        if (listFacetsCache.size >= LIST_FACETS_MAX_ENTRIES) {
+          // Oldest first (Map keeps insertion order).
+          listFacetsCache.delete(listFacetsCache.keys().next().value);
+        }
+        listFacetsCache.set(cacheKey, { value: out, at: Date.now() });
       }
       return out;
     } catch (err) {
@@ -1916,7 +2006,7 @@ class TicketService {
     }
   }
 
-  async buildListWhere(workspaceId, query = {}) {
+  async buildListWhere(workspaceId, query = {}, internal = {}) {
     const where = { workspaceId };
     // QA 11-09 #5: a bare ticket number typed into the in-app search finds that
     // ticket whatever the list hides by default: noise, a grouped copy closed
@@ -2293,12 +2383,24 @@ class TicketService {
 
     const q = String(query.q || '').trim();
     if (q) {
+      // Perf Phase 1: the header search resolves the matching requester ids
+      // first (capped) and passes them in `internal.qRequesterIds` — never
+      // from the query string. `requester_id IN (…)` is an index probe the
+      // planner can OR with the subject trigram index; the relation subquery
+      // below is evaluated per row.
+      const preIds = Array.isArray(internal.qRequesterIds)
+        ? internal.qRequesterIds.map(Number).filter((n) => Number.isInteger(n) && n > 0)
+        : null;
       const or = [
         { subject: { contains: q, mode: 'insensitive' } },
-        { requester: { is: { name: { contains: q, mode: 'insensitive' } } } },
-        // Requester EMAIL too (QA 08-04 #2 audit): people paste an address as
-        // often as a name; assignment-audit search already matched on it.
-        { requester: { is: { email: { contains: q, mode: 'insensitive' } } } },
+        ...(preIds
+          ? (preIds.length ? [{ requesterId: { in: preIds } }] : [])
+          : [
+            { requester: { is: { name: { contains: q, mode: 'insensitive' } } } },
+            // Requester EMAIL too (QA 08-04 #2 audit): people paste an address as
+            // often as a name; assignment-audit search already matched on it.
+            { requester: { is: { email: { contains: q, mode: 'insensitive' } } } },
+          ]),
       ];
       // Ticket refs: "TP-1042", "1042", "#232558", "232558" (ticketRefClauses).
       or.push(...ticketRefClauses(q));
@@ -2309,7 +2411,15 @@ class TicketService {
     return where;
   }
 
-  async listTickets(workspaceId, rawQuery = {}, { maxPageSize = 100, actor = null } = {}) {
+  /**
+   * @param {object} [opts]
+   * @param {number[]} [opts.qRequesterIds] server-side only: requester ids
+   *   pre-resolved for `q` (header search), replacing the per-row requester
+   *   name/email subquery.
+   * @param {number} [opts.countCap] server-side only: count at most this many
+   *   matches; `total` stops there and `totalCapped: true` says so ("200+").
+   */
+  async listTickets(workspaceId, rawQuery = {}, { maxPageSize = 100, actor = null, qRequesterIds = null, countCap = null } = {}) {
     // QA 09-15 #1: a workspace may keep AI assignment suggestions to reviewers
     // and admins. Enforced here — the `ai` block never leaves the server for a
     // Standard, read-only or basic-access (technician-only) actor when the
@@ -2324,8 +2434,17 @@ class TicketService {
     }
     const page = Math.max(1, Number(query.page) || 1);
     const pageSize = Math.min(maxPageSize, Math.max(1, Number(query.pageSize) || 25));
-    const where = await this.buildListWhere(workspaceId, query);
+    const where = await this.buildListWhere(workspaceId, query, { qRequesterIds });
     const internalDomains = await workspaceInternalDomains(workspaceId);
+    const cap = Number.isInteger(countCap) && countCap > 0 ? countCap : null;
+    let totalCapped = false;
+    // A capped count reads at most cap + 1 ids instead of counting every match.
+    const countMatches = async () => {
+      if (!cap) return prisma.ticket.count({ where });
+      const ids = await prisma.ticket.findMany({ where, select: { id: true }, take: cap + 1 });
+      if (ids.length > cap) { totalCapped = true; return cap; }
+      return ids.length;
+    };
     // Resolved once per page for the per-row stateChip derivation (Phase 8b).
     const statusSets = await statusService.baseStatusSets(workspaceId);
 
@@ -2342,7 +2461,7 @@ class TicketService {
       const keysetWhere = cursorId ? { AND: [where, { id: { lt: cursorId } }] } : where;
       const [rows, total] = await Promise.all([
         prisma.ticket.findMany({
-          where: keysetWhere, include: TICKET_INCLUDE, orderBy: [{ id: 'desc' }], take: pageSize + 1,
+          where: keysetWhere, include: LIST_INCLUDE, orderBy: [{ id: 'desc' }], take: pageSize + 1,
         }),
         prisma.ticket.count({ where }),
       ]);
@@ -2418,10 +2537,10 @@ class TicketService {
       }
 
       [total, items] = await Promise.all([
-        prisma.ticket.count({ where }),
+        countMatches(),
         prisma.ticket.findMany({
           where,
-          include: TICKET_INCLUDE,
+          include: LIST_INCLUDE,
           orderBy,
           skip: (page - 1) * pageSize,
           take: pageSize,
@@ -2435,9 +2554,10 @@ class TicketService {
     // `facets=source` the rail gets the source split of the CURRENT query
     // (everything applied except the source filter itself), so a count is
     // always what clicking it shows.
-    const facets = await this._listFacets(workspaceId, query);
+    // Perf Phase 1: facets run alongside the per-row lookups, not after them.
+    const facetsPromise = this._listFacets(workspaceId, query);
 
-    const [incomingByTicket, aiByTicket, bypassByTicket, proposedTicketIds, approvalByTicket, combinedByTicket, mentionsByTicket] = await Promise.all([
+    const [incomingByTicket, aiByTicket, bypassByTicket, proposedTicketIds, approvalByTicket, combinedByTicket, mentionsByTicket, facets] = await Promise.all([
       this._lastPublicEntryIncoming(items.map((t) => t.id)),
       // Nothing to look up for a viewer who never gets the `ai` block.
       hideAi ? new Map() : this._aiRunStateByTicket(items.map((t) => t.id)),
@@ -2448,6 +2568,7 @@ class TicketService {
       // MEGA 11-14 Part H: who mentioned me on each row, and when (the row's @ mark).
       this._mentionsOfMeByTicket(items.map((t) => t.id), workspaceId, actor?.technicianId,
         query.mentioned === 'me' ? mentionSinceDate(query.mentionedSince) : mentionSinceDate(null)),
+      facetsPromise,
     ]);
 
     return {
@@ -2475,6 +2596,7 @@ class TicketService {
         mentionsOfMe: mentionsByTicket.get(t.id) || null,
       })),
       total,
+      ...(totalCapped ? { totalCapped: true } : {}),
       page,
       pageSize,
       ...(facets ? { facets } : {}),
@@ -2540,7 +2662,7 @@ class TicketService {
     }
     const rows = await Promise.all(slices.map((s) => prisma.ticket.findMany({
       where: { AND: [where, { status: s.status }, ...(s.parked === true ? [{ parkedUntil: { not: null } }] : s.parked === false ? [{ parkedUntil: null }] : [])] },
-      include: TICKET_INCLUDE,
+      include: LIST_INCLUDE,
       orderBy: [{ id: 'desc' }],
       skip: s.skip,
       take: s.take,
@@ -3028,10 +3150,18 @@ class TicketService {
     if (hit && hit.version === version && Date.now() - hit.at < ttl) return hit.value;
     const inflight = queueStatsInflight.get(key);
     if (inflight && inflight.version === version) return inflight.promise;
-    const promise = this._computeQueueStats(workspaceId, { windowDays })
+    // Perf Phase 1: inside the history floor, refresh only the open-work
+    // counts and keep the previous history counts (see queueStatsHistoryFloor).
+    const floor = this.queueStatsHistoryFloorMs ?? queueStatsHistoryFloor();
+    const historyVersion = queueStatsHistoryVersion.get(versionKey) || 0;
+    const reuse = floor && hit?.historyAt && hit.historyVersion === historyVersion && Date.now() - hit.historyAt < floor ? hit : null;
+    const startedAt = Date.now();
+    const promise = this._computeQueueStats(workspaceId, { windowDays, reuseHistory: reuse ? reuse.value : null })
       .then((value) => {
         // Only keep it if nothing changed while it was computing.
-        if ((queueStatsVersion.get(versionKey) || 0) === version) queueStatsCache.set(key, { value, version, at: Date.now() });
+        if ((queueStatsVersion.get(versionKey) || 0) === version) {
+          queueStatsCache.set(key, { value, version, at: Date.now(), historyAt: reuse ? reuse.historyAt : startedAt, historyVersion });
+        }
         return value;
       })
       .finally(() => {
@@ -3041,7 +3171,7 @@ class TicketService {
     return promise;
   }
 
-  async _computeQueueStats(workspaceId, { windowDays = null } = {}) {
+  async _computeQueueStats(workspaceId, { windowDays = null, reuseHistory = null } = {}) {
     const now = new Date();
     const endOfDay = new Date(now); endOfDay.setHours(23, 59, 59, 999);
     // Registry-resolved scopes (Phase 8b) so custom statuses count where their
@@ -3070,8 +3200,14 @@ class TicketService {
     // at once — one stats load held most of the 9-connection pool and the
     // Tickets page cards took 2.5–7 s at the morning peak. They are one
     // FILTERed scan now; on any error the per-count queries below still run.
+    const scanArgs = { openNames, openBaseNames, resolvedNames, closedNames, now, endOfDay, weekStart, monthStart, yearStart, weekAhead, windowStart };
+    const freshCounts = reuseHistory
+      // Inside the history floor: open-work counts only, history from the last full scan.
+      ? this._queueOpenWorkCounts(workspaceId, scanArgs)
+        .then((openWork) => ({ ...Object.fromEntries(QUEUE_HISTORY_FIELDS.map((f) => [f, Number(reuseHistory[f]) || 0])), ...openWork }))
+      : this._queueCountsOneScan(workspaceId, scanArgs);
     const [counts, awaitingIds, awaitingApproval, technicianOpen] = await Promise.all([
-      this._queueCountsOneScan(workspaceId, { openNames, openBaseNames, resolvedNames, closedNames, now, endOfDay, weekStart, monthStart, yearStart, weekAhead, windowStart })
+      freshCounts
         .catch((err) => {
           logger.warn(`Queue stats single scan failed (ws ${workspaceId}), using per-count queries: ${err.message}`);
           return this._queueCountsSeparate(workspaceId, { open, visible, openNames, openBaseNames, resolvedNames, closedNames, now, endOfDay, weekStart, monthStart, yearStart, weekAhead, windowStart });
@@ -3186,6 +3322,33 @@ class TicketService {
         count(*) FILTER (WHERE NOT is_noise AND parked_until IS NOT NULL AND parked_until <= ${weekAhead})::int AS "parkedWakingWeek"
       FROM tickets
       WHERE workspace_id = ${ws}`;
+    const row = rows?.[0];
+    if (!row) throw new Error('no row');
+    return Object.fromEntries(Object.entries(row).map(([k, v]) => [k, Number(v) || 0]));
+  }
+
+  /**
+   * Perf Phase 1: only the open-work counts of _queueCountsOneScan, read from
+   * open/parked tickets alone (served by the (workspace_id, status) and parked
+   * indexes) instead of the whole workspace. Same FILTER expressions, so the
+   * numbers equal the full scan's.
+   */
+  async _queueOpenWorkCounts(workspaceId, { openNames, openBaseNames, now, endOfDay, weekAhead }) {
+    const ws = Number(workspaceId);
+    const rows = await prisma.$queryRaw`
+      SELECT
+        count(*) FILTER (WHERE NOT is_noise AND status = ANY(${openNames}) AND parked_until IS NULL)::int AS "openCount",
+        count(*) FILTER (WHERE NOT is_noise AND status = ANY(${openNames}))::int AS "unresolved",
+        count(*) FILTER (WHERE NOT is_noise AND status = ANY(${openNames}) AND parked_until IS NULL AND assigned_tech_id IS NULL)::int AS "unassigned",
+        count(*) FILTER (WHERE NOT is_noise AND status = ANY(${openNames}) AND parked_until IS NULL AND status = ANY(${openBaseNames})
+          AND ((due_by >= ${now} AND due_by <= ${endOfDay})
+            OR (fr_due_by >= ${now} AND fr_due_by <= ${endOfDay} AND first_public_agent_reply_at IS NULL)))::int AS "dueToday",
+        count(*) FILTER (WHERE NOT is_noise AND status = ANY(${openNames}) AND parked_until IS NULL AND status = ANY(${openBaseNames})
+          AND (due_by < ${now} OR (fr_due_by < ${now} AND first_public_agent_reply_at IS NULL)))::int AS "overdue",
+        count(*) FILTER (WHERE NOT is_noise AND parked_until IS NOT NULL)::int AS "parked",
+        count(*) FILTER (WHERE NOT is_noise AND parked_until IS NOT NULL AND parked_until <= ${weekAhead})::int AS "parkedWakingWeek"
+      FROM tickets
+      WHERE workspace_id = ${ws} AND (status = ANY(${openNames}) OR parked_until IS NOT NULL)`;
     const row = rows?.[0];
     if (!row) throw new Error('no row');
     return Object.fromEntries(Object.entries(row).map(([k, v]) => [k, Number(v) || 0]));
@@ -3796,8 +3959,55 @@ class TicketService {
     return { total: matching.length, applied, skippedFsBorn, failed };
   }
 
-  /** Reference data for the ticket composer / filters. */
+  /**
+   * Reference data for the ticket composer / filters.
+   *
+   * Perf Phase 1 (6 Dec 2026): every ticket page and detail asks for this, and
+   * it read ~16 tables plus a source groupBy over the whole workspace. It is
+   * kept per workspace for 60 s (one build shared by concurrent asks); any
+   * successful settings-type write clears it (httpPerf.invalidateOnWrites).
+   * Technician photos are no longer in it — see getTechnicianPhotos.
+   */
   async getMeta(workspaceId) {
+    const ttl = this.metaCacheTtlMs ?? (process.env.NODE_ENV === 'test' ? 0 : TICKET_META_TTL_MS);
+    if (!ttl) return this._buildMeta(workspaceId);
+    const key = Number(workspaceId);
+    const generation = ticketMetaGeneration;
+    const hit = ticketMetaCache.get(key);
+    if (hit?.value && hit.generation === generation && Date.now() - hit.at < ttl) return hit.value;
+    if (hit?.pending && hit.generation === generation) return hit.pending;
+    const pending = this._buildMeta(workspaceId);
+    ticketMetaCache.set(key, { pending, generation });
+    try {
+      const value = await pending;
+      // Only keep it if nothing was invalidated while it was building.
+      if (ticketMetaGeneration === generation) ticketMetaCache.set(key, { value, generation, at: Date.now() });
+      else if (ticketMetaCache.get(key)?.pending === pending) ticketMetaCache.delete(key);
+      return value;
+    } catch (err) {
+      if (ticketMetaCache.get(key)?.pending === pending) ticketMetaCache.delete(key);
+      throw err;
+    }
+  }
+
+  /**
+   * Perf Phase 1: technician photos for the web app's avatars, as
+   * [{ id, photoUrl }] (every technician of the workspace that has one). The
+   * route serves it with a private 10-minute cache + ETag, so the base64 data
+   * crosses the wire once instead of inside every meta and list response.
+   */
+  async getTechnicianPhotos(workspaceId) {
+    const rows = await prisma.technician.findMany({
+      where: { workspaceId, photoUrl: { not: null } },
+      select: { id: true, name: true, photoUrl: true },
+      orderBy: { id: 'asc' },
+    });
+    // `name` comes first so demo mode keys each fake face on the person's
+    // name, exactly as it does on the other pages' rows.
+    return rows.filter((r) => r.photoUrl).map((r) => ({ id: r.id, name: r.name || null, photoUrl: r.photoUrl }));
+  }
+
+  async _buildMeta(workspaceId) {
     const [workspace, groups, technicians, categories, sourceRows, approvalCategories, tags, categoryGroupLinks, impactUsage, statusDefs, queueCards, ticketFormConfig, accessRows, aiCfg] = await Promise.all([
       this._getWorkspace(workspaceId),
       prisma.group.findMany({
@@ -3805,9 +4015,10 @@ class TicketService {
         select: { id: true, freshserviceId: true, name: true, origin: true },
         orderBy: { name: 'asc' },
       }),
+      // No photoUrl (perf Phase 1): avatars come from getTechnicianPhotos.
       prisma.technician.findMany({
         where: { workspaceId, isActive: true },
-        select: { id: true, name: true, email: true, photoUrl: true, origin: true },
+        select: { id: true, name: true, email: true, origin: true },
         orderBy: { name: 'asc' },
       }),
       prisma.competencyCategory.findMany({
@@ -3837,7 +4048,8 @@ class TicketService {
         where: { workspaceId },
         select: { categoryId: true, groupId: true },
       }),
-      prisma.ticket.count({ where: { workspaceId, OR: [{ impact: { not: null } }, { urgency: { not: null } }] } }),
+      // Existence check, not a count (perf Phase 1): stops at the first hit.
+      prisma.ticket.findFirst({ where: { workspaceId, OR: [{ impact: { not: null } }, { urgency: { not: null } }] }, select: { id: true } }),
       statusService.listStatuses(workspaceId),
       // Quick filter cards (Phase FC) — resolved server-side (absent row =
       // today's default 6) so the queue renders the right cards on first
@@ -3860,7 +4072,7 @@ class TicketService {
       Promise.resolve()
         .then(() => prisma.technician.findMany({
           where: { workspaceId, isActive: false, assignableOnly: true },
-          select: { id: true, name: true, email: true, photoUrl: true, origin: true, freshserviceId: true },
+          select: { id: true, name: true, email: true, origin: true, freshserviceId: true },
           orderBy: { name: 'asc' },
         }))
         .then((rows) => (Array.isArray(rows) ? rows : []))
@@ -3912,7 +4124,8 @@ class TicketService {
     const members = (accessRows || []).map((a) => {
       const email = String(a.email || '').toLowerCase();
       const tech = techByEmail.get(email);
-      return { email, role: a.role || 'viewer', name: tech?.name || null, photoUrl: tech?.photoUrl || null, technicianId: tech?.id || null };
+      // No photoUrl (perf Phase 1): the web app fills it from the photo map by technicianId.
+      return { email, role: a.role || 'viewer', name: tech?.name || null, technicianId: tech?.id || null };
     });
     // v3.8.93: resolve names for app-only members (read-only observers) so the
     // approval pickers match on the person's name, not only the address.
@@ -3988,7 +4201,7 @@ class TicketService {
       // tree by the ticket's group. Unmapped categories are visible to all.
       categoryGroupLinks: categoryGroupLinks.map((l) => ({ categoryId: l.categoryId, groupId: String(l.groupId) })),
       // Impact/urgency facet only shows once anyone uses the fields (P1.5).
-      hasImpactUrgency: impactUsage > 0,
+      hasImpactUrgency: Boolean(impactUsage),
       // Admin-chosen quick filter cards (Phase FC): ordered array of exactly
       // 6 registry keys. The frontend registry owns labels/icons.
       queueCards,

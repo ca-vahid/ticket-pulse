@@ -7,7 +7,8 @@ import { MemoryRouter } from 'react-router-dom';
 // QA 10-16 #7 — the date window on the Tickets toolbar:
 //  - 90 days by default; the list sends createdWithin and the cards count in it
 //  - a pick becomes the person's default (server preference + local mirror)
-//  - a typed search, explicit Created dates and ?created=all send no window
+//  - explicit Created dates and ?created=all send no window; a typed search
+//    keeps it (perf D2, 6 Dec 2026)
 //  - windowed cards (All tickets, Resolved…) say which window they counted
 const { listSpy, metaSpy, statsSpy, getPrefSpy, setPrefSpy } = vi.hoisted(() => ({
   listSpy: vi.fn(),
@@ -115,12 +116,31 @@ describe('Tickets date window (QA 10-16 #7)', () => {
     await waitFor(() => expect(lastListParams().createdWithin).toBe('7d'));
   });
 
-  test('a search, explicit Created dates and ?created=all look at every date', async () => {
+  test('perf D2: a typed search keeps the window; explicit Created dates and ?created=all look at every date', async () => {
     mount('/tickets?q=printer');
     await waitFor(() => expect(listSpy).toHaveBeenCalled());
     expect(lastListParams().q).toBe('printer');
+    expect(lastListParams().createdWithin).toBe('90d');
+    expect(screen.queryByTestId('created-window-note')).not.toBeInTheDocument();
+    cleanup();
+
+    // Under three letters the list does not search at all (a ticket number still does).
+    mount('/tickets?q=pr');
+    await waitFor(() => expect(listSpy).toHaveBeenCalled());
+    expect(lastListParams().q).toBeUndefined();
+    cleanup();
+
+    // The header search's "View all" lands on its own scope: open + the last 12 months.
+    mount('/tickets?q=printer&status=any&created=365d');
+    await waitFor(() => expect(listSpy).toHaveBeenCalled());
+    expect(lastListParams().createdWithin).toBe('365d');
+    expect(screen.getByTestId('created-window-note')).toHaveTextContent('Last 12 months');
+    cleanup();
+
+    mount('/tickets?q=printer&created=all');
+    await waitFor(() => expect(listSpy).toHaveBeenCalled());
+    expect(lastListParams().q).toBe('printer');
     expect(lastListParams().createdWithin).toBeUndefined();
-    expect(screen.getByTestId('created-window-note')).toHaveTextContent('All dates');
     cleanup();
 
     mount('/tickets?createdFrom=2026-01-01&createdTo=2026-01-31');

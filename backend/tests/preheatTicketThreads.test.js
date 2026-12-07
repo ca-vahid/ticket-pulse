@@ -166,7 +166,10 @@ describe('_preheatTicketThreads', () => {
     // else, so without this clause the merge target never entered the cohort
     // and its notes were invisible in Ticket Pulse. Re-reads are bounded by the
     // per-ticket conversations cursor.
-    expect(fields).toEqual(['assignedAt', 'closedAt', 'createdAt', 'freshserviceUpdatedAt', 'resolvedAt']);
+    // Perf Phase 1 (6 Dec 2026): only the two indexed columns. An assignment,
+    // resolution or close moves FreshService's updated_at, so assignedAt /
+    // resolvedAt / closedAt added nothing but a scan.
+    expect(fields).toEqual(['createdAt', 'freshserviceUpdatedAt']);
     expect(fields).not.toContain('updatedAt');
     // Every condition filters by the SAME start-of-day date
     const dates = where.OR.map((c) => Object.values(c)[0].gte.getTime());

@@ -229,8 +229,13 @@ class SyncHealthService {
    * incident), re-arm on recovery. Alert emails ride the transactional-email
    * path, so failures show up in the existing send-health telemetry.
    */
-  async checkAndAlert(now = Date.now()) {
-    const health = await this.getHealth(now);
+  async checkAndAlert(nowArg) {
+    // Perf Phase 1: the background monitor (no `now`) shares getHealth's 30 s
+    // cache with the admin pages instead of recomputing — the monitor alone
+    // re-ran the latest-sync and max-ingest reads every tick. Tests pass a
+    // `now` and still get a fresh computation.
+    const now = nowArg ?? Date.now();
+    const health = await this.getHealth(nowArg);
 
     // Recovery re-arms the incident latch (only a full 'ok' clears it, so a
     // workspace flapping between late and stale doesn't re-alert). Any

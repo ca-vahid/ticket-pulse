@@ -8,16 +8,17 @@ import { MemoryRouter } from 'react-router-dom';
 // screen" — the table was swapped for the loading card, the page collapsed and
 // the scroll position was lost. A refetch now keeps the rows (dimmed, busy),
 // and the newest request always wins.
-const { listSpy, metaSpy, statsSpy, getPrefSpy } = vi.hoisted(() => ({
+const { listSpy, metaSpy, statsSpy, getPrefSpy, reliefSpy } = vi.hoisted(() => ({
   listSpy: vi.fn(),
   metaSpy: vi.fn(),
   statsSpy: vi.fn(),
   getPrefSpy: vi.fn(),
+  reliefSpy: vi.fn(),
 }));
 
 vi.mock('../services/api', () => ({
   ticketsAPI: new Proxy(
-    { list: listSpy, meta: metaSpy, stats: statsSpy, getQueuePreference: getPrefSpy, setQueuePreference: vi.fn(() => Promise.resolve({})) },
+    { list: listSpy, meta: metaSpy, stats: statsSpy, getQueuePreference: getPrefSpy, setQueuePreference: vi.fn(() => Promise.resolve({})), filterRelief: reliefSpy },
     { get: (target, key) => target[key] || (() => new Promise(() => {})) },
   ),
   assignmentAPI: { decide: vi.fn(), latestRun: vi.fn(() => new Promise(() => {})) },
@@ -70,8 +71,9 @@ const deferred = () => {
   const promise = new Promise((r) => { resolve = r; });
   return { promise, resolve };
 };
-// The page's own list fetch asks for the rail's facets; board columns don't.
-const listCalls = () => listSpy.mock.calls.filter(([p]) => p?.facets);
+// The page's own list fetch passes an abort signal (perf Phase 1); board columns don't.
+const isPageFetch = (opts) => Boolean(opts?.signal);
+const listCalls = () => listSpy.mock.calls.filter(([, opts]) => isPageFetch(opts));
 // Each row renders its subject link twice (phone card + desktop row).
 const rowOrder = () => [...new Set(screen.getAllByRole('link', { name: /^Row \d+$/ }).map((a) => a.textContent))];
 const listCard = () => screen.getAllByRole('link', { name: /^Row \d+$/ })[0].closest('.tp-card');
@@ -92,6 +94,7 @@ beforeEach(() => {
   metaSpy.mockResolvedValue({ data: { workspaceId: 1, nativeTicketingEnabled: false, technicians: [], groups: [], categoryTree: [], sources: [], tags: [], actor: { role: 'admin' } } });
   statsSpy.mockResolvedValue({ data: { all: 3, open: 3, unassigned: 3, awaiting: 0, awaitingApproval: 0, dueToday: 0, overdue: 0, resolved: 0, deleted: 0, noise: 0, byTechnician: {} } });
   getPrefSpy.mockResolvedValue({ data: { key: 'queue.columns', value: null } });
+  reliefSpy.mockResolvedValue({ data: null });
 });
 afterEach(cleanup);
 
@@ -110,7 +113,7 @@ describe('Tickets list — a refetch keeps the rows (5 Nov 2026)', { timeout: 20
     await act(async () => { await new Promise((r) => setTimeout(r, 400)); });
 
     const next = deferred();
-    listSpy.mockImplementation((p) => (p?.facets ? next.promise : new Promise(() => {})));
+    listSpy.mockImplementation((p, opts) => (isPageFetch(opts) ? next.promise : new Promise(() => {})));
     fireEvent.click(screen.getByRole('button', { name: /^Requester/ }));
     await waitFor(() => expect(listCalls().at(-1)[0].sort).toBe('requester'));
 
@@ -142,8 +145,8 @@ describe('Tickets list — a refetch keeps the rows (5 Nov 2026)', { timeout: 20
 
     const first = deferred();
     const second = deferred();
-    listSpy.mockImplementation((p) => {
-      if (!p?.facets) return new Promise(() => {});
+    listSpy.mockImplementation((p, opts) => {
+      if (!isPageFetch(opts)) return new Promise(() => {});
       return p.dir === 'asc' ? second.promise : first.promise;
     });
     const requesterHeading = () => screen.getAllByRole('button', { name: /^Requester/ }).find((b) => b.closest('.tp-q-head'));
@@ -172,5 +175,39 @@ describe('Tickets list — a refetch keeps the rows (5 Nov 2026)', { timeout: 20
     fireEvent.click(sortButton);
     fireEvent.click(await screen.findByRole('menuitem', { name: /Switch to ascending/ }));
     expect(await screen.findByLabelText('Loading tickets')).toBeInTheDocument();
+  });
+});
+
+// Perf Phase 1 (6 Dec 2026): the rail's facet counts and the "what the filters
+// hide" counts are extra queries; they no longer ride on every request.
+describe('Tickets list — extra counts only when they matter (perf Phase 1)', { timeout: 20000 }, () => {
+  test('facets come with the first load, not with a re-sort of the same view', async () => {
+    reliefSpy.mockResolvedValue({ data: null });
+    listSpy.mockResolvedValue(page(1, 2, 3));
+    mount();
+    await waitFor(() => expect(rowOrder()).toEqual(['Row 1', 'Row 2', 'Row 3']));
+    expect(listCalls()[0][0].facets).toBe('source,parked,status,priority');
+    await act(async () => { await new Promise((r) => setTimeout(r, 400)); });
+
+    fireEvent.click(screen.getAllByRole('button', { name: /^Requester/ })[0]);
+    await waitFor(() => expect(listCalls().at(-1)[0].sort).toBe('requester'));
+    expect(listCalls().at(-1)[0].facets).toBeUndefined();
+    // A list with rows never asks what the filters are hiding.
+    expect(reliefSpy).not.toHaveBeenCalled();
+  });
+
+  test('an empty list asks what the filters are hiding; a typed search with results does not', async () => {
+    reliefSpy.mockResolvedValue({ data: null });
+    listSpy.mockResolvedValue({ data: { items: [], total: 0 } });
+    mount();
+    await waitFor(() => expect(reliefSpy).toHaveBeenCalledTimes(1));
+    cleanup();
+
+    reliefSpy.mockClear();
+    listSpy.mockResolvedValue(page(1));
+    mount('/tickets?q=printer');
+    await waitFor(() => expect(listCalls().at(-1)?.[0].q).toBe('printer'));
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    expect(reliefSpy).not.toHaveBeenCalled();
   });
 });

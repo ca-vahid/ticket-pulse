@@ -66,7 +66,8 @@ const row = (id, status) => ({
 
 // The page's own list fetch (it asks for the rail's facets); board columns
 // fetch per status on their own since QA 10-27 #4.
-const lastListParams = () => listSpy.mock.calls.filter(([p]) => p?.facets).at(-1)[0];
+// Perf Phase 1: facets ride only on some page fetches; the abort signal is on every one.
+const lastListParams = () => listSpy.mock.calls.filter(([, opts]) => opts?.signal).at(-1)[0];
 
 function mount(initialEntry = '/tickets') {
   return render(<Tickets />, {

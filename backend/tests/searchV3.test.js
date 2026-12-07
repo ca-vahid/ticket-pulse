@@ -74,6 +74,32 @@ describe('conversations', () => {
     ]);
   });
 
+  test('perf Phase 1: snippets only for the top 7, count capped at 201 and read as "200+"', async () => {
+    prismaMock.$queryRaw.mockResolvedValueOnce([
+      { entry_id: 5n, ticket_id: 10, actor_name: 'Dana Field', occurred_at: new Date('2026-11-01T18:00:00Z'), event_type: 'customer_reply', rank: 0.5, snippet: 'reset my [[password]]', subject: 'Login', status: 'Open', origin: 'ticketpulse', native_number: 42, freshservice_ticket_id: null, total: 201n },
+    ]);
+    const res = await globalSearchService.search(1, { q: 'password', types: 'conversations' });
+    const [strings, ...values] = prismaMock.$queryRaw.mock.calls[0];
+    const sql = strings.join('?');
+    // ts_headline runs once, in the outer query over the picked rows — not inside the ranking CTE.
+    expect(sql.match(/ts_headline/g)).toHaveLength(1);
+    const hitsCte = sql.slice(sql.indexOf('WITH hits AS'), sql.indexOf('visible AS'));
+    expect(hitsCte).not.toMatch(/ts_headline/);
+    expect(sql.indexOf('ts_headline')).toBeGreaterThan(sql.indexOf('top_hits AS'));
+    expect(sql).not.toMatch(/count\(\*\) OVER/);
+    expect(values).toEqual(expect.arrayContaining([7, 201]));
+    expect(res.totals.conversations).toBe(200);
+    expect(res.totalsCapped).toEqual({ conversations: true });
+    expect(res.sections.conversations[0]).toMatchObject({ entryId: 5, ticketId: 10, displayRef: 'TP-42', snippet: 'reset my [[password]]' });
+  });
+
+  test('D3: no message-text search under 3 characters', async () => {
+    const res = await globalSearchService.search(1, { q: 'pw', types: 'conversations,tickets' });
+    expect(prismaMock.$queryRaw).not.toHaveBeenCalled();
+    expect(res.sections.conversations).toEqual([]);
+    expect(listTicketsMock).toHaveBeenCalledTimes(1);
+  });
+
   test('a database error leaves the section empty and marked unavailable, not a failed search', async () => {
     prismaMock.$queryRaw.mockRejectedValueOnce(new Error('relation ticket_thread_entries_fts_idx does not exist'));
     const res = await globalSearchService.search(1, { q: 'jabra', types: 'conversations,tickets' });

@@ -630,6 +630,11 @@ class TicketRepository {
         //     freshservice_ticket_id ASC which sorted oldest-first → recent
         //     tickets like #217324 at rank 12,000+ never got checked.)
         //  3. For already-checked, oldest-checked-first rotates the backlog.
+        // Perf Phase 1: workspace_id = ? + csat_response_id IS NULL + exactly
+        // this ORDER BY is the shape of tickets_csat_pending_idx (workspace_id,
+        // csat_checked_at ASC NULLS FIRST, created_at DESC) WHERE csat_response_id
+        // IS NULL — an ordered index walk that stops at `limit`, instead of
+        // sorting every finished ticket. Keep the three in step.
         orderBy: [
           { csatCheckedAt: { sort: 'asc', nulls: 'first' } },
           { createdAt: 'desc' },

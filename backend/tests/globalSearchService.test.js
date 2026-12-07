@@ -20,7 +20,7 @@ jest.unstable_mockModule('../src/utils/logger.js', () => ({
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
 
-const { default: globalSearchService, parseSearchTypes, SEARCH_SECTIONS, DEFAULT_SECTIONS } =
+const { default: globalSearchService, parseSearchTypes, SEARCH_SECTIONS, DEFAULT_SECTIONS, _resetSearchCaches } =
   await import('../src/services/globalSearchService.js');
 
 // A cross-workspace task fixture: the mock honours the where-clause's
@@ -50,6 +50,7 @@ function honourTaskScoping(where) {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  _resetSearchCaches();
   listTicketsMock.mockResolvedValue({ items: [] });
   prismaMock.ticketTask.findMany.mockImplementation(async ({ where }) => honourTaskScoping(where));
   prismaMock.technician.findMany.mockResolvedValue([]);
@@ -97,9 +98,15 @@ describe('globalSearchService.search', () => {
         requester: { name: 'Ana', email: 'ana@x.com' }, assignedTech: { name: 'Reza' }, description: 'huge body that must not leak',
       }],
     });
+    prismaMock.requester.findMany.mockResolvedValueOnce([{ id: 11 }, { id: 12 }]);
     const result = await globalSearchService.search(3, { q: 'vpn', types: 'tickets' });
     // QA 11-09 #5: the header search lets a bare ticket number past the noise/grouping defaults.
-    expect(listTicketsMock).toHaveBeenCalledWith(3, { q: 'vpn', pageSize: 7, exactRefAnyState: true });
+    // Perf Phase 1: open + last 12 months (D1), requester ids pre-resolved, count capped at 200.
+    expect(listTicketsMock).toHaveBeenCalledWith(
+      3,
+      { q: 'vpn', pageSize: 7, exactRefAnyState: true, createdWithin: '365d' },
+      { qRequesterIds: [11, 12], countCap: 200 },
+    );
     expect(result.sections.tickets).toEqual([
       { id: 7, displayRef: 'TP-7', subject: 'VPN broken', status: 'Open', requesterName: 'Ana', priority: 3, assigneeName: 'Reza', createdAt: '2026-09-01T00:00:00.000Z', origin: 'ticketpulse', combinedInto: null },
     ]);
@@ -205,8 +212,69 @@ describe('globalSearchService.search', () => {
   test('departments cap at 7 after merging', async () => {
     prismaMock.requester.findMany
       .mockResolvedValueOnce(Array.from({ length: 6 }, (_, i) => ({ department: `Dept ${i}` })))
-      .mockResolvedValueOnce(Array.from({ length: 6 }, (_, i) => ({ entraDepartment: `Entra ${i}` })));
+      .mockResolvedValueOnce(Array.from({ length: 6 }, (_, i) => ({ entraDepartment: `Entra Dept ${i}` })));
     const result = await globalSearchService.search(1, { q: 'dep', types: 'departments' });
     expect(result.sections.departments).toHaveLength(7);
+  });
+});
+
+describe('perf Phase 1 (6 Dec 2026)', () => {
+  test('departments: the distinct list loads once per workspace and is filtered in memory', async () => {
+    prismaMock.requester.findMany
+      .mockResolvedValueOnce([{ department: 'Geotechnical' }, { department: 'Finance' }])
+      .mockResolvedValueOnce([{ entraDepartment: 'Geomatics' }]);
+    const first = await globalSearchService.search(4, { q: 'geo', types: 'departments' });
+    const second = await globalSearchService.search(4, { q: 'fin', types: 'departments' });
+    expect(first.sections.departments).toEqual([{ name: 'Geomatics' }, { name: 'Geotechnical' }]);
+    expect(second.sections.departments).toEqual([{ name: 'Finance' }]);
+    // Two reads (one per column) for both searches together, with no text filter in SQL.
+    expect(prismaMock.requester.findMany).toHaveBeenCalledTimes(2);
+    for (const [args] of prismaMock.requester.findMany.mock.calls) {
+      expect(args.where.tickets).toEqual({ some: { workspaceId: 4 } });
+      expect(JSON.stringify(args.where)).not.toContain('contains');
+    }
+  });
+
+  test('D1: "Search all history" drops the 12-month window', async () => {
+    await globalSearchService.search(3, { q: 'vpn', types: 'tickets', history: 'all' });
+    const [, query] = listTicketsMock.mock.calls[0];
+    expect(query.createdWithin).toBeUndefined();
+  });
+
+  test('ticket search: matching requester ids come from one capped ILIKE query, shared across workspaces', async () => {
+    prismaMock.workspace = { findMany: jest.fn().mockResolvedValue([{ id: 1, name: 'IT' }, { id: 2, name: 'AP' }]) };
+    prismaMock.requester.findMany.mockResolvedValueOnce([{ id: 5 }]);
+    listTicketsMock.mockResolvedValue({ items: [], total: 0 });
+    await globalSearchService.search(1, { q: 'ana', types: 'tickets', workspaceIds: [1, 2] });
+    expect(prismaMock.requester.findMany).toHaveBeenCalledTimes(1);
+    const args = prismaMock.requester.findMany.mock.calls[0][0];
+    expect(args.take).toBe(200);
+    expect(args.select).toEqual({ id: true });
+    expect(args.orderBy).toEqual({ id: 'asc' }); // the same query always picks the same people
+    expect(args.where.OR).toEqual([
+      { name: { contains: 'ana', mode: 'insensitive' } },
+      { email: { contains: 'ana', mode: 'insensitive' } },
+    ]);
+    // Only people with a ticket in the searched workspaces (EXISTS on tickets.requester_id).
+    expect(args.where.tickets).toEqual({ some: { workspaceId: { in: [1, 2] } } });
+    expect(listTicketsMock.mock.calls.map((c) => c[2].qRequesterIds)).toEqual([[5], [5]]);
+    delete prismaMock.workspace;
+  });
+
+  test('one workspace: the people lookup is scoped to it; hitting the 200-person cap marks the count "200+"', async () => {
+    prismaMock.requester.findMany.mockResolvedValueOnce(Array.from({ length: 200 }, (_, i) => ({ id: i + 1 })));
+    listTicketsMock.mockResolvedValue({ items: [{ id: 1, displayRef: 'TP-1', subject: 'x', status: 'Open' }], total: 57 });
+    const result = await globalSearchService.search(3, { q: 'an', types: 'tickets' });
+    expect(prismaMock.requester.findMany.mock.calls[0][0].where.tickets).toEqual({ some: { workspaceId: 3 } });
+    expect(result.totals.tickets).toBe(57);
+    expect(result.totalsCapped).toEqual({ tickets: true });
+  });
+
+  test('a capped ticket count is passed through as totalsCapped ("200+")', async () => {
+    listTicketsMock.mockResolvedValue({ items: [{ id: 1, displayRef: 'TP-1', subject: 'Password reset', status: 'Open' }], total: 200, totalCapped: true });
+    const result = await globalSearchService.search(1, { q: 'password', types: 'tickets' });
+    expect(result.totals.tickets).toBe(200);
+    expect(result.totalsCapped).toEqual({ tickets: true });
+    expect(result.history).toBe('recent');
   });
 });

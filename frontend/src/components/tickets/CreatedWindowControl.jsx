@@ -1,5 +1,5 @@
 import { CalendarRange } from 'lucide-react';
-import { WINDOW_CHOICES, windowChipTitle } from './createdWindow';
+import { WINDOW_CHOICES, isLinkOnlyWindow, windowChipTitle, windowChoice } from './createdWindow';
 
 /**
  * Toolbar date window (QA 10-16 #7): 7d · 30d · 90d · All, one small segmented
@@ -8,6 +8,8 @@ import { WINDOW_CHOICES, windowChipTitle } from './createdWindow';
  */
 export default function CreatedWindowControl({ value, custom = false, searching = false, onPick, className = '' }) {
   const hint = 'Show finished tickets from the last… Older finished tickets are hidden; open and pending tickets always show.';
+  // A window only a link sets (the header search's 12 months): no chip is picked, the note names it.
+  const linkOnly = !custom && isLinkOnlyWindow(value) ? windowChoice(value) : null;
   return (
     <div
       className={`items-stretch rounded-lg border border-input bg-card overflow-hidden ${searching ? 'opacity-70' : ''} ${className}`}
@@ -33,9 +35,9 @@ export default function CreatedWindowControl({ value, custom = false, searching 
           </button>
         );
       })}
-      {(custom || searching) && (
+      {(custom || searching || linkOnly) && (
         <span className="inline-flex items-center px-2 text-xs text-muted-foreground" data-testid="created-window-note">
-          {custom ? 'Custom dates' : 'All dates'}
+          {custom ? 'Custom dates' : linkOnly ? `Last ${linkOnly.label}` : 'All dates'}
         </span>
       )}
     </div>

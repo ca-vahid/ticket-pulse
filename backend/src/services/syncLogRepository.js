@@ -237,22 +237,21 @@ class SyncLogRepository {
         if (endDate) whereClause.startedAt.lte = endDate;
       }
 
-      const [total, completed, failed, running] = await Promise.all([
-        prisma.syncLog.count({ where: whereClause }),
-        prisma.syncLog.count({ where: { ...whereClause, status: 'completed' } }),
-        prisma.syncLog.count({ where: { ...whereClause, status: 'failed' } }),
-        prisma.syncLog.count({ where: { ...whereClause, status: 'started' } }),
-      ]);
-
-      // Calculate totals
-      const logs = await prisma.syncLog.findMany({
-        where: { ...whereClause, status: 'completed' },
-        select: {
-          recordsProcessed: true,
-        },
+      // Perf Phase 1: one grouped read (count + sum per status) instead of
+      // four counts plus every completed row pulled into Node to add up.
+      const groups = await prisma.syncLog.groupBy({
+        by: ['status'],
+        where: whereClause,
+        _count: { _all: true },
+        _sum: { recordsProcessed: true },
       });
-
-      const totalRecordsProcessed = logs.reduce((sum, log) => sum + log.recordsProcessed, 0);
+      const byStatus = new Map(groups.map((g) => [g.status, g]));
+      const countOf = (status) => byStatus.get(status)?._count?._all || 0;
+      const total = groups.reduce((n, g) => n + (g._count?._all || 0), 0);
+      const completed = countOf('completed');
+      const failed = countOf('failed');
+      const running = countOf('started');
+      const totalRecordsProcessed = Number(byStatus.get('completed')?._sum?.recordsProcessed || 0);
 
       return {
         total,
@@ -273,23 +272,67 @@ class SyncLogRepository {
    * @param {number} daysToKeep - Number of days of logs to keep
    * @returns {Promise<number>} Number of logs deleted
    */
-  async cleanOldLogs(daysToKeep = 30) {
+  async cleanOldLogs(daysToKeep = 30, { batchSize = 5000, maxBatches = 200, pauseMs = 200 } = {}) {
     try {
       const cutoffDate = new Date();
       cutoffDate.setDate(cutoffDate.getDate() - daysToKeep);
 
-      const result = await prisma.syncLog.deleteMany({
-        where: {
-          startedAt: { lt: cutoffDate },
-        },
-      });
+      // Perf Phase 1: batched (id lists of `batchSize`, a short pause between)
+      // so the first run over ~330k rows never holds one long transaction or
+      // a pool connection for minutes. The next night finishes what is left.
+      // Never delete the rows sync still reads, however old (a workspace whose
+      // sync stopped for a month must resume where it left off):
+      //  - the newest completed 'full' row per workspace by completedAt — the
+      //    incremental-sync watermark (getLatestSuccessful);
+      //  - the newest row of every syncType per workspace.
+      const keepIds = await this._rowsToKeep();
+      let deleted = 0;
+      for (let i = 0; i < maxBatches; i += 1) {
+        const rows = await prisma.syncLog.findMany({
+          where: { startedAt: { lt: cutoffDate }, ...(keepIds.length ? { id: { notIn: keepIds } } : {}) },
+          select: { id: true },
+          orderBy: { id: 'asc' },
+          take: batchSize,
+        });
+        if (!rows.length) break;
+        const result = await prisma.syncLog.deleteMany({ where: { id: { in: rows.map((r) => r.id) } } });
+        deleted += result.count;
+        if (rows.length < batchSize) break;
+        if (pauseMs > 0) await new Promise((resolve) => { setTimeout(resolve, pauseMs); });
+      }
 
-      logger.info(`Cleaned up ${result.count} old sync logs`);
-      return result.count;
+      logger.info(`Cleaned up ${deleted} old sync logs (older than ${daysToKeep} days)`);
+      return deleted;
     } catch (error) {
       logger.error('Error cleaning old sync logs:', error);
       throw new DatabaseError('Failed to clean old sync logs', error);
     }
+  }
+
+  /** Ids cleanOldLogs must keep: see the comment there. */
+  async _rowsToKeep() {
+    const [newestPerType, watermarks] = await Promise.all([
+      prisma.syncLog.groupBy({ by: ['workspaceId', 'syncType'], _max: { id: true } }),
+      prisma.syncLog.groupBy({
+        by: ['workspaceId'],
+        where: { status: 'completed', syncType: 'full', completedAt: { not: null } },
+        _max: { completedAt: true },
+      }),
+    ]);
+    const keep = new Set(newestPerType.map((g) => g._max?.id).filter((id) => id !== null && id !== undefined));
+    const marks = watermarks.filter((g) => g._max?.completedAt);
+    if (marks.length) {
+      const rows = await prisma.syncLog.findMany({
+        where: {
+          status: 'completed',
+          syncType: 'full',
+          OR: marks.map((g) => ({ workspaceId: g.workspaceId, completedAt: g._max.completedAt })),
+        },
+        select: { id: true },
+      });
+      for (const r of rows) keep.add(r.id);
+    }
+    return [...keep];
   }
 
   /**

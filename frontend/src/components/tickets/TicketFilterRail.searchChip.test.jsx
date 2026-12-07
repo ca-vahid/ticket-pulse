@@ -59,6 +59,20 @@ describe('the search chip', () => {
     expect(screen.getByRole('button', { name: 'Reset filters (1)' })).toBeInTheDocument();
   });
 
+  test('perf Phase 1: a 1–2 letter term the list does not apply says "Type 3 or more letters"; a short ticket number is a normal search', () => {
+    renderAt('/tickets?q=pr&status=Open');
+    const chip = screen.getByTestId('search-chip');
+    expect(chip).toHaveTextContent('Search: pr · Type 3 or more letters');
+    expect(chip).toHaveAttribute('data-short', 'true');
+    expect(chip.className).not.toMatch(/amber/);
+    fireEvent.click(within(chip).getByRole('button', { name: 'Clear search' }));
+    expect(params().get('q')).toBeNull();
+    cleanup();
+    renderAt('/tickets?q=42');
+    expect(screen.getByTestId('search-chip')).toHaveTextContent('Search: 42');
+    expect(screen.getByTestId('search-chip')).not.toHaveTextContent('Type 3 or more letters');
+  });
+
   test('no search, no search chip', () => {
     renderAt('/tickets?status=Open');
     expect(screen.queryByTestId('search-chip')).toBeNull();

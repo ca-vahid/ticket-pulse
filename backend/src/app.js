@@ -2,6 +2,7 @@ import express from 'express';
 import session from 'express-session';
 import cors from 'cors';
 import helmet from 'helmet';
+import compression from 'compression';
 import os from 'os';
 import { createRequire } from 'module';
 import connectPgSimple from 'connect-pg-simple';
@@ -11,6 +12,8 @@ import logger from './utils/logger.js';
 import { setupBigIntSerialization } from './utils/bigIntSerializer.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { slowRequestLog } from './middleware/slowRequestLog.js';
+import { corsOptions, shouldCompress, throttleSessionTouch, invalidateOnWrites } from './middleware/httpPerf.js';
+import { invalidateTicketMetaCache } from './services/ticketService.js';
 import { usageActionCapture, start as startUsageStats } from './services/usageStatsService.js';
 import routes from './routes/index.js';
 import prisma from './services/prisma.js';
@@ -47,13 +50,18 @@ app.use(helmet({
   crossOriginEmbedderPolicy: false,
 }));
 
-// CORS configuration
-app.use(
-  cors({
-    origin: config.cors.origin,
-    credentials: true, // Allow cookies
-  }),
-);
+// CORS configuration. maxAge (perf Phase 1): browsers keep a preflight for
+// 2 h instead of sending OPTIONS before almost every call.
+app.use(cors(corsOptions(config.cors.origin)));
+
+// Response compression (perf Phase 1, 6 Dec 2026): JSON lists, meta and
+// Analytics payloads were sent uncompressed. gzip/brotli via the standard
+// `compression` middleware; never for server-sent event streams or bodies
+// that are already encoded (middleware/httpPerf.js → shouldCompress).
+app.use(compression({
+  filter: (req, res) => shouldCompress(req, res, compression.filter),
+  threshold: 1024,
+}));
 
 // Body parsing middleware. Branding settings carry uploaded images as data URLs (logo <= ~512 KB
 // plus an optional feedback-page background <= ~700 KB in one PUT), so allow up to 3 MB.
@@ -70,13 +78,16 @@ const pgPool = new Pool({
 
 app.use(
   session({
-    store: new PgSession({
+    // Perf Phase 1: the store's per-request touch (an UPDATE of the session
+    // row on every API call) runs at most once an hour per session; the 7-day
+    // sliding session is unchanged (see throttleSessionTouch).
+    store: throttleSessionTouch(new PgSession({
       pool: pgPool,
       tableName: 'session', // Will be created automatically
       // connect-pg-simple derives each row's expiry from the cookie maxAge (7d) at write time.
       // Prune expired rows once an hour instead of the default 15 min — plenty at a 7-day TTL.
       pruneSessionInterval: 60 * 60, // seconds
-    }),
+    })),
     secret: config.session.secret,
     resave: false,
     saveUninitialized: false,
@@ -206,6 +217,8 @@ app.use('/api', sendgridEventRoutes);
 // sub-router needs its own role sprinkles; token/API-key requests pass.
 const { blockReadonlyWrites } = await import('./middleware/auth.js');
 app.use('/api', blockReadonlyWrites);
+// /tickets/meta is cached 60 s per workspace; a successful settings-type write clears it.
+app.use(invalidateOnWrites(() => invalidateTicketMetaCache()));
 app.use('/api', routes);
 
 // Protected routes - require authentication
