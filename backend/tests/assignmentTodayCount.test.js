@@ -13,9 +13,9 @@ jest.unstable_mockModule('../src/services/prisma.js', () => ({ default: prismaMo
 
 const { countAssignedToday } = await import('../src/services/assignmentTodayCount.js');
 
-// 9:47 AM Pacific, 23 Nov 2026 (PST, UTC−8).
-const NOW = new Date('2026-11-23T17:47:00.000Z');
-const at = (hhmm) => new Date(`2026-11-23T${hhmm}:00.000-08:00`);
+// 9:47 AM Pacific, 23 Nov 2026. BC is permanent UTC−7 from 1 Nov 2026 (no PST).
+const NOW = new Date('2026-11-23T16:47:00.000Z');
+const at = (hhmm) => new Date(`2026-11-23T${hhmm}:00.000-07:00`);
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -50,7 +50,7 @@ test('asks for the Pacific day up to now, without the ticket being decided', asy
   const counts = await countAssignedToday({ workspaceId: 1, technicianIds: [11], timezone: 'America/Vancouver', now: NOW, excludeTicketId: 900 });
   expect(counts.get(11)).toBe(1);
   const where = prismaMock.ticketAssignmentEpisode.findMany.mock.calls[0][0].where;
-  expect(where.startedAt.gte.toISOString()).toBe('2026-11-23T08:00:00.000Z'); // midnight PST
+  expect(where.startedAt.gte.toISOString()).toBe('2026-11-23T07:00:00.000Z'); // Pacific midnight, UTC−7
   expect(where.startedAt.lte).toBe(NOW);
   expect(where.NOT).toEqual({ ticketId: 900 });
   expect(prismaMock.ticket.findMany.mock.calls[0][0].where.NOT).toEqual({ id: 900 });
@@ -58,7 +58,7 @@ test('asks for the Pacific day up to now, without the ticket being decided', asy
 
 test('yesterday does not count', async () => {
   prismaMock.ticketAssignmentEpisode.findMany.mockResolvedValue([
-    { technicianId: 11, ticketId: 501, startedAt: new Date('2026-11-23T07:30:00.000Z') }, // 11:30 PM Sunday
+    { technicianId: 11, ticketId: 501, startedAt: new Date('2026-11-23T06:30:00.000Z') }, // 11:30 PM Sunday (UTC−7)
   ]);
   const counts = await countAssignedToday({ workspaceId: 1, technicianIds: [11], timezone: 'America/Vancouver', now: NOW });
   expect(counts.get(11)).toBe(0);

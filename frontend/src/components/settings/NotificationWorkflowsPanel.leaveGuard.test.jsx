@@ -86,7 +86,7 @@ function seedLocalDraft({ baseHash } = {}) {
   window.localStorage.setItem(DRAFT_KEY, JSON.stringify({
     workflowId: 12,
     definition: EDITED,
-    savedAt: '2026-11-05T23:12:00.000Z', // Thu 5 Nov, 3:12 PM Pacific
+    savedAt: '2026-11-05T22:12:00.000Z', // Thu 5 Nov, 3:12 PM Pacific
     baseHash: baseHash ?? null,
     basePublishedVersion: 1,
   }));
@@ -152,7 +152,7 @@ describe('Mail Workflows editor leave guard (QA 11-05 #3)', () => {
   });
 
   test('a stored draft equal to the saved version is not offered and is cleared', async () => {
-    window.localStorage.setItem(DRAFT_KEY, JSON.stringify({ workflowId: 12, definition: DEFINITION, savedAt: '2026-11-05T23:12:00.000Z' }));
+    window.localStorage.setItem(DRAFT_KEY, JSON.stringify({ workflowId: 12, definition: DEFINITION, savedAt: '2026-11-05T22:12:00.000Z' }));
     renderPanel();
     await screen.findByTestId('workflow-back-to-list');
     expect(screen.queryByTestId('workflow-draft-restore')).not.toBeInTheDocument();

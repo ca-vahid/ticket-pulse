@@ -7119,12 +7119,29 @@ class TicketService {
       }] : []),
     ];
 
+    // A hand-over (not a plain forward) Bccs the workspace's workflow mail
+    // observers who watch every workflow (Dec 2026): never anyone on To, never
+    // the partner team's own addresses. A failed read sends without the Bcc.
+    let observerBcc = [];
+    if (handover) {
+      try {
+        const { handoverObserverBcc } = await import('./workflowMailObserverService.js');
+        observerBcc = await handoverObserverBcc({
+          workspaceId, to: recipients, exclude: Array.isArray(handover.partnerAddresses) ? handover.partnerAddresses : [],
+        });
+      } catch (err) {
+        logger.warn(`Hand-over of ticket ${ticket.id}: workflow mail observers not read (sent without Bcc): ${err.message}`);
+        observerBcc = [];
+      }
+    }
+
     let sent;
     try {
       const { deliverTransactionalEmail } = await import('./transactionalEmailService.js');
       sent = await deliverTransactionalEmail({
         workspaceId,
         to: recipients,
+        ...(observerBcc.length ? { bcc: observerBcc } : {}),
         // "FW: [TP-n] subject" or "FW: subject [TP-n]", as the workspace puts the number.
         subject: forwardMailSubject(ticket.subject, ref, await refPositionFor(workspaceId)),
         html,
@@ -7187,6 +7204,7 @@ class TicketService {
             teamForwardId: handover.teamForwardId,
             teamLabel: handover.teamLabel,
             to: recipients,
+            ...(observerBcc.length ? { bcc: observerBcc } : {}),
             files: fileCount,
             requesterNotified: handover.requesterNotified === true,
             requesterNotice: handover.requesterNotice || 'off_for_team',
@@ -7361,6 +7379,8 @@ class TicketService {
     }, actor, [], {
       handover: {
         teamForwardId: team.id, teamLabel: team.label, requesterNotified, requesterNotice, leftOut,
+        // Never Bcc'd as an observer: the team's shared address and its members.
+        partnerAddresses: [team.email, ...(Array.isArray(team.memberEmails) ? team.memberEmails : [])].filter(Boolean),
       },
     });
     const entry = forward.entry;

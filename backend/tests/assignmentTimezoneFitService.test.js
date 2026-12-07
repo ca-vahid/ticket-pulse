@@ -48,7 +48,8 @@ test('Shadow records the step and the sentence and keeps the assignee', async ()
   const out = await run();
   expect(out).toMatchObject({ techId: 10, applied: false, moved: false, sentence: null });
   expect(out.record).toMatchObject({ mode: 'shadow', outcome: 'moved', from: { techId: 10 }, to: { techId: 14, techName: 'Dana Fox' } });
-  expect(out.record.sentence).toMatch(/Dana Fox in Toronto is 2 h away, Eli Park in Vancouver 5 h, so Dana would be put first/);
+  // November 2026: Santiago UTC-3, Toronto UTC-5, Vancouver UTC-7 (BC permanent time).
+  expect(out.record.sentence).toMatch(/Dana Fox in Toronto is 2 h away, Eli Park in Vancouver 4 h, so Dana would be put first/);
   expect(out.step).toMatchObject({ stepName: 'timezone_fit', output: { kind: 'timezone_fit', outcome: 'moved' } });
 });
 

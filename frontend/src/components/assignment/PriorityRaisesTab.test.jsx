@@ -26,8 +26,8 @@ describe('Assignment Review → Raised by requester (QA 11-23 #5)', () => {
       success: true,
       days: 7,
       data: [
-        { ticketId: 900, displayRef: 'TP-1042', subject: 'Cannot sign into Teams', aiPriority: 'Medium', raisedTo: 'Urgent', raisedAt: '2026-11-20T18:17:00.000Z', requesterName: 'Dana Fox' },
-        { ticketId: 901, displayRef: 'TP-1050', subject: 'Printer offline', aiPriority: 'Low', raisedTo: 'Urgent', raisedAt: '2026-11-19T22:05:00.000Z', requesterName: 'Sam Okafor' },
+        { ticketId: 900, displayRef: 'TP-1042', subject: 'Cannot sign into Teams', aiPriority: 'Medium', raisedTo: 'Urgent', raisedAt: '2026-11-20T17:17:00.000Z', requesterName: 'Dana Fox' },
+        { ticketId: 901, displayRef: 'TP-1050', subject: 'Printer offline', aiPriority: 'Low', raisedTo: 'Urgent', raisedAt: '2026-11-19T21:05:00.000Z', requesterName: 'Sam Okafor' },
       ],
     });
     renderTab();
@@ -41,7 +41,8 @@ describe('Assignment Review → Raised by requester (QA 11-23 #5)', () => {
     expect(rows[0]).toHaveTextContent('MediumUrgent');
     expect(within(rows[0]).getByLabelText('raised to')).toBeInTheDocument();
     expect(rows[0]).toHaveTextContent('Dana Fox');
-    // Pacific time: 18:17 UTC on 20 Nov is 10:17 AM in Vancouver.
+    // Pacific time: 17:17 UTC on 20 Nov is 10:17 AM in Vancouver (BC is
+    // permanent UTC-7 from 1 Nov 2026).
     expect(rows[0]).toHaveTextContent(/Fri 20 Nov( 2026)?, 10:17 AM/);
   });
 

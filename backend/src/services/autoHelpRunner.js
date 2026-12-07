@@ -1593,8 +1593,12 @@ class AutoHelpRunner {
   async _draft({ ticket, playbook: firstPlaybook, routeCandidates = null, settings, workspaceName, ctx, transcript, deadline, kf = null }) {
     const budget = this.budget;
     const remaining = () => deadline - Date.now();
+    // The last few milliseconds count as spent: a step stopped "at the time
+    // left" can wake a millisecond before the clock says so (timer vs clock),
+    // and starting another model turn then only fails later.
+    const DEADLINE_GRACE_MS = 50;
     const assertTime = (where) => {
-      if (remaining() <= 0) throw budgetError(`Auto-help ran out of its ${budget.totalTimeoutMs / 1000} s budget ${where}`);
+      if (remaining() <= DEADLINE_GRACE_MS) throw budgetError(`Auto-help ran out of its ${budget.totalTimeoutMs / 1000} s budget ${where}`);
     };
 
     // Knowledge → Settings → Prompts: the published guidance for this run

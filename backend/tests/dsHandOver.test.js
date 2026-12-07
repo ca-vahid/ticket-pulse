@@ -156,7 +156,8 @@ const audits = (type) => activityMock.create.mock.calls.map(([row]) => row).filt
 
 describe('formatPacificLong', () => {
   test('Outlook\'s "Sent" shape in BC Pacific time', () => {
-    expect(formatPacificLong('2026-11-27T17:14:00Z')).toBe('Friday, November 27, 2026 9:14 AM Pacific');
+    // BC is permanent UTC-7 from 1 Nov 2026: 17:14Z is 10:14 AM, not 9:14 (UTC-8).
+    expect(formatPacificLong('2026-11-27T17:14:00Z')).toBe('Friday, November 27, 2026 10:14 AM Pacific');
     expect(formatPacificLong(null)).toBe('');
     expect(formatPacificLong('not a date')).toBe('');
   });
@@ -182,7 +183,7 @@ describe('handOverTicket: the happy path (TP-born)', () => {
     const html = mail.html;
     expect(html.indexOf('Please take this one')).toBeLessThan(html.indexOf('<b>From:</b>'));
     expect(html).toContain('<b>From:</b> Rita Requester &lt;rita@example.com&gt;');
-    expect(html).toContain('<b>Sent:</b> Friday, November 27, 2026 9:14 AM Pacific');
+    expect(html).toContain('<b>Sent:</b> Friday, November 27, 2026 10:14 AM Pacific');
     expect(html).toContain('<b>To:</b> it@example.com');
     expect(html).toContain('<b>Subject:</b> Power app form fails');
     expect(html).toContain('The form errors on submit.');

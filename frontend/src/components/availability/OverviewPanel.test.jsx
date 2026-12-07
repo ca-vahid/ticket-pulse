@@ -142,7 +142,10 @@ describe('the page', () => {
     const board = await screen.findByTestId('out-this-week');
     await waitFor(() => expect(within(board).getByText('1 at home · 1 on a site visit')).toBeInTheDocument());
     // Nobody is out: every day of the week, today included, reads 4 of 4 in.
-    expect(within(board).getAllByText('4 of 4 in')).toHaveLength(5);
+    // Monday to Friday, plus today when the suite runs on a weekend (a weekend
+    // day shows when it is today, see buildWeek above).
+    const weekendToday = now.getDay() === 0 || now.getDay() === 6;
+    expect(within(board).getAllByText('4 of 4 in')).toHaveLength(weekendToday ? 6 : 5);
     expect(within(board).queryByText(/working remotely/)).not.toBeInTheDocument();
   });
 
