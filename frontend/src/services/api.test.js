@@ -228,3 +228,25 @@ describe('errorInterceptor carries the problem body (ticket links from another w
     expect(thrown.data.workspace).toEqual({ id: 1, name: 'IT', slug: 'it' });
   });
 });
+
+
+describe('analytics retry policy (Dec 2026 perf work)', () => {
+  const err = (extra) => Object.assign(new Error('x'), { config: { method: 'get', url: '/analytics/overview' }, ...extra });
+
+  test('never retries a timeout, a 502/503/504 answer or a cancelled request', async () => {
+    const { shouldRetryAnalyticsRequest } = await import('./api');
+    expect(shouldRetryAnalyticsRequest(err({ code: 'ECONNABORTED' }))).toBe(false);
+    expect(shouldRetryAnalyticsRequest(err({ code: 'ETIMEDOUT' }))).toBe(false);
+    for (const status of [502, 503, 504]) {
+      expect(shouldRetryAnalyticsRequest(err({ response: { status } }))).toBe(false);
+    }
+    expect(shouldRetryAnalyticsRequest(err({ code: 'ERR_CANCELED', name: 'CanceledError' }))).toBe(false);
+  });
+
+  test('retries a dropped connection once, GETs only', async () => {
+    const { shouldRetryAnalyticsRequest } = await import('./api');
+    expect(shouldRetryAnalyticsRequest(err({ code: 'ERR_NETWORK' }))).toBe(true);
+    expect(shouldRetryAnalyticsRequest(err({ code: 'ERR_NETWORK', config: { method: 'get', _analyticsRetryCount: 1 } }))).toBe(false);
+    expect(shouldRetryAnalyticsRequest(err({ code: 'ERR_NETWORK', config: { method: 'post' } }))).toBe(false);
+  });
+});

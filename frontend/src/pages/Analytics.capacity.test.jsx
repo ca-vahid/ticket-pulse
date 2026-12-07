@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { forwardRef } from 'react';
 
@@ -196,6 +196,9 @@ describe('Analytics Capacity tab', () => {
     await screen.findByRole('table');
 
     fireEvent.click(screen.getByRole('button', { name: /export/i }));
+    // Export first makes sure every dataset is loaded for the current
+    // filters, so the workbook is written asynchronously.
+    await waitFor(() => expect(XLSX.writeFile).toHaveBeenCalled());
 
     const sheetNames = XLSX.utils.book_append_sheet.mock.calls.map((call) => call[2]);
     expect(sheetNames).toContain('Capacity');

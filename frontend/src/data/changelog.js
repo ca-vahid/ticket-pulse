@@ -1,6 +1,15 @@
-export const APP_VERSION = '4.4.46-preview';
+export const APP_VERSION = '4.4.47-preview';
 
 export const changelog = [
+  {
+    version: '4.4.47-preview',
+    date: 'December 6, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>Analytics no longer slows down the rest of the site</strong> &mdash; the page loads only the tab you open (switching back is instant), cancels its work when you leave or change a filter, and no longer computes other date ranges in the background. Its heavy reads use their own small set of database connections with a time limit, at most two at a time, so Tickets and the Dashboard never queue behind it. Responses are smaller (no photos in team rows, compact drilldowns) and date grouping is about 8&times; faster.' },
+      { type: 'improved', html: '<strong>Export still covers every tab</strong> &mdash; Export fetches any tab you haven&rsquo;t opened for the filters you have now, so the workbook always matches one set of filters.' },
+      { type: 'fixed', html: '<strong>No false &ldquo;Admin access required&rdquo;</strong> &mdash; when the database is busy, admin pages now say &ldquo;Busy, try again&rdquo; instead of a permission error.' },
+    ],
+  },
   {
     version: '4.4.46-preview',
     date: 'December 6, 2026',

@@ -1,5 +1,11 @@
 import { formatInTimeZone } from 'date-fns-tz';
-import prisma from './prisma.js';
+// Analytics reads go through their own small pool (services/analyticsPrisma.js)
+// so a heavy page never starves the web pages' connections.
+import prisma, { checkAnalyticsSessionOnce } from './analyticsPrisma.js';
+import mainPrisma from './prisma.js';
+import { createLimiter } from '../utils/concurrencyLimiter.js';
+import { abortPromise, throwIfAborted } from '../utils/requestAbort.js';
+import { localDateParts } from '../utils/tzDateParts.js';
 import { agentCloseRatePct, isAutoHelpResolved } from '../utils/autoHelpMetrics.js';
 import competencyRepository from './competencyRepository.js';
 import statusService from './statusService.js';
@@ -35,21 +41,35 @@ const RANGE_DAYS = {
   '30d': 30,
   '90d': 90,
 };
-// Endpoint results: fresh for 60s, then served STALE (up to 10 min) while a
-// background recompute replaces them — so revisits and range flips paint
-// instantly instead of re-waiting out the full computation (QA: 90d loads
-// timed out). Shared ticket fetches (the expensive inputs several endpoints
-// have in common) use a short hard TTL — just long enough for one page load's
-// seven endpoints to share a single DB read.
+// Endpoint results: fresh for 60s, then served STALE (up to 10 min) while ONE
+// background recompute per key replaces them — so revisits and range flips
+// paint instantly instead of re-waiting out the full computation (QA: 90d
+// loads timed out). Long ranges (12 months, long custom ranges) start that
+// background recompute at most once per 10 minutes. Shared ticket fetches
+// (the expensive inputs several endpoints have in common) use a short hard
+// TTL — just long enough for one endpoint's stages to share a single read.
 const CACHE_TTL_MS = 60_000;
 const CACHE_STALE_MAX_MS = 10 * 60_000;
+const LONG_RANGE_STALE_RECOMPUTE_MS = 10 * 60_000;
+// Long-range results stay servable (stale) for 20 minutes, so "recompute at
+// most every 10 minutes" really serves stale in between instead of letting
+// the entry expire into a cold foreground compute.
+const LONG_RANGE_STALE_MAX_MS = 20 * 60_000;
+const LONG_RANGE_DAYS = 120;
 const SHARED_FETCH_TTL_MS = 45_000;
 const MAX_CACHE_ENTRIES = 100;
 const cache = new Map();
 const pendingCache = new Map();
+const lastStaleRecomputeAt = new Map();
+// At most two heavy Analytics computations per instance at a time:
+// the rest wait their turn (or leave the queue when their request is gone).
+const ANALYTICS_MAX_CONCURRENT = 2;
+export const analyticsLimiter = createLimiter(ANALYTICS_MAX_CONCURRENT);
 import { registerGauge } from './memoryDiagnostics.js';
 registerGauge('analytics.cache', () => cache.size);
 registerGauge('analytics.pending', () => pendingCache.size);
+registerGauge('analytics.running', () => analyticsLimiter.active);
+registerGauge('analytics.queued', () => analyticsLimiter.waiting);
 
 // Same leak shape the dashboard read cache had: stale entries were only
 // skipped on read, never deleted, and analytics payloads embed ticket lists.
@@ -59,6 +79,9 @@ function sweepAnalyticsCache() {
   const now = Date.now();
   for (const [key, entry] of cache) {
     if (now - entry.createdAt >= (entry.retainMs ?? CACHE_TTL_MS)) cache.delete(key);
+  }
+  for (const [key, at] of lastStaleRecomputeAt) {
+    if (now - at >= LONG_RANGE_STALE_RECOMPUTE_MS) lastStaleRecomputeAt.delete(key);
   }
 }
 setInterval(sweepAnalyticsCache, 30_000).unref();
@@ -272,42 +295,148 @@ function cacheKey(workspaceId, endpoint, query) {
   return `${workspaceId}:${endpoint}:${normalized}`;
 }
 
+/** 12 months, a year, or a custom range longer than LONG_RANGE_DAYS. */
+export function isLongRangeQuery(query = {}) {
+  const range = String(query?.range || '');
+  if (range === '12m' || range === '1y' || range === '365d') return true;
+  if (range === 'custom' && query.start && query.end) {
+    const days = (Date.parse(`${query.end}T12:00:00Z`) - Date.parse(`${query.start}T12:00:00Z`)) / 864e5;
+    return Number.isFinite(days) && Math.abs(days) + 1 > LONG_RANGE_DAYS;
+  }
+  return false;
+}
+
+/**
+ * Long ranges recompute at most once per 10 minutes per key (a 12-month
+ * compute is the heaviest thing Analytics does). Records the attempt.
+ */
+function claimLongRangeCompute(key, query) {
+  if (!isLongRangeQuery(query)) return true;
+  const last = lastStaleRecomputeAt.get(key);
+  if (last && Date.now() - last < LONG_RANGE_STALE_RECOMPUTE_MS) return false;
+  lastStaleRecomputeAt.set(key, Date.now());
+  return true;
+}
+
+/**
+ * One computation of one cache key. Its AbortController fires when every
+ * request waiting on it has gone (see joinCompute); a background (stale)
+ * recompute has no waiters to lose and always runs to the end.
+ */
+function startCompute(key, producer, { ttlMs, staleMaxMs, background = false, atomic = false }) {
+  const controller = new AbortController();
+  const job = { controller, waiters: 0, background, promise: null };
+  job.promise = Promise.resolve()
+    .then(() => producer(controller.signal))
+    .then((value) => {
+      // An abandoned compute may have stopped between stages: never cache it.
+      // `atomic` producers (one query) are complete whenever they resolve.
+      if (!controller.signal.aborted || atomic) {
+        // A result built from older cached parts (Insights from stale
+        // sections) is only as fresh as its oldest part (metadata.dataAsOf).
+        const asOf = Date.parse(value?.metadata?.dataAsOf || '');
+        const createdAt = Number.isFinite(asOf) ? Math.min(Date.now(), asOf) : Date.now();
+        cache.set(key, { createdAt, value, retainMs: Math.max(ttlMs, staleMaxMs) });
+        enforceAnalyticsCap();
+      }
+      return value;
+    })
+    .finally(() => {
+      if (pendingCache.get(key) === job) pendingCache.delete(key);
+    });
+  // Background jobs have no caller; abandoned ones none left.
+  job.promise.catch(() => {});
+  pendingCache.set(key, job);
+  return job;
+}
+
+function abandonJob(key, job) {
+  if (job.controller.signal.aborted) return;
+  job.controller.abort();
+  // The next request for this key starts afresh instead of joining a
+  // computation that is about to throw at its next stage check.
+  if (pendingCache.get(key) === job) pendingCache.delete(key);
+}
+
+/** Wait on a computation; leaving (signal fired) abandons it when nobody else waits. */
+function joinCompute(key, job, signal) {
+  job.waiters += 1;
+  if (!signal) return job.promise;
+  return new Promise((resolve, reject) => {
+    let done = false;
+    const { promise: aborted, cleanup } = abortPromise(signal);
+    aborted.catch((error) => {
+      if (done) return;
+      done = true;
+      job.waiters -= 1;
+      if (job.waiters <= 0 && !job.background) abandonJob(key, job);
+      reject(error);
+    });
+    job.promise.then(
+      (value) => { if (!done) { done = true; cleanup(); resolve(value); } },
+      (error) => { if (!done) { done = true; cleanup(); reject(error); } },
+    );
+  });
+}
+
+/**
+ * The analytics cache (stale-while-revalidate with in-flight dedupe).
+ *   fresh hit (< ttl)       → cached value
+ *   stale hit (< staleMax)  → cached value now; at most ONE background
+ *                             recompute per key (none when `revalidate` is
+ *                             false, the request is already gone, or a long
+ *                             range recomputed in the last 10 minutes)
+ *   miss                    → join the in-flight computation or start one
+ * `gated` producers take a slot of analyticsLimiter (two at a time).
+ * `signal` is the caller's request; when every caller of a computation has
+ * left, the computation is abandoned and its result never cached.
+ * Abandoning stops the computation at its next stage check only: Prisma
+ * cannot cancel a query already sent, so that query keeps its analytics-pool
+ * connection until it returns (or hits the pool's statement_timeout).
+ * Long ranges keep a 20-minute stale window (LONG_RANGE_STALE_MAX_MS).
+ */
 async function withCache(workspaceId, endpoint, query, producer, {
   ttlMs = CACHE_TTL_MS,
   staleMaxMs = CACHE_STALE_MAX_MS,
+  signal = null,
+  revalidate = true,
+  gated = false,
+  atomic = false,
 } = {}) {
+  throwIfAborted(signal);
   const key = cacheKey(workspaceId, endpoint, query);
+  if (staleMaxMs > 0 && isLongRangeQuery(query)) staleMaxMs = Math.max(staleMaxMs, LONG_RANGE_STALE_MAX_MS);
+  const run = gated
+    ? (jobSignal) => analyticsLimiter.run(() => {
+      throwIfAborted(jobSignal);
+      checkAnalyticsSessionOnce();
+      return producer(jobSignal);
+    }, { signal: jobSignal })
+    : producer;
   const hit = cache.get(key);
   const age = hit ? Date.now() - hit.createdAt : Infinity;
   if (hit && age < ttlMs) return hit.value;
 
-  const pending = pendingCache.get(key);
-  if (pending) {
-    // Stale-while-revalidate: someone is already recomputing — hand back the
-    // stale copy immediately rather than making this caller wait too.
-    if (hit && age < staleMaxMs) return hit.value;
-    return pending;
-  }
-
-  const pendingValue = producer()
-    .then((value) => {
-      cache.set(key, { createdAt: Date.now(), value, retainMs: Math.max(ttlMs, staleMaxMs) });
-      enforceAnalyticsCap();
-      return value;
-    })
-    .finally(() => {
-      pendingCache.delete(key);
-    });
-
-  pendingCache.set(key, pendingValue);
-
+  const inflight = pendingCache.get(key);
   if (hit && age < staleMaxMs) {
-    // Serve stale now; the recompute above lands in the cache for the next
-    // read. Swallow its rejection — the caller already has a valid payload.
-    pendingValue.catch(() => {});
+    if (revalidate && !inflight && !signal?.aborted && claimLongRangeCompute(key, query)) {
+      startCompute(key, run, { ttlMs, staleMaxMs, background: true, atomic });
+    }
     return hit.value;
   }
-  return pendingValue;
+  if (inflight) return joinCompute(key, inflight, signal);
+  if (gated) claimLongRangeCompute(key, query);
+  return joinCompute(key, startCompute(key, run, { ttlMs, staleMaxMs, atomic }), signal);
+}
+
+/** Test hooks: inspect / reset the in-memory cache state. */
+export function _analyticsCacheState() {
+  return { cached: cache.size, pending: pendingCache.size, running: analyticsLimiter.active, queued: analyticsLimiter.waiting };
+}
+export function _resetAnalyticsCache() {
+  cache.clear();
+  pendingCache.clear();
+  lastStaleRecomputeAt.clear();
 }
 
 // Drop all cached analytics for a workspace (e.g. after feedback is submitted/deleted)
@@ -316,6 +445,9 @@ export function invalidateAnalyticsCache(workspaceId) {
   const prefix = `${workspaceId}:`;
   for (const key of [...cache.keys()]) {
     if (key.startsWith(prefix)) cache.delete(key);
+  }
+  for (const key of [...lastStaleRecomputeAt.keys()]) {
+    if (key.startsWith(prefix)) lastStaleRecomputeAt.delete(key);
   }
 }
 
@@ -440,19 +572,21 @@ function assignedAt(ticket) {
   return ticket.firstAssignedAt || ticket.createdAt;
 }
 
-function groupKey(date, rangeInfo) {
+// Per-row bucketing runs tens of thousands of times on a 12-month compute:
+// localDateParts formats each 15-minute UTC slot once per zone (same Intl
+// data, same answers as formatInTimeZone) instead of every row.
+export function groupKey(date, rangeInfo) {
   if (!date) return 'unknown';
-  if (rangeInfo.groupBy === 'month') {
-    return formatInTimeZone(date, rangeInfo.timezone, 'yyyy-MM');
-  }
+  const parts = localDateParts(date, rangeInfo.timezone);
+  if (rangeInfo.groupBy === 'month') return parts.monthKey;
   if (rangeInfo.groupBy === 'week') {
-    const dayKey = formatInTimeZone(date, rangeInfo.timezone, 'yyyy-MM-dd');
-    const d = new Date(`${dayKey}T12:00:00Z`);
+    const d = new Date(`${parts.dayKey}T12:00:00Z`);
     const offset = (d.getUTCDay() + 6) % 7;
     d.setUTCDate(d.getUTCDate() - offset);
-    return formatInTimeZone(d, rangeInfo.timezone, 'yyyy-MM-dd');
+    // Kept exactly as before: the Monday's UTC noon read in the zone.
+    return localDateParts(d, rangeInfo.timezone).dayKey;
   }
-  return formatInTimeZone(date, rangeInfo.timezone, 'yyyy-MM-dd');
+  return parts.dayKey;
 }
 
 function timelineKeys(rangeInfo) {
@@ -1211,22 +1345,32 @@ function sharedFetchKey(rangeInfo, excludeNoise, categoryWhere) {
   };
 }
 
-async function fetchRangeTickets(workspaceId, rangeInfo, excludeNoise, categoryWhere = {}) {
+const SHARED_FETCH_OPTIONS = Object.freeze({ ttlMs: SHARED_FETCH_TTL_MS, staleMaxMs: 0, atomic: true });
+
+async function fetchRangeTickets(workspaceId, rangeInfo, excludeNoise, categoryWhere = {}, signal = null) {
   return withCache(workspaceId, 'shared:rangeTickets', sharedFetchKey(rangeInfo, excludeNoise, categoryWhere), () => prisma.ticket.findMany({
     where: assignmentRangeWhere(workspaceId, rangeInfo, excludeNoise, categoryWhere),
     select: CATEGORY_TICKET_SELECT,
-  }), { ttlMs: SHARED_FETCH_TTL_MS, staleMaxMs: 0 });
+  }), { ...SHARED_FETCH_OPTIONS, signal });
 }
 
-async function fetchCreatedTickets(workspaceId, rangeInfo, excludeNoise, categoryWhere = {}) {
+// Created-in-range rows carry the two demand-flow extras (intake + repeat
+// split) so Demand & Flow reads the same rows as Categories, not its own copy.
+const CREATED_TICKET_SELECT = {
+  ...CATEGORY_TICKET_SELECT,
+  toEmails: true,
+  noiseRuleMatched: true,
+};
+
+async function fetchCreatedTickets(workspaceId, rangeInfo, excludeNoise, categoryWhere = {}, signal = null) {
   return withCache(workspaceId, 'shared:createdTickets', sharedFetchKey(rangeInfo, excludeNoise, categoryWhere), () => prisma.ticket.findMany({
     where: ticketBaseWhere(workspaceId, rangeInfo, excludeNoise, 'createdAt', categoryWhere),
-    select: CATEGORY_TICKET_SELECT,
-  }), { ttlMs: SHARED_FETCH_TTL_MS, staleMaxMs: 0 });
+    select: CREATED_TICKET_SELECT,
+  }), { ...SHARED_FETCH_OPTIONS, signal });
 }
 
-async function fetchOpenTickets(workspaceId, excludeNoise, categoryWhere = {}) {
-  return withCache(workspaceId, 'shared:openTickets', sharedFetchKey(null, excludeNoise, categoryWhere), () => _fetchOpenTicketsUncached(workspaceId, excludeNoise, categoryWhere), { ttlMs: SHARED_FETCH_TTL_MS, staleMaxMs: 0 });
+async function fetchOpenTickets(workspaceId, excludeNoise, categoryWhere = {}, signal = null) {
+  return withCache(workspaceId, 'shared:openTickets', sharedFetchKey(null, excludeNoise, categoryWhere), () => _fetchOpenTicketsUncached(workspaceId, excludeNoise, categoryWhere), { ...SHARED_FETCH_OPTIONS, signal });
 }
 
 async function _fetchOpenTicketsUncached(workspaceId, excludeNoise, categoryWhere = {}) {
@@ -1265,24 +1409,29 @@ async function _fetchOpenTicketsUncached(workspaceId, excludeNoise, categoryWher
 
 // Small per-workspace id → photoUrl map so responses can attach avatars
 // without dragging the ~11KB data URLs through every ticket row.
-async function getTechnicianPhotoMap(workspaceId) {
+async function getTechnicianPhotoMap(workspaceId, signal = null) {
   const rows = await withCache(workspaceId, 'shared:techPhotos', {}, () => prisma.technician.findMany({
     where: { workspaceId },
     select: { id: true, photoUrl: true },
-  }), { ttlMs: 5 * 60_000, staleMaxMs: 0 });
+  }), { ttlMs: 5 * 60_000, staleMaxMs: 0, atomic: true, signal });
   return new Map(rows.map((t) => [t.id, t.photoUrl || null]));
 }
 
-async function periodCounts(workspaceId, rangeInfo, excludeNoise, period = 'current', categoryWhere = {}) {
+async function periodCounts(workspaceId, rangeInfo, excludeNoise, period = 'current', categoryWhere = {}, signal = null) {
   const target = period === 'previous'
     ? { ...rangeInfo, start: rangeInfo.previousStart, end: rangeInfo.previousEnd }
     : rangeInfo;
   const [created, assignedTickets, csatTickets] = await Promise.all([
     prisma.ticket.count({ where: ticketBaseWhere(workspaceId, target, excludeNoise, 'createdAt', categoryWhere) }),
-    prisma.ticket.findMany({
-      where: assignmentRangeWhere(workspaceId, target, excludeNoise, categoryWhere),
-      select: { status: true, resolutionTimeSeconds: true, resolvedByKind: true },
-    }),
+    // Current period: the same rows (same where) the shared range read
+    // already holds — the overview used to read them twice per compute. The
+    // previous period (compare mode) keeps its slim three-column read.
+    period === 'previous'
+      ? prisma.ticket.findMany({
+        where: assignmentRangeWhere(workspaceId, target, excludeNoise, categoryWhere),
+        select: { status: true, resolutionTimeSeconds: true, resolvedByKind: true },
+      })
+      : fetchRangeTickets(workspaceId, target, excludeNoise, categoryWhere, signal),
     prisma.ticket.findMany({
       where: withCategoryWhere({
         workspaceId,
@@ -1304,18 +1453,29 @@ async function periodCounts(workspaceId, rangeInfo, excludeNoise, period = 'curr
   return { created, resolved, resolvedByAutoHelp, netChange: created - resolved, resolutionSeconds, csatCount: csatTickets.length, csatAverage };
 }
 
-export async function getOverview(workspaceId, query = {}) {
-  return withCache(workspaceId, 'overview', query, async () => {
+/**
+ * Options every endpoint accepts as its third argument:
+ *   signal      the request's AbortSignal (routes: requestAbortSignal)
+ *   revalidate  false = a stale cached copy is good enough, start no
+ *               recompute for it (Insights composing its sections)
+ */
+function endpointCacheOptions(options = {}) {
+  return { signal: options.signal || null, revalidate: options.revalidate !== false, gated: true };
+}
+
+export async function getOverview(workspaceId, query = {}, options = {}) {
+  return withCache(workspaceId, 'overview', query, async (signal) => {
     const rangeInfo = parseAnalyticsRange(query);
     const excludeNoise = query.excludeNoise === 'true';
     const categoryFilter = categoryFilterForQuery(workspaceId, query);
     const [current, previous, rangeTickets, openTickets, serviceAccountNames] = await Promise.all([
-      periodCounts(workspaceId, rangeInfo, excludeNoise, 'current', categoryFilter.where),
-      rangeInfo.compare === 'none' ? Promise.resolve(null) : periodCounts(workspaceId, rangeInfo, excludeNoise, 'previous', categoryFilter.where),
-      fetchRangeTickets(workspaceId, rangeInfo, excludeNoise, categoryFilter.where),
-      fetchOpenTickets(workspaceId, excludeNoise, categoryFilter.where),
+      periodCounts(workspaceId, rangeInfo, excludeNoise, 'current', categoryFilter.where, signal),
+      rangeInfo.compare === 'none' ? Promise.resolve(null) : periodCounts(workspaceId, rangeInfo, excludeNoise, 'previous', categoryFilter.where, signal),
+      fetchRangeTickets(workspaceId, rangeInfo, excludeNoise, categoryFilter.where, signal),
+      fetchOpenTickets(workspaceId, excludeNoise, categoryFilter.where, signal),
       getAssignerNamesFor(workspaceId),
     ]);
+    throwIfAborted(signal);
     const categoryCoverage = categoryBreakdownFromTickets(rangeTickets, 10, workspaceId).coverage;
 
     const now = new Date();
@@ -1410,7 +1570,7 @@ export async function getOverview(workspaceId, query = {}) {
         unclassifiedCount: categoryCoverage.unmapped,
       },
     };
-  });
+  }, endpointCacheOptions(options));
 }
 
 /**
@@ -1500,43 +1660,18 @@ async function intakeBreakdown(workspaceId, rangeInfo, createdTickets) {
   };
 }
 
-export async function getDemandFlow(workspaceId, query = {}) {
-  return withCache(workspaceId, 'demand-flow', query, async () => {
+export async function getDemandFlow(workspaceId, query = {}, options = {}) {
+  return withCache(workspaceId, 'demand-flow', query, async (signal) => {
     const rangeInfo = parseAnalyticsRange(query);
     const excludeNoise = query.excludeNoise === 'true';
     const categoryFilter = categoryFilterForQuery(workspaceId, query);
+    // Created-in-range rows come from the shared read (CREATED_TICKET_SELECT
+    // carries toEmails + noiseRuleMatched) — no separate demand-only read.
     const [createdTickets, assignedTickets] = await Promise.all([
-      prisma.ticket.findMany({
-        where: ticketBaseWhere(workspaceId, rangeInfo, excludeNoise, 'createdAt', categoryFilter.where),
-        select: {
-          id: true,
-          freshserviceTicketId: true,
-          subject: true,
-          status: true,
-          priority: true,
-          source: true,
-          origin: true,
-          toEmails: true,
-          createdAt: true,
-          firstAssignedAt: true,
-          ticketCategory: true,
-          tpSkill: true,
-          tpSubskill: true,
-          internalCategoryId: true,
-          internalCategory: { select: { id: true, name: true } },
-          internalSubcategoryId: true,
-          internalSubcategory: { select: { id: true, name: true, parentId: true, parent: { select: { name: true } } } },
-          internalCategoryFit: true,
-          internalSubcategoryFit: true,
-          taxonomyReviewNeeded: true,
-          isNoise: true,
-          noiseRuleMatched: true,
-          requester: { select: { name: true, email: true } },
-          assignedTech: { select: { name: true } },
-        },
-      }),
-      fetchRangeTickets(workspaceId, rangeInfo, excludeNoise, categoryFilter.where),
+      fetchCreatedTickets(workspaceId, rangeInfo, excludeNoise, categoryFilter.where, signal),
+      fetchRangeTickets(workspaceId, rangeInfo, excludeNoise, categoryFilter.where, signal),
     ]);
+    throwIfAborted(signal);
 
     const trendMap = new Map();
     const priorityMap = new Map();
@@ -1557,9 +1692,8 @@ export async function getDemandFlow(workspaceId, query = {}) {
       increment(priorityMap, PRIORITY_LABELS[ticket.priority] || `P${ticket.priority || 'Unknown'}`);
       increment(sourceMap, ticket.source !== null && ticket.source !== undefined ? ticketSourceLabel(ticket.source) : 'Unknown');
       increment(requesterMap, ticket.requester?.name || ticket.requester?.email || 'Unknown requester');
-      const dow = formatInTimeZone(ticket.createdAt, rangeInfo.timezone, 'EEE');
-      const hour = formatInTimeZone(ticket.createdAt, rangeInfo.timezone, 'HH');
-      increment(heatmap, `${dow}|${hour}`);
+      const local = localDateParts(ticket.createdAt, rangeInfo.timezone);
+      increment(heatmap, `${local.weekday}|${local.hour}`);
     }
 
     const demandClosedSet = new Set(await closedStatusesFor(workspaceId));
@@ -1578,7 +1712,9 @@ export async function getDemandFlow(workspaceId, query = {}) {
       trendMap.set(key, row);
     }
     const categoryBreakdown = categoryBreakdownFromTickets(createdTickets, 10, workspaceId);
+    throwIfAborted(signal);
     const intake = await intakeBreakdown(workspaceId, rangeInfo, createdTickets);
+    throwIfAborted(signal);
 
     return {
       metadata: metadata(rangeInfo, { excludeNoise, categoryMode: categoryFilter.mode, categoryFilters: categoryFilter.selected }),
@@ -1601,9 +1737,11 @@ export async function getDemandFlow(workspaceId, query = {}) {
         repeatShare: shareOf(repeatCount, createdTickets.length),
         createdInRange: createdTickets.length,
       },
-      drilldown: createdTickets.slice(0, 100).map((ticket) => compactTicket(ticket, workspaceId)),
+      // Only Insights' demand-spike reads this (10 rows; the panel shows 15).
+      // Was 100 tickets per payload (payload trim, Dec 2026).
+      drilldown: createdTickets.slice(0, 15).map((ticket) => compactTicket(ticket, workspaceId)),
     };
-  });
+  }, endpointCacheOptions(options));
 }
 
 /**
@@ -1662,8 +1800,8 @@ export function groupTicketsByPlace(pairs = [], requestersById = new Map(), map 
   };
 }
 
-export async function getTicketsByDepartment(workspaceId, query = {}) {
-  return withCache(workspaceId, 'tickets-by-department', query, async () => {
+export async function getTicketsByDepartment(workspaceId, query = {}, options = {}) {
+  return withCache(workspaceId, 'tickets-by-department', query, async (signal) => {
     const rangeInfo = parseAnalyticsRange(query);
     const excludeNoise = query.excludeNoise === 'true';
     const categoryFilter = categoryFilterForQuery(workspaceId, query);
@@ -1676,12 +1814,14 @@ export async function getTicketsByDepartment(workspaceId, query = {}) {
     const requesters = [];
     // Chunked: a 12-month range can touch a few thousand requesters.
     for (let i = 0; i < requesterIds.length; i += 1000) {
+      throwIfAborted(signal);
       const chunk = requesterIds.slice(i, i + 1000);
       requesters.push(...await prisma.requester.findMany({
         where: { id: { in: chunk } },
         select: { id: true, department: true, entraDepartment: true, entraCity: true, entraOfficeLocation: true },
       }));
     }
+    throwIfAborted(signal);
     const requestersById = new Map(requesters.map((r) => [r.id, r]));
     const map = await getDepartmentMap();
     const result = groupTicketsByPlace(
@@ -1693,11 +1833,11 @@ export async function getTicketsByDepartment(workspaceId, query = {}) {
       metadata: metadata(rangeInfo, { excludeNoise, categoryMode: categoryFilter.mode, categoryFilters: categoryFilter.selected }),
       ...result,
     };
-  });
+  }, endpointCacheOptions(options));
 }
 
-export async function getCategoryIntelligence(workspaceId, query = {}) {
-  return withCache(workspaceId, 'category-intelligence', query, async () => {
+export async function getCategoryIntelligence(workspaceId, query = {}, options = {}) {
+  return withCache(workspaceId, 'category-intelligence', query, async (signal) => {
     const rangeInfo = parseAnalyticsRange(query);
     const excludeNoise = query.excludeNoise === 'true';
     const categoryFilter = categoryFilterForQuery(workspaceId, query);
@@ -1719,12 +1859,12 @@ export async function getCategoryIntelligence(workspaceId, query = {}) {
       serviceAccountNames,
       technicianPhotos,
     ] = await Promise.all([
-      fetchCreatedTickets(workspaceId, rangeInfo, excludeNoise, categoryFilter.where),
-      fetchRangeTickets(workspaceId, rangeInfo, excludeNoise, categoryFilter.where),
-      fetchOpenTickets(workspaceId, excludeNoise, categoryFilter.where),
+      fetchCreatedTickets(workspaceId, rangeInfo, excludeNoise, categoryFilter.where, signal),
+      fetchRangeTickets(workspaceId, rangeInfo, excludeNoise, categoryFilter.where, signal),
+      fetchOpenTickets(workspaceId, excludeNoise, categoryFilter.where, signal),
       rangeInfo.compare === 'none'
         ? Promise.resolve([])
-        : fetchCreatedTickets(workspaceId, previousRange, excludeNoise, categoryFilter.where),
+        : fetchCreatedTickets(workspaceId, previousRange, excludeNoise, categoryFilter.where, signal),
       prisma.assignmentPipelineRun.findMany({
         where: {
           workspaceId,
@@ -1742,8 +1882,9 @@ export async function getCategoryIntelligence(workspaceId, query = {}) {
         },
       }),
       getAssignerNamesFor(workspaceId),
-      getTechnicianPhotoMap(workspaceId),
+      getTechnicianPhotoMap(workspaceId, signal),
     ]);
+    throwIfAborted(signal);
 
     const categoryData = buildCategoryIntelligence({
       workspaceId,
@@ -1766,11 +1907,11 @@ export async function getCategoryIntelligence(workspaceId, query = {}) {
         ? ['Canonical category/subcategory metrics use Ticket Pulse hierarchy fields and fall back only where historical tickets are not migrated.']
         : ['This workspace is still on legacy category filtering, so subcategory intelligence is intentionally hidden until migration.'],
     };
-  });
+  }, endpointCacheOptions(options));
 }
 
-export async function getTeamBalance(workspaceId, query = {}) {
-  return withCache(workspaceId, 'team-balance', query, async () => {
+export async function getTeamBalance(workspaceId, query = {}, options = {}) {
+  return withCache(workspaceId, 'team-balance', query, async (signal) => {
     const rangeInfo = parseAnalyticsRange(query);
     const excludeNoise = query.excludeNoise === 'true';
     const categoryFilter = categoryFilterForQuery(workspaceId, query);
@@ -1778,10 +1919,12 @@ export async function getTeamBalance(workspaceId, query = {}) {
     const [technicians, tickets, episodes, openTickets, leaves, serviceAccountNames] = await Promise.all([
       prisma.technician.findMany({
         where: { workspaceId, isActive: true },
-        select: { id: true, name: true, email: true, photoUrl: true, workStartTime: true, workEndTime: true },
+        // No photoUrl (an ~11KB data URL each): the Team tabs draw initials
+        // and nothing reads a photo from these rows (payload trim, Dec 2026).
+        select: { id: true, name: true, email: true, workStartTime: true, workEndTime: true },
         orderBy: { name: 'asc' },
       }),
-      fetchRangeTickets(workspaceId, rangeInfo, excludeNoise, categoryFilter.where),
+      fetchRangeTickets(workspaceId, rangeInfo, excludeNoise, categoryFilter.where, signal),
       prisma.ticketAssignmentEpisode.findMany({
         where: {
           workspaceId,
@@ -1793,7 +1936,7 @@ export async function getTeamBalance(workspaceId, query = {}) {
         },
         select: { technicianId: true, endMethod: true, startedAt: true, endedAt: true },
       }),
-      fetchOpenTickets(workspaceId, excludeNoise, categoryFilter.where),
+      fetchOpenTickets(workspaceId, excludeNoise, categoryFilter.where, signal),
       prisma.technicianLeave.findMany({
         where: {
           workspaceId,
@@ -1811,12 +1954,12 @@ export async function getTeamBalance(workspaceId, query = {}) {
       }).catch(() => []),
       getAssignerNamesFor(workspaceId),
     ]);
+    throwIfAborted(signal);
 
     const byTech = new Map(technicians.map((t) => [t.id, {
       technicianId: t.id,
       name: t.name,
       email: t.email,
-      photoUrl: t.photoUrl,
       assigned: 0,
       selfPicked: 0,
       // Wrote it themselves (+ New ticket) and took it; not in selfPicked.
@@ -2084,16 +2227,16 @@ export async function getTeamBalance(workspaceId, query = {}) {
         'Balance Score uses assignments per available weekday, subtracting OFF/OTHER leave days from either Vacation Tracker or shared mailbox sync.',
       ],
     };
-  });
+  }, endpointCacheOptions(options));
 }
 
-export async function getQuality(workspaceId, query = {}) {
-  return withCache(workspaceId, 'quality', query, async () => {
+export async function getQuality(workspaceId, query = {}, options = {}) {
+  return withCache(workspaceId, 'quality', query, async (signal) => {
     const rangeInfo = parseAnalyticsRange(query);
     const excludeNoise = query.excludeNoise === 'true';
     const categoryFilter = categoryFilterForQuery(workspaceId, query);
     const [tickets, csatTickets, openTickets, feedbackRecords] = await Promise.all([
-      fetchRangeTickets(workspaceId, rangeInfo, excludeNoise, categoryFilter.where),
+      fetchRangeTickets(workspaceId, rangeInfo, excludeNoise, categoryFilter.where, signal),
       prisma.ticket.findMany({
         where: withCategoryWhere({
           workspaceId,
@@ -2130,7 +2273,7 @@ export async function getQuality(workspaceId, query = {}) {
           assignedTech: { select: { name: true } },
         },
       }),
-      fetchOpenTickets(workspaceId, excludeNoise, categoryFilter.where),
+      fetchOpenTickets(workspaceId, excludeNoise, categoryFilter.where, signal),
       prisma.ticketFeedback.findMany({
         where: {
           workspaceId,
@@ -2171,6 +2314,7 @@ export async function getQuality(workspaceId, query = {}) {
         },
       }),
     ]);
+    throwIfAborted(signal);
 
     const resolution = summarizeNumeric(tickets.map((t) => t.resolutionTimeSeconds).filter((v) => v !== null));
     const resolutionBuckets = { under4h: 0, h4to8: 0, h8to24: 0, d1to3: 0, over3d: 0 };
@@ -2278,11 +2422,11 @@ export async function getQuality(workspaceId, query = {}) {
         bySource: { feedback: feedbackRecords.length, csat: csatOnlyCount, total: unifiedRatings.length },
       },
     };
-  });
+  }, endpointCacheOptions(options));
 }
 
-export async function getAutomationOps(workspaceId, query = {}) {
-  return withCache(workspaceId, 'automation-ops', query, async () => {
+export async function getAutomationOps(workspaceId, query = {}, options = {}) {
+  return withCache(workspaceId, 'automation-ops', query, async (signal) => {
     const rangeInfo = parseAnalyticsRange(query);
     const excludeNoise = query.excludeNoise === 'true';
     const categoryFilter = categoryFilterForQuery(workspaceId, query);
@@ -2344,6 +2488,7 @@ export async function getAutomationOps(workspaceId, query = {}) {
       }),
     ]);
 
+    throwIfAborted(signal);
     // Routing accuracy: did the auto-assigned pick hold, or did a human move
     // the ticket within 7 days? Joined through assignment episodes so only the
     // episode this run actually opened (tech match, started at/after the
@@ -2355,6 +2500,7 @@ export async function getAutomationOps(workspaceId, query = {}) {
         select: { ticketId: true, technicianId: true, startedAt: true, endedAt: true, endMethod: true },
       })
       : [];
+    throwIfAborted(signal);
     const episodesByTicket = new Map();
     for (const episode of autoEpisodes) {
       const list = episodesByTicket.get(episode.ticketId) || [];
@@ -2442,6 +2588,12 @@ export async function getAutomationOps(workspaceId, query = {}) {
       syncTrend.set(period, trendRow);
     }
     const failedSyncs = syncLogs.filter((l) => l.status === 'failed').length;
+    throwIfAborted(signal);
+    const [parks, urgentResponse] = await Promise.all([
+      parkStatsForRange(workspaceId, rangeInfo),
+      urgentResponseStatsForRange(workspaceId, rangeInfo),
+    ]);
+    throwIfAborted(signal);
 
     return {
       metadata: metadata(rangeInfo, { excludeNoise, categoryMode: categoryFilter.mode, categoryFilters: categoryFilter.selected }),
@@ -2502,13 +2654,13 @@ export async function getAutomationOps(workspaceId, query = {}) {
       routingAccuracy,
       // Parked (plans/PARKED_BUILD_PLAN.md): how parking is used in the range.
       // "Parked 3+ times" is a coaching signal about a ticket, never a ranking.
-      parks: await parkStatsForRange(workspaceId, rangeInfo),
+      parks,
       // Urgent response (plans/URGENT_RESPONSE_PLAN.md): what the rule did in
       // the range, by layer, live and Shadow apart. Counts of tickets only —
       // never who they left or who they went to.
-      urgentResponse: await urgentResponseStatsForRange(workspaceId, rangeInfo),
+      urgentResponse,
     };
-  });
+  }, endpointCacheOptions(options));
 }
 
 /**
@@ -2518,8 +2670,8 @@ export async function getAutomationOps(workspaceId, query = {}) {
  * page's range + category filter, behind the shared SWR cache. Noise is
  * always left out here, whatever the page's noise switch says.
  */
-async function aiPickAccuracyFull(workspaceId, query = {}) {
-  return withCache(workspaceId, 'ai-pick-accuracy', query, async () => {
+async function aiPickAccuracyFull(workspaceId, query = {}, options = {}) {
+  return withCache(workspaceId, 'ai-pick-accuracy', query, async (signal) => {
     const rangeInfo = parseAnalyticsRange(query);
     const categoryFilter = categoryFilterForQuery(workspaceId, query);
     const [inputs, terminalStatuses, serviceAccountNames, config] = await Promise.all([
@@ -2546,6 +2698,7 @@ async function aiPickAccuracyFull(workspaceId, query = {}) {
         select: { isEnabled: true, autoAssign: true, excludedGroupIds: true, observeOnlyGroupIds: true },
       })).catch(() => null),
     ]);
+    throwIfAborted(signal);
     const result = computePickAccuracy({
       ...inputs,
       tickets: inputs.tickets.map((ticket) => ({
@@ -2577,19 +2730,19 @@ async function aiPickAccuracyFull(workspaceId, query = {}) {
       } : null,
       ...result,
     };
-  });
+  }, endpointCacheOptions(options));
 }
 
-export async function getAiPickAccuracy(workspaceId, query = {}) {
+export async function getAiPickAccuracy(workspaceId, query = {}, options = {}) {
   // The per-ticket rows stay server-side; the page asks for them only when
   // someone downloads the CSV.
-  const summary = { ...(await aiPickAccuracyFull(workspaceId, query)) };
+  const summary = { ...(await aiPickAccuracyFull(workspaceId, query, options)) };
   delete summary.rows;
   return summary;
 }
 
-export async function getAiPickAccuracyExport(workspaceId, query = {}) {
-  const full = await aiPickAccuracyFull(workspaceId, query);
+export async function getAiPickAccuracyExport(workspaceId, query = {}, options = {}) {
+  const full = await aiPickAccuracyFull(workspaceId, query, options);
   return { metadata: full.metadata, rows: pickAccuracyExportRows(full) };
 }
 
@@ -2652,19 +2805,78 @@ async function parkStatsForRange(workspaceId, rangeInfo) {
   }
 }
 
-export async function getInsights(workspaceId, query = {}) {
-  return withCache(workspaceId, 'insights', query, async () => {
+// The insight panel shows 15 drilldown rows; drilldowns carry ids, names and
+// counts, never the categories' recent-ticket lists or technician photos
+// (they used to repeat every category row with 15 tickets, up to 4 times).
+const INSIGHT_DRILLDOWN_LIMIT = 15;
+const INSIGHT_SECTION_ENDPOINTS = ['overview', 'demand-flow', 'team-balance', 'quality', 'automation-ops', 'category-intelligence'];
+
+export function categoryDrilldownRows(rows = [], limit = INSIGHT_DRILLDOWN_LIMIT) {
+  return rows.slice(0, limit).map((row) => ({
+    key: row.key,
+    categoryKey: row.categoryKey,
+    categoryId: row.categoryId ?? null,
+    subcategoryId: row.subcategoryId ?? null,
+    name: row.name,
+    created: row.created,
+    open: row.open,
+    overdue: row.overdue,
+    reviewNeeded: row.reviewNeeded,
+    unmapped: row.unmapped,
+    resolutionSample: row.resolutionSample,
+    medianResolutionHours: row.medianResolutionHours,
+    p90ResolutionHours: row.p90ResolutionHours,
+    automationRuns: row.automationRuns,
+    automationFailures: row.automationFailures,
+    automationFailureRatePct: row.automationFailureRatePct,
+  }));
+}
+
+export function technicianDrilldownRows(technicians = []) {
+  return technicians.map((row) => ({
+    technicianId: row.technicianId,
+    name: row.name,
+    assigned: row.assigned,
+    openNow: row.openNow,
+    pendingNow: row.pendingNow,
+    parkedNow: row.parkedNow,
+    closed: row.closed,
+    rejected: row.rejected,
+    availableDays: row.availableDays,
+    assignedPerAvailableDay: row.assignedPerAvailableDay,
+    leaveDays: row.leaveDays,
+    wfhDays: row.wfhDays,
+  }));
+}
+
+/**
+ * Insights composes the six section endpoints. A section already cached for
+ * this query — fresh or stale — is used as it is (revalidate: false starts no
+ * recompute from here); only a missing section is computed, through the same
+ * two-at-a-time gate. Insights itself is not gated (its sections are), so it
+ * can never deadlock waiting for a slot it holds.
+ */
+export async function getInsights(workspaceId, query = {}, options = {}) {
+  return withCache(workspaceId, 'insights', query, async (signal) => {
     const rangeInfo = parseAnalyticsRange(query);
     const excludeNoise = query.excludeNoise === 'true';
     const categoryFilter = categoryFilterForQuery(workspaceId, query);
+    const sectionOptions = { signal, revalidate: false };
     const [overview, demand, team, quality, ops, categories] = await Promise.all([
-      getOverview(workspaceId, query),
-      getDemandFlow(workspaceId, query),
-      getTeamBalance(workspaceId, query),
-      getQuality(workspaceId, query),
-      getAutomationOps(workspaceId, query),
-      getCategoryIntelligence(workspaceId, query),
+      getOverview(workspaceId, query, sectionOptions),
+      getDemandFlow(workspaceId, query, sectionOptions),
+      getTeamBalance(workspaceId, query, sectionOptions),
+      getQuality(workspaceId, query, sectionOptions),
+      getAutomationOps(workspaceId, query, sectionOptions),
+      getCategoryIntelligence(workspaceId, query, sectionOptions),
     ]);
+    throwIfAborted(signal);
+    // The insights are only as fresh as the oldest section they were built
+    // from; that age rides in metadata.dataAsOf and dates the cache entry.
+    const sectionTimes = INSIGHT_SECTION_ENDPOINTS
+      .map((endpoint) => cache.get(cacheKey(workspaceId, endpoint, query))?.createdAt)
+      .filter(Number.isFinite);
+    const dataAsOf = new Date(sectionTimes.length ? Math.min(...sectionTimes) : Date.now()).toISOString();
 
     const insights = [];
     if (overview.cards.created.pct !== null && overview.cards.created.pct >= 25 && overview.cards.created.current >= 10) {
@@ -2708,7 +2920,7 @@ export async function getInsights(workspaceId, query = {}) {
         rule: 'Team balance score is below 70 after comparing assignments per available weekday across active technicians.',
         evidenceCount: team.summary.totalAssigned,
         affected: [`Balance score: ${team.summary.balanceScore}`, `Rate spread: ${team.summary.availableDayRateSpread}`],
-        drilldown: team.technicians,
+        drilldown: technicianDrilldownRows(team.technicians),
       }));
     }
     if (quality.openAging.over7d > 0) {
@@ -2752,7 +2964,7 @@ export async function getInsights(workspaceId, query = {}) {
         rule: 'Average CSAT score in the selected range is below 3.0.',
         evidenceCount: quality.csat.responses,
         affected: [`Average: ${quality.csat.average}`],
-        drilldown: quality.csat.lowScoreTickets,
+        drilldown: quality.csat.lowScoreTickets.slice(0, INSIGHT_DRILLDOWN_LIMIT),
       }));
     }
     if (demand.breakdowns.category[0]?.count >= 10 && demand.breakdowns.category[0].count >= (overview.cards.created.current * 0.35)) {
@@ -2786,7 +2998,7 @@ export async function getInsights(workspaceId, query = {}) {
         rule: 'Category created-ticket volume increased materially versus the previous comparable period.',
         evidenceCount: fastRiser.created,
         affected: [fastRiser.name, `Change: +${fastRiser.change}`],
-        drilldown: fastRiser.recentTickets || [],
+        drilldown: (fastRiser.recentTickets || []).slice(0, INSIGHT_DRILLDOWN_LIMIT),
       }));
     }
     const slowCategory = categories.rows
@@ -2800,7 +3012,7 @@ export async function getInsights(workspaceId, query = {}) {
         rule: 'Category p90 resolution is at least 72 hours with at least five resolved samples.',
         evidenceCount: slowCategory.resolutionSample,
         affected: [slowCategory.name, `P90: ${slowCategory.p90ResolutionHours}h`],
-        drilldown: categories.rows,
+        drilldown: categoryDrilldownRows(categories.rows),
       }));
     }
     const reviewSpike = categories.rows.find((row) => row.reviewNeeded >= 5);
@@ -2812,7 +3024,7 @@ export async function getInsights(workspaceId, query = {}) {
         rule: 'One category/subcategory has at least five tickets flagged for taxonomy review.',
         evidenceCount: reviewSpike.reviewNeeded,
         affected: [reviewSpike.name],
-        drilldown: categories.rows,
+        drilldown: categoryDrilldownRows(categories.rows),
       }));
     }
     if (categories.summary.unmapped >= 5) {
@@ -2823,7 +3035,7 @@ export async function getInsights(workspaceId, query = {}) {
         rule: 'The selected range includes at least five tickets with no usable category value.',
         evidenceCount: categories.summary.unmapped,
         affected: ['Category data quality'],
-        drilldown: categories.rows.filter((row) => row.unmapped > 0),
+        drilldown: categoryDrilldownRows(categories.rows.filter((row) => row.unmapped > 0)),
       }));
     }
     const automationMismatch = categories.rows.find((row) => row.automationRuns >= 5 && row.automationFailureRatePct >= 20);
@@ -2835,18 +3047,18 @@ export async function getInsights(workspaceId, query = {}) {
         rule: 'A category has at least five assignment pipeline runs and a failure rate of at least 20%.',
         evidenceCount: automationMismatch.automationFailures,
         affected: [automationMismatch.name, `${automationMismatch.automationFailureRatePct}% failure rate`],
-        drilldown: categories.rows,
+        drilldown: categoryDrilldownRows(categories.rows),
       }));
     }
 
     return {
-      metadata: metadata(rangeInfo, { excludeNoise, categoryMode: categoryFilter.mode, categoryFilters: categoryFilter.selected }),
+      metadata: metadata(rangeInfo, { excludeNoise, categoryMode: categoryFilter.mode, categoryFilters: categoryFilter.selected, dataAsOf }),
       insights,
       emptyState: insights.length === 0
         ? 'No deterministic insight rules crossed their thresholds for this range.'
         : null,
     };
-  });
+  }, { signal: options.signal || null, revalidate: options.revalidate !== false });
 }
 
 export async function getCategoryMetadata(workspaceId) {
@@ -2862,7 +3074,9 @@ export async function getCategoryMetadata(workspaceId) {
       };
     }
 
-    const rows = await prisma.ticket.findMany({
+    // Main client, not the analytics pool: this small lookup also serves the
+    // Dashboard's category filter and must never queue behind heavy reads.
+    const rows = await mainPrisma.ticket.findMany({
       where: {
         workspaceId,
         ticketCategory: { not: null },

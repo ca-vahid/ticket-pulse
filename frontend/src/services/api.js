@@ -184,22 +184,32 @@ apiAnalytics.interceptors.request.use(authRequestInterceptor);
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const analyticsRetryInterceptor = async (error) => {
-  const config = error.config || {};
-  const status = error.response?.status;
-  const retryableNetworkError = !error.response || error.code === 'ECONNABORTED' || error.code === 'ERR_NETWORK';
-  const retryableServerError = status === 502 || status === 503 || status === 504;
+/**
+ * Analytics retries (Dec 2026 perf work): ONE retry, and only for a request
+ * that never reached the server (a dropped connection). A timeout, a 502/
+ * 503/504 or a cancelled request is never re-fired: the old 3x retry on a
+ * 90 s timeout re-sent the heaviest query in the app to a database that was
+ * already saturated, and kept it saturated after the person had left.
+ */
+export function shouldRetryAnalyticsRequest(error) {
+  const config = error?.config || {};
+  if (axios.isCancel(error) || error?.code === 'ERR_CANCELED') return false;
+  if (error?.response) return false; // the server answered (incl. 502/503/504)
+  if (error?.code === 'ECONNABORTED' || error?.code === 'ETIMEDOUT') return false; // timeout
   // Only idempotent requests may retry — a timed-out POST (e.g. report
   // generation) that gets re-fired duplicates its side effects.
   const idempotent = ['get', 'head', 'options'].includes(String(config.method || 'get').toLowerCase());
+  return idempotent && error?.code === 'ERR_NETWORK' && (config._analyticsRetryCount || 0) < 1;
+}
 
-  if (idempotent && (retryableNetworkError || retryableServerError) && (config._analyticsRetryCount || 0) < 3) {
+const analyticsRetryInterceptor = async (error) => {
+  if (shouldRetryAnalyticsRequest(error)) {
+    const config = error.config;
     config._analyticsRetryCount = (config._analyticsRetryCount || 0) + 1;
-    const backoffMs = [1500, 3500, 7000][config._analyticsRetryCount - 1] || 7000;
-    await delay(backoffMs);
+    await delay(1500);
+    if (config.signal?.aborted) return Promise.reject(error);
     return apiAnalytics(config);
   }
-
   return Promise.reject(error);
 };
 
@@ -294,7 +304,9 @@ apiAnalytics.interceptors.response.use(
 
 apiAnalytics.interceptors.response.use(
   (response) => response,
-  errorInterceptor,
+  // A cancelled analytics request (tab/filter change, page left) stays a
+  // cancellation — never reported as a network error.
+  (error) => (axios.isCancel(error) ? Promise.reject(error) : errorInterceptor(error)),
 );
 
 /**
@@ -2266,18 +2278,18 @@ export const agentAPI = {
  */
 export const analyticsAPI = {
   getCategories: () => apiAnalytics.get('/analytics/categories'),
-  getOverview: (params = {}) => apiAnalytics.get('/analytics/overview', { params }),
-  getDemandFlow: (params = {}) => apiAnalytics.get('/analytics/demand-flow', { params }),
-  getCategoryIntelligence: (params = {}) => apiAnalytics.get('/analytics/category-intelligence', { params }),
-  getTeamBalance: (params = {}) => apiAnalytics.get('/analytics/team-balance', { params }),
-  getQuality: (params = {}) => apiAnalytics.get('/analytics/quality', { params }),
-  getAutomationOps: (params = {}) => apiAnalytics.get('/analytics/automation-ops', { params }),
+  getOverview: (params = {}, config = {}) => apiAnalytics.get('/analytics/overview', { params, ...config }),
+  getDemandFlow: (params = {}, config = {}) => apiAnalytics.get('/analytics/demand-flow', { params, ...config }),
+  getCategoryIntelligence: (params = {}, config = {}) => apiAnalytics.get('/analytics/category-intelligence', { params, ...config }),
+  getTeamBalance: (params = {}, config = {}) => apiAnalytics.get('/analytics/team-balance', { params, ...config }),
+  getQuality: (params = {}, config = {}) => apiAnalytics.get('/analytics/quality', { params, ...config }),
+  getAutomationOps: (params = {}, config = {}) => apiAnalytics.get('/analytics/automation-ops', { params, ...config }),
   // Automation Ops, first section (QA 10-13 #16): the AI's pick against who did the ticket.
-  getAiPickAccuracy: (params = {}) => apiAnalytics.get('/analytics/ai-pick-accuracy', { params }),
-  getAiPickAccuracyExport: (params = {}) => apiAnalytics.get('/analytics/ai-pick-accuracy/export', { params }),
+  getAiPickAccuracy: (params = {}, config = {}) => apiAnalytics.get('/analytics/ai-pick-accuracy', { params, ...config }),
+  getAiPickAccuracyExport: (params = {}, config = {}) => apiAnalytics.get('/analytics/ai-pick-accuracy/export', { params, ...config }),
   // Demand (QA 11-24 #2): tickets created in range by the requester's department / city.
-  getTicketsByDepartment: (params = {}) => apiAnalytics.get('/analytics/tickets-by-department', { params }),
-  getInsights: (params = {}) => apiAnalytics.get('/analytics/insights', { params }),
+  getTicketsByDepartment: (params = {}, config = {}) => apiAnalytics.get('/analytics/tickets-by-department', { params, ...config }),
+  getInsights: (params = {}, config = {}) => apiAnalytics.get('/analytics/insights', { params, ...config }),
   // Reports (feedback 07-14): saved snapshots; generation runs the LLM (10-20s)
   listReports: () => apiAnalytics.get('/analytics/reports'),
   getReport: (id) => apiAnalytics.get(`/analytics/reports/${id}`),
