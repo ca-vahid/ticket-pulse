@@ -12,6 +12,8 @@
  * Keyed on data (rawPayload.agent / stage) first; the author-name pattern is
  * the fallback for notes mirrored before the stage fields existed.
  */
+import { entryMeta } from './threadEntryMeta';
+
 const AVATARS = {
   simorgh: '/brand/integrations/simorgh.png',
   simorghDark: '/brand/integrations/simorgh-dark.png',
@@ -85,7 +87,7 @@ export function requesterIntegrationIdentity(requester) {
 export function integrationIdentity(entry) {
   if (!entry) return null;
   const actor = String(entry.actorName || '');
-  const raw = entry.rawPayload && typeof entry.rawPayload === 'object' ? entry.rawPayload : {};
+  const raw = entryMeta(entry);
   const agent = String(raw.agent || '').trim();
   const stage = String(raw.stage || '').trim().toLowerCase();
   const tierFromName = actor.match(/Tier\s*(\d)/i)?.[1] || null;

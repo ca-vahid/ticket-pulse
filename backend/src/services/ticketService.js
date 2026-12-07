@@ -19,6 +19,11 @@ import ticketTypeService from './ticketTypeService.js';
 import statusService, { heuristicBaseStatus } from './statusService.js';
 import ticketActivityRepository from './ticketActivityRepository.js';
 import ticketThreadRepository from './ticketThreadRepository.js';
+import { decodeThreadCursor } from '../utils/threadCursor.js';
+import { markQueueStatsDirty, queueStatsVersion, queueStatsHistoryVersion } from './queueStatsVersion.js';
+import {
+  RELATED_PENDING_TTL_MS, invalidateRelatedTicketsCache, readRelated, relatedCacheDefaultTtl, writeRelated,
+} from './relatedTicketsCache.js';
 import { isMirrorEcho } from '../utils/mirrorEcho.js';
 import ticketLifecycleNotificationService from './ticketLifecycleNotificationService.js';
 import ticketRollUpService from './ticketRollUpService.js';
@@ -964,7 +969,6 @@ export function isNativeSandbox(workspace) {
 // Queue-stats cache (see getQueueStats). Per workspace: { value, version, at }.
 const queueStatsCache = new Map();
 const queueStatsInflight = new Map();
-const queueStatsVersion = new Map();
 function queueStatsDefaultTtl() {
   const raw = process.env.QUEUE_STATS_CACHE_MS;
   if (raw !== undefined && raw !== '') return Math.max(0, Number(raw) || 0);
@@ -975,29 +979,29 @@ function queueStatsDefaultTtl() {
 // workspace (98k IT tickets) and every ticket change used to force one. They
 // now recompute at most once per floor; inside it a change refreshes only the
 // open-work counts (an indexed open/parked read) and keeps the history numbers.
+// Perf Phase 2D: the floor is 3 minutes (product decision: history cards may
+// lag background sync by 2–3 minutes). A write in Ticket Pulse that moves them
+// still skips it (markQueueStatsDirty history:true), and the open-work cards
+// refresh on every ticket change and every sync that touched tickets.
 function queueStatsHistoryFloor() {
-  const raw = process.env.QUEUE_STATS_HISTORY_FLOOR_MS;
+  const raw = process.env.QUEUE_STATS_HISTORY_TTL_MS ?? process.env.QUEUE_STATS_HISTORY_FLOOR_MS;
   if (raw !== undefined && raw !== '') return Math.max(0, Number(raw) || 0);
-  return 20_000;
+  return 180_000;
 }
 const QUEUE_HISTORY_FIELDS = ['all', 'resolved', 'closed', 'deleted', 'noise', 'createdThisWeek', 'createdThisMonth', 'createdThisYear'];
 
 /**
  * A ticket in this workspace changed — the next stats ask recomputes the
  * open-work counts. The cached entry stays (its version no longer matches) so
- * its history counts can be reused inside the floor.
+ * its history counts can be reused inside the floor. `history: true` (a write
+ * in Ticket Pulse that moves all / resolved / closed / noise / deleted /
+ * created counts) skips the floor. Lives in queueStatsVersion.js.
  */
-export function markQueueStatsDirty(workspaceId, { history = false } = {}) {
-  const key = Number(workspaceId);
-  if (!Number.isFinite(key)) return;
-  queueStatsVersion.set(key, (queueStatsVersion.get(key) || 0) + 1);
-  // Review fix: a write in Ticket Pulse that moves the history counts
-  // (create, status / resolve / close, noise, delete) skips the floor, so the
-  // person who acted sees their own change in the cards at once.
-  // Per workspace, so every date-window entry (`ws`, `ws:days`) sees it.
-  if (history) queueStatsHistoryVersion.set(key, (queueStatsHistoryVersion.get(key) || 0) + 1);
-}
-const queueStatsHistoryVersion = new Map();
+export { markQueueStatsDirty };
+
+// Related tickets per (workspace, ticket) live in relatedTicketsCache.js — see
+// relatedTickets. Off under tests unless a test sets ticketService.relatedCacheTtlMs.
+export { invalidateRelatedTicketsCache };
 // _broadcast actions that can change all / resolved / closed / deleted / noise / created-this-* counts.
 const HISTORY_ACTIONS = new Set(['created', 'deleted', 'status', 'noise', 'updated', 'fs_update']);
 
@@ -3335,23 +3339,38 @@ class TicketService {
    */
   async _queueOpenWorkCounts(workspaceId, { openNames, openBaseNames, now, endOfDay, weekAhead }) {
     const ws = Number(workspaceId);
-    const rows = await prisma.$queryRaw`
-      SELECT
-        count(*) FILTER (WHERE NOT is_noise AND status = ANY(${openNames}) AND parked_until IS NULL)::int AS "openCount",
-        count(*) FILTER (WHERE NOT is_noise AND status = ANY(${openNames}))::int AS "unresolved",
-        count(*) FILTER (WHERE NOT is_noise AND status = ANY(${openNames}) AND parked_until IS NULL AND assigned_tech_id IS NULL)::int AS "unassigned",
-        count(*) FILTER (WHERE NOT is_noise AND status = ANY(${openNames}) AND parked_until IS NULL AND status = ANY(${openBaseNames})
-          AND ((due_by >= ${now} AND due_by <= ${endOfDay})
-            OR (fr_due_by >= ${now} AND fr_due_by <= ${endOfDay} AND first_public_agent_reply_at IS NULL)))::int AS "dueToday",
-        count(*) FILTER (WHERE NOT is_noise AND status = ANY(${openNames}) AND parked_until IS NULL AND status = ANY(${openBaseNames})
-          AND (due_by < ${now} OR (fr_due_by < ${now} AND first_public_agent_reply_at IS NULL)))::int AS "overdue",
-        count(*) FILTER (WHERE NOT is_noise AND parked_until IS NOT NULL)::int AS "parked",
-        count(*) FILTER (WHERE NOT is_noise AND parked_until IS NOT NULL AND parked_until <= ${weekAhead})::int AS "parkedWakingWeek"
-      FROM tickets
-      WHERE workspace_id = ${ws} AND (status = ANY(${openNames}) OR parked_until IS NOT NULL)`;
-    const row = rows?.[0];
+    // Perf Phase 2D: two reads, each one index-shaped, instead of one OR that
+    // only stays indexed while the planner can BitmapOr both arms:
+    //  1. open work: `workspace_id = $ws AND status = ANY($open)` is exactly the
+    //     (workspace_id, status) btree's prefix — an index/bitmap scan of the
+    //     ~1.2k open IT rows, never the 98k-row workspace.
+    //  2. parked: `workspace_id = $ws AND parked_until IS NOT NULL` matches the
+    //     partial index on (workspace_id, parked_until) WHERE parked_until IS
+    //     NOT NULL (20260924010000_ticket_parks, built out of band) — a handful
+    //     of rows. Parked tickets stay Pending, so (2) is tiny either way.
+    const [openRows, parkedRows] = await Promise.all([
+      prisma.$queryRaw`
+        SELECT
+          count(*) FILTER (WHERE NOT is_noise AND parked_until IS NULL)::int AS "openCount",
+          count(*) FILTER (WHERE NOT is_noise)::int AS "unresolved",
+          count(*) FILTER (WHERE NOT is_noise AND parked_until IS NULL AND assigned_tech_id IS NULL)::int AS "unassigned",
+          count(*) FILTER (WHERE NOT is_noise AND parked_until IS NULL AND status = ANY(${openBaseNames})
+            AND ((due_by >= ${now} AND due_by <= ${endOfDay})
+              OR (fr_due_by >= ${now} AND fr_due_by <= ${endOfDay} AND first_public_agent_reply_at IS NULL)))::int AS "dueToday",
+          count(*) FILTER (WHERE NOT is_noise AND parked_until IS NULL AND status = ANY(${openBaseNames})
+            AND (due_by < ${now} OR (fr_due_by < ${now} AND first_public_agent_reply_at IS NULL)))::int AS "overdue"
+        FROM tickets
+        WHERE workspace_id = ${ws} AND status = ANY(${openNames})`,
+      prisma.$queryRaw`
+        SELECT
+          count(*) FILTER (WHERE NOT is_noise)::int AS "parked",
+          count(*) FILTER (WHERE NOT is_noise AND parked_until <= ${weekAhead})::int AS "parkedWakingWeek"
+        FROM tickets
+        WHERE workspace_id = ${ws} AND parked_until IS NOT NULL`,
+    ]);
+    const row = openRows?.[0];
     if (!row) throw new Error('no row');
-    return Object.fromEntries(Object.entries(row).map(([k, v]) => [k, Number(v) || 0]));
+    return Object.fromEntries(Object.entries({ ...row, ...(parkedRows?.[0] || {}) }).map(([k, v]) => [k, Number(v) || 0]));
   }
 
   /** The same counts as separate queries — the fallback (and the reference the scan is checked against). */
@@ -3453,7 +3472,15 @@ class TicketService {
     return clone;
   }
 
-  async getTicket(ticketId, workspaceId, { reconcile: withReconcile = true } = {}) {
+  /**
+   * `threadView: 'page'` (the ticket page's own route, perf Phase 2D): the
+   * thread is the newest THREAD_PAGE_SIZE messages + the opening message + the
+   * newest activity-feed rows, with explicit columns and `meta` (whitelisted
+   * raw_payload keys) instead of raw_payload; `threadPage` says whether older
+   * messages remain (GET /tickets/:id/thread?before= loads them). Without it
+   * (API v1, resubmission) the thread is the legacy oldest-300 full rows.
+   */
+  async getTicket(ticketId, workspaceId, { reconcile: withReconcile = true, threadView = null } = {}) {
     const ticket = await prisma.ticket.findFirst({
       where: { id: ticketId, workspaceId },
       include: {
@@ -3515,8 +3542,11 @@ class TicketService {
       // Once per ticket every few hours; background, like the open refresh.
       this._refreshFsBornThread(ticket).catch(() => null);
     }
-    const [thread, activities, approvals, attachments, pinnedCards] = await Promise.all([
-      ticketThreadRepository.listForTicket(ticket.id, { limit: 300 }),
+    const paged = threadView === 'page';
+    const [threadRows, activities, approvals, attachments, pinnedCards] = await Promise.all([
+      paged
+        ? ticketThreadRepository.listThreadView(ticket.id)
+        : ticketThreadRepository.listForTicket(ticket.id, { limit: 300 }),
       // 200 (was 50, TU-2): machine rows (sync echo, reconcile flaps) used to
       // evict the human ones from the History tab; the UI now hides machine
       // kinds by default, so it needs the deeper window.
@@ -3558,6 +3588,11 @@ class TicketService {
         select: { id: true, kind: true, payload: true, createdAt: true },
       }),
     ]);
+    const thread = paged ? [...(threadRows?.entries || []), ...(threadRows?.activity || [])] : threadRows;
+    // The paged thread does not hold every message, so the page can no longer
+    // tell an internal note's file from a public message's by looking the
+    // entry up. Each file says it itself (perf Phase 2D review).
+    const shownAttachments = paged ? await this._withAttachmentPrivacy(ticket.id, workspaceId, attachments) : attachments;
 
     const incomingByTicket = await this._lastPublicEntryIncoming([ticket.id]);
     // The FreshService copy of a Ticket Pulse-born ticket only echoes what was said here.
@@ -3590,6 +3625,7 @@ class TicketService {
       // The original e-mail kept beside a reply (inline answers, 20 Nov 2026) is
       // fetched on demand (GET /tickets/:id/entries/:entryId/original), not shipped here.
       thread: Array.isArray(resolvedThread) ? resolvedThread.map(withoutOriginalBody) : resolvedThread,
+      ...(paged ? { threadPage: threadRows?.page || null } : {}),
       // Every row carries actorKind (explicit details.actorKind or the
       // read-time heuristic for legacy rows) so the History tab can chip +
       // filter without re-deriving.
@@ -3598,13 +3634,103 @@ class TicketService {
       // that still describes the current priority, else the assessment rationale.
       priorityReason: priorityReasonFrom(ticket, activities || []),
       approvals: (approvals || []).map((a) => { const e = earlierConditionsFor(a, approvals); return e ? { ...a, earlierConditions: e } : a; }),
-      attachments,
+      attachments: shownAttachments,
       pinnedCards,
       latestPipelineRun: ticket.pipelineRuns?.[0] || null,
       stateChip: deriveStateChip(ticket, incomingByTicket.get(ticket.id) === true, detailStatusSets),
       // Queue "State" (Phase QX): FS-style "who acts next" — see deriveQueueState.
       state: deriveQueueState(ticket, incomingByTicket.get(ticket.id) === true, detailStatusSets, { lastAgentReplyAt: incomingByTicket.lastAgentReplyAt?.get(ticket.id) }),
       lastActivityAt: ticket.lastRealActivityAt || ticket.freshserviceUpdatedAt || ticket.updatedAt,
+    };
+  }
+
+  /**
+   * Each ticket file with `isPrivate`: true when it came on an entry only the
+   * team saw (internal note, forward, "Reply to <name>", anything private —
+   * _privateEntryIds, the rule the forward route enforces), false for the
+   * description's files and public messages'. An entry that no longer exists,
+   * or a failed lookup, reads as private (fail safe). One indexed read of the
+   * entries that carry files.
+   */
+  async _withAttachmentPrivacy(ticketId, workspaceId, attachments) {
+    if (!Array.isArray(attachments) || !attachments.length) return attachments;
+    // The forward route's own rule (a failed lookup counts every entry private).
+    const privateIds = await this._privateEntryIds(ticketId, workspaceId, attachments.map((a) => a?.threadEntryId));
+    return attachments.map((a) => (a?.threadEntryId === null || a?.threadEntryId === undefined
+      ? { ...a, isPrivate: false }
+      : { ...a, isPrivate: privateIds.has(Number(a.threadEntryId)) }));
+  }
+
+  /**
+   * "Load earlier messages" on the ticket page (perf Phase 2D): the page of
+   * messages just older than `before`, in the same shape as getTicket's paged
+   * thread (actors resolved, mirror echoes left out). `before` is required.
+   */
+  async getThreadPage(ticketId, workspaceId, { before, limit } = {}) {
+    const ticket = await prisma.ticket.findFirst({
+      where: { id: ticketId, workspaceId },
+      select: { id: true, origin: true, requester: { select: { name: true, email: true } } },
+    });
+    if (!ticket) throw new NotFoundError(`Ticket ${ticketId} not found in this workspace`);
+    if (!decodeThreadCursor(before)) throw new ValidationError('before must be the cursor the ticket page was given');
+    const { entries, activity = [], page } = await ticketThreadRepository.listThreadView(ticket.id, { before, limit, withActivity: false });
+    // The page's range also brings the History-only rows (system lines) along.
+    const rows = [...entries, ...activity];
+    const shown = ticket.origin === TICKET_ORIGIN.TICKETPULSE ? rows.filter((e) => !isMirrorEcho(e)) : rows;
+    const resolved = await this._resolveThreadActors(shown, workspaceId, ticket.requester);
+    return { entries: resolved, page };
+  }
+
+  /**
+   * The whole e-mail behind a requester reply whose quoted history was trimmed
+   * at sync (FreshService body kept in raw_payload.body). The page used to get
+   * it inside every thread row; it now asks on "Show the full e-mail".
+   */
+  async getQuotedOriginal(ticketId, workspaceId, entryId) {
+    const id = Number(entryId);
+    if (!Number.isInteger(id) || id <= 0) throw new ValidationError('Invalid entry id');
+    const rows = await prisma.$queryRaw`
+      SELECT e.id, e.raw_payload->>'body' AS html
+      FROM ticket_thread_entries e
+      WHERE e.id = ${id} AND e.ticket_id = ${Number(ticketId)} AND e.workspace_id = ${Number(workspaceId)}
+        AND (e.raw_payload->>'tpQuotedHistoryTrimmed') = 'true'`;
+    const row = rows?.[0];
+    if (!row?.html) throw new NotFoundError('No full e-mail is stored for this message');
+    return { entryId: Number(row.id), html: row.html };
+  }
+
+  /**
+   * Counts the ticket page shows on closed tabs and in the header, so the tab
+   * data itself loads only when its tab opens (perf Phase 2D): related tickets
+   * (distinct tickets over every link, parent/child included — what the
+   * Related tab lists), open tasks, and the requester's other tickets (the
+   * list's base scope, as relatedTickets counts them). Never throws.
+   */
+  async detailSideCounts(ticket, workspaceId) {
+    const ticketId = Number(ticket?.id);
+    if (!ticketId) return null;
+    const soft = (fn, fallback) => Promise.resolve().then(fn).catch(() => fallback);
+    const [links, openTasks, sameRequesterCount] = await Promise.all([
+      soft(() => prisma.ticketLink.findMany({
+        where: { workspaceId, OR: [{ ticketId }, { relatedTicketId: ticketId }] },
+        select: { ticketId: true, relatedTicketId: true },
+      }), null),
+      soft(() => prisma.ticketTask.count({ where: { ticketId, workspaceId, status: { not: 'done' } } }), null),
+      ticket.requesterId
+        ? soft(() => prisma.ticket.count({
+          where: { workspaceId, requesterId: ticket.requesterId, id: { not: ticketId }, isNoise: false, status: { notIn: ['Deleted', 'Spam'] } },
+        }), null)
+        : 0,
+    ]);
+    const others = Array.isArray(links)
+      ? new Set(links.map((l) => (l.ticketId === ticketId ? l.relatedTicketId : l.ticketId)).filter((id) => id && id !== ticketId))
+      : null;
+    return {
+      relationCounts: {
+        links: others ? others.size : null,
+        openTasks: Number.isFinite(openTasks) ? openTasks : null,
+      },
+      sameRequesterCount: Number.isFinite(sameRequesterCount) ? sameRequesterCount : null,
     };
   }
 
@@ -4262,7 +4388,24 @@ class TicketService {
    * the HR mailbox (BULK_REQUESTER_30D tickets in 30 days) is not listed
    * ticket by ticket, nor matched "by content" against its own other mail.
    */
-  async relatedTickets(ticketId, workspaceId) {
+  async relatedTickets(ticketId, workspaceId, { fresh = false } = {}) {
+    // Perf Phase 2D: kept per ticket for RELATED_CACHE_TTL_MS (bounded LRU) —
+    // the content-similarity part reads the workspace's 800 newest embeddings
+    // into Node. `fresh` (right after a merge or link change on the page)
+    // recomputes. An answer given while the ticket's embedding was still
+    // queued is kept only briefly, so similarity shows up soon after.
+    const ttl = this.relatedCacheTtlMs ?? relatedCacheDefaultTtl();
+    const key = `${Number(workspaceId)}:${Number(ticketId)}`;
+    if (ttl && !fresh) {
+      const hit = readRelated(key);
+      if (hit) return hit.value;
+    }
+    const { value, similarityPending } = await this._computeRelatedTickets(ticketId, workspaceId);
+    if (ttl) writeRelated(key, value, similarityPending ? Math.min(ttl, RELATED_PENDING_TTL_MS) : ttl);
+    return value;
+  }
+
+  async _computeRelatedTickets(ticketId, workspaceId) {
     const ticket = await prisma.ticket.findFirst({
       where: { id: ticketId, workspaceId },
       select: { id: true, requesterId: true, subject: true, createdAt: true },
@@ -4368,9 +4511,13 @@ class TicketService {
     // AI suggestion tier (gap plan 2 P5.2): similar by CONTENT via embeddings.
     // Clearly a suggestion (scored), quietly empty when embeddings are off.
     let similarByContent = [];
+    let similarityPending = false;
     try {
       const { default: ticketEmbeddingService } = await import('./ticketEmbeddingService.js');
-      const scored = await ticketEmbeddingService.similarByContent(ticketId, workspaceId, { limit: 12 });
+      // Never waits on the embedding API: a ticket with no embedding yet is
+      // queued and this answer goes out without the similarity part.
+      const scored = await ticketEmbeddingService.similarByContent(ticketId, workspaceId, { limit: 12, embedMissing: 'later' });
+      similarityPending = scored?.pending === true;
       if (scored.length) {
         const rows = await prisma.ticket.findMany({
           where: {
@@ -4393,7 +4540,7 @@ class TicketService {
       }
     } catch { /* embeddings unavailable — related tickets still work */ }
 
-    return { sameRequester, sameRequesterCount, requesterVolume, nearDuplicates, similarByContent };
+    return { value: { sameRequester, sameRequesterCount, requesterVolume, nearDuplicates, similarByContent }, similarityPending };
   }
 
   /**
@@ -5150,6 +5297,9 @@ class TicketService {
         ticket, changes: { ...changes, ...customFieldChanges }, actor, source: eventSource, auditRowId: auditRow?.id ?? null,
       });
     }
+    // A new requester changes "other tickets from this requester" on this
+    // ticket and on both requesters' other tickets: drop every cached answer.
+    if (changes.requester) invalidateRelatedTicketsCache(null);
     this._broadcast(workspaceId, 'updated', updated, { changes: Object.keys(changes) });
     // QA 11-24 item 10: a source change is sent to the FreshService copy too.
     if (!dueOnly) {
@@ -5692,6 +5842,7 @@ class TicketService {
         .then(({ closeApprovalsAfterStatusChange }) => closeApprovalsAfterStatusChange(ticket, updated, { source: 'freshservice_writeback' }))
         .catch((err) => logger.warn(`Approval close after write-back skipped for ticket ${ticket.id}: ${err.message}`));
     }
+    if (changes.requester) invalidateRelatedTicketsCache(null);
     this._broadcast(workspaceId, 'fs_update', updated, { changes: Object.keys(changes) });
     // Subject/description changed → the content embedding is stale (P5.2).
     if (changes.subject || changes.description) this._refreshEmbedding(ticket.id, workspaceId);

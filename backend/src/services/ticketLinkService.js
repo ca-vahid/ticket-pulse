@@ -6,6 +6,8 @@ import { actorKindOf } from '../utils/actorKind.js';
 import ticketActivityRepository from './ticketActivityRepository.js';
 import { ticketRef, actorRef } from './relationWebhookPayload.js';
 import { fsGate } from './fsModeService.js';
+// Perf Phase 2D: a relation change changes both tickets' related-tickets answer.
+import { invalidateRelatedTicketsCache } from './relatedTicketsCache.js';
 
 // User-linkable kinds via the generic link() path. parent_of is deliberately
 // EXCLUDED: it carries invariants (single parent, no cycles, coordinator-only)
@@ -113,6 +115,7 @@ class TicketLinkService {
       update: {},
       create: { workspaceId, ticketId, relatedTicketId: relatedId, kind, createdBy: actor?.email || null },
     });
+    invalidateRelatedTicketsCache(ticketId, relatedId);
     logger.info(`Ticket link: ${ticketDisplayRef(ticket)} ${kind} ${ticketDisplayRef(related)}`);
     // An upsert that found the link already there changed nothing — no row.
     if (!already) {
@@ -138,6 +141,7 @@ class TicketLinkService {
       );
     }
     await prisma.ticketLink.delete({ where: { id: link.id } });
+    invalidateRelatedTicketsCache(link.ticketId, link.relatedTicketId);
     const sides = (await Promise.resolve()
       .then(() => prisma.ticket.findMany({
         where: { workspaceId, id: { in: [link.ticketId, link.relatedTicketId] } },
@@ -200,6 +204,7 @@ class TicketLinkService {
     for (const link of links) {
       await prisma.ticketLink.delete({ where: { id: link.id } }).catch(() => {});
     }
+    invalidateRelatedTicketsCache(ticketId, links.map((l) => l.relatedTicketId));
 
     // Mark the guard's run as reverted so the review queue stops reporting it
     // as a dismissal and the accuracy numbers stay honest.
@@ -311,6 +316,7 @@ class TicketLinkService {
       update: {},
       create: { workspaceId, ticketId: parentId, relatedTicketId: childId, kind: 'parent_of', createdBy: actor?.email || null },
     });
+    invalidateRelatedTicketsCache(childId, parentId, existing?.ticketId ?? []);
 
     // Setting the same parent again is a no-op and leaves no row.
     if (!existing || existing.ticketId !== parentId) {
@@ -349,6 +355,7 @@ class TicketLinkService {
       prisma.ticket.findFirst({ where: { id: link.ticketId, workspaceId } }),
     ]);
     await prisma.ticketLink.delete({ where: { id: link.id } });
+    invalidateRelatedTicketsCache(childId, link.ticketId);
     const who = actor?.name || actor?.email || 'an agent';
     if (child && parent) {
       await this._recordRelation([['parent_removed', child, parent], ['child_removed', parent, child]], actor, { kind: 'parent_of' });

@@ -4,6 +4,8 @@
  * FreshService did not find the cut). The same markers as the backend's
  * replyQuoteStripper, so rows stored before the server-side trim read the same.
  */
+import { entryMeta } from './threadEntryMeta';
+
 const QUOTE_STARTS = [
   /<div[^>]*class="[^"]*gmail_quote[^"]*"/i,
   /<blockquote[^>]*type="cite"/i,
@@ -39,13 +41,20 @@ export function splitQuotedHistory(html) {
  * behind "Show the full e-mail". Only requester replies are folded; notes and
  * forwards quote on purpose.
  */
-export function replyBodyParts(entry, shownHtml) {
+export function replyBodyParts(entry, shownHtml, fetchedFull = null) {
   const isRequesterReply = entry?.eventType === 'customer_reply'
     || (entry?.eventType === 'reply' && entry?.authorType === 'requester');
   if (!isRequesterReply || !shownHtml) return { fresh: shownHtml, full: null };
-  // Trimmed on the server: the original mail is still in the raw payload.
-  const original = entry?.rawPayload?.tpQuotedHistoryTrimmed ? entry.rawPayload.body : null;
+  // Trimmed on the server: the original mail is still in the raw payload. Perf
+  // Phase 2D: the page's thread no longer carries it (`meta` has the flag
+  // only), so it is fetched on "Show the full e-mail" (`fullOnDemand`) and
+  // handed back in as `fetchedFull`. An entry that still has the body (older
+  // routes) reads it in place.
+  const meta = entryMeta(entry);
+  const trimmed = Boolean(meta.tpQuotedHistoryTrimmed);
+  const original = trimmed ? (typeof meta.body === 'string' && meta.body ? meta.body : fetchedFull) : null;
   if (original && original !== shownHtml) return { fresh: shownHtml, full: original };
+  if (trimmed && !original && entry?.id) return { fresh: shownHtml, full: null, fullOnDemand: true };
   const { fresh, quoted } = splitQuotedHistory(shownHtml);
   return quoted ? { fresh, full: shownHtml } : { fresh: shownHtml, full: null };
 }

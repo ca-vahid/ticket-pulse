@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import ApprovalEventCard from '../components/tickets/ApprovalEventCard';
 import ReplyAudienceWarning from '../components/tickets/ReplyAudienceWarning';
@@ -6,7 +6,7 @@ import { personalKeyNameOf } from '../components/apiKeys/personalKeyText';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ticketShortLink } from '../utils/ticketShortLink';
 import {
-  Image as ImageIcon, Reply, Activity, SlidersHorizontal, GitBranch, AlertCircle, AlertTriangle, ArrowLeft, ArrowRightLeft, Bell, BellRing, BadgeCheck, CheckCheck, CheckCircle2, Lightbulb, CheckSquare, ChevronDown, ChevronLeft, ChevronRight, CircleMinus, Copy, CopyPlus, Download, ExternalLink, Eye, FileText, Flame, Forward, GitMerge, Hand, History, Inbox, Info, Loader2, Lock, Mail, MapPin, MessageCircleQuestion, MessageSquare, MoreHorizontal, Paperclip, Pencil, Phone, Plus, RefreshCw, Scissors, Send, ShieldCheck, Smartphone, Smile, Sparkles, Stamp, StickyNote, Trash2, VolumeX, X, XCircle, PauseCircle, Play, Keyboard,
+  Image as ImageIcon, Reply, Activity, SlidersHorizontal, GitBranch, AlertCircle, AlertTriangle, ArrowLeft, ArrowRightLeft, Bell, BellRing, BadgeCheck, CheckCheck, CheckCircle2, Lightbulb, CheckSquare, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleMinus, Copy, CopyPlus, Download, ExternalLink, Eye, FileText, Flame, Forward, GitMerge, Hand, History, Inbox, Info, Loader2, Lock, Mail, MapPin, MessageCircleQuestion, MessageSquare, MoreHorizontal, Paperclip, Pencil, Phone, Plus, RefreshCw, Scissors, Send, ShieldCheck, Smartphone, Smile, Sparkles, Stamp, StickyNote, Trash2, VolumeX, X, XCircle, PauseCircle, Play, Keyboard,
 } from 'lucide-react';
 import ComposerShortcuts, { Keys, MOD } from '../components/tickets/composer/ComposerShortcuts';
 import EmojiPicker from '../components/tickets/composer/EmojiPicker';
@@ -40,6 +40,8 @@ import { bareEmail, ccAddressesOf, forwardRecipientsOf, incomingAuthorRole, part
 import ForwardAttachmentPicker from '../components/tickets/ForwardAttachmentPicker';
 import { defaultForwardSelection, forwardAttachmentIds, groupForwardAttachments, includesInternal } from '../components/tickets/forwardAttachments';
 import { replyBodyParts } from '../utils/quotedHistory';
+import { entryMeta } from '../utils/threadEntryMeta';
+import { mergeThreadRefetch, prependEarlierPage, earlierHint, scrollParentOf } from '../utils/threadPaging';
 import { EntryMenu, InlineAnswers, OriginalEmailDialog } from '../components/tickets/InlineAnswers';
 import { integrationIdentity, requesterIntegrationIdentity } from '../utils/integrationIdentity';
 import { buildHistoryItems, countMachine } from '../utils/ticketHistory';
@@ -125,6 +127,9 @@ import { agoWords, formatPacificFull, formatPacificWhen, whenOnce } from '../uti
 // Canonical 4 — FS-born tickets keep this vocabulary (FreshService owns their
 // fields; custom labels can't write back until 8c). TP-born tickets use the
 // workspace status registry from meta.statuses (Phase 8b, see statusDefs.js).
+// "Show in conversation" for a message older than the loaded pages loads at
+// most this many pages of 50 to reach it (perf Phase 2D).
+const JUMP_MAX_PAGES = 10;
 const CONVERSATION_TABS = [
   { key: 'all', label: 'All' },
   { key: 'replies', label: 'Replies' },
@@ -219,9 +224,10 @@ export function approvalEventMeta(entry) {
   // rawPayload.kind === 'approval_event' with an `event` name at write time
   // (custom-fields activation Phase 1). The body-text regexes below stay as
   // the legacy fallback for entries written before the discriminator existed.
-  if (entry.rawPayload?.kind === 'approval_event') {
-    const event = String(entry.rawPayload.event || '').toLowerCase();
-    const changed = entry.rawPayload.changed === true || event.includes('changed');
+  const meta = entryMeta(entry);
+  if (meta.kind === 'approval_event') {
+    const event = String(meta.event || '').toLowerCase();
+    const changed = meta.changed === true || event.includes('changed');
     if (event === 'closed') return { label: 'Closed', ...APPROVAL_EVENT_STYLES.closed };
     if (event.includes('reject')) return { label: changed ? 'Not approved (changed)' : 'Not approved', ...APPROVAL_EVENT_STYLES.rejected };
     if (event.includes('clarif') || event.includes('info')) return { label: 'Clarification requested', ...APPROVAL_EVENT_STYLES.clarification };
@@ -395,8 +401,7 @@ export function isOutboundForward(entry) {
 }
 
 export function forwardedMetaOf(entry) {
-  const raw = entry?.rawPayload;
-  if (!raw || typeof raw !== 'object') return null;
+  const raw = entryMeta(entry);
   if (raw.forwarded && typeof raw.forwarded === 'object') return raw.forwarded;
   const ai = raw.agentIntake;
   if (ai && typeof ai === 'object' && ai.kind === 'agent_cc') {
@@ -421,13 +426,40 @@ export function ThreadEntry({ entry, attachments = [], ticketId = null, onPrevie
   // QA 10-13 #3: the opening e-mail's entry held only a 255-character plain-text preview;
   // `openingHtml` is the description's formatted body for those older entries (display only).
   const shownHtml = entry.bodyHtml || openingHtml || null;
+  const meta = entryMeta(entry);
   // QA 10-16: a requester's reply shows what they wrote; the earlier thread
-  // their mail client quoted under it is one click away, never lost.
-  const replyParts = useMemo(() => replyBodyParts(entry, shownHtml), [entry, shownHtml]);
+  // their mail client quoted under it is one click away, never lost. Perf
+  // Phase 2D: that whole e-mail is fetched on the click, not shipped in the thread.
+  const [fetchedFullMail, setFetchedFullMail] = useState(null);
+  const [loadingFullMail, setLoadingFullMail] = useState(false);
+  const replyParts = useMemo(() => replyBodyParts(entry, shownHtml, fetchedFullMail), [entry, shownHtml, fetchedFullMail]);
   const [showFullMail, setShowFullMail] = useState(false);
+  // What the fetch said when there was nothing to add, or it failed.
+  const [fullMailNote, setFullMailNote] = useState(null);
+  const toggleFullMail = async () => {
+    if (showFullMail || replyParts.full || !replyParts.fullOnDemand) { setShowFullMail((v) => !v); return; }
+    if (loadingFullMail || !ticketId) return;
+    setLoadingFullMail(true);
+    setFullMailNote(null);
+    try {
+      const res = await ticketsAPI.entryFullMail(ticketId, entry.id);
+      const html = res?.data?.html || null;
+      if (!html || html.trim() === String(shownHtml || '').trim()) {
+        setFullMailNote({ tone: 'quiet', text: 'Nothing more in the original e-mail' });
+      } else {
+        setFetchedFullMail(html);
+        setShowFullMail(true);
+      }
+    } catch (err) {
+      const status = err?.status || err?.response?.status;
+      setFullMailNote({ tone: 'error', text: status === 404 ? 'The original e-mail is no longer stored' : 'The full e-mail could not be loaded. Try again.' });
+    } finally {
+      setLoadingFullMail(false);
+    }
+  };
   // Inline answers (20 Nov 2026): the whole mail kept beside a reply opens from the "…" menu.
   const [originalOpen, setOriginalOpen] = useState(false);
-  const hasOriginal = Boolean(ticketId && entry?.id && entry.rawPayload?.hasOriginalEmail);
+  const hasOriginal = Boolean(ticketId && entry?.id && meta.hasOriginalEmail);
   const closeOriginal = useCallback(() => setOriginalOpen(false), []);
   // Stable lists: the thumbnail strip loads pictures per list identity.
   const allImageAttachments = useMemo(() => (ticketId ? attachments.filter(isImageAttachment) : []), [attachments, ticketId]);
@@ -486,9 +518,9 @@ export function ThreadEntry({ entry, attachments = [], ticketId = null, onPrevie
   const isForward = isOutboundForward(entry);
   // "Reply to <name>" (QA 11-24 #8): stored as a forward (private, the
   // requester is not on it) with `directReply` naming who it answered.
-  const directReply = isForward && entry.rawPayload?.directReply && typeof entry.rawPayload.directReply === 'object'
-    ? entry.rawPayload.directReply : null;
-  const forwardedFiles = isForward && Array.isArray(entry.rawPayload?.forwardedAttachments) ? entry.rawPayload.forwardedAttachments : [];
+  const directReply = isForward && meta.directReply && typeof meta.directReply === 'object'
+    ? meta.directReply : null;
+  const forwardedFiles = isForward && Array.isArray(meta.forwardedAttachments) ? meta.forwardedAttachments : [];
   const isNote = !isForward && (entry.eventType === 'note' || entry.isPrivate === true);
   const body = entry.bodyText || entry.content || '';
   // Identity beats channel: an agent replying by email syncs from FS as
@@ -506,13 +538,13 @@ export function ThreadEntry({ entry, attachments = [], ticketId = null, onPrevie
   const viaEmail = entry.source === 'email_inbound' || Boolean(entry.emailMessageId)
     || (entry.incoming === true && isAgentAuthor);
   const apEvent = approvalEventMeta(entry);
-  const teamMailbox = entry.rawPayload?.teamMailbox?.address ? entry.rawPayload.teamMailbox : null;
+  const teamMailbox = meta.teamMailbox?.address ? meta.teamMailbox : null;
   // Agent-forwarded / Cc'd intake (Phase FW): the entry is the ORIGINAL
   // sender's message, re-attributed; the forwarding agent rides rawPayload.
   const forwarded = forwardedMetaOf(entry);
   const forwardedBy = forwarded?.byName || forwarded?.byEmail || 'an agent';
   // A message copied in by a merge (18 Oct 2026) says which ticket it came from.
-  const mergedFrom = entry.rawPayload?.mergedFrom || null;
+  const mergedFrom = meta.mergedFrom || null;
   const personalKeyName = personalKeyNameOf(entry);
   const forwardedTitle = forwarded
     ? [
@@ -525,7 +557,7 @@ export function ThreadEntry({ entry, attachments = [], ticketId = null, onPrevie
 
   // Workflow-written field cards (structured rawPayload discriminator — never
   // regex): a dedicated interactive card that keeps its timeline position.
-  if (entry.rawPayload?.kind === 'field_card') {
+  if (meta.kind === 'field_card') {
     return (
       <FieldCardNote
         entry={entry}
@@ -602,14 +634,14 @@ export function ThreadEntry({ entry, attachments = [], ticketId = null, onPrevie
           ) : (
             <span className="text-sm font-bold text-foreground">{entry.actorName || (entry.isPrivate ? 'Ticket Pulse' : 'Unknown')}</span>
           )}
-          {isNote && entry.rawPayload?.partnerReply?.teamLabel ? (
+          {isNote && meta.partnerReply?.teamLabel ? (
             /* DS hand-over: another team's mail, filed as a note so it never reopened the ticket. */
             <span
               data-testid="partner-reply-label"
               className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-200"
-              title={`An e-mail from ${entry.rawPayload.partnerReply.teamLabel}, filed as an internal note. It did not reopen the ticket or send an acknowledgement.`}
+              title={`An e-mail from ${meta.partnerReply.teamLabel}, filed as an internal note. It did not reopen the ticket or send an acknowledgement.`}
             >
-              <ArrowRightLeft className="w-3 h-3" aria-hidden="true" /> Reply from {entry.rawPayload.partnerReply.teamLabel}
+              <ArrowRightLeft className="w-3 h-3" aria-hidden="true" /> Reply from {meta.partnerReply.teamLabel}
               <Lock className="w-2.5 h-2.5 opacity-70" aria-label="Internal note" />
             </span>
           ) : isNote ? (
@@ -785,8 +817,8 @@ export function ThreadEntry({ entry, attachments = [], ticketId = null, onPrevie
             conversation shape for every origin. Cc always earns the line;
             To only for forwards (elsewhere it's just the requester). */}
         <RecipientsLine
-          to={entry.eventType === 'forward' ? entry.rawPayload?.to_emails : null}
-          cc={entry.rawPayload?.cc_emails}
+          to={entry.eventType === 'forward' ? meta.to_emails : null}
+          cc={meta.cc_emails}
           compact
           className="-mt-1 mb-2.5"
         />
@@ -829,20 +861,28 @@ export function ThreadEntry({ entry, attachments = [], ticketId = null, onPrevie
               shownImages={shownImageNames}
               ticketId={ticketId}
               inlineImages={inlineImages}
-              after={incoming && Array.isArray(entry.rawPayload?.inlineAnswers) && entry.rawPayload.inlineAnswers.length
-                ? <InlineAnswers answers={entry.rawPayload.inlineAnswers} />
+              after={incoming && Array.isArray(meta.inlineAnswers) && meta.inlineAnswers.length
+                ? <InlineAnswers answers={meta.inlineAnswers} />
                 : null}
             />
-            {replyParts.full && (
+            {fullMailNote?.tone === 'quiet' ? (
+              <p className="mt-1 text-xs text-muted-foreground" data-testid="full-mail-note">{fullMailNote.text}</p>
+            ) : (replyParts.full || replyParts.fullOnDemand) && (
               <button
                 type="button"
-                onClick={() => setShowFullMail((v) => !v)}
+                onClick={toggleFullMail}
                 aria-expanded={showFullMail}
-                className="tp-focus-ring mt-1 inline-flex items-center gap-1 rounded text-xs font-medium text-primary hover:underline"
+                aria-busy={loadingFullMail || undefined}
+                disabled={loadingFullMail}
+                className="tp-focus-ring mt-1 inline-flex items-center gap-1 rounded text-xs font-medium text-primary hover:underline disabled:opacity-60"
                 data-testid="show-full-mail"
               >
+                {loadingFullMail && <Activity className="h-3 w-3 animate-spin" aria-hidden="true" />}
                 {showFullMail ? 'Hide the earlier messages' : 'Show the full e-mail (earlier messages it quoted)'}
               </button>
+            )}
+            {fullMailNote?.tone === 'error' && (
+              <p role="alert" className="mt-1 text-xs text-red-700 dark:text-red-300" data-testid="full-mail-error">{fullMailNote.text}</p>
             )}
             {/* QA 10-13 #4: the signature that was added when this reply was mailed. */}
             {!isNote && <SentSignature entry={entry} />}
@@ -1004,7 +1044,8 @@ export default function TicketDetail() {
   // Moving to another ticket (prev/next, clone, merged-into, grouped copy)
   // carries the same return address, so closing that one still goes back.
   const goToTicket = (targetId) => navigate(`/tickets/${targetId}`, backTo ? { state: { from: backTo } } : undefined);
-  const [taskOpenCount, setTaskOpenCount] = useState(0); // drives the Tasks tab badge
+  // Tasks tab badge: the ticket's relationCounts.openTasks until the tab reports its own (perf Phase 2D).
+  const [taskOpenCountLive, setTaskOpenCount] = useState(null);
   const [mobileAssignOpen, setMobileAssignOpen] = useState(false); // mobile assign bottom sheet
   // Phone header (12 Oct 2026): a long subject shows two lines and the
   // requester's contact lines fold away, so the description is on screen one.
@@ -1025,6 +1066,9 @@ export default function TicketDetail() {
   }, [detailsOpen]);
 
   const [ticket, setTicket] = useState(null);
+  // The ticket as last rendered, for async handlers that outlive a render.
+  const latestTicketRef = useRef(null);
+  latestTicketRef.current = ticket;
   const [meta, setMeta] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
@@ -1629,7 +1673,9 @@ export default function TicketDetail() {
         if (Object.keys(changed).length > 0) setLiveChanges((existing) => ({ ...existing, ...changed }));
       }
       ticketRef.current = res.data;
-      setTicket(res.data);
+      // Perf Phase 2D: older messages the page loaded ("Load earlier") survive
+      // a refetch — merged by id, never reset to the newest 50.
+      setTicket((prev) => mergeThreadRefetch(prev, res.data));
       if (!silent) rememberTicket(res.data); // Search v2: "Recently viewed"
       setLoadError(null);
     } catch (err) {
@@ -2004,10 +2050,28 @@ export default function TicketDetail() {
   const [openedOpening, setOpenedOpening] = useState(() => new Set());
   // Attachments tab → "Show in conversation": open Conversation (All, unfolded)
   // and bring the message into view with a short highlight.
-  const jumpToEntry = useCallback((entryId) => {
+  const jumpToEntry = useCallback(async (entryId) => {
     setPageTab('conversation');
     setConversationTab('all');
     setShowFolded(true);
+    // Perf Phase 2D: a message older than the loaded pages is loaded first
+    // (page by page, at most JUMP_MAX_PAGES), then brought into view.
+    const current = latestTicketRef.current;
+    if (current && current.id === ticketId && !(current.thread || []).some((e) => e.id === entryId)) {
+      let before = current.threadPage?.hasEarlier ? current.threadPage.before : null;
+      for (let i = 0; before && i < JUMP_MAX_PAGES; i += 1) {
+        let data = null;
+        try {
+          // eslint-disable-next-line no-await-in-loop -- each page's cursor comes from the one before
+          data = (await ticketsAPI.threadPage(ticketId, before))?.data || null;
+        } catch { break; }
+        if (!data) break;
+        const asked = before;
+        setTicket((prev) => (prev && prev.id === ticketId ? prependEarlierPage(prev, data, asked) : prev));
+        if ((data.entries || []).some((e) => e.id === entryId)) break;
+        before = data.page?.hasEarlier ? data.page.before : null;
+      }
+    }
     setTimeout(() => {
       const el = document.getElementById(`entry-${entryId}`);
       if (!el) return;
@@ -2015,8 +2079,8 @@ export default function TicketDetail() {
       el.classList.add('ring-2', 'ring-primary/60');
       setTimeout(() => el.classList.remove('ring-2', 'ring-primary/60'), 1800);
     }, 150);
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- setters are stable; setPageTab is defined above
-  }, []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- setters are stable; setPageTab is defined above; the ticket is read from latestTicketRef
+  }, [ticketId]);
   useEffect(() => { setShowFolded(false); }, [ticketId, conversationTab]);
   // @mentions: the server hands unseen ones over once (and marks them seen).
   useEffect(() => { setMentionNotice(null); setComposerMentions([]); }, [ticketId]);
@@ -2034,6 +2098,101 @@ export default function TicketDetail() {
     ? [timeline[0], ...timeline.slice(timeline.length - KEEP_TAIL)]
     : timeline;
   const foldedCount = timeline.length - 1 - KEEP_TAIL;
+
+  // ---- Older messages (perf Phase 2D): the page opens on the newest 50 + the opening one ----
+  const threadPage = ticket?.threadPage || null;
+  const hasEarlier = Boolean(threadPage?.hasEarlier && threadPage?.before);
+  const openingId = threadPage?.openingId ?? null;
+  // "Load earlier messages" sits where the older pages go: before the first
+  // shown message that is not the opening one. Folded, the fold row stands in.
+  const loadEarlierAt = hasEarlier && !folded ? visibleTimeline.findIndex((item) => item.e.id !== openingId) : -1;
+  // What a Replies / Notes filter is looking at: the shown messages it keeps (not the opening one).
+  const loadedFilteredCount = timeline.filter((item) => item.e.id !== openingId).length;
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
+  // Screen-reader note after a load ("Loaded 50 earlier messages").
+  const [earlierLoadedNote, setEarlierLoadedNote] = useState('');
+  useEffect(() => { setEarlierLoadedNote(''); }, [ticketId]);
+  const loadEarlierButtonRef = useRef(null);
+  // Scroll + focus restore run on the commit that carries THIS prepend
+  // (prependSeq), never on some other update of the thread (an SSE refetch).
+  const pendingScrollRef = useRef(null);
+  const [prependSeq, setPrependSeq] = useState(0);
+  const loadEarlier = async () => {
+    const before = threadPage?.before;
+    if (!before || loadingEarlier) return;
+    // Keep the message the reader is looking at exactly where it is on screen.
+    const anchorId = loadEarlierAt >= 0 ? visibleTimeline[loadEarlierAt]?.e?.id : null;
+    const anchorEl = anchorId !== null && anchorId !== undefined ? document.getElementById(`entry-${anchorId}`) : null;
+    const anchor = anchorEl
+      ? { id: anchorId, top: anchorEl.getBoundingClientRect().top, container: scrollParentOf(anchorEl) }
+      : null;
+    setLoadingEarlier(true);
+    // What was asked for stays open: the longer list must not fold away.
+    setShowFolded(true);
+    try {
+      const res = await ticketsAPI.threadPage(ticketId, before);
+      const data = res?.data;
+      if (data) {
+        const shownIds = (data.entries || []).filter(isConversationEntry).map((e) => e.id);
+        pendingScrollRef.current = { anchor, focusId: shownIds[shownIds.length - 1] ?? null };
+        setTicket((prev) => (prev && prev.id === ticketId ? prependEarlierPage(prev, data, before) : prev));
+        setPrependSeq((n) => n + 1);
+        setEarlierLoadedNote(shownIds.length
+          ? `Loaded ${shownIds.length} earlier message${shownIds.length === 1 ? '' : 's'}`
+          : 'No earlier messages to show');
+      }
+    } catch (err) {
+      showToast('red', err?.data?.message || err?.message || 'Could not load earlier messages');
+    } finally {
+      setLoadingEarlier(false);
+    }
+  };
+  useLayoutEffect(() => {
+    const pending = pendingScrollRef.current;
+    if (!pending) return;
+    pendingScrollRef.current = null;
+    const { anchor, focusId } = pending;
+    const el = anchor ? document.getElementById(`entry-${anchor.id}`) : null;
+    const delta = el ? el.getBoundingClientRect().top - anchor.top : 0;
+    if (delta) {
+      const box = anchor.container;
+      try {
+        if (!box || box === document.scrollingElement || box === document.documentElement || box === document.body) window.scrollBy?.(0, delta);
+        else box.scrollTop += delta;
+      } catch { /* a page that cannot scroll keeps its place anyway */ }
+    }
+    // Focus stays on the button while there is more; when the last page came
+    // in, it moves to the newest of the loaded messages (no jump: preventScroll).
+    const button = loadEarlierButtonRef.current;
+    if (button && document.body.contains(button)) {
+      try { button.focus({ preventScroll: true }); } catch { /* ignore */ }
+    } else if (focusId !== null) {
+      try { document.getElementById(`entry-${focusId}`)?.focus({ preventScroll: true }); } catch { /* ignore */ }
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per prepend, on that commit
+  }, [prependSeq]);
+  const loadEarlierRow = (
+    <div className="flex justify-center" data-testid="load-earlier-row">
+      {/* aria-disabled, not disabled: a disabled button drops keyboard focus mid-load. */}
+      <button
+        ref={loadEarlierButtonRef}
+        type="button"
+        onClick={loadEarlier}
+        aria-disabled={loadingEarlier || undefined}
+        aria-busy={loadingEarlier || undefined}
+        data-testid="load-earlier"
+        className="tp-focus-ring inline-flex w-full max-w-md items-center justify-center gap-1.5 rounded-lg border border-dashed border-input bg-card/80 px-3 py-2 text-xs font-semibold text-muted-foreground hover:border-primary/40 hover:bg-muted hover:text-foreground aria-disabled:opacity-70"
+      >
+        {loadingEarlier
+          ? <Activity className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          : <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />}
+        {loadingEarlier ? 'Loading earlier messages…' : 'Load earlier messages'}
+        {!loadingEarlier && threadPage?.earlierCount > 0 && (
+          <span className="font-normal text-muted-foreground/75">({threadPage.earlierCount} more)</span>
+        )}
+      </button>
+    </div>
+  );
 
   // History tab: audit activities + assignment episodes + AI triage, newest first
   const techNameById = useMemo(() => {
@@ -2164,8 +2323,19 @@ export default function TicketDetail() {
   const forwardSelection = forwardPick || defaultForwardSelection(forwardGroups.files);
 
   // QA 11-24 #7: who wrote each incoming message, on this ticket.
-  const forwardRecipients = useMemo(() => forwardRecipientsOf(conversationEntries), [conversationEntries]);
-  const ccAddresses = useMemo(() => ccAddressesOf(ticket, conversationEntries), [ticket, conversationEntries]);
+  // Perf Phase 2D: older messages may not be loaded; the server lists the
+  // forward recipients and Cc'd addresses on them (threadPage.participants).
+  const earlierParticipants = ticket?.threadPage?.participants || null;
+  const forwardRecipients = useMemo(() => {
+    const set = forwardRecipientsOf(conversationEntries);
+    for (const a of earlierParticipants?.forwardRecipients || []) { const b = bareEmail(a); if (b) set.add(b); }
+    return set;
+  }, [conversationEntries, earlierParticipants]);
+  const ccAddresses = useMemo(() => {
+    const set = ccAddressesOf(ticket, conversationEntries);
+    for (const a of earlierParticipants?.ccAddresses || []) { const b = bareEmail(a); if (b) set.add(b); }
+    return set;
+  }, [ticket, conversationEntries, earlierParticipants]);
   const authorRoleFor = useCallback((e) => incomingAuthorRole(e, {
     requesterEmail: ticket?.requester?.email || '',
     forwardRecipients,
@@ -2360,7 +2530,12 @@ export default function TicketDetail() {
   const previewItems = useMemo(() => {
     const at = new Map((ticket?.thread || []).map((e) => [e.id, new Date(e.occurredAt).getTime()]));
     const created = ticket?.createdAt ? new Date(ticket.createdAt).getTime() : 0;
-    return [...listedAttachments].sort((x, y) => ((x.threadEntryId ? at.get(x.threadEntryId) || 0 : created) - (y.threadEntryId ? at.get(y.threadEntryId) || 0 : created)) || (x.id - y.id));
+    // A message the page has not loaded (perf Phase 2D) sorts by the file's own time.
+    const when = (a) => {
+      if (!a.threadEntryId) return created;
+      return at.get(a.threadEntryId) ?? (a.createdAt ? new Date(a.createdAt).getTime() : 0);
+    };
+    return [...listedAttachments].sort((x, y) => (when(x) - when(y)) || (x.id - y.id));
   }, [listedAttachments, ticket?.thread, ticket?.createdAt]);
   // Resolve an inline "[Image: name]" reference to an attachment by file name
   // (case/space-insensitive) and preview it; fall back to a download if the
@@ -2523,15 +2698,29 @@ export default function TicketDetail() {
   const [related, setRelated] = useState(null);
   const [dupeDismissed, setDupeDismissed] = useState(false);
   const relatedHasAny = Boolean(related && (related.sameRequester.length > 0 || related.requesterVolume || (related.nearDuplicates.length > 0 && !dupeDismissed) || related.similarByContent?.length > 0));
+  // Header "N other tickets": with the ticket (perf Phase 2D), else from the Related read.
+  const sameRequesterCount = Number(ticket?.sameRequesterCount ?? related?.sameRequesterCount ?? 0) || 0;
   // Related tab badge (30 Sep 2026): explicit relations only — parent, children,
-  // links — facts, not suggestions. Fetched here so the tab shows it while closed.
-  const [linkCount, setLinkCount] = useState(0);
+  // links — facts, not suggestions. Perf Phase 2D: the badges come with the
+  // ticket (relationCounts) and the family / links / tasks lists load only when
+  // their tab opens — family and tasks each asked FreshService on every open.
+  // Opening Related re-counts from the lists (FreshService's own parent/child
+  // links included); a ticket without relationCounts (the counts failed) keeps
+  // the old eager read.
+  const [linkCountLive, setLinkCount] = useState(null);
+  useEffect(() => { setLinkCount(null); setTaskOpenCount(null); }, [ticketId]);
+  const linkCount = linkCountLive ?? ticket?.relationCounts?.links ?? 0;
+  const taskOpenCount = taskOpenCountLive ?? ticket?.relationCounts?.openTasks ?? 0;
+  const relationCountsMissing = Boolean(ticket) && (ticket.relationCounts?.links === null || ticket.relationCounts?.links === undefined);
+  const tasksCountMissing = Boolean(ticket) && (ticket.relationCounts?.openTasks === null || ticket.relationCounts?.openTasks === undefined);
+  const wantLinkLists = pageTab === 'links' || relationCountsMissing;
   useEffect(() => {
+    if (!wantLinkLists) return undefined;
     let cancelled = false;
     const safe = (fn) => Promise.resolve().then(fn).catch(() => null);
-    Promise.all([safe(() => ticketsAPI.family(ticketId)), safe(() => ticketsAPI.links(ticketId)), safe(() => ticketsAPI.tasks(ticketId))])
-      .then(([f, l, t]) => {
-        if (cancelled) return;
+    Promise.all([safe(() => ticketsAPI.family(ticketId)), safe(() => ticketsAPI.links(ticketId))])
+      .then(([f, l]) => {
+        if (cancelled || (!f && !l)) return;
         const fam = f?.data?.data || f?.data || {};
         const links = Array.isArray(l?.data) ? l.data : [];
         // Each related ticket once (14 Oct 2026): a FreshService child is also a
@@ -2542,12 +2731,19 @@ export default function TicketDetail() {
           ...links.map((x) => x.other?.id).filter(Boolean),
         ]);
         setLinkCount(ids.size);
-        // Open tasks for the Tasks badge before the tab is ever opened (the tab keeps it live after).
-        const tasks = t?.data?.data || t?.data;
-        if (Array.isArray(tasks)) setTaskOpenCount(tasks.filter((x) => x.status !== 'done').length);
       });
     return () => { cancelled = true; };
-  }, [ticketId, ticket?.updatedAt]);
+  }, [ticketId, ticket?.updatedAt, wantLinkLists]);
+  // Open tasks before the tab is opened, only when the ticket came without the count.
+  useEffect(() => {
+    if (!tasksCountMissing || pageTab === 'tasks') return undefined;
+    let cancelled = false;
+    Promise.resolve().then(() => ticketsAPI.tasks(ticketId)).then((t) => {
+      const tasks = t?.data?.data || t?.data;
+      if (!cancelled && Array.isArray(tasks)) setTaskOpenCount(tasks.filter((x) => x.status !== 'done').length);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [ticketId, tasksCountMissing, pageTab]);
 
   // ---- Verified solutions in this category (QA 09-22 #6) ----
   const [solutions, setSolutions] = useState(null);
@@ -2593,15 +2789,24 @@ export default function TicketDetail() {
   };
   // Bumped after a merge from the Related card so the list re-reads.
   const [relatedNonce, setRelatedNonce] = useState(0);
+  // Perf Phase 2D: related tickets are the Related tab's — read when it opens
+  // (the header's "N other tickets" rides on the ticket as sameRequesterCount).
+  // Once per ticket (and again after a merge from the card, fresh).
+  const relatedLoadedRef = useRef(null);
+  const relatedTabOpen = pageTab === 'links';
+  useEffect(() => { setRelated(null); relatedLoadedRef.current = null; }, [ticketId]);
   useEffect(() => {
+    if (!relatedTabOpen) return undefined;
+    const key = `${ticketId}:${relatedNonce}`;
+    if (relatedLoadedRef.current === key) return undefined;
     let cancelled = false;
     setRelated(null);
     try { setDupeDismissed(Boolean(sessionStorage.getItem(`tp_dupe_dismiss_${ticketId}`))); } catch { /* no-op */ }
-    ticketsAPI.related(ticketId)
-      .then((res) => { if (!cancelled) setRelated(res.data); })
+    ticketsAPI.related(ticketId, { fresh: relatedNonce > 0 })
+      .then((res) => { if (!cancelled) { relatedLoadedRef.current = key; setRelated(res.data); } })
       .catch(() => { if (!cancelled) setRelated({ sameRequester: [], nearDuplicates: [], similarByContent: [] }); });
     return () => { cancelled = true; };
-  }, [ticketId, relatedNonce]);
+  }, [ticketId, relatedNonce, relatedTabOpen]);
   // Merge from the Related card (17 Oct 2026): this ticket must be able to
   // receive a merge (Ticket Pulse–born, Open or Pending — mergeRules) and the
   // person a reviewer or admin; any related ticket of either origin can go in.
@@ -3746,14 +3951,14 @@ export default function TicketDetail() {
                             ].filter(Boolean))].join(' · ');
                             return role ? <p className="text-xs text-muted-foreground truncate" title={role}>{role}</p> : null;
                           })()}
-                          {ticket.requesterId && (related?.sameRequesterCount || 0) > 0 && (
+                          {ticket.requesterId && sameRequesterCount > 0 && (
                             <Link
                               to={`/tickets?requesterId=${ticket.requesterId}&requesterName=${encodeURIComponent(ticket.requester.name || '')}&status=any&created=all`}
                               title={`View all tickets from ${ticket.requester.name || 'this requester'}`}
                               className={`tp-focus-ring mt-1 inline-flex items-center gap-1 rounded text-[11px] font-semibold text-blue-700 hover:underline dark:text-blue-200 ${requesterOpen ? '' : 'max-sm:hidden'}`}
                             >
                               <History className="w-3 h-3 flex-shrink-0" aria-hidden="true" />
-                              {related.sameRequesterCount} other ticket{related.sameRequesterCount === 1 ? '' : 's'}
+                              {sameRequesterCount} other ticket{sameRequesterCount === 1 ? '' : 's'}
                               <ChevronRight className="w-3 h-3 flex-shrink-0" aria-hidden="true" />
                             </Link>
                           )}
@@ -3943,7 +4148,8 @@ export default function TicketDetail() {
                 scroll horizontally on narrow screens instead of clipping. */}
             <div role="tablist" aria-label="Ticket sections" className="flex items-end gap-1 border-b border-border mb-4 overflow-x-auto no-scrollbar print-hide">
               {[
-                { key: 'conversation', label: 'Conversation', icon: MessageSquare, count: conversationEntries.filter(isConversationEntry).length },
+                // Older messages not loaded yet still count (perf Phase 2D).
+                { key: 'conversation', label: 'Conversation', icon: MessageSquare, count: conversationEntries.filter(isConversationEntry).length + (hasEarlier ? (threadPage?.earlierCount || 0) : 0) },
                 { key: 'attachments', label: 'Attachments', icon: Paperclip, count: listedAttachments.length },
                 { key: 'approvals', label: 'Approvals', icon: CheckCircle2, count: new Set((ticket.approvals || []).map((a) => a.requestGroupId || `single-${a.id}`)).size },
                 { key: 'ai', label: 'AI & Routing', icon: Sparkles, count: (ticket.pipelineRuns || []).length },
@@ -4120,16 +4326,26 @@ export default function TicketDetail() {
                         onDismissed={() => showToast('emerald', 'Kept on this ticket')}
                         onError={(message) => showToast('red', message)}
                       />
+                      {/* Perf Phase 2D: a Replies / Notes filter only sees what is loaded. */}
+                      {hasEarlier && conversationTab !== 'all' && (
+                        <p className="mb-2 px-1 text-xs text-muted-foreground" data-testid="earlier-filter-note">{earlierHint(loadedFilteredCount)}</p>
+                      )}
+                      <p className="sr-only" role="status" aria-live="polite" data-testid="earlier-loaded-note">{earlierLoadedNote}</p>
                       {timeline.length === 0 ? (
-                        <div className="tp-surface rounded-xl p-6 text-center text-sm text-muted-foreground/75">
-                          Nothing here yet{canConverse && conversationTab === 'all' ? ' — start the conversation below.' : '.'}
-                          {' '}System events live under the History tab.
-                        </div>
+                        <>
+                          <div className="tp-surface rounded-xl p-6 text-center text-sm text-muted-foreground/75">
+                            Nothing here yet{canConverse && conversationTab === 'all' && !hasEarlier ? ' — start the conversation below.' : '.'}
+                            {' '}System events live under the History tab.
+                          </div>
+                          {hasEarlier && <div className="mt-3">{loadEarlierRow}</div>}
+                        </>
                       ) : (
                         <div className="rounded-2xl border border-border/70 bg-gradient-to-b from-muted/90 via-indigo-50/40 to-blue-50/40 dark:from-muted/40 dark:via-indigo-500/5 dark:to-blue-500/5 p-3 sm:p-4">
                           <ul className="space-y-5">
-                            {visibleTimeline.map((item, idx) => (
-                              <li key={`wrap-${item.e.id}`} id={`entry-${item.e.id}`} className="list-none scroll-mt-24 rounded-2xl transition-shadow duration-700">
+                            {/* One flat list: the "Load earlier" row keeps its key (and focus) as it moves. */}
+                            {visibleTimeline.flatMap((item, idx) => [
+                              ...(idx === loadEarlierAt ? [<li key="load-earlier" className="list-none">{loadEarlierRow}</li>] : []),
+                              <li key={`wrap-${item.e.id}`} id={`entry-${item.e.id}`} tabIndex={-1} className="list-none scroll-mt-24 rounded-2xl outline-none transition-shadow duration-700 focus-visible:ring-2 focus-visible:ring-ring">
                                 {folded && idx === 1 && (
                                   <div className="relative flex items-center justify-center py-1.5 mb-3.5" role="separator">
                                     <span aria-hidden="true" className="absolute inset-x-2 top-1/2 border-t border-dashed border-input" />
@@ -4188,8 +4404,8 @@ export default function TicketDetail() {
                                     />
                                   </ul>
                                 )}
-                              </li>
-                            ))}
+                              </li>,
+                            ])}
                           </ul>
                         </div>
                       )}

@@ -41,6 +41,9 @@ export function privateEntryIdsOf(entries) {
  *    inline picture).
  *  - `files`: everything else (the description's and public messages' files).
  * `entries`: the ticket's thread, to tell private entries from public ones.
+ * Perf Phase 2D: the page holds only the newest messages, so the server marks
+ * each file with `isPrivate` (from its entry) and that flag wins; the thread
+ * lookup is the fallback for files without it.
  */
 export function groupForwardAttachments(attachments, inlinePictureIds = null, entries = null) {
   const inline = inlinePictureIds instanceof Set ? inlinePictureIds : new Set(inlinePictureIds || []);
@@ -53,7 +56,8 @@ export function groupForwardAttachments(attachments, inlinePictureIds = null, en
     if (!a || a.id === undefined || a.id === null) continue;
     const entryId = a.threadEntryId;
     const onEntry = entryId !== undefined && entryId !== null;
-    if (onEntry && (privateIds.has(entryId) || (known && !known.has(entryId)))) { internal.push(a); continue; }
+    const flagged = typeof a.isPrivate === 'boolean';
+    if (flagged ? a.isPrivate : (onEntry && (privateIds.has(entryId) || (known && !known.has(entryId))))) { internal.push(a); continue; }
     const fromMessage = isImage(a) && (inline.has(a.id) || a.recurring === true || INLINE_NAME.test(String(a.fileName || '').trim()));
     (fromMessage ? pictures : files).push(a);
   }

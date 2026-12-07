@@ -4,6 +4,7 @@ import { ConditionsReview } from './ApprovalConditions';
 import { PersonAvatar, SafeHtml, timeAgo } from './ticketUi';
 import { useRequesterPhoto } from '../../hooks/useRequesterPhoto';
 import { cleanNoteText } from '../../utils/noteText';
+import { entryMeta } from '../../utils/threadEntryMeta';
 
 /**
  * An approval verdict in the ticket conversation (18 Sep 2026 redesign).
@@ -63,7 +64,7 @@ export function parseApprovalSentence(text) {
  * (23 Sep 2026). v1 payloads also carry category / approvers / note, which win.
  */
 export function parseApprovalRequest(entry) {
-  const raw = entry?.rawPayload || {};
+  const raw = entryMeta(entry);
   const text = String(entry?.bodyText || entry?.content || '').trim();
   const m = text.match(/^Approval requested\s*·\s*([\s\S]+?)\s*→\s*([\s\S]+?)\s+by\s+([\s\S]+?)(?:\s*·\s*([A-Z]{3}\s+[\d.,]+))?(?:\s+—\s+([\s\S]*))?$/);
   if (raw.kind === 'approval_event' && raw.event === 'requested') {
@@ -104,7 +105,7 @@ function Block({ label, labelClass = 'text-muted-foreground/75', children }) {
 
 export default function ApprovalEventCard({ entry, meta, body, nameForEmail = null }) {
   const request = meta?.label === 'Requested' ? parseApprovalRequest(entry) : null;
-  const parsed = request ? null : (entry?.rawPayload?.parts || parseApprovalSentence(entry?.bodyText || entry?.content));
+  const parsed = request ? null : (entryMeta(entry).parts || parseApprovalSentence(entry?.bodyText || entry?.content));
   // Every note reads as text: stored notes could carry "&nbsp;" and friends.
   const structured = parsed ? {
     ...parsed,

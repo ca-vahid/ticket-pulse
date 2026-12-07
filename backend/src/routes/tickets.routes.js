@@ -2090,12 +2090,21 @@ router.get('/:id', asyncHandler(async (req, res) => {
     // keeps suggestions to reviewers and admins never ships the AI runs (each
     // carries the ranked recommendation) to anyone else — View as included.
     // The check runs beside the read, not after it.
+    // Perf Phase 2D: the page gets the newest messages (threadView 'page') and
+    // the counts its closed tabs and header show, so the tab data itself loads
+    // only when that tab opens.
     const [loaded, hideAi] = await Promise.all([
-      ticketService.getTicket(ticketId, req.workspaceId, { reconcile }),
+      ticketService.getTicket(ticketId, req.workspaceId, { reconcile, threadView: 'page' }),
       hideAiSuggestionsFor(req.workspaceId, req.ticketActor),
     ]);
     let ticket = loaded;
     if (ticket && hideAi) ticket = withoutAiSuggestions(ticket);
+    if (ticket) {
+      const counts = await Promise.resolve()
+        .then(() => ticketService.detailSideCounts(ticket, req.workspaceId))
+        .catch(() => null);
+      if (counts) Object.assign(ticket, counts);
+    }
     // Parked (plans/PARKED_BUILD_PLAN.md): the active park rides on the ticket.
     if (ticket?.parkedUntil) ticket.park = parkView(await ticketParkService.activePark(ticketId));
     // QA 10-26 #2: the zone a park wakes in (the assignee's, else the
@@ -2153,6 +2162,18 @@ router.get('/:id', asyncHandler(async (req, res) => {
       workspace: elsewhere,
     });
   }
+}));
+
+// "Load earlier messages" (perf Phase 2D): GET /:id/thread?before=<cursor>
+// returns the page of messages just older than the cursor the page holds,
+// shaped like the detail's thread. 50 a page (limit ≤ 200).
+router.get('/:id/thread', asyncHandler(async (req, res) => {
+  const limit = req.query.limit !== undefined ? Number(req.query.limit) : undefined;
+  const page = await ticketService.getThreadPage(parseTicketId(req), req.workspaceId, {
+    before: req.query.before,
+    limit: Number.isFinite(limit) ? limit : undefined,
+  });
+  res.json({ success: true, data: page });
 }));
 
 // --------------------------------------------------------------- mutations
@@ -2267,7 +2288,8 @@ router.post('/:id/triage', asyncHandler(async (req, res) => {
 
 // Related tickets: provable relations + clearly-labeled near-duplicate hints.
 router.get('/:id/related', asyncHandler(async (req, res) => {
-  const related = await ticketService.relatedTickets(parseTicketId(req), req.workspaceId);
+  // Cached 10 min per ticket (perf Phase 2D); ?fresh=1 right after a merge or link change.
+  const related = await ticketService.relatedTickets(parseTicketId(req), req.workspaceId, { fresh: req.query.fresh === '1' });
   res.json({ success: true, data: related });
 }));
 
@@ -2758,6 +2780,13 @@ router.get('/:id/entries/:entryId/original', asyncHandler(async (req, res) => {
     success: true,
     data: { entryId: entry.id, html: original.html || null, text: original.text || null, truncated: original.truncated === true },
   });
+}));
+
+// The whole e-mail behind a requester reply whose quoted history was trimmed
+// (perf Phase 2D: no longer shipped inside every thread row).
+router.get('/:id/entries/:entryId/full-mail', asyncHandler(async (req, res) => {
+  const data = await ticketService.getQuotedOriginal(parseTicketId(req), req.workspaceId, req.params.entryId);
+  res.json({ success: true, data });
 }));
 
 // -------------------------------------------------------------- attachments

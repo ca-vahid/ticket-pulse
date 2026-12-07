@@ -3,6 +3,7 @@
  * section, the admin view and the ticket thread. Pure functions so the copy
  * is tested once.
  */
+import { entryMeta } from '../../utils/threadEntryMeta';
 
 export const PACIFIC_TZ = 'America/Vancouver';
 
@@ -231,9 +232,10 @@ export function errorText(err, fallback) {
  * or its rawPayload is read too.
  */
 export function personalKeyNameOf(entry) {
-  const sent = entry?.rawPayload?.sentWithApiKey;
+  const meta = entryMeta(entry);
+  const sent = meta.sentWithApiKey;
   if (sent && typeof sent === 'object' && String(sent.name || '').trim()) return String(sent.name).trim();
-  const via = entry?.via || entry?.rawPayload?.via || null;
+  const via = entry?.via || meta.via || null;
   if (!via || typeof via !== 'object') return null;
   if (via.kind && via.kind !== 'personal_key') return null;
   const name = String(via.keyName || '').trim();

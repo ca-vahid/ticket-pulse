@@ -1056,6 +1056,16 @@ export const ticketsAPI = {
     return await api.get(`/tickets/${id}/entries/${entryId}/original`);
   },
 
+  // Perf Phase 2D: "Load earlier messages" — { entries, page } older than the
+  // cursor the page holds (ticket.threadPage.before).
+  threadPage: async (id, before, { signal } = {}) => {
+    return await api.get(`/tickets/${id}/thread`, { params: { before }, ...(signal ? { signal } : {}) });
+  },
+  // The whole e-mail behind a requester reply whose quoted history was trimmed ({ entryId, html }).
+  entryFullMail: async (id, entryId) => {
+    return await api.get(`/tickets/${id}/entries/${entryId}/full-mail`);
+  },
+
   // AI-proposed replies (draft→approve)
   proposedReplies: async (id) => {
     return await api.get(`/tickets/${id}/proposed-replies`);
@@ -1246,8 +1256,9 @@ export const ticketsAPI = {
     return await api.post(`/tickets/${id}/noise`, { noise, resolve });
   },
 
-  related: async (id) => {
-    return await api.get(`/tickets/${id}/related`);
+  // Cached 10 min per ticket on the server; fresh=true right after a merge/link change.
+  related: async (id, { fresh = false } = {}) => {
+    return await api.get(`/tickets/${id}/related`, fresh ? { params: { fresh: 1 } } : undefined);
   },
 
   // Parked (plans/PARKED_BUILD_PLAN.md)

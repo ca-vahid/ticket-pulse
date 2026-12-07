@@ -25,6 +25,11 @@ const BACKFILL_PAUSE_MS = 500;
 
 let client = null;
 
+// queueEmbedding: ticket id -> workspace id, drained one at a time.
+const EMBED_QUEUE_MAX = 500;
+const embedQueued = new Map();
+let embedDraining = false;
+
 function getClient() {
   if (client) return client; // also the test seam (_setClient)
   if (!config.openai.apiKey) return null;
@@ -188,16 +193,53 @@ class TicketEmbeddingService {
   }
 
   /**
+   * Embed a ticket later, off the request (perf Phase 2D): the ticket page's
+   * related-tickets read never waits on the embedding API. One at a time, each
+   * ticket once while it waits; best-effort like upsertForTicket.
+   */
+  queueEmbedding(ticketId, workspaceId) {
+    const id = Number(ticketId);
+    if (!id || !isEmbeddingConfigured() || embedQueued.has(id)) return false;
+    if (embedQueued.size >= EMBED_QUEUE_MAX) return false;
+    embedQueued.set(id, workspaceId);
+    if (!embedDraining) {
+      embedDraining = true;
+      setImmediate(() => this._drainEmbedQueue());
+    }
+    return true;
+  }
+
+  async _drainEmbedQueue() {
+    try {
+      while (embedQueued.size) {
+        const [id, workspaceId] = embedQueued.entries().next().value;
+        await this.upsertForTicket(id, workspaceId);
+        embedQueued.delete(id);
+      }
+    } finally {
+      embedDraining = false;
+    }
+  }
+
+  /**
    * Top-N tickets similar by content. Returns [{ticketId, score}] sorted by
    * score desc; empty when unconfigured or the ticket has no embedding yet.
+   * `embedMissing` (default 'now', background callers): a ticket with no
+   * embedding is embedded first, waiting on the API. 'later' (the ticket
+   * page): queue it and answer without similarity; `pending` on the result
+   * array says so.
    */
-  async similarByContent(ticketId, workspaceId, { limit = 5, minScore = 0.5 } = {}) {
+  async similarByContent(ticketId, workspaceId, { limit = 5, minScore = 0.5, embedMissing = 'now' } = {}) {
     try {
       if (!isEmbeddingConfigured()) return [];
       let own = await prisma.ticketEmbedding.findUnique({
         where: { ticketId },
         select: { embedding: true, workspaceId: true },
       });
+      if (!own && embedMissing === 'later') {
+        this.queueEmbedding(ticketId, workspaceId);
+        return Object.assign([], { pending: true });
+      }
       if (!own) {
         await this.upsertForTicket(ticketId, workspaceId);
         own = await prisma.ticketEmbedding.findUnique({

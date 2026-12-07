@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Check, Copy, ExternalLink, ListFilter, Pencil, Sparkles } from 'lucide-react';
 import { formatDayTime, timeAgo } from './ticketUi';
+import { entryMeta } from '../../utils/threadEntryMeta';
 
 /**
  * Workflow-written "Field Card" notes (custom-fields activation Phase 1).
@@ -37,8 +38,8 @@ export function accentTones(accent) {
 
 /** Structured payload if this thread entry is a field card, else null. */
 export function fieldCardPayload(entry) {
-  const payload = entry?.rawPayload;
-  return payload && payload.kind === 'field_card' ? payload : null;
+  const payload = entryMeta(entry);
+  return payload.kind === 'field_card' ? payload : null;
 }
 
 const isUrlValue = (v) => typeof v === 'string' && /^https?:\/\/\S+$/i.test(v.trim());
