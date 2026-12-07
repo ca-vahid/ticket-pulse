@@ -110,6 +110,10 @@ jobs:
       - name: Vitest
         working-directory: frontend
         run: npx vitest run
+        env:
+          # Same clock as the backend jobs and production (BC, 2026e tz data).
+          TZ: America/Vancouver
+          ICU_TIMEZONE_FILES_DIR: ${{ github.workspace }}/backend/tzdata/2026e
 
       - name: Dark-token lint
         run: npm run lint:dark --prefix frontend

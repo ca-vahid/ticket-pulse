@@ -9,7 +9,7 @@
     "dev": "nodemon --exec \"node --max-old-space-size=4096\" src/app.js",
     "test": "node scripts/run-jest.mjs --coverage",
     "test:watch": "node scripts/run-jest.mjs --watch",
-    "lint": "eslint src/**/*.js",
+    "lint": "eslint \"src/**/*.js\"",
     "format": "prettier --write \"src/**/*.js\"",
     "audit:notification-workflows": "node scripts/audit-notification-workflow-mock-window.mjs",
     "audit:notification-workflow-payloads": "node scripts/audit-notification-workflow-payload-sanitization.mjs",

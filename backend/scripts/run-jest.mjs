@@ -13,6 +13,7 @@
  */
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 const tzDir = fileURLToPath(new URL('../tzdata/2026e', import.meta.url));
@@ -34,6 +35,11 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
 }
 
 child.on('exit', (code, signal) => {
-  if (signal) process.kill(process.pid, signal);
-  else process.exit(code ?? 1);
+  if (signal) {
+    // Never report success for a killed run: drop our own forwarding listener,
+    // then exit with the conventional 128 + signal number.
+    process.removeAllListeners(signal);
+    process.exit(128 + (os.constants.signals[signal] || 1));
+  }
+  process.exit(code ?? 1);
 });
