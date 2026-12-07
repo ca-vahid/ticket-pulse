@@ -979,6 +979,7 @@ model TicketProposedReply {
 
   @@index([ticketId, status])
   @@index([workspaceId, status, createdAt])
+  @@index([workflowRunId]) // log retention keep-check
   @@map("ticket_proposed_replies")
 }
 
@@ -2612,6 +2613,7 @@ model AiProviderAttempt {
 
   @@index([workspaceId, operation, startedAt])
   @@index([provider, startedAt])
+  @@index([startedAt]) // log retention (1 year)
   @@index([status])
   @@index([assignmentPipelineRunId])
   @@index([competencyAnalysisRunId])
@@ -2639,6 +2641,7 @@ model AiProviderHealthEvent {
   @@index([provider, createdAt])
   @@index([workspaceId, operation, createdAt])
   @@index([success, createdAt])
+  @@index([createdAt]) // log retention (1 year)
   @@map("ai_provider_health_events")
 }
 
@@ -2970,6 +2973,7 @@ model NotificationWorkflowRun {
   @@index([workspaceId, eventType, startedAt])
   @@index([workspaceId, executionMode, startedAt])
   @@index([workflowId, startedAt])
+  @@index([startedAt]) // log retention (1 year)
   @@index([ticketId])
   @@index([status])
   @@index([status, resumeAt])
@@ -3343,6 +3347,7 @@ model NotificationDelivery {
   @@index([eventType])
   @@index([notificationType])
   @@index([channel])
+  @@index([createdAt]) // log retention (1 year)
   @@index([workspaceId, providerMessageId], map: "notification_deliveries_ws_provider_message_id_idx")
   @@index([workspaceId, messageId], map: "notification_deliveries_ws_message_id_idx")
   @@map("notification_deliveries")
@@ -4151,6 +4156,7 @@ model TicketHandBack {
 
   @@index([workspaceId, createdAt], map: "idx_hand_backs_ws_created")
   @@index([ticketId], map: "idx_hand_backs_ticket")
+  @@index([pipelineRunId], map: "idx_hand_backs_pipeline_run") // log retention keep-check
   @@map("ticket_hand_backs")
 }
 
@@ -4570,6 +4576,7 @@ model AutoHelpPendingAck {
   updatedAt     DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   @@index([ticketId, status], map: "idx_auto_help_pending_acks_ticket_status")
+  @@index([workflowRunId], map: "idx_auto_help_pending_acks_workflow_run") // log retention keep-check
   @@map("auto_help_pending_acks")
 }
 
