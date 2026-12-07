@@ -27,7 +27,7 @@ import {
   useDemoLabel,
   useDemoMode,
 } from '../utils/demoMode';
-import { APP_VERSION } from '../data/changelog';
+import { APP_VERSION } from '../data/appVersion';
 import { syncAPI } from '../services/api';
 import { NAV_DESTINATIONS, useCanAccessSettings, useWorkspaceRole } from './nav/navDestinations';
 import SideRail from './nav/SideRail';
@@ -36,7 +36,7 @@ import LayoutControl from './nav/LayoutControl';
 import MotionControl from './nav/MotionControl';
 import { useRequesterPhoto } from '../hooks/useRequesterPhoto';
 import HeaderSearch from './nav/HeaderSearch';
-import ChangelogModal from './ChangelogModal';
+import ChangelogModal from './LazyChangelogModal';
 import { openV4Splash } from './v4/V4Splash';
 import { ViewAsDialog } from './ViewAsControl';
 

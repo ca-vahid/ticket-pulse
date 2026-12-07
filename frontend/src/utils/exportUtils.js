@@ -3,8 +3,11 @@
  * Supports CSV and rich XLSX (Excel) export with formatting
  */
 
-import * as XLSX from 'xlsx';
+// xlsx (~430 KB) is fetched on the first export click, not with the page
+// (perf plan Phase 2C). The export functions are async because of it.
 import { getTicketCategoryLabel } from './ticketFilter';
+
+const loadXLSX = () => import('xlsx');
 
 /**
  * Priority labels for display
@@ -220,7 +223,7 @@ export const buildSummaryData = (tickets, _technicians = []) => {
  * @param {Array} technicians - Array of technician objects
  * @param {string} filename - Filename without extension
  */
-export const exportToCSV = (tickets, technicians, filename) => {
+export const exportToCSV = async (tickets, technicians, filename) => {
   const data = formatTicketsForExport(tickets, technicians);
   if (data.length === 0) {
     alert('No tickets to export');
@@ -228,6 +231,7 @@ export const exportToCSV = (tickets, technicians, filename) => {
   }
 
   // Create worksheet and workbook
+  const XLSX = await loadXLSX();
   const ws = XLSX.utils.json_to_sheet(data);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Tickets');
@@ -272,7 +276,7 @@ const applyConditionalFormatting = (ws, data) => {
  * @param {string} filename - Filename without extension
  * @param {Object} options - Export options
  */
-export const exportToXLSX = (tickets, technicians, filename, _options = {}) => {
+export const exportToXLSX = async (tickets, technicians, filename, _options = {}) => {
   const data = formatTicketsForExport(tickets, technicians);
   if (data.length === 0) {
     alert('No tickets to export');
@@ -287,6 +291,7 @@ export const exportToXLSX = (tickets, technicians, filename, _options = {}) => {
   });
 
   // Create workbook
+  const XLSX = await loadXLSX();
   const wb = XLSX.utils.book_new();
 
   // Sheet 1: Tickets with data

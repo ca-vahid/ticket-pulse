@@ -3,7 +3,7 @@ import { useLocation } from 'react-router-dom';
 import { useDashboard } from '../contexts/DashboardContext';
 import { useWorkspace } from '../contexts/WorkspaceContext';
 import { applyWidth, useLayoutWidth } from '../contexts/LayoutContext';
-import { analyticsAPI, syncAPI, getGlobalExcludeNoise, setGlobalExcludeNoise } from '../services/api';
+import { analyticsAPI, syncAPI, getGlobalExcludeNoise, setGlobalExcludeNoise, withPhotosFromMap } from '../services/api';
 import AppShell, { APP_BACKGROUND_CLASS, APP_BACKGROUND_STYLE } from '../components/AppShell';
 import DashboardLoadingProgress from '../components/DashboardLoadingProgress';
 import DemoModeToggle from '../components/DemoModeToggle';
@@ -23,6 +23,7 @@ import { getHolidayTooltip, getHolidayInfo, registerDynamicHolidays } from '../u
 import api from '../services/api';
 import { usePrefetch } from '../hooks/usePrefetch';
 import { useVisibleInterval } from '../hooks/useVisibleInterval';
+import { useTechnicianPhotos } from '../hooks/useTechnicianPhotos';
 import { useDashboardAccess } from '../components/nav/navDestinations';
 import { aiAssignedShare, assignerKind, assignerNamesOf } from '../utils/assignerKind';
 import {
@@ -64,6 +65,9 @@ export default function Dashboard() {
     forceRefreshNoCache,
   } = useDashboard();
   const { currentWorkspace } = useWorkspace();
+  // Perf Phase 2C: rows arrive without photos; avatars fill in from the shared
+  // photo map when it lands (the rows never wait for it).
+  const technicianPhotos = useTechnicianPhotos(currentWorkspace?.id);
   // QA 11-19 item 2: an agent an admin let see the Dashboard reads it only —
   // no hide/unhide, no sync controls, no sync polling.
   const { viewOnly } = useDashboardAccess();
@@ -822,11 +826,11 @@ export default function Dashboard() {
     : viewMode === 'weekly'
       ? (weeklyData?.statistics || {})
       : (dashboardData?.statistics || {});
-  const technicians = viewMode === 'weekly'
+  const technicians = withPhotosFromMap(viewMode === 'weekly'
     ? (weeklyData?.technicians || [])
     : viewMode === 'monthly'
       ? (monthlyData?.technicians || dashboardData?.technicians || [])
-      : (dashboardData?.technicians || []);
+      : (dashboardData?.technicians || []), technicianPhotos);
   const responseCategoryMode = viewMode === 'weekly'
     ? weeklyData?.categoryMode
     : viewMode === 'monthly'

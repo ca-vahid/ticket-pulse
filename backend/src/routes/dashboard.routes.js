@@ -145,7 +145,9 @@ async function enrichTimelineTicketsWithHistory(technicians, workspaceId) {
     prisma.ticketAssignmentEpisode.findMany({
       where: { workspaceId, ticketId: { in: ids } },
       orderBy: { startedAt: 'asc' },
-      include: { technician: { select: { id: true, name: true, photoUrl: true } } },
+      // No photoUrl (perf Phase 2C): every episode used to carry the holder's
+      // ~11 KB data URL; the web app fills avatars from /tickets/meta/photos.
+      include: { technician: { select: { id: true, name: true } } },
     }),
     prisma.ticketActivity.findMany({
       where: {
@@ -163,7 +165,6 @@ async function enrichTimelineTicketsWithHistory(technicians, workspaceId) {
       id: episode.id,
       techId: episode.technicianId,
       techName: episode.technician?.name || null,
-      techPhotoUrl: episode.technician?.photoUrl || null,
       startedAt: episode.startedAt,
       endedAt: episode.endedAt,
       startMethod: episode.startMethod,
@@ -908,7 +909,8 @@ router.get(
           id: t.id,
           name: t.name,
           email: t.email,
-          photoUrl: t.photoUrl,
+          // No photoUrl (perf Phase 2C): the web app merges photos from the
+          // shared, cached GET /api/tickets/meta/photos map.
           isActive: t.isActive,
           timezone: t.timezone,
           location: t.location,
@@ -932,7 +934,7 @@ router.get(
  *   - month:      monthly mode — YYYY-MM
  *   - timezone:   IANA timezone (default: America/Vancouver)
  *
- * Response: { technicians: [{ id, name, photoUrl, timezone, workStartTime, workEndTime, avoidance }] }
+ * Response: { technicians: [{ id, name, timezone, workStartTime, workEndTime, avoidance }] }
  */
 router.get(
   '/timeline',
@@ -1009,7 +1011,7 @@ router.get(
           id: tech.id,
           name: tech.name,
           email: tech.email,
-          photoUrl: tech.photoUrl,
+          // No photoUrl (perf Phase 2C): photos come from /tickets/meta/photos.
           timezone: tech.timezone,
           workStartTime: tech.workStartTime || null,
           workEndTime: tech.workEndTime || null,
@@ -1131,7 +1133,7 @@ router.get(
         id: tech.id,
         name: tech.name,
         email: tech.email,
-        photoUrl: tech.photoUrl,
+        // No photoUrl (perf Phase 2C): photos come from /tickets/meta/photos.
         timezone: tech.timezone,
         categoryMode: getCategoryMode(req.workspaceId),
         tickets: monthTickets.map((ticket) => transformTicket(ticket, req.workspaceId)),

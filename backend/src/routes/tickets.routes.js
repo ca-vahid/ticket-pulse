@@ -374,6 +374,10 @@ router.get('/department-map', asyncHandler(async (_req, res) => {
 router.get('/meta/photos', asyncHandler(async (req, res) => {
   const technicians = await ticketService.getTechnicianPhotos(req.workspaceId);
   res.set('Cache-Control', 'private, max-age=600');
+  // Perf Phase 2C review: the workspace rides a header, so the browser cache
+  // must key on it (the client also puts ?ws=<id> in the URL) — a cached map
+  // can never answer for another workspace.
+  res.vary('X-Workspace-Id');
   res.json({ success: true, data: { technicians } });
 }));
 

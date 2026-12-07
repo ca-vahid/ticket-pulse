@@ -948,7 +948,7 @@ function buildCategoryHierarchy(rows, mode) {
   ];
 }
 
-function buildCategoryAgentLens(createdTickets = [], workspaceId, totalCreated = 0, technicianPhotos = new Map()) {
+function buildCategoryAgentLens(createdTickets = [], workspaceId, totalCreated = 0) {
   const byAgent = new Map();
 
   const ensureAgent = (ticket) => {
@@ -958,7 +958,8 @@ function buildCategoryAgentLens(createdTickets = [], workspaceId, totalCreated =
       byAgent.set(key, {
         technicianId: techId,
         name: ticket.assignedTech?.name || 'Unassigned',
-        photoUrl: (techId && technicianPhotos.get(techId)) || null,
+        // No photoUrl (perf Phase 2C): the web app reads photos from the
+        // shared, cached GET /api/tickets/meta/photos map by technicianId.
         totalCreated: 0,
         categories: new Map(),
         topCategories: new Map(),
@@ -1073,7 +1074,6 @@ export function buildCategoryIntelligence({
   previousCreatedTickets = [],
   pipelineRuns = [],
   serviceAccountNames = [],
-  technicianPhotos = new Map(),
   // Phase 8b: per-workspace open-scope names resolved ONCE by the caller —
   // this builder loops per ticket and must stay synchronous.
   openStatuses = OPEN_STATUSES,
@@ -1170,7 +1170,7 @@ export function buildCategoryIntelligence({
     },
     rows,
     hierarchy: buildCategoryHierarchy(rows, categoryMode),
-    agentLens: buildCategoryAgentLens(createdTickets, workspaceId, totalCreated, technicianPhotos),
+    agentLens: buildCategoryAgentLens(createdTickets, workspaceId, totalCreated),
     trend,
     pressure: rows.map((row) => ({
       key: row.key,
@@ -1405,16 +1405,6 @@ async function _fetchOpenTicketsUncached(workspaceId, excludeNoise, categoryWher
       requester: { select: { name: true, email: true } },
     },
   });
-}
-
-// Small per-workspace id → photoUrl map so responses can attach avatars
-// without dragging the ~11KB data URLs through every ticket row.
-async function getTechnicianPhotoMap(workspaceId, signal = null) {
-  const rows = await withCache(workspaceId, 'shared:techPhotos', {}, () => prisma.technician.findMany({
-    where: { workspaceId },
-    select: { id: true, photoUrl: true },
-  }), { ttlMs: 5 * 60_000, staleMaxMs: 0, atomic: true, signal });
-  return new Map(rows.map((t) => [t.id, t.photoUrl || null]));
 }
 
 async function periodCounts(workspaceId, rangeInfo, excludeNoise, period = 'current', categoryWhere = {}, signal = null) {
@@ -1857,7 +1847,6 @@ export async function getCategoryIntelligence(workspaceId, query = {}, options =
       previousCreatedTickets,
       pipelineRuns,
       serviceAccountNames,
-      technicianPhotos,
     ] = await Promise.all([
       fetchCreatedTickets(workspaceId, rangeInfo, excludeNoise, categoryFilter.where, signal),
       fetchRangeTickets(workspaceId, rangeInfo, excludeNoise, categoryFilter.where, signal),
@@ -1882,7 +1871,6 @@ export async function getCategoryIntelligence(workspaceId, query = {}, options =
         },
       }),
       getAssignerNamesFor(workspaceId),
-      getTechnicianPhotoMap(workspaceId, signal),
     ]);
     throwIfAborted(signal);
 
@@ -1896,7 +1884,6 @@ export async function getCategoryIntelligence(workspaceId, query = {}, options =
       previousCreatedTickets,
       pipelineRuns,
       serviceAccountNames,
-      technicianPhotos,
       openStatuses: await openStatusesFor(workspaceId),
     });
 

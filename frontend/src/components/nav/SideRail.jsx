@@ -7,6 +7,7 @@ import { useApprovalCount } from '../../hooks/useApprovalCount';
 import { useAvailabilityApprovalCount } from '../../hooks/useAvailabilityApprovalCount';
 import { useApprovalsWaitingOnMe } from '../../hooks/useApprovalsWaitingOnMe';
 import { useAuth } from '../../contexts/AuthContext';
+import { prefetchRoute } from '../../routes/lazyPages';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 
 // Fixed left navigation rail for desktop (hidden below md — phones use
@@ -129,6 +130,9 @@ export default function SideRail() {
         key={dest.id}
         type="button"
         onClick={() => { if (!isActive) navigate(dest.path); else if (!onSectionHome) navigate(sectionHome(dest)); }}
+        // Prefetch on intent: the page's chunk starts loading on hover / focus.
+        onPointerEnter={() => prefetchRoute(dest.path)}
+        onFocus={() => prefetchRoute(dest.path)}
         aria-current={isActive ? 'page' : undefined}
         title={`${isActive && !onSectionHome ? `Back to ${dest.label}` : dest.hint ? `${dest.label} — ${dest.hint}` : dest.label}${waitingWords}`}
         className={cn(
@@ -224,6 +228,8 @@ export default function SideRail() {
             <button
               type="button"
               onClick={() => { if (!settingsActive) navigate('/settings'); }}
+              onPointerEnter={() => prefetchRoute('/settings')}
+              onFocus={() => prefetchRoute('/settings')}
               aria-current={settingsActive ? 'page' : undefined}
               title="Settings"
               className={cn(

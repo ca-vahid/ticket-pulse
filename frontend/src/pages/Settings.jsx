@@ -1,4 +1,4 @@
-import { Fragment, useState, useEffect, useRef } from 'react';
+import { Fragment, Suspense, useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'motion/react';
 import { useSettings } from '../contexts/SettingsContext';
@@ -67,10 +67,16 @@ import {
 import {
   COMPANY_WIDE_SETTINGS_MESSAGE, CompanyWideReadOnlyNote, DashboardSettingsSection, SyncSettingsSection,
 } from '../components/settings/CompanyWideSettingsSections';
-import { AssignmentConfigPanel } from './AssignmentReview';
 import { filterSettingsNavItems, resolveActiveSettingsItem, resolveSettingsAlias } from './settingsNav';
 import { useWorkspaceRole } from '../components/nav/navDestinations';
 import useSettingsSectionHash from '../hooks/useSettingsSectionHash';
+import ErrorBoundary from '../components/ErrorBoundary';
+import { lazyRoute } from '../utils/lazyRoute';
+
+// The AI & Routing section reuses Assignment Review's config panel. Importing it
+// statically pulled the whole Assignment Review page (~680 KB) into Settings;
+// now it loads with that section (perf plan Phase 2C).
+const AssignmentConfigPanel = lazyRoute(() => import('./AssignmentReview'), { pick: 'AssignmentConfigPanel' });
 
 export default function Settings() {
   const navigate = useNavigate();
@@ -1516,7 +1522,11 @@ export default function Settings() {
                   here from Assignment Review's Configuration tab). */}
                 {activeSectionId === 'ai-routing' && (
                   <div className="p-6">
-                    <AssignmentConfigPanel workspaceTimezone={currentWorkspace?.defaultTimezone || 'America/Vancouver'} />
+                    <ErrorBoundary variant="inline" label="AI & Routing section">
+                      <Suspense fallback={<div className="flex justify-center py-16" role="status" aria-label="Loading AI & Routing"><Activity className="h-6 w-6 animate-spin text-primary" aria-hidden="true" /></div>}>
+                        <AssignmentConfigPanel workspaceTimezone={currentWorkspace?.defaultTimezone || 'America/Vancouver'} />
+                      </Suspense>
+                    </ErrorBoundary>
                   </div>
                 )}
 

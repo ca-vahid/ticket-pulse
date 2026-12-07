@@ -31,7 +31,8 @@ router.get(
       id: tech.id,
       name: tech.name,
       email: tech.email,
-      photoUrl: tech.photoUrl,
+      // No photoUrl (perf Phase 2C): the web app merges photos from the
+      // shared, cached GET /api/tickets/meta/photos map.
       location: tech.location,
       timezone: tech.timezone,
       showOnMap: tech.showOnMap,

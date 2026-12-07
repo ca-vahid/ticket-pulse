@@ -1,8 +1,7 @@
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createContext, Suspense, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useSearchParams } from 'react-router-dom';
 import { Drawer } from 'vaul';
-import { DayPicker } from 'react-day-picker';
 import {
   endOfMonth, endOfWeek, format, startOfMonth, startOfWeek, startOfYear, subMonths, subWeeks,
 } from 'date-fns';
@@ -20,6 +19,12 @@ import { useTicketTypes } from '../../hooks/useTicketTypes';
 import { rememberRequesterName, useRequesterNames } from './requesterNames';
 import { listSearchText } from './listSearch';
 import 'react-day-picker/style.css';
+import ErrorBoundary from '../ErrorBoundary';
+import { lazyRoute } from '../../utils/lazyRoute';
+
+// The range calendar (react-day-picker + its date library, ~100 KB) loads when
+// 'Between days...' is opened, not with the ticket list (perf plan Phase 2C).
+const DayPicker = lazyRoute(() => import('react-day-picker'), { pick: 'DayPicker' });
 
 // Approval facet (16 Sep 2026): one pick, mirrors the API's `approval` param.
 const APPROVAL_FILTERS = [
@@ -1733,7 +1738,7 @@ export default function TicketFilterRail({ meta, stats = null, facets = null, ca
             )}
             {showCalendar && (
               <div className="tp-rail-calendar rounded-lg border border-border/60 bg-muted/30 p-1">
-                <DayPicker
+                <ErrorBoundary variant="inline" label="calendar"><Suspense fallback={<div className="h-64" role="status" aria-label="Loading calendar" />}><DayPicker
                   mode="range"
                   numberOfMonths={1}
                   weekStartsOn={1}
@@ -1745,7 +1750,7 @@ export default function TicketFilterRail({ meta, stats = null, facets = null, ca
                     });
                   }}
                   disabled={{ after: new Date() }}
-                />
+                /></Suspense></ErrorBoundary>
               </div>
             )}
           </Section>

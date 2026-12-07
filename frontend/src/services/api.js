@@ -361,7 +361,8 @@ export const dashboardAPI = {
       const dateStr = typeof date === 'string' ? date : formatDateLocal(date);
       params.date = dateStr;
     }
-    return await api.get('/dashboard', { params: applyNoiseParam(params) });
+    // Photos: from the shared photo map, never awaited (perf Phase 2C).
+    return withCachedPeoplePhotos(api.get('/dashboard', { params: applyNoiseParam(params) }));
   },
 
   getTechnician: async (id, timezone = 'America/Vancouver', date = null) => {
@@ -409,7 +410,7 @@ export const dashboardAPI = {
       const dateStr = typeof weekStart === 'string' ? weekStart : formatDateLocal(weekStart);
       params.weekStart = dateStr;
     }
-    return await api.get('/dashboard/weekly', { params: applyNoiseParam(params) });
+    return withCachedPeoplePhotos(api.get('/dashboard/weekly', { params: applyNoiseParam(params) }));
   },
 
   getTechnicianWeekly: async (id, weekStart = null, timezone = 'America/Vancouver') => {
@@ -440,7 +441,7 @@ export const dashboardAPI = {
     if (period.date)      params.date      = period.date;
     if (period.weekStart) params.weekStart  = period.weekStart;
     if (period.month)     params.month      = period.month;
-    return await api.get('/dashboard/timeline', { params: applyNoiseParam(params) });
+    return withPeoplePhotos(api.get('/dashboard/timeline', { params: applyNoiseParam(params) }), 'technicians', mergeTimelinePhotos);
   },
 
   getTechnicianCSAT: async (id) => {
@@ -452,7 +453,7 @@ export const dashboardAPI = {
    * Returns { technicians: [{ id, name, email, photoUrl, timezone, ... }] }.
    */
   getTechnicianList: async () => {
-    return await api.get('/dashboard/technicians');
+    return withPeoplePhotos(api.get('/dashboard/technicians'));
   },
 
   /**
@@ -474,7 +475,7 @@ export const dashboardAPI = {
       const dateStr = typeof monthStart === 'string' ? monthStart : formatDateLocal(monthStart);
       params.monthStart = dateStr;
     }
-    return await api.get('/dashboard/monthly', { params: applyNoiseParam(params) });
+    return withCachedPeoplePhotos(api.get('/dashboard/monthly', { params: applyNoiseParam(params) }));
   },
 };
 
@@ -846,7 +847,9 @@ export function technicianPhotoMap() {
   const hit = technicianPhotoCache.get(key);
   if (hit?.map && Date.now() - hit.at < hit.ttl) return Promise.resolve(hit.map);
   if (hit?.pending) return hit.pending;
-  const pending = api.get('/tickets/meta/photos')
+  // ?ws= keys the browser's HTTP cache per workspace (the workspace itself
+  // rides X-Workspace-Id; the server also sends Vary on it).
+  const pending = api.get('/tickets/meta/photos', { params: { ws: _workspaceId ?? undefined } })
     .then((res) => {
       const map = new Map();
       for (const t of res?.data?.technicians || []) {
@@ -882,6 +885,89 @@ export function mergeMetaPhotos(res, photos) {
       ...data,
       ...(Array.isArray(data.technicians) ? { technicians: data.technicians.map((t) => fillPhoto(t, t?.id, photos)) } : {}),
       ...(Array.isArray(data.members) ? { members: data.members.map((m) => (m?.technicianId ? fillPhoto(m, m.technicianId, photos) : m)) } : {}),
+    },
+  };
+}
+
+/**
+ * Perf Phase 2C: the same for any response listing people by `id` under
+ * `data[key]` — the dashboard (daily/weekly/monthly), Timeline Explorer, the
+ * technician picker list and the agent map no longer embed photos either.
+ */
+export function mergePeoplePhotos(res, photos, key = 'technicians') {
+  const rows = res?.data?.[key];
+  if (!Array.isArray(rows) || !photos?.size) return res;
+  return {
+    ...res,
+    data: { ...res.data, [key]: rows.map((person) => fillPhoto(person, person?.id, photos)) },
+  };
+}
+
+/** Run a people request and the (cached) photo map side by side, then merge. */
+export async function withPeoplePhotos(request, key = 'technicians', merge = mergePeoplePhotos) {
+  const [res, photos] = await Promise.all([request, technicianPhotoMap()]);
+  return merge(res, photos, key);
+}
+
+/** The photo map if it is already cached and fresh for this workspace/mode, else null. */
+export function cachedTechnicianPhotoMap() {
+  const hit = technicianPhotoCache.get(`${String(_workspaceId ?? '')}|${photoCacheMode()}`);
+  return hit?.map && Date.now() - hit.at < hit.ttl ? hit.map : null;
+}
+
+/**
+ * The dashboard never waits on photos (perf Phase 2C review): rows come back
+ * as soon as the server answers, merged only if the map is already cached;
+ * otherwise the map is fetched in the background and the Dashboard page fills
+ * avatars when it lands (useTechnicianPhotos).
+ */
+export async function withCachedPeoplePhotos(request, key = 'technicians') {
+  const res = await request;
+  const photos = cachedTechnicianPhotoMap();
+  if (photos) return mergePeoplePhotos(res, photos, key);
+  technicianPhotoMap().catch(() => {}); // warm it; never blocks or fails the rows
+  return res;
+}
+
+/** Fill `photoUrl` on people rows from a photo map, at render time. Same input → same output object. */
+const renderMergeCache = new WeakMap(); // rows → { photos, out }
+export function withPhotosFromMap(rows, photos) {
+  if (!Array.isArray(rows) || !photos?.size) return rows;
+  const hit = renderMergeCache.get(rows);
+  if (hit && hit.photos === photos) return hit.out;
+  const out = rows.map((person) => fillPhoto(person, person?.id, photos));
+  renderMergeCache.set(rows, { photos, out });
+  return out;
+}
+
+/**
+ * Timeline Explorer: the technicians, plus each ticket's ownership episodes
+ * (`techPhotoUrl` by `techId`) — they used to carry one data URL per episode.
+ */
+export function mergeTimelinePhotos(res, photos) {
+  const merged = mergePeoplePhotos(res, photos);
+  const technicians = merged?.data?.technicians;
+  if (!photos?.size || !Array.isArray(technicians)) return merged;
+  const fillEpisode = (ep) => {
+    if (!ep || ep.techPhotoUrl) return ep;
+    const url = photos.get(Number(ep.techId));
+    return url ? { ...ep, techPhotoUrl: url } : ep;
+  };
+  const fillTicket = (ticket) => (Array.isArray(ticket?.assignmentEpisodes)
+    ? { ...ticket, assignmentEpisodes: ticket.assignmentEpisodes.map(fillEpisode) }
+    : ticket);
+  const fillDay = (day) => ({
+    ...day,
+    ...(Array.isArray(day?.tickets) ? { tickets: day.tickets.map(fillTicket) } : {}),
+    ...(Array.isArray(day?.extendedTickets) ? { extendedTickets: day.extendedTickets.map(fillTicket) } : {}),
+  });
+  return {
+    ...merged,
+    data: {
+      ...merged.data,
+      technicians: technicians.map((tech) => (Array.isArray(tech?.avoidance?.days)
+        ? { ...tech, avoidance: { ...tech.avoidance, days: tech.avoidance.days.map(fillDay) } }
+        : tech)),
     },
   };
 }
@@ -1918,7 +2004,8 @@ export const sseAPI = {
 export const visualsAPI = {
   getAgents: async ({ includeInactive = false } = {}) => {
     const params = includeInactive ? { includeInactive: 'true' } : {};
-    return await api.get('/visuals/agents', { params });
+    // Photos from the shared photo map (perf Phase 2C), not inside the rows.
+    return withPeoplePhotos(api.get('/visuals/agents', { params }), 'agents');
   },
 
   updateAgentLocation: async (agentId, location) => {

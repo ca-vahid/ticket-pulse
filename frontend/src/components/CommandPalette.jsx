@@ -9,8 +9,8 @@ import { searchAPI, ticketsAPI } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../contexts/WorkspaceContext';
 import { useWorkspaceRole } from './nav/navDestinations';
-import { APP_VERSION } from '../data/changelog';
-import ChangelogModal from './ChangelogModal';
+import { APP_VERSION } from '../data/appVersion';
+import ChangelogModal from './LazyChangelogModal';
 import { getRecentSearches, getRecentTickets, rememberSearch } from '../utils/recentSearches';
 
 /**
