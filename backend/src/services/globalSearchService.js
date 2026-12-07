@@ -1,9 +1,13 @@
+import { Prisma } from '@prisma/client';
 import prisma from './prisma.js';
 import ticketService from './ticketService.js';
+import statusService from './statusService.js';
+import { createdWindowStart } from '../utils/createdWindow.js';
 import { ticketDisplayRef } from '../utils/ticketOrigin.js';
 import { requesterTitle } from '../utils/requesterTitle.js';
 import { departmentOf, cityOf } from '../utils/requesterDepartment.js';
 import { getDepartmentMap } from './departmentMapService.js';
+import logger from '../utils/logger.js';
 
 /**
  * Multi-entity search behind GET /api/search (QA 08-04 #2, Phase 7).
@@ -61,9 +65,223 @@ export const RECENT_HISTORY_WINDOW = '365d';
 const DEPARTMENT_CACHE_TTL_MS = 5 * 60_000;
 const departmentCache = new Map(); // workspaceId -> { names, at } | { pending }
 
-/** Test hook: forget cached department lists. */
+// Perf Phase 3G: conversation search reads ticket_thread_search when switched
+// on. OFF until the backfill is verified. Env THREAD_SEARCH_TABLE=off always
+// wins; env =on or app_settings `thread_search_table` = 'on' asks for it
+// (the setting needs no restart). Asking is not enough: the table path is
+// used only while its GIN index (built CONCURRENTLY after the backfill by
+// `backfill-thread-search.mjs --build-index`) exists and is VALID — without it
+// every search would seq-scan the table. The answer is cached a minute per
+// process, index check included.
+//
+// One known difference between the two sources: the table parses only the
+// first 100,000 characters of a body (the trigger's cut, so a huge pasted log
+// can never exceed Postgres' 1 MB tsvector limit and fail the thread write).
+// A word that appears only past that point in such a body is found by the
+// old query and not by the table. Bodies that long are pasted logs, rarely.
+export const THREAD_SEARCH_SETTING_KEY = 'thread_search_table';
+export const THREAD_SEARCH_INDEX = 'ticket_thread_search_tsv_idx';
+const THREAD_SEARCH_SWITCH_TTL_MS = 60_000;
+const THREAD_SEARCH_INDEX_SQL = `SELECT i.indisvalid AS valid
+  FROM pg_index i
+  JOIN pg_class c ON c.oid = i.indexrelid
+  WHERE c.relname = '${THREAD_SEARCH_INDEX}'
+    AND c.relnamespace = (SELECT n.oid FROM pg_namespace n WHERE n.nspname = current_schema())`;
+let threadSearchSwitch = null; // { on, at, env }
+let lastThreadSearchWarnAt = 0;
+let warnedIndexNotValid = false;
+
+const switchValue = (raw) => {
+  const v = String(raw ?? '').trim().toLowerCase();
+  if (['on', 'true', '1', 'yes'].includes(v)) return true;
+  if (['off', 'false', '0', 'no'].includes(v)) return false;
+  return null;
+};
+
+/** Does the GIN index exist and is it valid (not a failed CONCURRENTLY build)? Never throws. */
+async function threadSearchIndexValid() {
+  try {
+    if (typeof prisma.$queryRawUnsafe !== 'function') return false;
+    const rows = await prisma.$queryRawUnsafe(THREAD_SEARCH_INDEX_SQL);
+    return rows?.[0]?.valid === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Is the ticket_thread_search path switched on (and usable)? Never throws; unknown = off. */
+export async function threadSearchTableOn(now = Date.now()) {
+  const fromEnv = switchValue(process.env.THREAD_SEARCH_TABLE);
+  if (fromEnv === false) return false;
+  if (threadSearchSwitch && threadSearchSwitch.env === fromEnv && now - threadSearchSwitch.at < THREAD_SEARCH_SWITCH_TTL_MS) {
+    return threadSearchSwitch.on;
+  }
+  let requested = fromEnv === true;
+  if (!requested) {
+    try {
+      if (typeof prisma.appSettings?.findUnique === 'function') {
+        const row = await prisma.appSettings.findUnique({ where: { key: THREAD_SEARCH_SETTING_KEY }, select: { value: true } });
+        requested = switchValue(row?.value) === true;
+      }
+    } catch {
+      requested = false;
+    }
+  }
+  let on = false;
+  if (requested) {
+    on = await threadSearchIndexValid();
+    if (!on && !warnedIndexNotValid) {
+      warnedIndexNotValid = true;
+      logger.warn(`Conversation search: thread_search_table is on but ${THREAD_SEARCH_INDEX} is missing or invalid — using the old query (run backfill-thread-search.mjs --build-index)`);
+    }
+    if (on) warnedIndexNotValid = false;
+  }
+  threadSearchSwitch = { on, at: now, env: fromEnv };
+  return on;
+}
+
+/** Raw conversation-search rows → the section's { total, totalCapped?, rows } (same for both queries). */
+function shapeConversationRows(rows) {
+  const counted = rows.length ? Number(rows[0].total) : 0;
+  const total = Math.min(counted, COUNT_CAP);
+  return {
+    total,
+    ...(counted > COUNT_CAP ? { totalCapped: true } : {}),
+    rows: rows.map((r) => ({
+      id: r.entry_id === null ? `t-${r.ticket_id}` : Number(r.entry_id),
+      entryId: r.entry_id === null ? null : Number(r.entry_id),
+      ticketId: Number(r.ticket_id),
+      displayRef: ticketDisplayRef({ id: r.ticket_id, origin: r.origin, nativeNumber: r.native_number, freshserviceTicketId: r.freshservice_ticket_id }),
+      subject: r.subject,
+      status: r.status,
+      where: r.event_type === 'description' ? 'description' : 'conversation',
+      authorName: r.actor_name || null,
+      at: r.occurred_at,
+      snippet: r.snippet || '',
+    })),
+  };
+}
+
+/**
+ * D1 for message text: the window start (the ticket section's own 12 months,
+ * createdWindowStart(RECENT_HISTORY_WINDOW)) and the workspace's open-work
+ * status names — the same Open + Pending bases listTickets' createdWithin
+ * keeps regardless of age. The registry lookup is cached 60 s and already
+ * falls back to the canonical names; the catch is belt and braces.
+ */
+async function conversationWindow(workspaceId) {
+  let openNames;
+  try {
+    openNames = await statusService.statusNamesForBase(workspaceId, ['Open', 'Pending']);
+  } catch {
+    openNames = null;
+  }
+  if (!Array.isArray(openNames) || !openNames.length) openNames = ['Open', 'Pending'];
+  return { start: createdWindowStart(RECENT_HISTORY_WINDOW), openNames };
+}
+
+/**
+ * The conversation-search SQL. `source` picks where the message half ranks:
+ * 'entries' (the 4.4.48 query: re-parses ticket_thread_entries.body_text) or
+ * 'table' (Phase 3G: the stored tsv in ticket_thread_search, no re-parse; the
+ * 1.65 GB entries table is only joined for the 7 picked rows' actor, event
+ * type and snippet). Everything else is the same text for both.
+ *
+ * `recent` = null searches all history; otherwise { start, openNames } keeps
+ * a message when it was written since `start` OR its ticket is open work, and
+ * a ticket description when the ticket was created since `start` OR is open
+ * (exactly the ticket section's rule).
+ *
+ * Why a hashed IN-list for "its ticket is open" (rather than a UNION of a
+ * recent branch and an open-ticket branch, or a correlated EXISTS): the GIN
+ * match is the only selective condition, so both branches would bitmap-scan
+ * the same GIN entries twice. With the window as an OR in the scan's filter,
+ * the open-ticket id set is computed once per query (indexed by tickets
+ * (workspace_id, status); a few thousand ints at most) and Postgres runs it as
+ * a hashed SubPlan — one hash probe per matched row, no per-row lookup. The
+ * filter reads only fixed-width columns, and ts_rank (the costly part: a
+ * detoast, or a full re-parse on the old source) is computed only for rows
+ * that pass it, so the window also makes ranking cheaper.
+ *
+ * No privacy filter (decided 7 Dec 2026: header search is staff-only and
+ * staff read internal notes anyway).
+ */
+export function buildConversationSql({ workspaceId, q, recent = null, source = 'entries' }) {
+  const tsq = Prisma.sql`plainto_tsquery('english', ${q})`;
+  const hasOpen = Boolean(recent?.openNames?.length);
+  const openTicketIds = hasOpen
+    ? Prisma.sql`SELECT ot.id FROM tickets ot WHERE ot.workspace_id = ${workspaceId} AND ot.status IN (${Prisma.join(recent.openNames)})`
+    : null;
+  const messageWindow = (column, ticketColumn) => {
+    if (!recent) return Prisma.empty;
+    return hasOpen
+      ? Prisma.sql`AND (${Prisma.raw(column)} >= ${recent.start} OR ${Prisma.raw(ticketColumn)} IN (${openTicketIds}))`
+      : Prisma.sql`AND ${Prisma.raw(column)} >= ${recent.start}`;
+  };
+  const ticketWindow = !recent
+    ? Prisma.empty
+    : (hasOpen
+      ? Prisma.sql`AND (t.created_at >= ${recent.start} OR t.status IN (${Prisma.join(recent.openNames)}))`
+      : Prisma.sql`AND t.created_at >= ${recent.start}`);
+  const messageHits = source === 'table'
+    ? Prisma.sql`SELECT s.entry_id, s.ticket_id, s.occurred_at,
+                 ts_rank(s.tsv, ${tsq}) AS rank
+          FROM ticket_thread_search s
+          WHERE s.workspace_id = ${workspaceId}
+            AND s.tsv @@ ${tsq}
+            ${messageWindow('s.occurred_at', 's.ticket_id')}`
+    : Prisma.sql`SELECT e.id AS entry_id, e.ticket_id, e.occurred_at,
+                 ts_rank(to_tsvector('english', coalesce(e.body_text, '')), ${tsq}) AS rank
+          FROM ticket_thread_entries e
+          WHERE e.workspace_id = ${workspaceId}
+            AND to_tsvector('english', coalesce(e.body_text, '')) @@ ${tsq}
+            ${messageWindow('e.occurred_at', 'e.ticket_id')}`;
+  // Perf Phase 1 (6 Dec 2026): the matches are ranked as bare ids, the top 7
+  // are picked, and only those 7 get a ts_headline; the count stops at
+  // COUNT_CAP + 1 (read as "200+"). `visible` is referenced twice, so
+  // Postgres materialises it once for both the top-7 pick and the count.
+  // A person's request that grouping combined into another ticket stays
+  // findable by its words (QA 11-09 #5); alert repeats and noise do not.
+  return Prisma.sql`
+        WITH hits AS (
+          ${messageHits}
+          UNION ALL
+          SELECT NULL AS entry_id, t.id AS ticket_id, t.created_at AS occurred_at,
+                 ts_rank(to_tsvector('english', coalesce(t.subject, '') || ' ' || coalesce(t.description_text, '')), ${tsq}) AS rank
+          FROM tickets t
+          WHERE t.workspace_id = ${workspaceId} AND (t.is_noise = false OR t.noise_rule_matched LIKE 'Grouped: same request%')
+            AND to_tsvector('english', coalesce(t.subject, '') || ' ' || coalesce(t.description_text, '')) @@ ${tsq}
+            ${ticketWindow}
+        ),
+        visible AS (
+          SELECT h.entry_id, h.ticket_id, h.occurred_at, h.rank
+          FROM hits h JOIN tickets t ON t.id = h.ticket_id
+          WHERE (t.is_noise = false OR t.noise_rule_matched LIKE 'Grouped: same request%')
+        ),
+        top_hits AS (
+          SELECT * FROM visible ORDER BY rank DESC, occurred_at DESC LIMIT ${SECTION_TAKE}
+        )
+        SELECT th.entry_id, th.ticket_id, e.actor_name, th.occurred_at,
+               CASE WHEN th.entry_id IS NULL THEN 'description' ELSE e.event_type END AS event_type,
+               th.rank,
+               ts_headline('english',
+                           left(coalesce(CASE WHEN th.entry_id IS NULL THEN t.description_text ELSE e.body_text END, ''), 4000),
+                           ${tsq},
+                           'MaxWords=18, MinWords=8, StartSel=[[, StopSel=]], MaxFragments=1') AS snippet,
+               t.subject, t.status, t.origin, t.native_number, t.freshservice_ticket_id,
+               (SELECT count(*) FROM (SELECT 1 FROM visible LIMIT ${COUNT_CAP + 1}) capped) AS total
+        FROM top_hits th
+        JOIN tickets t ON t.id = th.ticket_id
+        LEFT JOIN ticket_thread_entries e ON e.id = th.entry_id
+        ORDER BY th.rank DESC, th.occurred_at DESC`;
+}
+
+/** Test hook: forget cached department lists and the thread-search switch. */
 export function _resetSearchCaches() {
   departmentCache.clear();
+  threadSearchSwitch = null;
+  lastThreadSearchWarnAt = 0;
+  warnedIndexNotValid = false;
 }
 
 /** Parse ?types= into a validated, de-duplicated section list (default: all). */
@@ -108,7 +326,8 @@ class GlobalSearchService {
       // D3: no message-text search under 3 characters.
       conversations: () => {
         if (query.length < CONVERSATION_MIN_LENGTH) return { rows: [], total: 0 };
-        return across ? this._acrossWorkspaces(scopes, (ws) => this._conversations(ws, query)) : this._conversations(workspaceId, query);
+        const opts = { allHistory };
+        return across ? this._acrossWorkspaces(scopes, (ws) => this._conversations(ws, query, opts)) : this._conversations(workspaceId, query, opts);
       },
     };
     const results = await Promise.all(wanted.map((section) => runners[section]()));
@@ -181,72 +400,32 @@ class GlobalSearchService {
   /**
    * Search v3 — full-text over conversation bodies (and the ticket's own
    * subject + description), English stemming, ranked, with a highlighted
-   * snippet. Uses the GIN indexes from 20260916230000_search_v3_fuzzy_fulltext.
+   * snippet. SQL from buildConversationSql (one builder, two sources).
+   *
+   * Perf Phase 3G (7 Dec 2026): with the switch on (see threadSearchTableOn)
+   * the conversation half reads the stored tsvectors in ticket_thread_search
+   * (20261207120000_thread_search_index) instead of re-parsing every matching
+   * body. Same filters, window, ranking, top 7, snippets and capped count as
+   * the old query; if the table query fails for any reason, the old one answers.
+   * D1 scope (both sources): open tickets + the last 12 months unless
+   * `allHistory` ("Search all history").
    */
-  async _conversations(workspaceId, q) {
+  async _conversations(workspaceId, q, { allHistory = false } = {}) {
     if (typeof prisma.$queryRaw !== 'function') return { rows: [], total: 0 };
+    const recent = allHistory ? null : await conversationWindow(workspaceId);
+    if (await threadSearchTableOn()) {
+      try {
+        return shapeConversationRows(await prisma.$queryRaw(buildConversationSql({ workspaceId, q, recent, source: 'table' })));
+      } catch (err) {
+        // One line a minute at most: the header search runs on every pause in typing.
+        if (Date.now() - lastThreadSearchWarnAt > 60_000) {
+          lastThreadSearchWarnAt = Date.now();
+          logger.warn(`Conversation search: ticket_thread_search query failed, using the old query (${String(err?.message || err).slice(0, 160)})`);
+        }
+      }
+    }
     try {
-      // Perf Phase 1 (6 Dec 2026): "password" in IT matched 2,136 entries and
-      // built a highlighted snippet + an exact window count for every one of
-      // them to show 7 (766 ms). Now the matches are ranked as bare ids, the
-      // top 7 are picked, and only those 7 get a ts_headline; the count stops
-      // at COUNT_CAP + 1 (read as "200+"). `visible` is referenced twice, so
-      // Postgres materialises it once for both the top-7 pick and the count.
-      const rows = await prisma.$queryRaw`
-        WITH hits AS (
-          SELECT e.id AS entry_id, e.ticket_id, e.occurred_at,
-                 ts_rank(to_tsvector('english', coalesce(e.body_text, '')), plainto_tsquery('english', ${q})) AS rank
-          FROM ticket_thread_entries e
-          WHERE e.workspace_id = ${workspaceId}
-            AND to_tsvector('english', coalesce(e.body_text, '')) @@ plainto_tsquery('english', ${q})
-          UNION ALL
-          SELECT NULL AS entry_id, t.id AS ticket_id, t.created_at AS occurred_at,
-                 ts_rank(to_tsvector('english', coalesce(t.subject, '') || ' ' || coalesce(t.description_text, '')), plainto_tsquery('english', ${q})) AS rank
-          FROM tickets t
-          WHERE t.workspace_id = ${workspaceId} AND (t.is_noise = false OR t.noise_rule_matched LIKE 'Grouped: same request%')
-            AND to_tsvector('english', coalesce(t.subject, '') || ' ' || coalesce(t.description_text, '')) @@ plainto_tsquery('english', ${q})
-        ),
-        visible AS (
-          SELECT h.entry_id, h.ticket_id, h.occurred_at, h.rank
-          FROM hits h JOIN tickets t ON t.id = h.ticket_id
-          -- A person's request that grouping combined into another ticket stays
-          -- findable by its words (QA 11-09 #5); alert repeats and noise do not.
-          WHERE (t.is_noise = false OR t.noise_rule_matched LIKE 'Grouped: same request%')
-        ),
-        top_hits AS (
-          SELECT * FROM visible ORDER BY rank DESC, occurred_at DESC LIMIT ${SECTION_TAKE}
-        )
-        SELECT th.entry_id, th.ticket_id, e.actor_name, th.occurred_at,
-               CASE WHEN th.entry_id IS NULL THEN 'description' ELSE e.event_type END AS event_type,
-               th.rank,
-               ts_headline('english',
-                           left(coalesce(CASE WHEN th.entry_id IS NULL THEN t.description_text ELSE e.body_text END, ''), 4000),
-                           plainto_tsquery('english', ${q}),
-                           'MaxWords=18, MinWords=8, StartSel=[[, StopSel=]], MaxFragments=1') AS snippet,
-               t.subject, t.status, t.origin, t.native_number, t.freshservice_ticket_id,
-               (SELECT count(*) FROM (SELECT 1 FROM visible LIMIT ${COUNT_CAP + 1}) capped) AS total
-        FROM top_hits th
-        JOIN tickets t ON t.id = th.ticket_id
-        LEFT JOIN ticket_thread_entries e ON e.id = th.entry_id
-        ORDER BY th.rank DESC, th.occurred_at DESC`;
-      const counted = rows.length ? Number(rows[0].total) : 0;
-      const total = Math.min(counted, COUNT_CAP);
-      return {
-        total,
-        ...(counted > COUNT_CAP ? { totalCapped: true } : {}),
-        rows: rows.map((r) => ({
-          id: r.entry_id === null ? `t-${r.ticket_id}` : Number(r.entry_id),
-          entryId: r.entry_id === null ? null : Number(r.entry_id),
-          ticketId: Number(r.ticket_id),
-          displayRef: ticketDisplayRef({ id: r.ticket_id, origin: r.origin, nativeNumber: r.native_number, freshserviceTicketId: r.freshservice_ticket_id }),
-          subject: r.subject,
-          status: r.status,
-          where: r.event_type === 'description' ? 'description' : 'conversation',
-          authorName: r.actor_name || null,
-          at: r.occurred_at,
-          snippet: r.snippet || '',
-        })),
-      };
+      return shapeConversationRows(await prisma.$queryRaw(buildConversationSql({ workspaceId, q, recent, source: 'entries' })));
     } catch (err) {
       // Index/extension not there yet, or a query the parser rejects — the
       // section is empty rather than the whole search failing.
