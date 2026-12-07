@@ -78,6 +78,56 @@ const TABS = [
   { id: 'reports', label: 'Reports', Icon: FileText },
 ];
 
+// The dataset(s) each tab shows — the page fetches ONLY these for the open
+// tab (Dec 2026 perf work). Capacity is a second view over Team Balance;
+// Reports has its own surface and fetches nothing here.
+export const TAB_DATASETS = {
+  overview: ['overview'],
+  demand: ['demand'],
+  categories: ['categories'],
+  team: ['team'],
+  capacity: ['team'],
+  quality: ['quality'],
+  ops: ['ops'],
+  insights: ['insights'],
+  reports: [],
+};
+
+const DATASET_REQUESTS = {
+  overview: (params, config) => analyticsAPI.getOverview(params, config),
+  demand: (params, config) => analyticsAPI.getDemandFlow(params, config),
+  categories: (params, config) => analyticsAPI.getCategoryIntelligence(params, config),
+  team: (params, config) => analyticsAPI.getTeamBalance(params, config),
+  quality: (params, config) => analyticsAPI.getQuality(params, config),
+  ops: (params, config) => analyticsAPI.getAutomationOps(params, config),
+  insights: (params, config) => analyticsAPI.getInsights(params, config),
+};
+
+// A tab revisited within this window paints from the page cache without a
+// request (matches the server's 60 s fresh window).
+const PAGE_CACHE_FRESH_MS = 60_000;
+// Each entry is one whole tab payload: keep the page cache small (LRU).
+export const PAGE_CACHE_MAX_ENTRIES = 20;
+// The workbook covers every dataset, as it always has.
+const EXPORT_DATASETS = ['overview', 'demand', 'categories', 'team', 'quality', 'ops', 'insights'];
+
+/** LRU read: a hit becomes the most recently used entry. */
+export function pageCacheGet(cache, key) {
+  const hit = cache.get(key);
+  if (hit) {
+    cache.delete(key);
+    cache.set(key, hit);
+  }
+  return hit;
+}
+
+/** LRU write: evicts the least recently used entries past the cap. */
+export function pageCacheSet(cache, key, data, max = PAGE_CACHE_MAX_ENTRIES) {
+  cache.delete(key);
+  cache.set(key, { data, at: Date.now() });
+  while (cache.size > max) cache.delete(cache.keys().next().value);
+}
+
 const HEADER_CONTROL_LABEL_CLASS = 'mb-1.5 block text-[10px] font-bold uppercase tracking-normal text-muted-foreground';
 const HEADER_SELECT_CLASS = 'h-10 w-full min-w-0 rounded-xl border border-input bg-card px-3 text-sm text-foreground shadow-sm outline-none transition-colors hover:border-blue-300 dark:hover:border-blue-500/40 focus:border-blue-400 focus:ring-2 focus:ring-blue-100 dark:focus:ring-blue-500/30 sm:w-auto';
 const HEADER_FILTER_CONTROL_CLASS = '[&>button]:h-10 [&>button]:rounded-xl [&>button]:px-3 [&>button]:shadow-sm';
@@ -1038,8 +1088,11 @@ export default function Analytics({ view = 'standard' }) {
   }, [isCategoryMapPage, activeTab, range, groupBy, excludeNoise, customStart, customEnd,
     selectedLegacyCategories, selectedCanonicalCategories, selectedReportId]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [failedSections, setFailedSections] = useState([]);
+  // Failures are scoped to one dataset under one set of filters
+  // (`${workspace}|${dataset}|${paramsKey}` → message), so a banner never
+  // shows on a tab whose own data loaded, and Retry refetches the right tab.
+  const [failures, setFailures] = useState({});
+  const [exporting, setExporting] = useState(false);
 
   const params = useMemo(() => {
     const p = {
@@ -1063,75 +1116,123 @@ export default function Analytics({ view = 'standard' }) {
     return p;
   }, [categoryMetadata?.categoryMode, currentWorkspace?.defaultTimezone, currentWorkspace?.id, currentWorkspace?.slug, customEnd, customStart, excludeNoise, groupBy, range, selectedCanonicalCategories.categoryIds, selectedCanonicalCategories.subcategoryIds, selectedLegacyCategories]);
 
-  // Progressive fetch: each endpoint lands in the payload as soon as it
-  // resolves (the active tab paints without waiting for the slowest sibling),
-  // and one failed endpoint degrades to a per-section retry instead of
-  // nuking the whole page — the old all-or-nothing Promise.all meant a single
-  // 90-day timeout forced a full refresh.
-  const fetchSeqRef = useRef(0);
-  const fetchAnalytics = useCallback(async () => {
-    if (range === 'custom' && (!customStart || !customEnd)) return;
-    const seq = ++fetchSeqRef.current;
-    setLoading(true);
-    setError(null);
-    const requests = {
-      overview: () => analyticsAPI.getOverview(params),
-      demand: () => analyticsAPI.getDemandFlow(params),
-      categories: () => analyticsAPI.getCategoryIntelligence(params),
-      team: () => analyticsAPI.getTeamBalance(params),
-      quality: () => analyticsAPI.getQuality(params),
-      ops: () => analyticsAPI.getAutomationOps(params),
-      insights: () => analyticsAPI.getInsights(params),
-    };
-    const entries = Object.entries(requests);
-    const results = await Promise.allSettled(entries.map(async ([key, call]) => {
-      const res = await call();
-      if (fetchSeqRef.current === seq) {
-        setPayload((prev) => ({ ...prev, [key]: res.data }));
-      }
-    }));
-    if (fetchSeqRef.current !== seq) return; // params changed mid-flight
-    const failed = entries.filter((_, i) => results[i].status === 'rejected').map(([key]) => key);
-    setFailedSections(failed);
-    if (failed.length === entries.length) {
-      const reason = results[0].status === 'rejected' ? results[0].reason : null;
-      setError(reason?.message || 'Failed to load analytics');
-    }
-    setLoading(false);
-  }, [customEnd, customStart, params, range]);
-
-  useEffect(() => {
-    fetchAnalytics();
-  }, [fetchAnalytics]);
-
   // A workspace switch must not show the previous workspace's numbers while
   // the new ones stream in; range/filter flips keep stale data visible under
   // the refresh indicator instead (better perceived speed, same workspace).
+  // Declared BEFORE the fetch effect so, on a switch, the clear runs first and
+  // the fetch can then paint the new workspace's cached datasets.
   useEffect(() => {
     setPayload({});
-    setFailedSections([]);
+    setFailures({});
   }, [currentWorkspace?.id]);
 
-  // Warm the server cache for the OTHER ranges once the current one has
-  // painted — the first flip to "Last 12 months" was a ~15s cold compute
-  // (QA 07-10 #1). One getInsights call per range suffices: the server
-  // composes all six sibling endpoints internally, so a single request
-  // pre-computes the whole range into the shared SWR cache.
-  const prefetchedRangesRef = useRef(new Set());
+  // Fetch only what the open tab shows (Dec 2026 perf work). Each tab's
+  // dataset is fetched when the tab opens and kept per tab + filters in a
+  // page cache, so flipping back is instant; leaving the page, switching tab
+  // or changing a filter aborts the requests in flight (the server stops
+  // computing them too). There is no background warm-up of other ranges any
+  // more: it ran a 12-month compute on every visit and kept the database busy
+  // after people had left the page.
+  // Page cache: `${workspace}|${dataset}|${paramsKey}` → { data, at }, LRU,
+  // at most PAGE_CACHE_MAX_ENTRIES (each entry is a whole tab payload).
+  const pageCacheRef = useRef(new Map());
+  const forceNextFetchRef = useRef(false);
+  const [refreshNonce, setRefreshNonce] = useState(0);
+  const paramsKey = useMemo(() => JSON.stringify(params), [params]);
+  // Effects key on paramsKey (a string) and read the object through a ref,
+  // so a new params object with the same values never restarts a request.
+  const paramsRef = useRef(params);
+  paramsRef.current = params;
+  const activeDatasets = useMemo(() => TAB_DATASETS[activeTab] || [], [activeTab]);
+  // Team Balance and Capacity share 'team': switching between them keeps the
+  // same key, so the effect does not re-run and nothing is aborted.
+  const activeDatasetsKey = activeDatasets.join('|');
+  const workspaceKey = currentWorkspace?.id ?? 'none';
+  const cacheKeyOf = useCallback((dataset) => `${workspaceKey}|${dataset}|${paramsKey}`, [workspaceKey, paramsKey]);
+  const fetchAnalytics = useCallback(() => {
+    forceNextFetchRef.current = true;
+    setRefreshNonce((n) => n + 1);
+  }, []);
+
   useEffect(() => {
-    if (loading || range === 'custom') return undefined;
-    const others = ['12m', '90d', '30d', '7d'].filter((r) => r !== range);
-    const filterKey = JSON.stringify([currentWorkspace?.id, params.excludeNoise, params.categoryIds, params.subcategoryIds, params.legacyCategories]);
-    const timers = others.map((r, i) => setTimeout(() => {
-      const tag = `${filterKey}:${r}`;
-      if (prefetchedRangesRef.current.has(tag)) return;
-      prefetchedRangesRef.current.add(tag);
-      analyticsAPI.getInsights({ ...params, range: r }).catch(() => {
-        prefetchedRangesRef.current.delete(tag); // let a later visit retry
-      });
-    }, 4000 + i * 6000));
-    return () => timers.forEach(clearTimeout);
-  }, [loading, range, params, currentWorkspace?.id]);
+    const currentParams = paramsRef.current;
+    if (currentParams.range === 'custom' && (!currentParams.start || !currentParams.end)) return undefined;
+    const force = forceNextFetchRef.current;
+    forceNextFetchRef.current = false;
+    const datasets = activeDatasetsKey ? activeDatasetsKey.split('|') : [];
+    const now = Date.now();
+    const toFetch = [];
+    const fromCache = {};
+    for (const dataset of datasets) {
+      const hit = pageCacheGet(pageCacheRef.current, cacheKeyOf(dataset));
+      if (hit) fromCache[dataset] = hit.data;
+      if (force || !hit || now - hit.at > PAGE_CACHE_FRESH_MS) toFetch.push(dataset);
+    }
+    if (Object.keys(fromCache).length) setPayload((prev) => ({ ...prev, ...fromCache }));
+    if (!toFetch.length) {
+      setLoading(false);
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    setLoading(true);
+    Promise.allSettled(toFetch.map(async (dataset) => {
+      const key = cacheKeyOf(dataset);
+      try {
+        const res = await DATASET_REQUESTS[dataset](currentParams, { signal: controller.signal });
+        pageCacheSet(pageCacheRef.current, key, res.data);
+        if (controller.signal.aborted) return;
+        setPayload((prev) => ({ ...prev, [dataset]: res.data }));
+        setFailures((prev) => {
+          if (!(key in prev)) return prev;
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        setFailures((prev) => ({ ...prev, [key]: err?.message || 'This section failed to load.' }));
+      }
+    })).then(() => {
+      if (!controller.signal.aborted) setLoading(false); // else: tab/filter changed or page left
+    });
+    return () => controller.abort();
+  }, [activeDatasetsKey, cacheKeyOf, refreshNonce]);
+
+  // Export (all seven datasets, as before) for the CURRENT filters only: what
+  // the page cache holds for this paramsKey is reused, the rest is fetched
+  // now. A filter change or leaving the page cancels a pending export.
+  const exportControllerRef = useRef(null);
+  useEffect(() => () => exportControllerRef.current?.abort(), [cacheKeyOf]);
+  const handleExport = useCallback(async () => {
+    if (exportControllerRef.current) return;
+    const controller = new AbortController();
+    exportControllerRef.current = controller;
+    const exportParams = paramsRef.current;
+    const keyOf = cacheKeyOf;
+    setExporting(true);
+    try {
+      const data = {};
+      const missing = [];
+      for (const dataset of EXPORT_DATASETS) {
+        const hit = pageCacheGet(pageCacheRef.current, keyOf(dataset));
+        if (hit) data[dataset] = hit.data;
+        else missing.push(dataset);
+      }
+      // Stop waiting the moment the export is cancelled.
+      const cancelled = new Promise((resolve) => controller.signal.addEventListener('abort', resolve, { once: true }));
+      await Promise.race([cancelled, Promise.allSettled(missing.map(async (dataset) => {
+        const res = await DATASET_REQUESTS[dataset](exportParams, { signal: controller.signal });
+        pageCacheSet(pageCacheRef.current, keyOf(dataset), res.data);
+        data[dataset] = res.data;
+      }))]);
+      if (controller.signal.aborted) return;
+      exportAnalyticsWorkbook(data, activeTab);
+    } finally {
+      if (exportControllerRef.current === controller) exportControllerRef.current = null;
+      setExporting(false);
+    }
+  }, [activeTab, cacheKeyOf]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1156,7 +1257,9 @@ export default function Analytics({ view = 'standard' }) {
     }
   }, [payload.categories?.rows, selectedCategoryKey]);
 
-  const meta = payload.overview?.metadata || payload.demand?.metadata;
+  // Header range + caveats come from whichever dataset the open tab shows.
+  const meta = activeDatasets.map((key) => payload[key]?.metadata).find(Boolean)
+    || payload.overview?.metadata || payload.demand?.metadata;
   const overview = payload.overview;
   const demand = payload.demand;
   const categories = payload.categories;
@@ -4243,8 +4346,8 @@ export default function Analytics({ view = 'standard' }) {
     categories: 'categories',
     team: 'team',
     // Capacity is a second view over the SAME Team Balance payload — no extra
-    // fetch: fetchAnalytics' requests map is keyed by payload key, so 'team'
-    // is requested once and both tabs read payload.team.
+    // fetch: TAB_DATASETS maps both tabs to 'team', so it is requested once
+    // and both tabs read payload.team.
     capacity: 'team',
     quality: 'quality',
     ops: 'ops',
@@ -4257,11 +4360,13 @@ export default function Analytics({ view = 'standard' }) {
     if (activeTab === 'reports') return <AnalyticsReports initialReportId={selectedReportId} onReportSelected={setSelectedReportId} />;
     const tabKey = TAB_PAYLOAD_KEY[activeTab] || 'overview';
     // Each tab renders as soon as ITS data lands — no waiting on siblings.
+    // This tab's own failure under the current filters (never a sibling's).
+    const tabFailure = failures[cacheKeyOf(tabKey)];
     if (!payload[tabKey]) {
-      if (!loading && (error || failedSections.includes(tabKey))) {
+      if (!loading && tabFailure) {
         return (
           <div className="space-y-3 rounded-lg border border-red-200 dark:border-red-500/30 bg-red-50 dark:bg-red-500/15 p-4 text-sm text-red-700 dark:text-red-200">
-            <p>{error || 'This section failed to load.'}</p>
+            <p>{tabFailure}</p>
             <button
               type="button"
               onClick={fetchAnalytics}
@@ -4293,9 +4398,9 @@ export default function Analytics({ view = 'standard' }) {
     })();
     return (
       <>
-        {failedSections.length > 0 && !loading && (
+        {tabFailure && !loading && (
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-800 dark:text-amber-200">
-            <span>Some sections didn’t load ({failedSections.join(', ')}) — the rest is up to date.</span>
+            <span>This tab didn’t refresh — showing the last numbers that loaded.</span>
             <button
               type="button"
               onClick={fetchAnalytics}
@@ -4402,12 +4507,13 @@ export default function Analytics({ view = 'standard' }) {
             </label>
             <button
               type="button"
-              onClick={() => exportAnalyticsWorkbook(payload, activeTab)}
-              disabled={Object.keys(payload).length === 0}
+              onClick={handleExport}
+              disabled={exporting || (range === 'custom' && (!customStart || !customEnd))}
+              aria-busy={exporting}
               className="col-span-2 inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-blue-200 dark:border-blue-500/30 bg-blue-50 dark:bg-blue-500/15 px-3 text-sm font-semibold text-blue-700 dark:text-blue-200 shadow-sm transition-colors hover:bg-blue-100 dark:hover:bg-blue-500/20 disabled:opacity-50 sm:col-span-1"
             >
-              <Download className="h-4 w-4" />
-              Export
+              {exporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+              {exporting ? 'Preparing export…' : 'Export'}
             </button>
           </div>
         </div>

@@ -236,9 +236,45 @@ describe('requireAdminOrObserver — the view tier for Dashboard and Analytics',
     expect(res.status).toBe(403);
   });
 
-  test('a role-lookup failure refuses rather than admits', async () => {
+  test('a role-lookup failure never admits, and answers 503 busy — not a false 403', async () => {
     getAccessRoleMock.mockRejectedValue(new Error('db down'));
     const res = await request(makeApp(requireAdminOrObserver, { user: observer })).get('/probe');
+    expect(res.status).toBe(503);
+    expect(res.body.success).toBe(false);
+    expect(res.body.code).toBe('service_busy');
+    expect(res.body.message).toBe('Busy, try again');
+  });
+});
+
+describe('role lookups that time out (pool starved) are 503, not 403 (Dec 2026 perf work)', () => {
+  const someone = { email: 'someone@example.test', role: 'viewer' };
+
+  test('requireAdmin: a DB timeout answers 503 Busy, try again', async () => {
+    const timeout = Object.assign(new Error('Timed out fetching a new connection from the connection pool.'), { code: 'P2024' });
+    getAccessRoleMock.mockRejectedValue(timeout);
+    const res = await request(makeApp(requireAdmin, { user: someone })).get('/probe');
+    expect(res.status).toBe(503);
+    expect(res.body.code).toBe('service_busy');
+    expect(res.body.message).toBe('Busy, try again');
+  });
+
+  test('requireAdminOrObserver: a DB timeout answers 503 for reads and writes alike', async () => {
+    getAccessRoleMock.mockRejectedValue(new Error('canceling statement due to statement timeout'));
+    expect((await request(makeApp(requireAdminOrObserver, { user: someone })).get('/probe')).status).toBe(503);
+    expect((await request(makeApp(requireAdminOrObserver, { user: someone })).post('/probe')).status).toBe(503);
+  });
+
+  test('requireReviewer: a DB failure answers 503 busy as well', async () => {
+    getAccessRoleMock.mockRejectedValue(new Error('db down'));
+    const res = await request(makeApp(requireReviewer, { user: someone })).get('/probe');
+    expect(res.status).toBe(503);
+    expect(res.body.code).toBe('service_busy');
+  });
+
+  test('real refusals are unchanged: still 403 admin_required', async () => {
+    getAccessRoleMock.mockResolvedValue('viewer');
+    const res = await request(makeApp(requireAdmin, { user: someone })).get('/probe');
     expect(res.status).toBe(403);
+    expect(res.body.code).toBe('admin_required');
   });
 });

@@ -1,6 +1,6 @@
 import jwt from 'jsonwebtoken';
 import config from '../config/index.js';
-import { AuthenticationError, AuthorizationError } from '../utils/errors.js';
+import { AuthenticationError, AuthorizationError, ServiceBusyError } from '../utils/errors.js';
 import logger from '../utils/logger.js';
 import { runWithViewAs, viewAsRoleOverride } from '../services/viewAsContext.js';
 
@@ -126,8 +126,9 @@ export function requireReviewer(req, res, next) {
       next(new AuthorizationError('Reviewer access required', 'reviewer_required'));
     })
     .catch(err => {
+      // A failed lookup (pool starved, DB timeout) is "busy", never a 403.
       logger.error('Error checking workspace reviewer role:', err.message);
-      next(new AuthorizationError('Reviewer access required', 'reviewer_required'));
+      next(Object.assign(new ServiceBusyError('Busy, try again'), { code: 'service_busy' }));
     });
 }
 
@@ -156,8 +157,10 @@ export function requireAdmin(req, res, next) {
       next(new AuthorizationError('Admin access required', 'admin_required'));
     })
     .catch(err => {
+      // The lookup failed (pool starved, DB timeout) — that is not a refusal.
+      // Answer 503 "busy" instead of a false "Admin access required" 403.
       logger.error('Error checking workspace admin role:', err.message);
-      next(new AuthorizationError('Admin access required', 'admin_required'));
+      next(Object.assign(new ServiceBusyError('Busy, try again'), { code: 'service_busy' }));
     });
 }
 
@@ -192,8 +195,9 @@ export function requireAdminOrObserver(req, res, next) {
       next(new AuthorizationError('Admin access required', 'admin_required'));
     })
     .catch(err => {
+      // Same as requireAdmin: a failed lookup is "busy", never a 403.
       logger.error('Error checking workspace view role:', err.message);
-      next(new AuthorizationError('Admin access required', 'admin_required'));
+      next(Object.assign(new ServiceBusyError('Busy, try again'), { code: 'service_busy' }));
     });
 }
 
