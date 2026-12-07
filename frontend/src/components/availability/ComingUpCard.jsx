@@ -1,7 +1,7 @@
 import { Fragment, useState } from 'react';
 import { ArrowRight, ChevronDown, Loader2, Pencil, X } from 'lucide-react';
 import {
-  BTN_QUIET, CARD, REQUEST_STATUS, StatusDot, TypeGlyph, fmtAmount, fmtMinute, leaveLabel, sitePlace, todayKey,
+  BTN_QUIET, CARD, ExceptionLabel, REQUEST_STATUS, StatusDot, TypeGlyph, fmtAmount, fmtMinute, leaveLabel, sitePlace, todayKey,
 } from './availabilityUi';
 import { backDay, pastRequests, rangeWords, upcomingRequests } from './bookingModel';
 
@@ -79,6 +79,8 @@ export function ComingUpRow({ r, type, today, offices = [], holidaySet = new Set
   // Details, as the old list had them: the note, why it waits (or was decided so), the rules' words, the approver's note, the amount.
   const [open, setOpen] = useState(false);
   const reason = r.decision?.reason || null;
+  // Dec 2026: booked by an admin as a one-time exception (their reason is in the details).
+  const exception = r.decision?.exception === true;
   const fired = (r.decision?.fired || []).filter((f) => f.message && f.message !== reason);
   const detailsId = `coming-up-${r.id}-details`;
 
@@ -101,7 +103,8 @@ export function ComingUpRow({ r, type, today, offices = [], holidaySet = new Set
           </p>
           <p className="mt-1 text-xs text-muted-foreground" data-testid={`coming-up-${r.id}-status`}>
             {/* The status dot is an inline box: its trailing "·" rides in the same no-wrap span. */}
-            <span className="whitespace-nowrap"><StatusDot tone={status.tone} label={status.label} />{tail.length > 0 && DOT}</span>
+            <span className="whitespace-nowrap"><StatusDot tone={status.tone} label={status.label} />{(exception || tail.length > 0) && DOT}</span>
+            {exception && <>{' '}<ExceptionLabel testId={`coming-up-${r.id}-exception`} />{tail.length > 0 && DOT}</>}
             {tail.map((w, i) => <Fragment key={w}>{' '}{w}{i < tail.length - 1 && DOT}</Fragment>)}
           </p>
           {stillInVt && <p className="mt-0.5 text-xs text-amber-700 dark:text-amber-300" data-testid={`still-in-vt-${r.id}`}>Cancelled in Ticket Pulse. Cancel it in Vacation Tracker too.</p>}
@@ -137,7 +140,7 @@ export function ComingUpRow({ r, type, today, offices = [], holidaySet = new Set
         <div id={detailsId} className="mt-2 ml-[2.125rem] space-y-1 border-l-2 border-border pl-3 text-xs text-muted-foreground animate-fadeIn" data-testid={`coming-up-${r.id}-details`}>
           <p><span className="text-foreground/85">Amount:</span> {fmtAmount(r, type?.unit)}</p>
           {r.note && <p><span className="text-foreground/85">Your note:</span> {r.note}</p>}
-          {reason && <p><span className="text-foreground/85">{r.status === 'pending' ? 'Why it is waiting:' : 'Why:'}</span> {reason}</p>}
+          {reason && <p><span className="text-foreground/85">{exception ? 'One-time exception:' : r.status === 'pending' ? 'Why it is waiting:' : 'Why:'}</span> {reason}</p>}
           {fired.map((f) => <p key={`${f.ruleId}-${f.name}`}>{f.message}</p>)}
           {r.decisionNote && <p><span className="text-foreground/85">Approver:</span> {r.decisionNote}</p>}
         </div>

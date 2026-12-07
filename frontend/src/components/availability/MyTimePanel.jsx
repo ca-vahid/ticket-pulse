@@ -50,6 +50,17 @@ export default function MyTimePanel({ me, onChanged, toast, bookType = null, onO
       .catch(() => {});
     return () => { live = false; };
   }, []);
+  // Dec 2026: admins can book for the people of the team on screen (the server checks each one).
+  const [people, setPeople] = useState(null);
+  useEffect(() => {
+    let live = true;
+    if (!me.isAdmin || typeof availabilityAPI.roster !== 'function') return undefined;
+    Promise.resolve()
+      .then(() => availabilityAPI.roster())
+      .then((res) => { if (live) setPeople(Array.isArray(res?.data?.people) ? res.data.people : []); })
+      .catch(() => {});
+    return () => { live = false; };
+  }, [me.isAdmin]);
   useEffect(() => {
     const leave = () => setEditing(null);
     window.addEventListener(BOOK_NEW_EVENT, leave);
@@ -98,6 +109,7 @@ export default function MyTimePanel({ me, onChanged, toast, bookType = null, onO
             onBooked={() => { setEditing(null); refresh(); }}
             toast={toast}
             notice={!editing ? me.settings?.purposeNotice || null : null}
+            people={people}
           />
         </div>
         <div className="min-w-0 space-y-3">

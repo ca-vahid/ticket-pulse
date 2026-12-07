@@ -29,6 +29,22 @@ export function StatusDot({ tone = 'grey', label, className = '' }) {
   );
 }
 
+/**
+ * Dec 2026: an admin's one-time exception, as a quiet word beside the status
+ * (plain small text, never a pill). The reason is in the request's details.
+ */
+export function ExceptionLabel({ testId = undefined, className = '' }) {
+  return (
+    <span
+      className={`whitespace-nowrap text-xs font-medium text-muted-foreground ${className}`}
+      title="One-time exception: booked by an admin, skipped the rules and doesn't count toward office limits"
+      data-testid={testId}
+    >
+      Exception
+    </span>
+  );
+}
+
 export const REQUEST_STATUS = {
   approved: { tone: 'green', label: 'Approved' },
   pending: { tone: 'amber', label: 'Waiting for approval' },

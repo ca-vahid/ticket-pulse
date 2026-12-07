@@ -74,6 +74,8 @@ export function entryLabel(entry) {
 export function entryWords(entry, name) {
   const parts = [name, entryLabel(entry), fmtRange(entry)];
   if (entry.status === 'pending') parts.push('waiting for approval');
+  // Dec 2026: an admin's one-time exception (only admins get the flag).
+  if (entry.exception) parts.push('one-time exception');
   return parts.filter(Boolean).join(', ');
 }
 

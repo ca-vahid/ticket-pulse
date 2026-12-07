@@ -3,7 +3,7 @@ import { ChevronDown, Loader2 } from 'lucide-react';
 import { PersonAvatar } from '../tickets/ticketUi';
 import { availabilityAPI } from '../../services/api';
 import {
-  BTN_QUIET, ColorSwatch, ErrorNote, Field, INPUT, Loading, REQUEST_STATUS, SectionTitle, StatusDot, fmtAmount, fmtRange, leaveLabel, nameFromEmail, sitePlace,
+  BTN_QUIET, ColorSwatch, ErrorNote, ExceptionLabel, Field, INPUT, Loading, REQUEST_STATUS, SectionTitle, StatusDot, fmtAmount, fmtRange, leaveLabel, nameFromEmail, sitePlace,
 } from './availabilityUi';
 
 /**
@@ -16,6 +16,7 @@ import {
 const EVENT_WORDS = {
   created: 'Booked',
   auto_approved: 'Approved by the rules',
+  exception_approved: 'Approved as a one-time exception',
   sent_for_approval: 'Sent for approval',
   approved: 'Approved',
   denied: 'Denied',
@@ -99,7 +100,10 @@ function HistoryRow({ r, type, nameOf, offices = [] }) {
           <span className="block text-foreground/85">{fmtRange(r)}</span>
         </span>
         <span className="min-w-[10rem] flex-1 space-y-1">
-          <StatusDot tone={status.tone} label={status.label} />
+          <span className="flex flex-wrap items-center gap-x-2">
+            <StatusDot tone={status.tone} label={status.label} />
+            {r.decision?.exception === true && <ExceptionLabel testId={`history-${r.id}-exception`} />}
+          </span>
           <span className="flex items-start gap-1.5 text-xs text-foreground/85" data-testid="history-vt">
             <span className={`mt-1 h-2 w-2 shrink-0 rounded-full ${VT_DOT[VT_TONE[vt.state] || 'grey']}`} aria-hidden="true" />
             {vt.label || 'Vacation Tracker: unknown'}

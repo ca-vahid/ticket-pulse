@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.4.55-preview';
+export const APP_VERSION = '4.4.56-preview';
 
 export const changelog = [
+  {
+    version: '4.4.56-preview',
+    date: 'December 7, 2026',
+    entries: [
+      { type: 'feature', html: '<strong>Vacation Pulse: book for someone, with a one-time exception</strong> &mdash; admins can now pick a person under &ldquo;Booking for&rdquo; and book time for them. Tick &ldquo;One-time exception&rdquo; (with a reason) to skip the rules: it is approved straight away in your name and doesn&rsquo;t count toward office limits, so everyone else keeps their usual slots. It shows as &ldquo;Exception&rdquo; with the reason in its history.' },
+    ],
+  },
   {
     version: '4.4.55-preview',
     date: 'December 7, 2026',

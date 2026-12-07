@@ -176,9 +176,27 @@ export function SiteOfficeField({ offices = [], value = '', location = '', onCha
   );
 }
 
+export const EXCEPTION_REASON_MIN = 3;
+export const EXCEPTION_REASON_MAX = 500;
+
+/**
+ * The booking as the API takes it (Dec 2026): for whom (`onBehalfOf`, an
+ * admin booking for someone else) and, for those only, the one-time
+ * exception with its reason.
+ */
+export function bookingBody(body, { forEmail = '', exception = false, reason = '' } = {}) {
+  if (!forEmail) return body;
+  return {
+    ...body,
+    onBehalfOf: forEmail,
+    ...(exception ? { exception: { reason: String(reason || '').trim() } } : {}),
+  };
+}
+
 /** What the dry run says, in the words the form has always used. */
 function verdictLook(preview, editing) {
   const { outcome } = preview;
+  if (outcome === 'exception') return { Icon: CheckCircle2, cls: 'text-emerald-700 dark:text-emerald-300', text: 'Approved straight away as a one-time exception' };
   if (outcome === 'approved') return { Icon: CheckCircle2, cls: 'text-emerald-700 dark:text-emerald-300', text: editing ? 'The change will be approved automatically' : 'Will be approved automatically' };
   if (outcome === 'pending') return { Icon: Clock3, cls: 'text-amber-700 dark:text-amber-300', text: editing ? 'The change goes to your approvers' : 'Goes to your approvers' };
   return { Icon: XCircle, cls: 'text-red-700 dark:text-red-300', text: preview.reason || 'This request cannot be booked' };
@@ -320,11 +338,28 @@ export default function BookTimeForm({
   holidays = NO_HOLIDAYS,
   today = todayKey(),
   notice = null,
+  // Dec 2026: the people an admin may book for (from the roster); null = not offered.
+  people = null,
 }) {
   const uid = useId().replace(/:/g, '');
   const ids = {
     what: `bt-${uid}-what`, when: `bt-${uid}-when`, more: `bt-${uid}-more`, note: `bt-${uid}-note`, noteError: `bt-${uid}-note-error`, radio: `leaveType-${uid}`,
+    forWhom: `bt-${uid}-for`, exception: `bt-${uid}-exception`, exceptionHint: `bt-${uid}-exception-hint`,
+    reason: `bt-${uid}-reason`, reasonError: `bt-${uid}-reason-error`,
   };
+  // Book for someone else (admins, new bookings only): "Myself" or one of the team.
+  const myEmail = String(me.person?.email || '').toLowerCase();
+  const bookable = useMemo(() => (me.isAdmin && !editing && Array.isArray(people)
+    ? people.filter((p) => p?.email && String(p.email).toLowerCase() !== myEmail)
+      .sort((a, b) => String(a.name || a.email).localeCompare(String(b.name || b.email)))
+    : []), [me.isAdmin, editing, people, myEmail]);
+  const [forEmail, setForEmail] = useState('');
+  const [exceptionOn, setExceptionOn] = useState(false);
+  const [exceptionReason, setExceptionReason] = useState('');
+  const [reasonError, setReasonError] = useState(null);
+  const onBehalf = Boolean(forEmail) && bookable.some((p) => p.email === forEmail);
+  const exception = onBehalf && exceptionOn;
+  const forName = onBehalf ? (bookable.find((p) => p.email === forEmail)?.name || forEmail) : null;
   // 26 Nov 2026: a type switched off for the person's team (bookable false) is
   // not offered, except as the type of the waiting request being changed.
   const editingTypeId = editing?.leaveTypeId ?? null;
@@ -395,10 +430,15 @@ export default function BookTimeForm({
   const bodyKey = JSON.stringify(body);
   // The dry run does not depend on the place or the note, so typing either does
   // not re-ask it (nor flip the footer back to "Checking…").
+  // Booking for someone, it is their check; a one-time exception skips the rules (the reason does not change it).
   const previewKey = useMemo(() => {
     if (!body) return 'null';
-    return JSON.stringify(Object.fromEntries(Object.entries(body).filter(([k]) => !['siteOfficeId', 'siteLocation', 'note'].includes(k))));
-  }, [body]);
+    return JSON.stringify({
+      ...Object.fromEntries(Object.entries(body).filter(([k]) => !['siteOfficeId', 'siteLocation', 'note'].includes(k))),
+      ...(onBehalf ? { onBehalfOf: forEmail } : {}),
+      ...(exception ? { exception: true } : {}),
+    });
+  }, [body, onBehalf, forEmail, exception]);
   const originalKey = useMemo(() => {
     if (!original) return null;
     const t = types.find((x) => String(x.id) === original.leaveTypeId);
@@ -422,9 +462,10 @@ export default function BookTimeForm({
     return () => clearTimeout(t);
   }, [previewKey, valid, editing]);
 
+  // The calendar marks the booker's own days; booking for someone else, it marks none.
   const booked = useMemo(
-    () => bookedByDay(requests, typeById, { excludeId: editing?.id ?? null, holidaySet }),
-    [requests, typeById, editing, holidaySet],
+    () => bookedByDay(onBehalf ? NO_REQUESTS : requests, typeById, { excludeId: editing?.id ?? null, holidaySet }),
+    [onBehalf, requests, typeById, editing, holidaySet],
   );
   const fresh = valid && preview?.forKey === previewKey ? preview : null;
 
@@ -529,7 +570,7 @@ export default function BookTimeForm({
   const stays = type?.availability === 'WFH' || type?.availability === 'ONSITE';
   const submitLabel = editing
     ? (fresh?.outcome === 'approved' ? 'Save changes' : 'Send changes for approval')
-    : 'Send request';
+    : exception ? 'Book exception' : 'Send request';
   const waitingOn = (editing?.waitingOn || []).map((p) => p.name || p.email).filter(Boolean);
 
   const submit = async (e) => {
@@ -547,23 +588,41 @@ export default function BookTimeForm({
       document.getElementById(ids.note)?.focus?.();
       return;
     }
+    if (exception) {
+      const n = exceptionReason.trim().length;
+      if (n < EXCEPTION_REASON_MIN || n > EXCEPTION_REASON_MAX) {
+        setReasonError(n < EXCEPTION_REASON_MIN ? 'Say why this is an exception (a few words)' : `Keep it to ${EXCEPTION_REASON_MAX} characters`);
+        document.getElementById(ids.reason)?.focus?.();
+        return;
+      }
+    }
     setSaving(true);
     setSubmitError(null);
-    const extras = {
+    // "Add to my Outlook calendar" / "my automatic reply" are the booker's own; not offered for someone else.
+    const extras = onBehalf ? {} : {
       ...(me.settings?.outlookEventsEnabled ? { wantsOutlookEvent: form.wantsOutlookEvent } : {}),
       ...(me.settings?.autoRepliesEnabled ? { wantsAutoReply: form.wantsAutoReply } : {}),
     };
     try {
       const res = editing
         ? await availabilityAPI.updateRequest(editing.id, { ...body, ...extras })
-        : await availabilityAPI.createRequest({ ...body, ...extras });
+        : await availabilityAPI.createRequest(bookingBody({ ...body, ...extras }, { forEmail: onBehalf ? forEmail : '', exception, reason: exceptionReason }));
       const status = res?.data?.status;
+      const forWords = onBehalf ? ` for ${forName}` : '';
+      const approvers = onBehalf ? 'their approvers' : 'your approvers';
       if (editing) toast?.(status === 'approved' ? `${type.name} changed and approved` : 'Your changes went to your approvers');
-      else toast?.(status === 'approved' ? `${type.name} booked and approved` : `${type.name} sent to your approvers`);
+      else if (exception) toast?.(`${type.name} booked${forWords} as a one-time exception`);
+      else toast?.(status === 'approved' ? `${type.name} booked${forWords} and approved` : `${type.name}${forWords} sent to ${approvers}`);
       if (!editing) {
-        const what = `${leaveLabel(type.name, sitePlace(siteBody(form, type), me.offices))}, ${rangeWords(form.startDate, body.endDate, { today })}`;
+        const what = `${leaveLabel(type.name, sitePlace(siteBody(form, type), me.offices))}${forWords}, ${rangeWords(form.startDate, body.endDate, { today })}`;
         setForm(emptyForm(type.id));
-        setSent({ text: status === 'approved' ? `${what}: booked and approved.` : `${what}: sent to your approvers.` });
+        // An exception is one-time: the next booking starts as an ordinary one.
+        setExceptionOn(false);
+        setExceptionReason('');
+        setSent({
+          text: exception ? `${what}: approved as a one-time exception.`
+            : status === 'approved' ? `${what}: booked and approved.` : `${what}: sent to ${approvers}.`,
+        });
       }
       setPreview(null);
       onBooked?.(res?.data);
@@ -617,6 +676,67 @@ export default function BookTimeForm({
         </div>
       ) : (
         <h2 className="text-base font-semibold text-foreground">Book time away</h2>
+      )}
+
+      {/* Dec 2026: an admin books for someone on their team, and may make it a one-time exception. */}
+      {bookable.length > 0 && (
+        <div className="space-y-2.5" data-testid="book-for">
+          <div className="grid min-w-0 gap-1 text-sm sm:max-w-sm">
+            <label htmlFor={ids.forWhom} className="text-xs font-medium text-muted-foreground">Booking for</label>
+            <select
+              id={ids.forWhom}
+              className={INPUT}
+              value={onBehalf ? forEmail : ''}
+              onChange={(e) => {
+                setForEmail(e.target.value);
+                if (!e.target.value) { setExceptionOn(false); setReasonError(null); }
+                setSubmitError(null);
+                setSent(null);
+              }}
+            >
+              <option value="">Myself</option>
+              {bookable.map((p) => <option key={p.email} value={p.email}>{p.name || p.email}</option>)}
+            </select>
+          </div>
+          {onBehalf && (
+            <div className="space-y-2">
+              <div className="flex items-start gap-2.5 text-sm text-foreground">
+                <input
+                  id={ids.exception}
+                  type="checkbox"
+                  className="tp-focus-ring mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-input accent-primary"
+                  checked={exceptionOn}
+                  onChange={(e) => { setExceptionOn(e.target.checked); setReasonError(null); setSubmitError(null); setSent(null); }}
+                  aria-describedby={ids.exceptionHint}
+                />
+                <span className="min-w-0">
+                  <label htmlFor={ids.exception} className="cursor-pointer font-medium">One-time exception</label>
+                  <span id={ids.exceptionHint} className="block text-xs text-muted-foreground">
+                    Skips the rules and doesn&apos;t count toward office limits. Approved straight away in your name.
+                  </span>
+                </span>
+              </div>
+              {exceptionOn && (
+                <div className="grid min-w-0 gap-1 pl-[1.625rem] text-sm animate-fadeIn">
+                  <label htmlFor={ids.reason} className="text-xs font-medium text-muted-foreground">Why the exception (required)</label>
+                  <textarea
+                    id={ids.reason}
+                    rows={2}
+                    className={`${TEXTAREA}${reasonError ? ' border-destructive' : ''}`}
+                    value={exceptionReason}
+                    onChange={(e) => { setExceptionReason(e.target.value); setReasonError(null); }}
+                    maxLength={EXCEPTION_REASON_MAX}
+                    placeholder="For example: fixed holiday stretch, agreed with their manager"
+                    aria-required="true"
+                    aria-invalid={reasonError ? true : undefined}
+                    aria-describedby={reasonError ? ids.reasonError : undefined}
+                  />
+                  {reasonError && <p id={ids.reasonError} role="alert" className="text-xs text-destructive">{reasonError}</p>}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       )}
 
       {/* 1. What */}
@@ -752,7 +872,7 @@ export default function BookTimeForm({
         {noteError && <p id={ids.noteError} role="alert" className="text-xs text-red-700 dark:text-red-300">{noteError}</p>}
       </div>
 
-      {(me.settings?.outlookEventsEnabled || me.settings?.autoRepliesEnabled) && (
+      {!onBehalf && (me.settings?.outlookEventsEnabled || me.settings?.autoRepliesEnabled) && (
         <div className="space-y-1.5">
           {me.settings.outlookEventsEnabled && (
             <Toggle checked={form.wantsOutlookEvent} onChange={(v) => set({ wantsOutlookEvent: v })} label="Add to my Outlook calendar" />

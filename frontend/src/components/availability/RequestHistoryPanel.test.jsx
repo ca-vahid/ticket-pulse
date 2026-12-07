@@ -82,6 +82,30 @@ describe('RequestHistoryPanel (QA 10-21 #1)', () => {
     await waitFor(() => expect(historySpy).toHaveBeenLastCalledWith({ email: 'mo@example.com', status: 'approved', leaveTypeId: '8', from: '2026-10-01' }));
   });
 
+  // Dec 2026: an admin's one-time exception says so, with the admin's reason in the trail.
+  test('a one-time exception shows "Exception" and its reason', async () => {
+    const exception = {
+      ...banked,
+      id: 162,
+      leaveTypeId: 1,
+      decidedBy: 'sam.admin@example.com',
+      decision: { outcome: 'exception', exception: true, reason: 'Fixed holiday stretch', fired: [] },
+      events: [
+        { kind: 'created', actor: 'sam.admin@example.com', createdAt: '2026-12-07T19:21:09.434Z' },
+        { kind: 'exception_approved', actor: 'sam.admin@example.com', details: { reason: 'Fixed holiday stretch' }, createdAt: '2026-12-07T19:21:09.434Z' },
+      ],
+    };
+    historySpy.mockResolvedValue({ data: { requests: [banked, exception], truncated: false } });
+    render(<RequestHistoryPanel me={{ leaveTypes: [] }} config={config} />);
+    const row = await screen.findByTestId('history-162');
+    expect(within(row).getByTestId('history-162-exception')).toHaveTextContent('Exception');
+    expect(within(await screen.findByTestId('history-161')).queryByText('Exception')).not.toBeInTheDocument();
+    fireEvent.click(within(row).getByRole('button', { name: /Show the history/ }));
+    const trail = within(row).getByRole('list', { name: 'Request history' });
+    expect(within(trail).getByText('Approved as a one-time exception')).toBeInTheDocument();
+    expect(within(trail).getByText('Fixed holiday stretch')).toBeInTheDocument();
+  });
+
   test('an empty result says so', async () => {
     historySpy.mockResolvedValue({ data: { requests: [], truncated: false } });
     render(<RequestHistoryPanel me={{ leaveTypes: [] }} config={config} />);

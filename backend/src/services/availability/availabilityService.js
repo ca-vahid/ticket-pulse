@@ -57,6 +57,10 @@ const SHARED_ONLY = 'Only super admins change shared settings';
 const NO_WORKSPACE = 0;
 // A read for the settings history that must never block the save it describes.
 const soft = async (fn) => { try { return await fn(); } catch { return null; } };
+// One-time exception (Dec 2026): asked for with `exception: { reason }` (false/null = no).
+const wantsException = (input) => input?.exception !== undefined && input?.exception !== null && input?.exception !== false;
+// ...and left out of capacity and per-person counts.
+const notException = (r) => r?.decision?.exception !== true;
 /** create | update | activate | deactivate, from the row before and the data written. */
 const actionOf = (before, after) => {
   if (!before) return 'create';
@@ -1059,13 +1063,14 @@ class AvailabilityService {
         email: { not: person.email, ...(emails ? { in: emails } : {}) },
         ...(excludeRequestId ? { id: { not: excludeRequestId } } : {}),
       },
-      select: { email: true, startDate: true, endDate: true },
+      select: { email: true, startDate: true, endDate: true, decision: true },
       take: 5000,
     });
     const windows = new Map();
     const myWindows = [...new Set(shaped.dates.map((d) => (byWeek ? weekKey(d) : d)))];
     for (const w of myWindows) windows.set(w, new Set());
-    for (const o of others) {
+    // A one-time exception (Dec 2026) never takes one of the office's places.
+    for (const o of others.filter(notException)) {
       for (let d = toDay(o.startDate); d <= toDay(o.endDate); d = addDays(d, 1)) {
         const w = byWeek ? weekKey(d) : dayKey(d);
         if (windows.has(w)) windows.get(w).add(o.email);
@@ -1099,12 +1104,15 @@ class AvailabilityService {
         email: person.email, status: { in: ACTIVE }, leaveTypeId: { in: types }, startDate: { lte: to }, endDate: { gte: from },
         ...(excludeRequestId ? { id: { not: excludeRequestId } } : {}),
       },
-      select: { startDate: true, endDate: true, dayPart: true, days: true },
+      select: { startDate: true, endDate: true, dayPart: true, days: true, decision: true },
       take: 500,
     });
-    if (mine.length) {
+    // A one-time exception does not use up the person's own allowance either,
+    // so their later ordinary bookings are judged as if it were not there.
+    const counted = mine.filter(notException);
+    if (counted.length) {
       const isHoliday = holidayMatcher(await this._holidays());
-      for (const r of mine) {
+      for (const r of counted) {
         const dates = workingDates({ startDate: r.startDate, endDate: r.endDate, workdays: person.workdays, isHoliday });
         const each = r.dayPart === 'am' || r.dayPart === 'pm' ? 0.5 : dates.length ? num(r.days) / dates.length : 1;
         for (const d of dates) {
@@ -1168,8 +1176,18 @@ class AvailabilityService {
       excludeRequestId = existing.id;
       keepTypeId = existing.leaveTypeId;
       if (lc(existing.email) !== lc(person.email)) person = await this.ensurePerson({ email: existing.email });
+    } else if (input?.onBehalfOf && lc(input.onBehalfOf) !== lc(user.email)) {
+      // Dec 2026: an admin booking for someone sees that person's check.
+      person = await this._personToBookFor(user, input.onBehalfOf);
     }
     const shaped = await this._shape(person, input, { keepTypeId });
+    if (!input?.requestId && wantsException(input)) {
+      this._assertExceptionAllowed(user, person);
+      return {
+        outcome: 'exception', reason: null, fired: [], warnings: [],
+        days: shaped.days, hours: shaped.hours, dates: shaped.dates, remaining: null,
+      };
+    }
     const verdict = await this._decideFor(person, shaped, { excludeRequestId });
     return {
       outcome: verdict.outcome, reason: verdict.reason, fired: verdict.fired, warnings: verdict.warnings,
@@ -1177,12 +1195,35 @@ class AvailabilityService {
     };
   }
 
+  /** The person an admin books for: admins only, and only people they manage. */
+  async _personToBookFor(user, email) {
+    await this.assertAdmin(user);
+    if (!(await this.canManagePerson(user, email))) throw new AuthorizationError('You can book for people in the workspaces you administer', 'availability_not_your_team');
+    return this.ensurePerson({ email });
+  }
+
+  /**
+   * A one-time exception (Dec 2026) is an admin's call about someone else:
+   * never on your own booking (that would be approving yourself).
+   */
+  _assertExceptionAllowed(user, person) {
+    if (lc(person?.email) === lc(user?.email)) {
+      throw new AuthorizationError('A one-time exception is only for time an admin books for someone else', 'availability_exception_on_behalf');
+    }
+  }
+
   async submit(user, input, { onBehalfOf = null } = {}) {
     let person = await this.ensurePerson(user);
     if (onBehalfOf && lc(onBehalfOf) !== lc(user.email)) {
-      await this.assertAdmin(user);
-      if (!(await this.canManagePerson(user, onBehalfOf))) throw new AuthorizationError('You can book for people in the workspaces you administer', 'availability_not_your_team');
-      person = await this.ensurePerson({ email: onBehalfOf });
+      person = await this._personToBookFor(user, onBehalfOf);
+    }
+    const exception = wantsException(input);
+    let exceptionReason = null;
+    if (exception) {
+      this._assertExceptionAllowed(user, person);
+      exceptionReason = String(input.exception?.reason ?? '').trim();
+      if (exceptionReason.length < 3) throw new ValidationError('Say why this is a one-time exception (at least 3 characters)');
+      if (exceptionReason.length > 500) throw new ValidationError('Keep the exception reason to 500 characters');
     }
     const shaped = await this._shape(person, input);
     const site = await this._siteFields(shaped.leaveType, input, { required: true });
@@ -1191,6 +1232,7 @@ class AvailabilityService {
       select: { id: true },
     });
     if (overlap) throw new ValidationError('You already have a request of this type on those dates — change or cancel that one');
+    if (exception) return this._submitException(user, person, shaped, site, input, exceptionReason);
     const verdict = await this._decideFor(person, shaped);
     if (verdict.outcome === 'refused') {
       const err = new ValidationError(verdict.reason);
@@ -1235,6 +1277,54 @@ class AvailabilityService {
     } else this._notifyApprovers(request, shaped.leaveType, person, approvers).catch((err) => logger.warn(`Availability: approver notice failed for request ${request.id}: ${err.message}`));
     this._teamsSubmitted(request, shaped.leaveType, person, user, approvers).catch(() => {});
     logger.info(`Availability: request ${request.id} by ${person.email} (${shaped.leaveType.name}, ${shaped.days} day(s)) → ${status}`);
+    return this.getRequest(request.id, user);
+  }
+
+  /**
+   * One-time exception (owner request, Dec 2026): an admin books for someone
+   * the rules would refuse or send for approval (a fixed holiday stretch of
+   * WFH, say). No rule runs; it is approved at once in the admin's name, and
+   * it is left out of every capacity and per-person count (`notException`),
+   * so the office's places stay free for everyone else. Everywhere else
+   * (calendar, Overview, dashboard rows, Vacation Tracker) it is an ordinary
+   * approved booking. Changing it means cancel and book again, as for any
+   * approved request.
+   */
+  async _submitException(user, person, shaped, site, input, reason) {
+    const settings = await this.getSettings();
+    const admin = lc(user.email);
+    const request = await prisma.avRequest.create({
+      data: {
+        email: person.email,
+        leaveTypeId: shaped.leaveType.id,
+        startDate: shaped.startDate,
+        endDate: shaped.endDate,
+        dayPart: shaped.dayPart,
+        startMinute: shaped.startMinute,
+        endMinute: shaped.endMinute,
+        days: shaped.days,
+        hours: shaped.hours,
+        note: shaped.note,
+        ...(isSiteVisitType(shaped.leaveType) ? site : {}),
+        status: 'approved',
+        decision: { outcome: 'exception', reason, fired: [], exception: true, by: admin, approvers: [] },
+        decidedBy: admin,
+        decidedAt: new Date(),
+        wantsOutlookEvent: Boolean(settings.outlookEventsEnabled && input.wantsOutlookEvent),
+        wantsAutoReply: Boolean(settings.autoRepliesEnabled && input.wantsAutoReply),
+        createdBy: admin,
+        events: {
+          create: [
+            { kind: 'created', actor: admin, details: { days: shaped.days, hours: shaped.hours } },
+            { kind: 'exception_approved', actor: admin, details: { reason } },
+          ],
+        },
+      },
+    });
+    await this.project(request).catch((err) => logger.warn(`Availability: projection failed for request ${request.id}: ${err.message}`));
+    vtWriteBack.pushApproved(request.id); // never throws; not awaited so booking stays quick
+    this._teamsSubmitted(request, shaped.leaveType, person, user, []).catch(() => {});
+    logger.info(`Availability: request ${request.id} for ${person.email} (${shaped.leaveType.name}, ${shaped.days} day(s)) → approved as a one-time exception by ${admin}`);
     return this.getRequest(request.id, user);
   }
 
@@ -1678,7 +1768,7 @@ class AvailabilityService {
         where: { email: { in: emails }, status: { in: ACTIVE }, startDate: { lte: end }, endDate: { gte: start } },
         select: {
           id: true, email: true, leaveTypeId: true, startDate: true, endDate: true, dayPart: true, startMinute: true, endMinute: true, status: true, days: true, source: true,
-          siteOfficeId: true, siteLocation: true, siteOffice: { select: { name: true } },
+          siteOfficeId: true, siteLocation: true, siteOffice: { select: { name: true } }, decision: true,
         },
         take: 10000,
       }),
@@ -1717,6 +1807,8 @@ class AvailabilityService {
         color: redact ? 'slate' : t.color,
         availability: t.availability,
         source: r.source || 'app',
+        // A one-time exception says so to the people who may open it (not the reason).
+        ...(privileged && r.decision?.exception === true ? { exception: true } : {}),
       });
     }
     const holidayNames = await this._holidayNames(start, end);
@@ -1897,7 +1989,12 @@ class AvailabilityService {
       title: changedTag
         ? `${approved ? 'Changed and approved' : 'Changed, sent for approval'}: ${leaveType.name}`
         : `${approved ? 'Booked' : 'Sent for approval'}: ${leaveType.name}`,
-      lines: [range, byOther ? `${changedTag ? 'Changed' : 'Booked'} for you by ${actor?.name || actor?.email}.` : null, waiting, request.decision?.reason || null],
+      lines: [
+        range,
+        byOther ? `${changedTag ? 'Changed' : 'Booked'} for you by ${actor?.name || actor?.email}.` : null,
+        waiting,
+        request.decision?.exception ? `One-time exception: ${request.decision.reason}` : request.decision?.reason || null,
+      ],
       refKey: `av:${request.id}:submitted${suffix}`,
       path: '/availability/my-time',
       icon: approved ? '✅' : '🕓',
