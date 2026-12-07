@@ -1,6 +1,15 @@
-export const APP_VERSION = '4.4.49-preview';
+export const APP_VERSION = '4.4.50-preview';
 
 export const changelog = [
+  {
+    version: '4.4.50-preview',
+    date: 'December 7, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>Ticket Pulse opens much faster</strong> &mdash; the app used to download one 10 MB file before showing anything; now the first download is about 0.8 MB and each page loads its own part when you open it (with the usual spinner for a moment the first time). Pages start loading when you hover them in the side rail, and heavy tools (charts, spreadsheets export, maps, the editor) load only where they&rsquo;re used.' },
+      { type: 'improved', html: '<strong>Updates never cost you work</strong> &mdash; if Ticket Pulse is updated while you have it open, it reloads quietly only when nothing is unsaved; with a draft, an open dialog or an unsaved form it shows &ldquo;Ticket Pulse was updated &mdash; reload when ready&rdquo; instead.' },
+      { type: 'improved', html: '<strong>Photos load once</strong> &mdash; the dashboard, timeline and maps share one cached set of photos instead of carrying them inside every response; Team Balance and Capacity now show photos or initials beside names.' },
+    ],
+  },
   {
     version: '4.4.49-preview',
     date: 'December 7, 2026',
