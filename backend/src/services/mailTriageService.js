@@ -81,6 +81,17 @@ const TICK_MS = 2 * 60 * 1000; // new held mail is picked up within two minutes
 const FULL_SWEEP_EVERY_TICKS = 15; // the full pass: every 30 minutes
 const FRESH_WINDOW_MS = 15 * 60 * 1000;
 const DAY = 24 * 60 * 60 * 1000;
+/**
+ * How long the costly similarity search rests for an unchanged held mail after
+ * a full candidate look. The 30-minute full pass (plus the 2-minute quick pass)
+ * used to rerun it for every held mail only to find nothing new (Dec 2026:
+ * ~300 similarity queries in 2.5 h for 36 held mails). During the rest the
+ * cheap sources (headers, own message id, reference numbers, subject, people,
+ * invoice match, hold-queue hints) still run every pass, so a real match made
+ * meanwhile is picked up at once.
+ */
+export const RECHECK_MS = 6 * 60 * 60 * 1000;
+const RECHECK_MEMO_MAX = 5000;
 const CALL_TIMEOUT_MS = 30000;
 const BULK_MAX = 100;
 const EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
@@ -507,6 +518,31 @@ export function ingestRequesterOf(held) {
   return null;
 }
 
+/** Ticket ids the hold queue itself named on a held row (its candidates and best guess). */
+function heldTicketIds(held) {
+  const ids = [];
+  for (const c of Array.isArray(held?.candidates) ? held.candidates : []) {
+    const id = Number(c?.ticketId);
+    if (Number.isInteger(id) && id > 0) ids.push(id);
+  }
+  if (Number(held?.bestGuessTicketId) > 0) ids.push(Number(held.bestGuessTicketId));
+  return [...new Set(ids)].sort((a, b) => a - b);
+}
+
+/**
+ * What the hold queue can change on a held row while it waits, as one string:
+ * when it differs from the last full look, the next pass takes a full look.
+ */
+export function heldFingerprint(held) {
+  return JSON.stringify([
+    held?.reason || null,
+    held?.subject || null,
+    held?.fromEmail || null,
+    heldTicketIds(held),
+    held?.decision?.invoiceMatch?.attachmentNames || null,
+  ]);
+}
+
 // ---- the service --------------------------------------------------------------
 
 class MailTriageService {
@@ -517,6 +553,27 @@ class MailTriageService {
     this._inFlight = new Set();
     this._capLogged = new Set(); // `${ws}|${month}`
     this._lastSweepAt = 0;
+    this._looked = new Map(); // heldId -> { at, key, fingerprint, near }: the last FULL candidate look (this process)
+  }
+
+  /**
+   * The last full look at a held mail when it may rest: younger than
+   * RECHECK_MS, the held row unchanged since (same fingerprint), and its
+   * candidates the ones the latest judgement saw. Otherwise null.
+   */
+  _restingLook(heldId, latest, fingerprint, now = Date.now()) {
+    const look = this._looked.get(heldId);
+    if (!look || now - look.at >= RECHECK_MS) return null;
+    if (look.fingerprint !== fingerprint || look.key !== latest.candidateKey) return null;
+    return look;
+  }
+
+  _rememberLook(heldId, found, fingerprint, now = Date.now()) {
+    if (this._looked.size >= RECHECK_MEMO_MAX) {
+      for (const [id, look] of this._looked) if (now - look.at >= RECHECK_MS) this._looked.delete(id);
+      if (this._looked.size >= RECHECK_MEMO_MAX) this._looked.clear();
+    }
+    this._looked.set(heldId, { at: now, key: found.key, fingerprint, near: found.near || [] });
   }
 
   // ---- lazy collaborators (methods so tests can stand in for them)
@@ -660,9 +717,9 @@ class MailTriageService {
    * `strong` a header, reference-number or exact-subject match (the people
    *          source alone only says "this person has tickets").
    */
-  async findCandidates(held, { semantic = true } = {}) {
+  async findCandidates(held, { semantic = true, reuseNear = null } = {}) {
     const workspaceId = Number(held?.workspaceId);
-    if (!workspaceId || isSandbox(workspaceId)) return { candidates: [], key: candidateKey([]), mailboxes: new Set() };
+    if (!workspaceId || isSandbox(workspaceId)) return { candidates: [], key: candidateKey([]), mailboxes: new Set(), near: [] };
     const email = rehydrateEmail(held);
     const text = newText(email);
     const found = new Map(); // ticketId -> { why: [], score, hard, strong, sources: Set }
@@ -744,16 +801,23 @@ class MailTriageService {
     }), []) : [];
 
     // 5. The nearest tickets by the stored embedding (the same search "is there already a ticket for this?" uses).
+    // `reuseNear` (the re-check rest): the last full look's look-alikes, so the
+    // cheap sources above run every pass without the costly similarity search.
     let near = [];
-    if (semantic && (String(email.subject || '').trim().length + text.length) >= 12) {
+    if (Array.isArray(reuseNear)) {
+      near = reuseNear;
+    } else if (semantic && (String(email.subject || '').trim().length + text.length) >= 12) {
       near = await soft(async () => {
-        // Look-alikes from the last 12 months only: older history (now imported in
-        // full) never decides a held mail, and searching all of it was costly.
-        const updatedFrom = new Date(Date.now() - 365 * DAY).toISOString();
-        const res = await (await this._similarity()).search(workspaceId, [{ key: 'mail', text: `${email.subject || ''}\n${text}` }], { limit: 4, minScore: 0.6, status: ['open', 'pending', 'resolved', 'closed'], updatedFrom });
+        // Look-alikes CREATED in the last 12 months only: older history (now
+        // imported in full) never decides a held mail, and searching all of it
+        // was costly. createdFrom, not updatedFrom: the import stamped
+        // updated_at on every old ticket, so an updated-at window kept nothing out.
+        const createdFrom = new Date(Date.now() - 365 * DAY).toISOString();
+        const res = await (await this._similarity()).search(workspaceId, [{ key: 'mail', text: `${email.subject || ''}\n${text}` }], { limit: 4, minScore: 0.6, status: ['open', 'pending', 'resolved', 'closed'], createdFrom });
         return res?.results?.mail || [];
       }, []);
     }
+    near = (near || []).map((n) => ({ id: Number(n.id), score: Number(n.score) || 0 })).filter((n) => n.id);
 
     const wantIds = [...new Set([...found.keys(), ...subjectIds, ...numberIds, ...near.map((n) => Number(n.id))])];
     const fetched = wantIds.length ? await soft(() => prisma.ticket.findMany({
@@ -822,7 +886,7 @@ class MailTriageService {
       sources: [...c.sources].map((x) => (x.startsWith('number:') ? 'common_number' : x)),
       sameSender: Boolean(sender && lc(c.ticket.requester?.email) === sender),
     }));
-    return { candidates, key: candidateKey(candidates.map((c) => c.ticket.id)), mailboxes: ownAddr.mailboxes };
+    return { candidates, key: candidateKey(candidates.map((c) => c.ticket.id)), mailboxes: ownAddr.mailboxes, near };
   }
 
   /**
@@ -949,7 +1013,8 @@ class MailTriageService {
   /**
    * Judge one held e-mail. Returns the decision row, or null when nothing was
    * judged (mode off, already judged with the same candidates, three judgements
-   * made, over the monthly limit).
+   * made, over the monthly limit). Within RECHECK_MS of a full look, "the same
+   * candidates" is decided by the cheap sources alone (see _judge).
    */
   async judge(heldId, { force = false } = {}) {
     const id = Number(heldId);
@@ -981,10 +1046,27 @@ class MailTriageService {
       if (priorUndone || earlier.some((d) => d.outcome === 'manual')) return null;
     }
 
+    // The re-check rest (RECHECK_MS): within it, a held mail whose row is
+    // unchanged and whose latest judgement matches this process's last full look
+    // runs only the CHEAP candidate sources, reusing that look's similarity
+    // results. The same candidates as the judgement: nothing to do. Different
+    // ones (a matching ticket made since, a new hold-queue hint): a full look,
+    // similarity included, right away. A first judgement, a failed one, a
+    // changed row, no remembered look (e.g. after a restart) and `force`
+    // (Re-judge) always take the full look.
+    const fingerprint = heldFingerprint(held);
+    const judged = !force && latest && latest.outcome !== 'failed';
+    const resting = judged ? this._restingLook(heldId, latest, fingerprint) : null;
+    if (resting) {
+      const cheap = await this.findCandidates(held, { reuseNear: resting.near });
+      if (cheap.key === latest.candidateKey) return null;
+    }
+
     const email = rehydrateEmail(held);
     const text = newText(email);
     const found = await this.findCandidates(held);
-    if (!force && latest && latest.outcome !== 'failed' && latest.candidateKey === found.key) return null;
+    this._rememberLook(heldId, found, fingerprint);
+    if (judged && latest.candidateKey === found.key) return null;
 
     const cap = await this.capState(workspaceId, settings);
     if (cap.exhausted) {

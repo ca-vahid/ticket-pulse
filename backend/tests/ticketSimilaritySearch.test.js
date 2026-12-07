@@ -211,6 +211,34 @@ describe('search()', () => {
     expect(prismaMock.ticketEmbedding.findMany.mock.calls.length).toBe(reads);
   });
 
+  test('createdFrom (internal) filters created_at in the candidate where and the keyword CTE; updatedFrom is untouched', async () => {
+    wire();
+    const svc = new TicketSimilaritySearchService();
+    const from = '2025-12-07T00:00:00.000Z';
+    await svc.search(1, [{ key: 'q', text: 'printer toner jams' }], { createdFrom: from });
+    const where = prismaMock.ticket.findMany.mock.calls[0][0].where;
+    expect(where.createdAt).toEqual({ gte: new Date(from) });
+    expect(where.updatedAt).toBeUndefined();
+    const [sql, ...params] = prismaMock.$queryRawUnsafe.mock.calls[0];
+    expect(sql).toMatch(/AND t\.created_at >= \$4/);
+    expect(sql).not.toMatch(/updated_at/);
+    expect(params[3]).toEqual(new Date(from));
+    expect(() => svc.normalizeOptions({ createdFrom: 'soon' })).toThrow(/createdFrom/);
+  });
+
+  test('updatedFrom keeps filtering updated_at exactly as before (public API v1)', async () => {
+    wire();
+    const svc = new TicketSimilaritySearchService();
+    const from = '2026-11-01T00:00:00.000Z';
+    await svc.search(1, [{ key: 'q', text: 'printer toner jams' }], { updatedFrom: from });
+    const where = prismaMock.ticket.findMany.mock.calls[0][0].where;
+    expect(where.updatedAt).toEqual({ gte: new Date(from) });
+    expect(where.createdAt).toBeUndefined();
+    const [sql] = prismaMock.$queryRawUnsafe.mock.calls[0];
+    expect(sql).toMatch(/AND t\.updated_at >= \$4/);
+    expect(sql).not.toMatch(/created_at >=/);
+  });
+
   test('embedding outage → keyword only, meta.semantic false, no throw', async () => {
     wire({ keyword: [[1, 0.5]] });
     embedMock.mockRejectedValue(new Error('429'));

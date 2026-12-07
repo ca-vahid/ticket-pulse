@@ -295,9 +295,18 @@ class TicketSimilaritySearchService {
       updatedFrom = new Date(raw.updatedFrom);
       if (Number.isNaN(updatedFrom.getTime())) throw bad('updatedFrom', 'updatedFrom must be an ISO date or datetime');
     }
+    // Internal only (not in the public API's option list): tickets CREATED at or
+    // after this instant. The FreshService history import stamped updated_at on
+    // every old ticket (Dec 2026: 80k IT tickets over a year old were "updated"
+    // in the last 30 days), so updatedFrom cannot keep old history out; this can.
+    let createdFrom = null;
+    if (raw.createdFrom !== undefined && raw.createdFrom !== null && raw.createdFrom !== '') {
+      createdFrom = new Date(raw.createdFrom);
+      if (Number.isNaN(createdFrom.getTime())) throw bad('createdFrom', 'createdFrom must be an ISO date or datetime');
+    }
     const prefix = raw.excludeExternalRefPrefix ? String(raw.excludeExternalRefPrefix).trim().slice(0, 100) : null;
     return {
-      limit, minScore, bases: [...new Set(bases)], updatedFrom,
+      limit, minScore, bases: [...new Set(bases)], updatedFrom, createdFrom,
       excludeExternalRefPrefix: prefix || null,
       requesterEmail: raw.requesterEmail ? String(raw.requesterEmail).trim().toLowerCase() : null,
       department: raw.department ? String(raw.department).trim().slice(0, 100) : null,
@@ -334,6 +343,7 @@ class TicketSimilaritySearchService {
       isNoise: false,
       status: { in: statusNames },
       ...(opts.updatedFrom ? { updatedAt: { gte: opts.updatedFrom } } : {}),
+      ...(opts.createdFrom ? { createdAt: { gte: opts.createdFrom } } : {}),
       ...(opts.excludeExternalRefPrefix
         ? { OR: [{ externalRef: null }, { NOT: { externalRef: { startsWith: opts.excludeExternalRefPrefix } } }] }
         : {}),
@@ -346,6 +356,7 @@ class TicketSimilaritySearchService {
     const params = [workspaceId, statusNames, q];
     let extra = '';
     if (opts.updatedFrom) { params.push(opts.updatedFrom); extra += ` AND t.updated_at >= $${params.length}`; }
+    if (opts.createdFrom) { params.push(opts.createdFrom); extra += ` AND t.created_at >= $${params.length}`; }
     if (opts.excludeExternalRefPrefix) { params.push(`${opts.excludeExternalRefPrefix}%`); extra += ` AND (t.external_ref IS NULL OR t.external_ref NOT LIKE $${params.length})`; }
     try {
       // Two steps (Dec 2026): the full-text index finds the matches cheaply, but
