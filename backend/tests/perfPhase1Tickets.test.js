@@ -274,6 +274,7 @@ describe('stat cards: history floor', () => {
     jest.spyOn(ticketService, '_awaitingReplyTicketIds').mockResolvedValue([]);
     const fullScans = [];
     const openScans = [];
+    const parkedScans = [];
     prismaMock.$queryRaw.mockImplementation(async (strings) => {
       const sql = String(strings?.join?.('') || '');
       if (!sql.includes('FILTER')) return [];
@@ -281,8 +282,9 @@ describe('stat cards: history floor', () => {
         fullScans.push(sql);
         return [{ all: 900, openCount: 10, unresolved: 12, unassigned: 3, dueToday: 1, overdue: 2, resolved: 800, closed: 700, deleted: 4, noise: 5, createdThisWeek: 6, createdThisMonth: 7, createdThisYear: 8, parked: 2, parkedWakingWeek: 1 }];
       }
+      if (sql.includes('"parked"')) { parkedScans.push(sql); return [{ parked: 2, parkedWakingWeek: 1 }]; }
       openScans.push(sql);
-      return [{ openCount: 11, unresolved: 13, unassigned: 4, dueToday: 1, overdue: 2, parked: 2, parkedWakingWeek: 1 }];
+      return [{ openCount: 11, unresolved: 13, unassigned: 4, dueToday: 1, overdue: 2 }];
     });
 
     markQueueStatsDirty(91);
@@ -294,8 +296,11 @@ describe('stat cards: history floor', () => {
     const second = await ticketService.getQueueStats(91);
     expect(fullScans).toHaveLength(1); // no second workspace scan
     expect(openScans).toHaveLength(1);
-    expect(openScans[0]).toMatch(/parked_until IS NOT NULL\)\s*$/); // open/parked rows only
-    expect(second).toMatchObject({ all: 900, resolved: 800, closed: 700, noise: 5, createdThisYear: 8, open: 11, unassigned: 4, unresolved: 13 });
+    // Perf Phase 2D: open statuses only — the (workspace_id, status) index prefix, no OR.
+    expect(openScans[0]).toMatch(/WHERE workspace_id =\s+AND status = ANY\(\)\s*$/);
+    expect(parkedScans).toHaveLength(1);
+    expect(parkedScans[0]).toMatch(/WHERE workspace_id =\s+AND parked_until IS NOT NULL\s*$/);
+    expect(second).toMatchObject({ all: 900, resolved: 800, closed: 700, noise: 5, createdThisYear: 8, open: 11, unassigned: 4, unresolved: 13, parked: 2, parkedWakingWeek: 1 });
   });
 
   test('a write in Ticket Pulse that moves history counts (status, noise, delete…) skips the floor; a reply keeps it', async () => {
@@ -308,6 +313,7 @@ describe('stat cards: history floor', () => {
       const sql = String(strings?.join?.('') || '');
       if (!sql.includes('FILTER')) return [];
       if (sql.includes('"all"')) { full += 1; return [{ all: 100 + full, resolved: 50 + full }]; }
+      if (sql.includes('"parked"')) return [{ parked: 0, parkedWakingWeek: 0 }];
       open += 1;
       return [{ openCount: open }];
     });
@@ -334,6 +340,61 @@ describe('stat cards: history floor', () => {
     await ticketService.getQueueStats(93);
     await ticketService.getQueueStats(93, { createdWithin: '30d' });
     expect(full).toBe(5);
+  });
+
+  // Perf Phase 2D: history counts up to 3 minutes behind background changes;
+  // open-work counts follow every ticket change and every sync that touched tickets.
+  test('the history window is 3 minutes by default; a sync-driven change refreshes open work only', async () => {
+    ticketService.queueStatsTtlMs = 15_000; // history floor left at its default
+    jest.spyOn(ticketService, '_awaitingReplyTicketIds').mockResolvedValue([]);
+    let full = 0;
+    let open = 0;
+    prismaMock.$queryRaw.mockImplementation(async (strings) => {
+      const sql = String(strings?.join?.('') || '');
+      if (!sql.includes('FILTER')) return [];
+      if (sql.includes('"all"')) { full += 1; return [{ all: 500, resolved: 400, openCount: 9 }]; }
+      if (sql.includes('"parked"')) return [{ parked: 0, parkedWakingWeek: 0 }];
+      open += 1;
+      return [{ openCount: 9 + open }];
+    });
+    const now = jest.spyOn(Date, 'now');
+    const t0 = 1_800_000_000_000;
+    now.mockReturnValue(t0);
+    markQueueStatsDirty(94);
+    await ticketService.getQueueStats(94);
+    expect(full).toBe(1);
+
+    // A sync two and a half minutes later changed tickets (markQueueStatsDirty without history).
+    now.mockReturnValue(t0 + 150_000);
+    markQueueStatsDirty(94);
+    const mid = await ticketService.getQueueStats(94);
+    expect(full).toBe(1); // history reused
+    expect(mid).toMatchObject({ all: 500, resolved: 400, open: 10 }); // open work is fresh
+
+    // Past 3 minutes the next change brings a full scan again.
+    now.mockReturnValue(t0 + 181_000);
+    markQueueStatsDirty(94);
+    await ticketService.getQueueStats(94);
+    expect(full).toBe(2);
+    now.mockRestore();
+  });
+
+  test('the user-write bypass holds inside the 3-minute window', async () => {
+    ticketService.queueStatsTtlMs = 15_000;
+    jest.spyOn(ticketService, '_awaitingReplyTicketIds').mockResolvedValue([]);
+    let full = 0;
+    prismaMock.$queryRaw.mockImplementation(async (strings) => {
+      const sql = String(strings?.join?.('') || '');
+      if (!sql.includes('FILTER')) return [];
+      if (sql.includes('"all"')) { full += 1; return [{ all: 600 + full, resolved: 300 + full }]; }
+      return [{}];
+    });
+    markQueueStatsDirty(95);
+    await ticketService.getQueueStats(95);
+    ticketService._broadcast(95, 'status', { id: 3, origin: 'ticketpulse', status: 'Resolved' });
+    const after = await ticketService.getQueueStats(95);
+    expect(full).toBe(2);
+    expect(after.resolved).toBe(302);
   });
 
   test('past the floor a change runs the full scan again', async () => {

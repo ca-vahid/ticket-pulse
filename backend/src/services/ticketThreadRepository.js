@@ -1,8 +1,10 @@
+import { Prisma } from '@prisma/client';
 import prisma from './prisma.js';
 import logger from '../utils/logger.js';
 import { DatabaseError } from '../utils/errors.js';
 import { isFsSystemConversation } from '../utils/fsSystemConversation.js';
 import { isMirrorEcho } from '../utils/mirrorEcho.js';
+import { encodeThreadCursor, decodeThreadCursor } from '../utils/threadCursor.js';
 
 /** Rows Ticket Pulse authored itself (live reply/note write). */
 export const TP_AUTHORED_SOURCE = 'ticketpulse_user';
@@ -17,6 +19,102 @@ export const TP_AUTHORED_SOURCE = 'ticketpulse_user';
 export const TP_KNOWN_AUTHOR_SOURCES = new Set([TP_AUTHORED_SOURCE, 'email_inbound']);
 
 export { isMirrorEcho };
+
+/**
+ * Ticket page thread (perf Phase 2D, Dec 2026). The page used to receive every
+ * column of up to 300 entries, oldest first, raw_payload included: an FS-born
+ * reply carried its body up to five times (body_html, body_text, content, and
+ * raw_payload.body / body_text) plus FreshService's whole conversation object.
+ * The page now gets explicit columns, the newest THREAD_PAGE_SIZE messages
+ * (plus the opening message), and `meta`: only the raw_payload keys the page
+ * reads, picked in SQL so raw_payload never leaves the database.
+ */
+export const THREAD_PAGE_SIZE = 50;
+export const THREAD_ACTIVITY_LIMIT = 100;
+// The FreshService activity feed is History material, never a conversation message.
+const ACTIVITY_SOURCE = 'freshservice_activity';
+
+/**
+ * raw_payload keys the ticket page reads (TicketDetail, ApprovalEventCard,
+ * FieldCardNote, HandOverEventCard, InlineImageBody, InlineAnswers,
+ * threadAuthorRole, fsSystemEntry, integrationIdentity, personalKeyText,
+ * handOver). Keep in step with frontend/src/utils/threadEntryMeta.js. Never add
+ * `body`, `body_text`, `description`, `attachments`, `editHistory` or
+ * `fullBody*`: those are the bulk this exists to leave out.
+ */
+export const THREAD_META_KEYS = Object.freeze([
+  // approval events
+  'kind', 'event', 'changed', 'parts', 'category', 'approvers', 'note', 'noteHtml',
+  // intake / forwards / replies
+  'forwarded', 'agentIntake', 'directReply', 'forwardedAttachments', 'forwardTo', 'teamMailbox',
+  'mergedFrom', 'partnerReply', 'onBehalfOf', 'to_emails', 'cc_emails', 'inlineAnswers',
+  'hasOriginalEmail', 'tpQuotedHistoryTrimmed', 'sentSignature', 'sentWithApiKey', 'via',
+  // FreshService system lines + integration identity
+  'tpSystemKind', 'source', 'agent', 'stage',
+  // hand-over card
+  'teamLabel', 'to', 'files', 'requesterNotified', 'requesterNotice', 'closed', 'failedSteps',
+  // workflow field cards
+  'v', 'title', 'intro', 'accent', 'fields', 'workflowId', 'runId', 'workflowName',
+]);
+
+export { encodeThreadCursor, decodeThreadCursor };
+
+/**
+ * The view row as the page receives it: `content` only when it says something
+ * `bodyText` does not (the page always reads `bodyText || content` — or
+ * `content || bodyText` — so an identical copy is dead weight); `meta` the
+ * whitelisted raw_payload keys; a legacy full body in raw_payload becomes
+ * meta.hasOriginalEmail (withoutOriginalBody's rule).
+ */
+function viewRow(row) {
+  if (!row) return row;
+  const { legacyFullBody, meta, ...rest } = row;
+  const m = meta && typeof meta === 'object' && !Array.isArray(meta) ? { ...meta } : {};
+  if (legacyFullBody === true) m.hasOriginalEmail = true;
+  return { ...rest, id: Number(rest.id), ticketId: Number(rest.ticketId), workspaceId: Number(rest.workspaceId), meta: m };
+}
+
+/*
+ * What the page shows as a conversation message, in SQL, so a page holds 50
+ * shown messages and "N more" counts the same thing (perf Phase 2D review).
+ * Mirrors the JS filters: isMirrorEcho (utils/mirrorEcho.js), the page's
+ * fsSystemEntryKind and isConversationEntry. Cheap checks come first; the
+ * raw_payload look-up only runs for short FreshService rows (a system line is
+ * one short sentence), so counting never unpacks every payload.
+ */
+const MIRROR_MARKER = '[Ticket Pulse mirror]';
+function echoSql(t) {
+  return Prisma.sql`(${t}.source = 'freshservice_conversation'
+    AND strpos(COALESCE(NULLIF(${t}.body_text, ''), ${t}.body_html, ''), ${MIRROR_MARKER}) > 0)`;
+}
+function hasBodySql(t) {
+  return Prisma.sql`(COALESCE(${t}.body_text, '') <> '' OR COALESCE(${t}.content, '') <> '' OR COALESCE(${t}.body_html, '') <> '')`;
+}
+function systemLineSql(t) {
+  const text = Prisma.sql`COALESCE(NULLIF(${t}.body_text, ''), ${t}.content, '')`;
+  return Prisma.sql`(${t}.source LIKE 'freshservice%' AND length(${text}) <= 500 AND (
+    COALESCE(${t}.raw_payload->>'tpSystemKind', '') <> ''
+    OR (${t}.is_private IS NOT TRUE AND (
+      (${t}.raw_payload->>'source') = '5'
+      OR (length(${text}) <= 200 AND ${text} ~* '^\\s*.{1,120}\\mhas submitted the survey response\\.?\\s*$')))))`;
+}
+/** A conversation message the page shows. */
+function shownMessageSql(t) {
+  return Prisma.sql`(${t}.source <> ${ACTIVITY_SOURCE} AND NOT ${echoSql(t)} AND ${hasBodySql(t)} AND NOT ${systemLineSql(t)})`;
+}
+/** A row the page keeps for History but never shows as a message: system lines, empty rows (echoes go nowhere). */
+function hiddenMessageSql(t) {
+  return Prisma.sql`(${t}.source <> ${ACTIVITY_SOURCE} AND NOT ${echoSql(t)} AND (NOT ${hasBodySql(t)} OR ${systemLineSql(t)}))`;
+}
+
+// First-page summaries (count + participants of the older messages) per
+// ticket, keyed by the cursor: a new message moves the cursor and so misses.
+// Short-lived so a live refetch does not re-read every older payload.
+const SUMMARY_TTL_MS = 2 * 60_000;
+const SUMMARY_MAX = 500;
+const summaryCache = new Map(); // ticketId -> { key, value, expires }
+/** Test hook. */
+export function _resetThreadSummaryCache() { summaryCache.clear(); }
 
 function plainObject(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
@@ -420,6 +518,174 @@ class TicketThreadRepository {
       });
     } catch (error) {
       logger.error('Failed to fetch ticket thread entries', error);
+      throw new DatabaseError('Failed to fetch ticket thread entries', error);
+    }
+  }
+
+  /**
+   * Thread rows for the ticket page (perf Phase 2D): explicit columns, `meta`
+   * in place of raw_payload. `kind`: 'shown' (conversation messages the page
+   * shows — shownMessageSql), 'hidden' (system lines and empty rows the
+   * History tab may use) or 'activity' (the FreshService activity feed);
+   * newest or oldest first, optionally before a keyset cursor and from a lower
+   * keyset bound (ties on occurred_at broken by id). The inner query limits
+   * first, so the meta keys are picked only for the rows returned.
+   */
+  async _threadViewRows(ticketId, { kind = 'shown', order = 'desc', limit = THREAD_PAGE_SIZE, cursor = null, from = null } = {}) {
+    const tid = Number(ticketId);
+    const take = Math.max(1, Math.min(500, Number(limit) || THREAD_PAGE_SIZE));
+    const source = kind === 'activity'
+      ? Prisma.sql`t.source = ${ACTIVITY_SOURCE}`
+      : (kind === 'hidden' ? hiddenMessageSql(Prisma.raw('t')) : shownMessageSql(Prisma.raw('t')));
+    const keyset = cursor
+      ? Prisma.sql`AND (t.occurred_at < ${cursor.occurredAt} OR (t.occurred_at = ${cursor.occurredAt} AND t.id < ${cursor.id}))`
+      : Prisma.empty;
+    const lower = from
+      ? Prisma.sql`AND (t.occurred_at > ${from.occurredAt} OR (t.occurred_at = ${from.occurredAt} AND t.id >= ${from.id}))`
+      : Prisma.empty;
+    const dir = order === 'asc' ? Prisma.sql`ASC` : Prisma.sql`DESC`;
+    const rows = await prisma.$queryRaw`
+      SELECT e.id, e.ticket_id AS "ticketId", e.workspace_id AS "workspaceId", e.external_entry_id AS "externalEntryId",
+        e.source, e.event_type AS "eventType", e.actor_name AS "actorName", e.actor_email AS "actorEmail",
+        e.actor_freshservice_id AS "actorFreshserviceId", e.author_type AS "authorType",
+        e.mirror_state AS "mirrorState", e.mirrored_at AS "mirroredAt", e.email_message_id AS "emailMessageId",
+        e.incoming, e.is_private AS "isPrivate", e.visibility, e.title,
+        CASE WHEN e.content IS DISTINCT FROM e.body_text THEN e.content END AS content,
+        e.body_html AS "bodyHtml", e.body_text AS "bodyText",
+        e.occurred_at AS "occurredAt", e.synced_at AS "syncedAt", e.edited_at AS "editedAt", e.edited_by AS "editedBy",
+        p.meta, COALESCE(p.legacy_full, false) AS "legacyFullBody"
+      FROM (
+        SELECT * FROM ticket_thread_entries t
+        WHERE t.ticket_id = ${tid} AND ${source} ${keyset} ${lower}
+        ORDER BY t.occurred_at ${dir}, t.id ${dir}
+        LIMIT ${take}
+      ) e
+      LEFT JOIN LATERAL (
+        SELECT jsonb_object_agg(k.key, k.value) FILTER (WHERE k.key = ANY(${[...THREAD_META_KEYS]})) AS meta,
+          bool_or(k.key IN ('fullBodyHtml', 'fullBodyText') AND k.value NOT IN ('null'::jsonb, '""'::jsonb)) AS legacy_full
+        FROM jsonb_each(CASE WHEN jsonb_typeof(e.raw_payload) = 'object' THEN e.raw_payload ELSE '{}'::jsonb END) k
+      ) p ON TRUE
+      ORDER BY e.occurred_at ${dir}, e.id ${dir}`;
+    return (Array.isArray(rows) ? rows : []).map(viewRow);
+  }
+
+  /**
+   * Shown messages older than `cursor` that the page has not loaded (the
+   * opening message excluded: it is always shown): how many, and — first page
+   * only (`withParticipants`) — the people on them the page needs: Cc'd and
+   * To addresses, the people the ticket was forwarded to (a "Reply to <name>"
+   * is not a forward), and the authors (address + name) for "already on this
+   * conversation". The participant read unpacks every older payload, so the
+   * first-page answer is kept per ticket for SUMMARY_TTL_MS, keyed by the
+   * cursor (a new message moves it). Earlier pages only count.
+   */
+  async _earlierSummary(ticketId, cursor, openingId = null, { withParticipants = true } = {}) {
+    const tid = Number(ticketId);
+    const shown = shownMessageSql(Prisma.raw('t'));
+    const older = Prisma.sql`t.ticket_id = ${tid} AND ${shown}
+      AND (t.occurred_at < ${cursor.occurredAt} OR (t.occurred_at = ${cursor.occurredAt} AND t.id < ${cursor.id}))
+      AND t.id <> ${Number(openingId) || 0}`;
+    if (!withParticipants) {
+      const rows = await prisma.$queryRaw`SELECT count(*)::int AS n FROM ticket_thread_entries t WHERE ${older}`;
+      return { earlierCount: Number(rows?.[0]?.n) || 0 };
+    }
+    const cacheKey = `${cursor.occurredAt.toISOString()},${cursor.id}|${Number(openingId) || 0}`;
+    const hit = summaryCache.get(tid);
+    if (hit && hit.key === cacheKey && Date.now() < hit.expires) return hit.value;
+    // `path` is one of four fixed key names (never input): inlined as a literal
+    // so `->` is not left to guess an untyped parameter's type.
+    const arr = (path) => {
+      const key = Prisma.raw(`'${path}'`);
+      return Prisma.sql`CASE WHEN jsonb_typeof(t.raw_payload->${key}) = 'array' THEN t.raw_payload->${key} ELSE '[]'::jsonb END`;
+    };
+    const forward = Prisma.sql`t.event_type = 'forward' AND (t.raw_payload->'directReply') IS NULL`;
+    const rows = await prisma.$queryRaw`
+      SELECT count(DISTINCT t.id)::int AS n,
+        COALESCE(array_agg(DISTINCT lower(a.v)) FILTER (WHERE a.kind = 'cc'), '{}') AS cc,
+        COALESCE(array_agg(DISTINCT lower(a.v)) FILTER (WHERE a.kind = 'to'), '{}') AS "to",
+        COALESCE(array_agg(DISTINCT lower(a.v)) FILTER (WHERE a.kind = 'fwd'), '{}') AS fwd,
+        COALESCE(array_agg(DISTINCT lower(t.actor_email) || chr(9) || COALESCE(t.actor_name, '')) FILTER (WHERE t.actor_email IS NOT NULL), '{}') AS actors
+      FROM ticket_thread_entries t
+      LEFT JOIN LATERAL (
+        SELECT 'cc' AS kind, x AS v FROM jsonb_array_elements_text(${arr('cc_emails')}) x
+        UNION ALL
+        SELECT 'to', x FROM jsonb_array_elements_text(${arr('to_emails')}) x
+        UNION ALL
+        SELECT 'fwd', x FROM jsonb_array_elements_text(CASE WHEN ${forward} THEN ${arr('forwardTo')} ELSE '[]'::jsonb END) x
+        UNION ALL
+        SELECT 'fwd', x FROM jsonb_array_elements_text(CASE WHEN ${forward} THEN ${arr('to_emails')} ELSE '[]'::jsonb END) x
+      ) a ON TRUE
+      WHERE ${older}`;
+    const row = rows?.[0] || {};
+    const LIST_CAP = 200;
+    const list = (v) => (Array.isArray(v) ? v.filter((s) => typeof s === 'string' && s.includes('@')).slice(0, LIST_CAP) : []);
+    const actors = (Array.isArray(row.actors) ? row.actors : []).slice(0, LIST_CAP).map((s) => {
+      const [email, name] = String(s).split('\t');
+      return { email, name: name || null };
+    }).filter((p) => p.email && p.email.includes('@'));
+    const value = {
+      earlierCount: Number(row.n) || 0,
+      participants: { ccAddresses: list(row.cc), toAddresses: list(row.to), forwardRecipients: list(row.fwd), actors },
+    };
+    summaryCache.delete(tid);
+    summaryCache.set(tid, { key: cacheKey, value, expires: Date.now() + SUMMARY_TTL_MS });
+    while (summaryCache.size > SUMMARY_MAX) summaryCache.delete(summaryCache.keys().next().value);
+    return value;
+  }
+
+  /**
+   * One page of the ticket page's conversation (perf Phase 2D).
+   *  - No `before`: the newest `limit` messages plus the opening message (the
+   *    ticket's first), and — `withActivity` — the newest activity-feed rows.
+   *  - `before` (encodeThreadCursor): the `limit` messages just older than it.
+   * Entries (shown messages) come back oldest first. `activity` holds the
+   * rows the page keeps for History only: the newest activity-feed rows
+   * (first page, `withActivity`) and the system lines / empty rows inside this
+   * page's range. `page.before` is the cursor for the next older page (null
+   * when there is none); `page.earlierCount` how many older shown messages
+   * remain; `page.participants` (first page only) the people on them. A
+   * malformed `before` reads as the first page.
+   */
+  async listThreadView(ticketId, { before = null, limit = THREAD_PAGE_SIZE, withActivity = true } = {}) {
+    const size = Math.max(1, Math.min(200, Number(limit) || THREAD_PAGE_SIZE));
+    const cursor = before ? decodeThreadCursor(before) : null;
+    try {
+      const [firstRows, newest, activity] = await Promise.all([
+        this._threadViewRows(ticketId, { order: 'asc', limit: 1 }),
+        // +2: room to drop the opening message and still see whether more remain.
+        this._threadViewRows(ticketId, { order: 'desc', limit: size + 2, cursor }),
+        withActivity && !cursor ? this._threadViewRows(ticketId, { kind: 'activity', order: 'desc', limit: THREAD_ACTIVITY_LIMIT }) : [],
+      ]);
+      const opening = firstRows[0] || null;
+      const paged = newest.filter((e) => !opening || e.id !== opening.id);
+      const hasEarlier = paged.length > size;
+      const shown = paged.slice(0, size); // newest first
+      const oldest = shown[shown.length - 1] || null;
+      const nextBefore = hasEarlier && oldest ? encodeThreadCursor(oldest) : null;
+      const [summary, hidden] = await Promise.all([
+        nextBefore
+          ? this._earlierSummary(ticketId, decodeThreadCursor(nextBefore), opening?.id, { withParticipants: !cursor })
+          : null,
+        // History-only rows inside this page's range (everything older too once nothing older remains).
+        this._threadViewRows(ticketId, { kind: 'hidden', order: 'desc', limit: 200, cursor, from: hasEarlier ? decodeThreadCursor(nextBefore) : null }),
+      ]);
+      const entries = shown.reverse();
+      if (opening && !cursor) entries.unshift(opening);
+      const noOne = { ccAddresses: [], toAddresses: [], forwardRecipients: [], actors: [] };
+      return {
+        entries,
+        activity: [...activity, ...hidden].sort((a, b) => (new Date(a.occurredAt) - new Date(b.occurredAt)) || (a.id - b.id)),
+        page: {
+          pageSize: size,
+          hasEarlier,
+          before: nextBefore,
+          earlierCount: summary ? summary.earlierCount : 0,
+          openingId: opening?.id ?? null,
+          ...(cursor ? {} : { participants: summary?.participants || noOne }),
+        },
+      };
+    } catch (error) {
+      logger.error('Failed to fetch ticket thread page', { ticketId, error: error.message });
       throw new DatabaseError('Failed to fetch ticket thread entries', error);
     }
   }

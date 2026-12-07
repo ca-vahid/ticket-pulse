@@ -1,6 +1,15 @@
-export const APP_VERSION = '4.4.48-preview';
+export const APP_VERSION = '4.4.49-preview';
 
 export const changelog = [
+  {
+    version: '4.4.49-preview',
+    date: 'December 7, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>Ticket pages open faster</strong> &mdash; a ticket loads its newest 50 messages (plus the opening request) with &ldquo;Load earlier messages&rdquo; above them, so very long threads open quickly and always show the latest replies. The page no longer downloads the raw e-mail data behind every message; the full original e-mail loads when you ask for it. Related tickets, family, links and tasks load when you open their tab, and their counts still show on the tabs.' },
+      { type: 'improved', html: '<strong>Stat cards are cheaper to keep fresh</strong> &mdash; open-work counts read only open tickets; history counts (all, resolved, noise, created this week/month/year) refresh within 3 minutes of background sync changes and at once after your own changes.' },
+      { type: 'fixed', html: '<strong>Forward and hand-over list files correctly on long tickets</strong> &mdash; every file now says whether it came from a public message or an internal note, so files from older messages are never mislabelled.' },
+    ],
+  },
   {
     version: '4.4.48-preview',
     date: 'December 6, 2026',

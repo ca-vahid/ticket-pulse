@@ -5,6 +5,7 @@ import logger from '../utils/logger.js';
 import { NotFoundError, ValidationError } from '../utils/errors.js';
 import { ticketDisplayRef } from '../utils/ticketOrigin.js';
 import ticketActivityRepository from './ticketActivityRepository.js';
+import { invalidateRelatedTicketsCache } from './relatedTicketsCache.js';
 
 /**
  * True ticket merge (gap plan Phase 2.1).
@@ -431,6 +432,10 @@ class TicketMergeService {
       ticketActivityRepository.create({ ticketId: targetId, activityType: 'merged_from', performedBy: actor?.email || 'system', details }),
     ]).catch(() => null);
 
+    // Perf Phase 2D: the merged-away ticket closes and gains a merged_into
+    // link, which shows in other tickets' related lists too — drop them all
+    // (merges are rare; mergeMany comes through here once per ticket).
+    invalidateRelatedTicketsCache(null);
     logger.info(`Merged ticket ${srcRef} -> ${tgtRef} (${copied} entries copied)`);
     import('./webhookDispatchService.js')
       .then(({ dispatchWebhookEvent }) => dispatchWebhookEvent(workspaceId, 'ticket.merged', {

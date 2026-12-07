@@ -23,6 +23,7 @@ import ticketThreadRepository from './ticketThreadRepository.js';
 import settingsRepository from './settingsRepository.js';
 import syncLogRepository from './syncLogRepository.js';
 import { recordFailedUpsert, retryFailedUpserts } from './syncFailedUpsertRegistry.js';
+import { markQueueStatsDirty } from './queueStatsVersion.js';
 import csatService from './csatService.js';
 import noiseRuleService from './noiseRuleService.js';
 import assignmentRepository from './assignmentRepository.js';
@@ -2650,6 +2651,8 @@ class SyncService {
     });
 
     clearReadCache();
+    // Perf Phase 2D: the Tickets page's open-work cards follow FreshService changes.
+    if (syncedCount > 0) markQueueStatsDirty(workspaceId);
 
     const result = {
       status: 'completed',
@@ -3169,6 +3172,10 @@ class SyncService {
 
       logger.info('Full sync completed', summary);
       clearReadCache();
+      // Perf Phase 2D: tickets changed in FreshService refresh the Tickets
+      // page's open-work cards on the next ask (an indexed read); the history
+      // cards keep their up-to-3-minute window.
+      if (Number(ticketsSynced) > 0) markQueueStatsDirty(workspaceId);
 
       // Broadcast sync completion to SSE clients for this workspace
       try {

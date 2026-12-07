@@ -1,5 +1,6 @@
 import { ArrowRightLeft, Lock } from 'lucide-react';
 import { timeAgo } from './ticketUi';
+import { entryMeta } from '../../utils/threadEntryMeta';
 
 /**
  * A hand-over in the ticket conversation (DS hand-over, Nov 2026): one quiet
@@ -24,7 +25,7 @@ export function isHandOverEntry(entry) {
 }
 
 export function handOverCardParts(entry) {
-  const raw = entry?.rawPayload && typeof entry.rawPayload === 'object' ? entry.rawPayload : {};
+  const raw = entryMeta(entry);
   const files = Number.isFinite(Number(raw.files)) ? Number(raw.files) : (Array.isArray(raw.forwardedAttachments) ? raw.forwardedAttachments.length : 0);
   const facts = [
     `forwarded with ${files === 0 ? 'no files' : `${files} file${files === 1 ? '' : 's'}`}`,

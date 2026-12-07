@@ -97,6 +97,38 @@ describe('similarByContent', () => {
     expect(where.ticketId).toEqual({ not: 7 });
   });
 
+  // Perf Phase 2D: the ticket page never waits on the embedding API.
+  test("embedMissing 'later': no embedding yet → queued, answered at once without similarity", async () => {
+    prismaMock.ticketEmbedding.findUnique.mockResolvedValue(null);
+    prismaMock.ticket.findFirst.mockResolvedValue({ id: 8, subject: 'VPN drops', descriptionText: 'Every hour' });
+    let release;
+    embedMock.mockImplementation(() => new Promise((resolve) => { release = () => resolve(embedResponse(vec(1, 0))); }));
+
+    const result = await ticketEmbeddingService.similarByContent(8, 1, { embedMissing: 'later' });
+    expect(result).toHaveLength(0);
+    expect(result.pending).toBe(true);
+    expect(prismaMock.ticketEmbedding.findMany).not.toHaveBeenCalled();
+    // The same ticket asked again while it waits is queued once.
+    expect(ticketEmbeddingService.queueEmbedding(8, 1)).toBe(false);
+
+    // The queue drains off the request: the API call happens after the answer went out.
+    for (let i = 0; i < 20 && !release; i += 1) await new Promise((r) => setImmediate(r));
+    expect(embedMock).toHaveBeenCalledTimes(1);
+    release();
+    for (let i = 0; i < 20 && !prismaMock.ticketEmbedding.upsert.mock.calls.length; i += 1) await new Promise((r) => setImmediate(r));
+    expect(prismaMock.ticketEmbedding.upsert.mock.calls[0][0].where).toEqual({ ticketId: 8 });
+  });
+
+  test("the default ('now', background callers) still embeds first", async () => {
+    prismaMock.ticketEmbedding.findUnique.mockResolvedValueOnce(null).mockResolvedValue({ embedding: vec(1, 0), workspaceId: 1 });
+    prismaMock.ticket.findFirst.mockResolvedValue({ id: 9, subject: 'Printer', descriptionText: 'jam' });
+    embedMock.mockResolvedValue(embedResponse(vec(1, 0)));
+    prismaMock.ticketEmbedding.findMany.mockResolvedValue([{ ticketId: 11, embedding: vec(1, 0) }]);
+    const result = await ticketEmbeddingService.similarByContent(9, 1);
+    expect(embedMock).toHaveBeenCalledTimes(1);
+    expect(result.map((r) => r.ticketId)).toEqual([11]);
+  });
+
   test('a cross-workspace embedding row is never used', async () => {
     prismaMock.ticketEmbedding.findUnique.mockResolvedValue({ embedding: vec(1, 0), workspaceId: 2 });
     const result = await ticketEmbeddingService.similarByContent(7, 1);

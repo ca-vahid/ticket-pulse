@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { ticketsAPI } from '../../services/api';
 import { plainTextToHtml } from '../../utils/plainTextToHtml';
 import { looksLikeRealHtml } from '../../utils/htmlContent';
+import { entryMeta } from '../../utils/threadEntryMeta';
 import { SafeHtml } from './ticketUi';
 
 /**
@@ -284,7 +285,7 @@ export function RichBody({ html, text, onImageRef, className = '', shownImages =
  * before this release have none stored and look as they did.
  */
 export function SentSignature({ entry, className = '' }) {
-  const signature = entry?.rawPayload?.sentSignature;
+  const signature = entryMeta(entry).sentSignature;
   if (!signature || typeof signature !== 'object') return null;
   const html = typeof signature.html === 'string' && signature.html.trim() ? signature.html : null;
   const text = typeof signature.text === 'string' && signature.text.trim() ? signature.text : null;

@@ -9,13 +9,15 @@
  * feedback source code (5) or by a body that is nothing but the sentence.
  * Mirrors backend/src/utils/fsSystemConversation.js.
  */
+import { entryMeta } from './threadEntryMeta';
+
 const SURVEY_SENTENCE_RE = /^.{1,120}\bhas submitted the survey response\.?$/i;
 
 const LABELS = { survey_response: 'Survey response submitted' };
 
 export function fsSystemEntryKind(entry) {
   if (!entry || typeof entry !== 'object') return null;
-  const raw = entry.rawPayload && typeof entry.rawPayload === 'object' ? entry.rawPayload : {};
+  const raw = entryMeta(entry);
   if (raw.tpSystemKind) return String(raw.tpSystemKind);
   if (entry.isPrivate === true) return null;
   const source = String(entry.source || '');

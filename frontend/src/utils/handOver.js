@@ -7,6 +7,7 @@
  * `handover` rows replace "Forward to <team>" with "Hand over to <team>";
  * `handover && showInAssignee` rows also appear in the assignee pickers.
  */
+import { entryMeta } from './threadEntryMeta';
 
 const CLOSED_LIKE = new Set(['Closed', 'Deleted', 'Spam']);
 
@@ -102,9 +103,13 @@ export function teamOnConversation(ticket, team) {
   for (const a of [...(ticket.toEmails || []), ...(ticket.ccEmails || []), ...(ticket.replyCcEmails || [])]) note(a);
   for (const e of Array.isArray(ticket.thread) ? ticket.thread : []) {
     note(e?.actorEmail, e?.actorName);
-    const raw = e?.rawPayload && typeof e.rawPayload === 'object' ? e.rawPayload : {};
+    const raw = entryMeta(e);
     for (const a of [...(raw.to_emails || []), ...(raw.cc_emails || [])]) note(a);
   }
+  // Perf Phase 2D: messages older than the loaded page come as a summary.
+  const earlier = ticket.threadPage?.participants || null;
+  for (const p of Array.isArray(earlier?.actors) ? earlier.actors : []) note(p?.email, p?.name);
+  for (const a of [...(earlier?.toAddresses || []), ...(earlier?.ccAddresses || [])]) note(a);
   return seen.map((email) => ({ email, name: names.get(email) || null }));
 }
 

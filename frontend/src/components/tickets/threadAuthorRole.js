@@ -7,6 +7,7 @@
  * says what the sender is: the requester, the person we forwarded the ticket
  * to, someone on Cc, or someone else. E-mails are compared case-insensitively.
  */
+import { entryMeta } from '../../utils/threadEntryMeta';
 
 /** The bare lower-case address in "Name <a@b.c>" or "a@b.c"; '' when none. */
 export function bareEmail(value) {
@@ -25,7 +26,7 @@ export function forwardRecipientsOf(entries) {
   const out = new Set();
   for (const e of entries || []) {
     if (e?.eventType !== 'forward') continue;
-    const raw = e.rawPayload && typeof e.rawPayload === 'object' ? e.rawPayload : {};
+    const raw = entryMeta(e);
     if (raw.directReply) continue;
     for (const address of [...listOf(raw.forwardTo), ...listOf(raw.to_emails)]) {
       const bare = bareEmail(address);
@@ -43,7 +44,7 @@ export function ccAddressesOf(ticket, entries) {
     if (bare) out.add(bare);
   }
   for (const e of entries || []) {
-    for (const address of listOf(e?.rawPayload?.cc_emails)) {
+    for (const address of listOf(entryMeta(e).cc_emails)) {
       const bare = bareEmail(address);
       if (bare) out.add(bare);
     }
@@ -69,7 +70,7 @@ export function incomingAuthorRole(entry, { requesterEmail = '', forwardRecipien
   if (!author || !requester) return AUTHOR_ROLES.requester;
   if (author === requester) return AUTHOR_ROLES.requester;
   // Sent on the requester's behalf (a delegate or shared mailbox).
-  if (bareEmail(entry?.rawPayload?.onBehalfOf?.email) === requester) return AUTHOR_ROLES.requester;
+  if (bareEmail(entryMeta(entry).onBehalfOf?.email) === requester) return AUTHOR_ROLES.requester;
   if (forwardRecipients?.has?.(author)) return AUTHOR_ROLES.forwardee;
   if (ccAddresses?.has?.(author)) return AUTHOR_ROLES.cc;
   return AUTHOR_ROLES.other;
