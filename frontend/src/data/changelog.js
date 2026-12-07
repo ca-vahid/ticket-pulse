@@ -1,6 +1,14 @@
-export const APP_VERSION = '4.4.51-preview';
+export const APP_VERSION = '4.4.52-preview';
 
 export const changelog = [
+  {
+    version: '4.4.52-preview',
+    date: 'December 7, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>Mail triage does less repeat work</strong> &mdash; for e-mail waiting in Mail review, triage still checks every few minutes for a matching ticket (same reference, same people, the e-mail already on a ticket, invoice match), but runs the heavier look-alike search at most every 6 hours unless something changed. Its look-alike search now covers tickets created in the last 12 months.' },
+      { type: 'improved', html: '<strong>The AI&rsquo;s ticket search is faster</strong> &mdash; when the assignment and review AI searches tickets, it looks at the last 12 months unless it asks for older ones, matches descriptions through the search index, and stops counting at 500. Auto-help&rsquo;s look-alike lookup covers the last 12 months too.' },
+    ],
+  },
   {
     version: '4.4.51-preview',
     date: 'December 7, 2026',

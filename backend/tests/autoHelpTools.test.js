@@ -105,6 +105,11 @@ describe('find_similar_resolved_tickets', () => {
     expect(items[0].text).not.toMatch(/TP-77|#241406|payroll/);
     expect(items[0].text).toMatch(/Bluebeam/);
     expect(opts.status).toEqual(['resolved', 'closed']);
+    // Created in the last 12 months by default (Dec 2026 perf); never updatedFrom
+    // (the history import stamped updated_at on every old ticket).
+    expect(opts.updatedFrom).toBeUndefined();
+    const from = new Date(opts.createdFrom).getTime();
+    expect(Math.abs(Date.now() - from - 365 * 24 * 60 * 60 * 1000)).toBeLessThan(60 * 1000);
 
     const findArgs = prismaMock.ticket.findMany.mock.calls[0][0];
     expect(findArgs.where).toMatchObject({ workspaceId: 1, solutionVerifiedAt: { not: null } });
@@ -118,9 +123,20 @@ describe('find_similar_resolved_tickets', () => {
     expect([...ctx.sources.keys()]).toEqual(['ticket:101']);
   });
 
-  test('its schema takes no query', () => {
+  test('its schema takes no query: only the include_older switch', () => {
     const schema = AUTO_HELP_TOOLS.find((t) => t.name === 'find_similar_resolved_tickets').schema.input_schema;
-    expect(schema.properties).toEqual({});
+    expect(Object.keys(schema.properties)).toEqual(['include_older']);
+    expect(schema.properties.include_older.type).toBe('boolean');
+    expect(schema.required).toEqual([]);
+  });
+
+  test('include_older=true searches all history; anything else keeps the 12-month window', async () => {
+    similarityMock.search.mockResolvedValue({ results: { q: [] } });
+    await executeAutoHelpTool('find_similar_resolved_tickets', { include_older: true }, ctxFor());
+    expect(similarityMock.search.mock.calls[0][2].createdFrom).toBeUndefined();
+    expect(similarityMock.search.mock.calls[0][2].updatedFrom).toBeUndefined();
+    await executeAutoHelpTool('find_similar_resolved_tickets', { include_older: 'yes' }, ctxFor());
+    expect(similarityMock.search.mock.calls[1][2].createdFrom).toEqual(expect.any(String));
   });
 });
 

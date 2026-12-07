@@ -101,8 +101,12 @@ export const AUTO_HELP_TOOLS = Object.freeze([
     summary: 'Finds resolved tickets like this one that have an agent-verified solution.',
     schema: {
       name: 'find_similar_resolved_tickets',
-      description: 'Find resolved tickets similar to THIS request that carry an agent-verified solution. Takes no input: it always searches with this ticket\'s own text.',
-      input_schema: { type: 'object', properties: {}, required: [] },
+      description: 'Find resolved tickets similar to THIS request that carry an agent-verified solution. It always searches with this ticket\'s own text (no query). It looks at tickets created in the last 12 months; set include_older=true only when nothing recent fits and older history could hold the answer.',
+      input_schema: {
+        type: 'object',
+        properties: { include_older: { type: 'boolean', description: 'Also search tickets older than 12 months (slower). Default false.' } },
+        required: [],
+      },
     },
   },
   {
@@ -150,6 +154,8 @@ const MAX_SECTION_CHARS = 2500;
 const EVIDENCE_KEEP = 8000;
 const EMAIL_RE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
 const RESOLVED_BASES = ['Resolved', 'Closed'];
+/** find_similar_resolved_tickets looks this far back unless the model asks for older history. */
+export const SIMILAR_WINDOW_DAYS = 365;
 
 function clip(text, max) {
   const s = String(text || '').trim();
@@ -256,14 +262,22 @@ async function getArticle(input, ctx) {
   return { sourceId: `article:${row.id}`, title: row.title, tags: row.tags, text: clip(row.bodyText, MAX_ARTICLE_CHARS) };
 }
 
-async function findSimilarResolved(_input, ctx) {
-  // The model's input is ignored on purpose: the search text is this ticket's
-  // own subject + description, with ticket references stripped.
+async function findSimilarResolved(input, ctx) {
+  // The model cannot steer the search: the text is this ticket's own subject +
+  // description, with ticket references stripped. The one thing it may ask for
+  // is older history (include_older); by default only tickets CREATED in the
+  // last 12 months are searched (the full imported history made it slow).
+  // createdFrom, not updatedFrom: the history import stamped updated_at on
+  // every old ticket, so an updated-at window keeps nothing out.
   const { default: similarity } = await import('./ticketSimilaritySearchService.js');
   const { default: statusService } = await import('./statusService.js');
   const text = stripTicketRefs(`${ctx.ticket.subject || ''}\n${ctx.ticket.descriptionText || ''}`).replace(/\s+/g, ' ').trim().slice(0, 2000);
   if (text.length < 3) return { results: [] };
-  const out = await similarity.search(ctx.workspaceId, [{ key: 'q', text }], { status: ['resolved', 'closed'], limit: 5, minScore: 0.55 });
+  const includeOlder = input?.include_older === true;
+  const out = await similarity.search(ctx.workspaceId, [{ key: 'q', text }], {
+    status: ['resolved', 'closed'], limit: 5, minScore: 0.55,
+    ...(includeOlder ? {} : { createdFrom: new Date(Date.now() - SIMILAR_WINDOW_DAYS * 24 * 60 * 60 * 1000).toISOString() }),
+  });
   const hitIds = (out?.results?.q || []).map((h) => Number(h.id)).filter((id) => id && id !== ctx.ticket.id);
   if (!hitIds.length) return { results: [] };
   const rows = await Promise.resolve()

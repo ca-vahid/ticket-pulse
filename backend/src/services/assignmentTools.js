@@ -233,11 +233,11 @@ export const TOOL_SCHEMAS = [
   },
   {
     name: 'search_tickets',
-    description: 'Search the workspace ticket database. Use this to find similar past tickets, see who resolved them, understand group/category/subcategory patterns, review previous AI category suggestions, and build context for your recommendation. You can search by keyword, raw FreshService category, internal category/subcategory, assigned technician, status, date range, and more. Returns up to 25 results with FreshService group IDs when known.',
+    description: 'Search the workspace ticket database. Use this to find similar past tickets, see who resolved them, understand group/category/subcategory patterns, review previous AI category suggestions, and build context for your recommendation. You can search by keyword, raw FreshService category, internal category/subcategory, assigned technician, status, date range, and more. Returns up to 25 results with FreshService group IDs when known. Without date_from/date_to it searches tickets created in the LAST 12 MONTHS only (searchWindow: "last_12_months"); pass date_from (YYYY-MM-DD) to search older history. totalMatches is capped at 500; totalCapped: true means there are more matches than counted (over 500, or keyword description matches limited to the newest 500 by created date).',
     input_schema: {
       type: 'object',
       properties: {
-        keyword: { type: 'string', description: 'Search term to match against ticket subject and description (case-insensitive partial match)' },
+        keyword: { type: 'string', description: 'Search term. Matches part of the subject (case-insensitive), whole words in the subject + description (full-text, English stemming; "quoted phrases", or, -exclude work there), and internal or previously suggested category/subcategory names. A keyword made only of exclusions is not used for the description.' },
         category: { type: 'string', description: 'Filter by FreshService category (exact match)' },
         sub_category: { type: 'string', description: 'Filter by sub-category (exact match)' },
         internal_category_id: { type: 'integer', description: 'Filter by stored internal top-level category ID' },
@@ -248,8 +248,8 @@ export const TOOL_SCHEMAS = [
         assigned_tech_id: { type: 'integer', description: 'Filter by assigned technician ID to see their ticket history' },
         status: { type: 'string', description: 'Filter by status: Open, Pending, Resolved, Closed' },
         priority: { type: 'integer', description: 'Filter by priority: 1=Low, 2=Medium, 3=High, 4=Urgent' },
-        date_from: { type: 'string', description: 'Filter tickets created after this date (YYYY-MM-DD)' },
-        date_to: { type: 'string', description: 'Filter tickets created before this date (YYYY-MM-DD)' },
+        date_from: { type: 'string', description: 'Filter tickets created on or after this date (YYYY-MM-DD). Without date_from or date_to only the last 12 months are searched; set an older date_from to reach older history.' },
+        date_to: { type: 'string', description: 'Filter tickets created on or before this date (YYYY-MM-DD)' },
         limit: { type: 'integer', description: 'Max results to return (default 15, max 25)' },
         sort_by: { type: 'string', enum: ['created_at', 'resolved_at', 'priority'], description: 'Sort field (default: created_at descending)' },
       },
@@ -2291,49 +2291,67 @@ async function searchTickets(workspaceId, params) {
   if (assigned_tech_id) where.assignedTechId = assigned_tech_id;
   if (status) where.status = { in: [status, status.toLowerCase(), status.charAt(0).toUpperCase() + status.slice(1).toLowerCase()] };
   if (priority) where.priority = priority;
-  if (Number.isInteger(Number(internal_category_id))) where.internalCategoryId = Number(internal_category_id);
-  if (Number.isInteger(Number(internal_subcategory_id))) where.internalSubcategoryId = Number(internal_subcategory_id);
+  // null / '' coerce to 0 — treat as "no filter", not "category id 0".
+  const positiveId = (v) => (v !== null && v !== undefined && v !== '' && Number.isInteger(Number(v)) && Number(v) > 0 ? Number(v) : null);
+  if (positiveId(internal_category_id)) where.internalCategoryId = positiveId(internal_category_id);
+  if (positiveId(internal_subcategory_id)) where.internalSubcategoryId = positiveId(internal_subcategory_id);
   if (typeof taxonomy_review_needed === 'boolean') where.taxonomyReviewNeeded = taxonomy_review_needed;
 
-  if (date_from || date_to) {
-    where.createdAt = {};
-    if (date_from) {
-      const { start } = getTodayRange(tz, new Date(date_from + 'T12:00:00Z'));
-      where.createdAt.gte = start;
-    }
-    if (date_to) {
-      const { end } = getTodayRange(tz, new Date(date_to + 'T12:00:00Z'));
-      where.createdAt.lte = end;
-    }
+  // Default window (Dec 2026 perf work): with no dates the search covers the
+  // last 12 months only. The full imported history (98k+ tickets in IT) made
+  // every keyword search scan years of closed tickets; date_from widens it.
+  const explicitWindow = Boolean(date_from || date_to);
+  where.createdAt = {};
+  if (date_from) {
+    const { start } = getTodayRange(tz, new Date(date_from + 'T12:00:00Z'));
+    where.createdAt.gte = start;
   }
+  if (date_to) {
+    const { end } = getTodayRange(tz, new Date(date_to + 'T12:00:00Z'));
+    where.createdAt.lte = end;
+  }
+  if (!explicitWindow) where.createdAt.gte = new Date(Date.now() - SEARCH_DEFAULT_WINDOW_DAYS * DAY_MS);
 
   const andClauses = [];
   if (category) {
+    const ids = await categoryIdsMatching(workspaceId, category);
     andClauses.push({
       OR: [
         { category },
         { ticketCategory: category },
-        { internalCategory: { name: { contains: category, mode: 'insensitive' } } },
-        { internalSubcategory: { name: { contains: category, mode: 'insensitive' } } },
+        ...(ids.length ? [{ internalCategoryId: { in: ids } }, { internalSubcategoryId: { in: ids } }] : []),
       ],
     });
   }
   if (internal_category_name) {
-    andClauses.push({
-      internalCategory: { name: { contains: internal_category_name, mode: 'insensitive' } },
-    });
+    andClauses.push({ internalCategoryId: { in: await categoryIdsMatching(workspaceId, internal_category_name) } });
   }
   if (internal_subcategory_name) {
-    andClauses.push({
-      internalSubcategory: { name: { contains: internal_subcategory_name, mode: 'insensitive' } },
-    });
+    andClauses.push({ internalSubcategoryId: { in: await categoryIdsMatching(workspaceId, internal_subcategory_name) } });
   }
+  let ftsCapped = false;
   if (keyword) {
+    // No ILIKE over every description and no category join any more: the
+    // description is matched through the full-text index (tickets_fts_idx,
+    // whole words), with the window and the scalar filters pushed into that
+    // query; category names are resolved to ids first. The subject stays an
+    // ILIKE: inside this OR (the suggested-name ILIKEs have no index) the
+    // planner most likely filters the workspace's window rows (via
+    // tickets_ws_created_at_idx) rather than using tickets_subject_trgm_idx;
+    // to be confirmed with EXPLAIN on production.
+    // A keyword that only excludes (e.g. "-printer") would match nearly every
+    // row of the full-text index: it is not used for the description.
+    const [fts, catIds] = await Promise.all([
+      hasPositiveSearchTerm(keyword)
+        ? fullTextTicketIds(workspaceId, keyword, ftsFiltersFrom(where))
+        : { ids: [], capped: false },
+      categoryIdsMatching(workspaceId, keyword),
+    ]);
+    ftsCapped = fts.capped;
     andClauses.push({ OR: [
       { subject: { contains: keyword, mode: 'insensitive' } },
-      { descriptionText: { contains: keyword, mode: 'insensitive' } },
-      { internalCategory: { name: { contains: keyword, mode: 'insensitive' } } },
-      { internalSubcategory: { name: { contains: keyword, mode: 'insensitive' } } },
+      ...(fts.ids.length ? [{ id: { in: fts.ids } }] : []),
+      ...(catIds.length ? [{ internalCategoryId: { in: catIds } }, { internalSubcategoryId: { in: catIds } }] : []),
       { suggestedInternalCategoryName: { contains: keyword, mode: 'insensitive' } },
       { suggestedInternalSubcategoryName: { contains: keyword, mode: 'insensitive' } },
     ] });
@@ -2348,7 +2366,9 @@ async function searchTickets(workspaceId, params) {
       ? { priority: 'desc' }
       : { createdAt: 'desc' };
 
-  const [tickets, totalCount] = await Promise.all([
+  // The count is capped: "more than 500" is all the model needs, and a full
+  // count over a broad filter cost seconds.
+  const [tickets, countRows] = await Promise.all([
     prisma.ticket.findMany({
       where,
       select: {
@@ -2381,11 +2401,24 @@ async function searchTickets(workspaceId, params) {
       orderBy,
       take: limit,
     }),
-    prisma.ticket.count({ where }),
+    prisma.ticket.findMany({ where, select: { id: true }, take: SEARCH_COUNT_CAP + 1 }),
   ]);
+  const countCapped = countRows.length > SEARCH_COUNT_CAP;
+  const totalCapped = countCapped || ftsCapped;
+  const totalCount = countCapped ? SEARCH_COUNT_CAP : countRows.length;
+  const totalLabel = countCapped ? `more than ${SEARCH_COUNT_CAP}` : ftsCapped ? `at least ${totalCount}` : String(totalCount);
+  const windowHint = explicitWindow
+    ? ''
+    : ' Only tickets created in the last 12 months were searched; pass date_from (YYYY-MM-DD) to search older history.';
+  const ftsHint = !ftsCapped
+    ? ''
+    : ` Description (full-text) matches were limited to the newest ${SEARCH_FTS_LIMIT} by created date, so older description matches may be omitted; narrow the keyword or the dates to see them.`
+      + (sort_by === 'resolved_at' || sort_by === 'priority' ? ` That limit is by created date, not by ${sort_by === 'priority' ? 'priority' : 'resolved date'}.` : '');
 
   return {
     totalMatches: totalCount,
+    ...(totalCapped ? { totalCapped: true } : {}),
+    searchWindow: explicitWindow ? 'custom' : 'last_12_months',
     returned: tickets.length,
     tickets: tickets.map((t) => ({
       id: t.id,
@@ -2410,10 +2443,91 @@ async function searchTickets(workspaceId, params) {
       requester: t.requester?.name || 'Unknown',
       department: t.requester?.department || null,
     })),
-    note: totalCount > limit
-      ? `Showing ${limit} of ${totalCount} total matches. Narrow your search for more specific results.`
-      : `Found ${totalCount} matching ticket(s).`,
+    note: (totalCount > limit
+      ? `Showing ${limit} of ${totalLabel} total matches. Narrow your search for more specific results.`
+      : `Found ${totalLabel} matching ticket(s).`) + ftsHint + windowHint,
   };
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+export const SEARCH_DEFAULT_WINDOW_DAYS = 365;
+export const SEARCH_COUNT_CAP = 500;
+export const SEARCH_FTS_LIMIT = 500;
+
+/** Internal category / subcategory ids in this workspace whose name contains `text` (a small table). */
+async function categoryIdsMatching(workspaceId, text) {
+  const rows = await prisma.competencyCategory.findMany({
+    where: { workspaceId, name: { contains: String(text), mode: 'insensitive' } },
+    select: { id: true },
+    take: 500,
+  });
+  return (rows || []).map((r) => r.id);
+}
+
+/**
+ * True when a websearch-style keyword has at least one term that is not an
+ * exclusion ("-printer", '-"shared drive"') or the OR operator. A keyword of
+ * exclusions only would match nearly every ticket in the full-text index.
+ */
+export function hasPositiveSearchTerm(keyword) {
+  const tokens = String(keyword || '').match(/-?"[^"]*"?|\S+/g) || [];
+  return tokens.some((t) => !t.startsWith('-') && t.toLowerCase() !== 'or' && /[\p{L}\p{N}]/u.test(t));
+}
+
+/** The scalar filters of a search_tickets `where` that the full-text query can apply itself. */
+function ftsFiltersFrom(where) {
+  return {
+    createdAt: where.createdAt || {},
+    status: where.status?.in || null,
+    priority: where.priority ?? null,
+    assignedTechId: where.assignedTechId ?? null,
+    internalCategoryId: where.internalCategoryId ?? null,
+    internalSubcategoryId: where.internalSubcategoryId ?? null,
+    subCategory: where.subCategory ?? null,
+    taxonomyReviewNeeded: typeof where.taxonomyReviewNeeded === 'boolean' ? where.taxonomyReviewNeeded : null,
+  };
+}
+
+/**
+ * Newest ticket ids (at most SEARCH_FTS_LIMIT) whose subject + description
+ * match `keyword` through the tickets_fts_idx expression. The window and the
+ * scalar filters are applied inside the query, so the newest 500 are the
+ * newest that also pass them. The CTE is MATERIALIZED so the planner takes
+ * the GIN index instead of walking created_at and parsing every description.
+ * Returns { ids, capped } (capped: more matches than the limit).
+ */
+async function fullTextTicketIds(workspaceId, keyword, filters = {}) {
+  if (typeof prisma.$queryRawUnsafe !== 'function') return { ids: [], capped: false };
+  const params = [workspaceId, String(keyword)];
+  let extra = '';
+  const add = (sql, value) => { params.push(value); extra += ` AND ${sql.replace('?', `$${params.length}`)}`; };
+  const { createdAt = {} } = filters;
+  if (createdAt.gte) add('t.created_at >= ?', createdAt.gte);
+  if (createdAt.lte) add('t.created_at <= ?', createdAt.lte);
+  if (Array.isArray(filters.status) && filters.status.length) add('t.status = ANY(?)', filters.status.map(String));
+  const given = (v) => v !== null && v !== undefined;
+  if (given(filters.priority)) add('t.priority = ?', Number(filters.priority));
+  if (given(filters.assignedTechId)) add('t.assigned_tech_id = ?', Number(filters.assignedTechId));
+  if (given(filters.internalCategoryId)) add('t.internal_category_id = ?', Number(filters.internalCategoryId));
+  if (given(filters.internalSubcategoryId)) add('t.internal_subcategory_id = ?', Number(filters.internalSubcategoryId));
+  if (given(filters.subCategory)) add('t.sub_category = ?', String(filters.subCategory));
+  if (typeof filters.taxonomyReviewNeeded === 'boolean') add('t.taxonomy_review_needed = ?', filters.taxonomyReviewNeeded);
+  try {
+    const rows = await prisma.$queryRawUnsafe(`
+      WITH m AS MATERIALIZED (
+        SELECT t.id, t.created_at
+        FROM tickets t
+        WHERE t.workspace_id = $1
+          AND to_tsvector('english', coalesce(t.subject, '') || ' ' || coalesce(t.description_text, '')) @@ websearch_to_tsquery('english', $2)
+          ${extra}
+      )
+      SELECT id FROM m ORDER BY created_at DESC LIMIT ${SEARCH_FTS_LIMIT + 1}`, ...params);
+    const ids = (rows || []).map((r) => Number(r.id)).filter(Boolean);
+    return { ids: ids.slice(0, SEARCH_FTS_LIMIT), capped: ids.length > SEARCH_FTS_LIMIT };
+  } catch (err) {
+    logger.warn(`search_tickets full-text lookup failed (subject match only): ${err.message}`);
+    return { ids: [], capped: false };
+  }
 }
 
 async function getTechTicketHistory(workspaceId, params) {

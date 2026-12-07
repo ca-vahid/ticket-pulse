@@ -11,6 +11,13 @@ import { readFileSync } from 'node:fs';
 const WS = 2;
 const DAY = 86400000;
 const ago = (days) => new Date(Date.now() - days * DAY);
+/** Time passes past the re-check interval (RECHECK_MS): every judgement and every remembered full look is seven hours older. */
+const restOver = () => {
+  const SEVEN_H = 7 * 60 * 60 * 1000;
+  for (const d of db.mailTriageDecision) d.createdAt = new Date(new Date(d.createdAt).getTime() - SEVEN_H);
+  // eslint-disable-next-line no-use-before-define
+  for (const look of svc._looked.values()) look.at -= SEVEN_H;
+};
 
 // ------------------------------------------------------------ in-memory Prisma
 
@@ -160,7 +167,7 @@ jest.unstable_mockModule('../src/routes/sse.routes.js', () => ({ default: {}, ss
 const {
   default: singleton, MailTriageService, guardDecision, referenceNumbers, newText, isMachineMail, candidateKey, normalizeSettings,
   settingsKey, OPERATION, SYSTEM_PROMPT, ANSWER_SCHEMA, MAX_CANDIDATES, TRIAGE_ACTOR, holdReasonLabel, withTicketRefs,
-  guardFailedJudgement, fallbackNote, ingestRequesterOf, MAX_JUDGEMENTS, hasNumber,
+  guardFailedJudgement, fallbackNote, ingestRequesterOf, MAX_JUDGEMENTS, hasNumber, heldFingerprint,
 } = await import('../src/services/mailTriageService.js');
 const { AI_OPERATIONS, getDefaultProviderSetting, supportsOperation } = await import('../src/utils/aiProviders.js');
 const { invalidateRequesterReplyCopyCache } = await import('../src/services/requesterReplyCopyService.js');
@@ -398,11 +405,12 @@ describe('finding candidates without a model', () => {
     const near = ticket({ subject: 'Cannot open the vendor portal', requester: { name: 'X', email: 'x@other.example' } });
     similarity.search.mockResolvedValue({ results: { mail: [{ id: near.id, score: 0.82, matchedOn: 'semantic' }] } });
     const res = await svc.findCandidates(held({ subject: 'Vendor portal login is broken', fromEmail: 'nobody@elsewhere.example' }));
-    expect(similarity.search).toHaveBeenCalledWith(WS, [{ key: 'mail', text: expect.stringContaining('Vendor portal login is broken') }], { limit: 4, minScore: 0.6, status: ['open', 'pending', 'resolved', 'closed'], updatedFrom: expect.any(String) });
-    // Look-alikes come from the last 12 months only.
-    const { updatedFrom } = similarity.search.mock.calls[0][2];
-    expect(Date.now() - Date.parse(updatedFrom)).toBeGreaterThan(364 * 24 * 3600 * 1000);
-    expect(Date.now() - Date.parse(updatedFrom)).toBeLessThan(366 * 24 * 3600 * 1000);
+    expect(similarity.search).toHaveBeenCalledWith(WS, [{ key: 'mail', text: expect.stringContaining('Vendor portal login is broken') }], { limit: 4, minScore: 0.6, status: ['open', 'pending', 'resolved', 'closed'], createdFrom: expect.any(String) });
+    // Look-alikes come from tickets created in the last 12 months only (createdFrom:
+    // the history import stamped updated_at on every old ticket).
+    const { createdFrom } = similarity.search.mock.calls[0][2];
+    expect(Date.now() - Date.parse(createdFrom)).toBeGreaterThan(364 * 24 * 3600 * 1000);
+    expect(Date.now() - Date.parse(createdFrom)).toBeLessThan(366 * 24 * 3600 * 1000);
     expect(res.candidates[0]).toMatchObject({ hard: false, strong: false, sources: ['similar'], why: ['similar wording'] });
     // The probe and the detail panel can ask for no embedding call.
     similarity.search.mockClear();
@@ -975,6 +983,140 @@ describe('judging a held mail', () => {
     ticket({ subject: 'Fourth ticket', descriptionText: 'about invoice 4053377' });
     expect(await svc.judge(h.id)).toBeNull(); // three judgements made
     expect(gateway.sendJson).toHaveBeenCalledTimes(3);
+  });
+
+  describe('re-check rest (Dec 2026 perf): cheap sources every pass, similarity every 6 hours', () => {
+    const fullLooks = (spy) => spy.mock.calls.filter(([, opts]) => !Array.isArray(opts?.reuseNear)).length;
+    const cheapLooks = (spy) => spy.mock.calls.filter(([, opts]) => Array.isArray(opts?.reuseNear)).length;
+    const judgedOnce = async (over = {}) => {
+      setMode('shadow');
+      ticket({ subject: invoiceSubject });
+      const h = followUp(over);
+      reply(answer({ action: 'unsure', confidence: 'unsure' }));
+      expect(await svc.judge(h.id)).not.toBeNull();
+      return h;
+    };
+
+    test('the first judgement takes a full look at once (similarity included)', async () => {
+      const look = jest.spyOn(svc, 'findCandidates');
+      await judgedOnce();
+      expect(fullLooks(look)).toBe(1);
+      expect(similarity.search).toHaveBeenCalledTimes(1);
+    });
+
+    test('an unchanged mail rests: the next passes run only the cheap sources, no similarity call, no AI call', async () => {
+      const h = await judgedOnce();
+      const look = jest.spyOn(svc, 'findCandidates');
+      expect(await svc.judge(h.id)).toBeNull(); // quick pass
+      expect(await svc.judge(h.id)).toBeNull(); // full pass
+      expect(cheapLooks(look)).toBe(2);
+      expect(fullLooks(look)).toBe(0);
+      expect(similarity.search).toHaveBeenCalledTimes(1);
+      expect(gateway.sendJson).toHaveBeenCalledTimes(1);
+    });
+
+    test('a matching ticket made minutes after the first judgement is picked up on the next pass', async () => {
+      const h = await judgedOnce();
+      const late = ticket({ subject: 'Northwind invoice 4053377 query', descriptionText: 'about invoice 4053377', createdAt: new Date() });
+      const look = jest.spyOn(svc, 'findCandidates');
+      const second = await svc.judge(h.id);
+      expect(second).not.toBeNull();
+      expect(second.candidates.map((c) => c.id)).toContain(late.id);
+      expect(cheapLooks(look)).toBe(1);
+      expect(fullLooks(look)).toBe(1); // the cheap set differed: a full look, similarity included
+      expect(similarity.search).toHaveBeenCalledTimes(2);
+    });
+
+    test('a similarity-only candidate is reused while resting (no spurious full look)', async () => {
+      setMode('shadow');
+      const lookAlike = ticket({ subject: 'Unpaid balance question', descriptionText: 'customer asks about a balance' });
+      similarity.search.mockResolvedValue({ results: { mail: [{ id: lookAlike.id, score: 0.8 }] } });
+      const h = followUp();
+      reply(answer({ action: 'unsure', confidence: 'unsure' }));
+      const first = await svc.judge(h.id);
+      expect(first.candidates.map((c) => c.id)).toContain(lookAlike.id);
+      const look = jest.spyOn(svc, 'findCandidates');
+      expect(await svc.judge(h.id)).toBeNull();
+      expect(fullLooks(look)).toBe(0);
+      expect(look.mock.calls[0][1].reuseNear).toEqual([{ id: lookAlike.id, score: 0.8 }]);
+      expect(similarity.search).toHaveBeenCalledTimes(1);
+    });
+
+    test('after the interval: a full look again (similarity), same candidates → nothing judged', async () => {
+      const h = await judgedOnce();
+      restOver();
+      const look = jest.spyOn(svc, 'findCandidates');
+      expect(await svc.judge(h.id)).toBeNull();
+      expect(fullLooks(look)).toBe(1);
+      expect(similarity.search).toHaveBeenCalledTimes(2);
+      expect(await svc.judge(h.id)).toBeNull(); // rests again
+      expect(fullLooks(look)).toBe(1);
+      expect(gateway.sendJson).toHaveBeenCalledTimes(1);
+    });
+
+    test('a new hold-queue hint is picked up on the next pass', async () => {
+      const h = await judgedOnce();
+      const named = ticket({ subject: 'Northwind statement', descriptionText: 'statement' });
+      h.candidates = [{ ticketId: named.id, why: ['the same sender'] }];
+      const second = await svc.judge(h.id);
+      expect(second).not.toBeNull();
+      expect(second.candidates.map((c) => c.id)).toContain(named.id);
+    });
+
+    test('a changed held row (reason) takes a full look even when the cheap candidates are the same', async () => {
+      const h = await judgedOnce();
+      h.reason = 'ambiguous_ticket';
+      const look = jest.spyOn(svc, 'findCandidates');
+      expect(await svc.judge(h.id)).toBeNull(); // same candidates after the full look
+      expect(cheapLooks(look)).toBe(0);
+      expect(fullLooks(look)).toBe(1);
+      expect(similarity.search).toHaveBeenCalledTimes(2);
+    });
+
+    test('no remembered look (a restart): one full look, then it rests', async () => {
+      const h = await judgedOnce();
+      svc._looked.clear();
+      const look = jest.spyOn(svc, 'findCandidates');
+      expect(await svc.judge(h.id)).toBeNull();
+      expect(await svc.judge(h.id)).toBeNull();
+      expect(fullLooks(look)).toBe(1);
+      expect(cheapLooks(look)).toBe(1);
+    });
+
+    test('a failed judgement is tried again on the next pass with a full look', async () => {
+      setMode('shadow');
+      const h = followUp();
+      gateway.sendJson.mockRejectedValueOnce(new Error('timeout'));
+      expect((await svc.judge(h.id)).outcome).toBe('failed');
+      const look = jest.spyOn(svc, 'findCandidates');
+      reply(answer({ action: 'create' }));
+      expect((await svc.judge(h.id)).outcome).toBe('suggested');
+      expect(fullLooks(look)).toBe(1);
+      expect(cheapLooks(look)).toBe(0);
+    });
+
+    test('Re-judge (force) always takes a full look', async () => {
+      const h = await judgedOnce();
+      const look = jest.spyOn(svc, 'findCandidates');
+      expect(await svc.judge(h.id, { force: true })).not.toBeNull();
+      expect(fullLooks(look)).toBe(1);
+      expect(cheapLooks(look)).toBe(0);
+    });
+
+    test('the similarity search is asked for tickets CREATED in the last 12 months (not updatedFrom)', async () => {
+      await judgedOnce();
+      const opts = similarity.search.mock.calls[0][2];
+      expect(opts.updatedFrom).toBeUndefined();
+      expect(Math.abs(Date.now() - new Date(opts.createdFrom).getTime() - 365 * DAY)).toBeLessThan(60 * 1000);
+    });
+
+    test('heldFingerprint follows what the hold queue can change', () => {
+      const row = { reason: 'possible_follow_up', subject: 'S', fromEmail: 'a@b.example', candidates: [{ ticketId: 7 }, { ticketId: 'x' }], bestGuessTicketId: 9 };
+      expect(heldFingerprint(row)).toBe(heldFingerprint({ ...row, candidates: [{ ticketId: 7 }] }));
+      expect(heldFingerprint(row)).not.toBe(heldFingerprint({ ...row, bestGuessTicketId: 10 }));
+      expect(heldFingerprint(row)).not.toBe(heldFingerprint({ ...row, reason: 'ambiguous_ticket' }));
+      expect(heldFingerprint(row)).not.toBe(heldFingerprint({ ...row, decision: { invoiceMatch: { attachmentNames: ['inv-1.pdf'] } } }));
+    });
   });
 
   test('a failed call is tried again on the next pass, within the three', async () => {
