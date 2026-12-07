@@ -6,7 +6,7 @@
 -- them. NEVER accept or apply such a drop — search, requester linking and the
 -- CSAT job depend on them. Edit any generated migration to remove those lines.
 --
--- Performance plan Phase 0 (6 Dec 2026, plans/PERF_SNAPPY_PLAN.md): indexes for
+-- Performance plan Phase 0 (6 Dec 2026): indexes for
 -- the queries that read the whole workspace once tickets grew to 148k rows.
 --
 -- These were already built BY HAND in production with CREATE INDEX CONCURRENTLY
