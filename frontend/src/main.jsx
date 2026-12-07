@@ -7,8 +7,14 @@ import App from './App.jsx';
 import './index.css';
 import { installMotionPreference } from './utils/motionPreference';
 import { installPwa } from './utils/pwa';
+import { installChunkErrorReload } from './utils/lazyRoute';
+import { preloadCurrentRoute } from './routes/lazyPages';
 
 function start() {
+  // A release replaced a chunk this tab still points at: reload once (guarded).
+  installChunkErrorReload();
+  // Fetch the opened page's chunk while MSAL initialises, not after sign-in.
+  preloadCurrentRoute();
   // Motion is decided by the app (On by default) before the first paint.
   installMotionPreference();
   // Installable app: service worker + the browser's install prompt.

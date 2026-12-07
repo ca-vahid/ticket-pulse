@@ -19,7 +19,6 @@ vi.mock('../../contexts/WorkspaceContext', () => ({
 vi.mock('../../contexts/DashboardContext', () => ({ useDashboard: () => ({ lastUpdated: null, sseConnectionStatus: 'connected' }) }));
 vi.mock('../../utils/demoMode', () => ({ useDemoMode: () => false, scrubFreeText: (s) => s }));
 vi.mock('../ChangelogModal', () => ({ default: () => null }));
-vi.mock('../../data/changelog', () => ({ APP_VERSION: '0.0.0-test' }));
 
 import MobileTabBar from './MobileTabBar';
 import { ThemeProvider } from '../../contexts/ThemeContext';

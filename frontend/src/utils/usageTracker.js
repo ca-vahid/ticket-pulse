@@ -1,6 +1,6 @@
 import { matchPath } from 'react-router-dom';
 import { API_BASE_URL, getAuthToken, getWorkspaceId } from '../services/api';
-import { APP_VERSION } from '../data/changelog';
+import { APP_VERSION } from '../data/appVersion';
 
 /**
  * Site stats, browser side (Settings -> Site stats is the reader).

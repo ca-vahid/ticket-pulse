@@ -1,8 +1,20 @@
-import { useEffect, useState, useCallback } from 'react';
+import { Suspense, useEffect, useState, useCallback } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { AlertTriangle, ExternalLink, FileText, Hand, Loader2, Sparkles, X } from 'lucide-react';
-import LivePipelineView, { RecommendationCards } from '../assignment/LivePipelineView';
 import { assignmentAPI } from '../../services/api';
+import ErrorBoundary from '../ErrorBoundary';
+import { lazyRoute } from '../../utils/lazyRoute';
+
+// The pipeline view brings react-markdown and the streaming transcript (~200 KB):
+// it loads when the modal opens, not with the ticket list (perf plan Phase 2C).
+const LivePipelineView = lazyRoute(() => import('../assignment/LivePipelineView'));
+const RecommendationCards = lazyRoute(() => import('../assignment/LivePipelineView'), { pick: 'RecommendationCards' });
+
+const PANEL_LOADING = (
+  <div className="flex items-center justify-center py-16 text-muted-foreground/75" role="status" aria-label="Loading the AI recommendation">
+    <Loader2 className="w-6 h-6 animate-spin" aria-hidden="true" />
+  </div>
+);
 
 /**
  * "Let AI assign" host for the ticket surfaces. Leads with the ranked
@@ -158,21 +170,21 @@ export default function AiAssignModal({ ticket, onClose, onDone }) {
                   </div>
                 </div>
               )}
-              <RecommendationCards
+              <ErrorBoundary variant="inline" label="recommendation"><Suspense fallback={PANEL_LOADING}><RecommendationCards
                 data={rec}
                 onDecide={pending ? handleDecide : null}
                 deciding={deciding}
                 decision={run.decision}
                 currentAssignedTechId={ticket.assignedTechId || null}
                 reassignWarnName={pending && alreadyAssigned ? (assigneeName || 'someone else') : null}
-              />
+              /></Suspense></ErrorBoundary>
             </>
           ) : (
             // no run yet, running, or "Analysis" view → stream / show transcript
-            <LivePipelineView
+            <ErrorBoundary variant="inline" label="AI analysis"><Suspense fallback={PANEL_LOADING}><LivePipelineView
               ticketId={ticket.id}
               onComplete={() => { onDone?.(); onClose(); }}
-            />
+            /></Suspense></ErrorBoundary>
           )}
           {error && (
             <div className="mt-3 bg-red-50 dark:bg-red-500/15 border border-red-200 dark:border-red-500/30 rounded-lg p-3 text-sm text-red-700 dark:text-red-200 flex items-start gap-2">

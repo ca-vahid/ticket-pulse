@@ -16,14 +16,22 @@ import { useDashboard } from '../../contexts/DashboardContext';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import { scrubFreeText as scrubDemoText, useDemoMode } from '../../utils/demoMode';
 import { cn } from '../../lib/utils';
-import { APP_VERSION } from '../../data/changelog';
-import ChangelogModal from '../ChangelogModal';
+import { APP_VERSION } from '../../data/appVersion';
+import { prefetchRoute } from '../../routes/lazyPages';
+import ChangelogModal from '../LazyChangelogModal';
 import DevicePushPanel from '../agent/DevicePushPanel';
 import { canPromptInstall, isIos, isStandalone, onInstallChange, promptInstall } from '../../utils/pwa';
 import ThemeControl from './ThemeControl';
 import LayoutControl from './LayoutControl';
 import MotionControl from './MotionControl';
 import { NAV_DESTINATIONS, destinationMatches, useCanAccessSettings, useNavDestinations } from './navDestinations';
+
+// Prefetch on intent: a touch, hover or focus starts loading the page's chunk.
+const prefetchProps = (path) => ({
+  onPointerDown: () => prefetchRoute(path),
+  onPointerEnter: () => prefetchRoute(path),
+  onFocus: () => prefetchRoute(path),
+});
 
 // Short labels so the fixed tabs stay legible on narrow phones.
 const SHORT_LABEL = {
@@ -94,6 +102,7 @@ export default function MobileTabBar() {
         key={dest.id}
         type="button"
         onClick={() => go(dest.path)}
+        {...prefetchProps(dest.path)}
         aria-current={isActive ? 'page' : undefined}
         className="relative flex min-h-[48px] flex-1 flex-col items-center justify-center gap-0.5 py-1.5 tp-focus-ring"
       >
@@ -177,6 +186,7 @@ export default function MobileTabBar() {
                     key={dest.id}
                     type="button"
                     onClick={() => go(dest.path)}
+                    {...prefetchProps(dest.path)}
                     className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm font-semibold text-foreground hover:bg-muted"
                   >
                     <span className={cn('inline-flex h-9 w-9 items-center justify-center rounded-xl border', dest.tile)}>
@@ -194,6 +204,7 @@ export default function MobileTabBar() {
                 <button
                   type="button"
                   onClick={() => go('/settings')}
+                  {...prefetchProps('/settings')}
                   className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm font-semibold text-foreground hover:bg-muted"
                 >
                   <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground">

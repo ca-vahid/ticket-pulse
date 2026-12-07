@@ -1,5 +1,5 @@
 import { BrowserRouter, Routes, Route, Navigate, useNavigate, useParams } from 'react-router-dom';
-import { useEffect } from 'react';
+import { Suspense, useEffect } from 'react';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { WorkspaceProvider, useWorkspace } from './contexts/WorkspaceContext';
 import { DashboardProvider } from './contexts/DashboardContext';
@@ -7,46 +7,24 @@ import { SettingsProvider } from './contexts/SettingsContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { LayoutProvider } from './contexts/LayoutContext';
 import UsageTracker from './components/UsageTracker';
-import Login from './pages/Login';
-import WorkspacePicker from './pages/WorkspacePicker';
-import Dashboard from './pages/Dashboard';
-import TechnicianDetailNew from './pages/TechnicianDetailNew';
-import Settings from './pages/Settings';
-import Visuals from './pages/Visuals';
-import TimelineExplorer from './pages/TimelineExplorer';
-import AssignmentReview from './pages/AssignmentReview';
-import Analytics from './pages/Analytics';
-import WorkflowsPage from './pages/WorkflowsPage';
-import SummitTaxonomyWorkshop from './pages/SummitTaxonomyWorkshop';
-import SummitVote from './pages/SummitVote';
-import SummitReport from './pages/SummitReport';
-import PublicTicketStatus from './pages/PublicTicketStatus';
-import PublicTicketEscalation from './pages/PublicTicketEscalation';
-import PublicTicketUrgency from './pages/PublicTicketUrgency';
-import PublicTicketFeedback from './pages/PublicTicketFeedback';
-import MyCompetencies from './pages/MyCompetencies';
-import Notifications from './pages/Notifications';
-import ProfilePage from './pages/ProfilePage';
-import Tickets from './pages/Tickets';
-import TicketCreate from './pages/TicketCreate';
-import MailReview from './pages/MailReview';
-import TicketDetail from './pages/TicketDetail';
-import TicketShortLink from './pages/TicketShortLink';
+// Every page is its own chunk (perf plan Phase 2C): see routes/lazyPages.js.
+import {
+  Login, WorkspacePicker, Dashboard, TechnicianDetailNew, Settings, Visuals, TimelineExplorer,
+  AssignmentReview, Analytics, WorkflowsPage, SummitTaxonomyWorkshop, SummitVote, SummitReport,
+  PublicTicketStatus, PublicTicketEscalation, PublicTicketUrgency, PublicTicketFeedback,
+  MyCompetencies, Notifications, ProfilePage, Tickets, TicketCreate, MailReview,
+  TicketDetail, TicketShortLink, ApprovalsInbox, Knowledge, Onboarding, Availability, OnCall,
+  PublicApprovalDecision, PublicApprovalReply, RequesterDetail,
+} from './routes/lazyPages';
 import { looksLikeTicketRef, RESERVED_FIRST_SEGMENTS } from './utils/ticketShortLink';
-import ApprovalsInbox from './pages/ApprovalsInbox';
-import Knowledge from './pages/Knowledge';
-import Onboarding from './pages/Onboarding';
-import Availability from './pages/Availability';
-import OnCall from './pages/OnCall';
-import PublicApprovalDecision from './pages/PublicApprovalDecision';
-import PublicApprovalReply from './pages/PublicApprovalReply';
-import RequesterDetail from './pages/RequesterDetail';
+import RouteFallback from './components/nav/RouteFallback';
 import DemoModeBanner from './components/DemoModeBanner';
 import CoverRequestBanner from './components/onCall/CoverRequestBanner';
 import ViewAsBanner from './components/ViewAsControl';
 import ErrorBoundary from './components/ErrorBoundary';
 import EmailHealthBanner from './components/EmailHealthBanner';
 import SyncHealthBanner from './components/SyncHealthBanner';
+import UpdateAvailableBanner from './components/UpdateAvailableBanner';
 import CommandPalette from './components/CommandPalette';
 import AdminRoute, {
   BounceTo, DashboardRoute, LoadingScreen, ViewRoute,
@@ -165,6 +143,20 @@ function AuthCallback() {
   return <LoadingScreen label="Completing sign-in..." />;
 }
 
+/**
+ * The routed tree's crash guard plus ONE Suspense boundary for every lazy page
+ * (perf plan Phase 2C). The fallback keeps the shell's footprint while a page
+ * chunk loads; a chunk that fails to load lands in the ErrorBoundary after
+ * lazyRoute's single guarded reload.
+ */
+function RouteBoundary({ children }) {
+  return (
+    <ErrorBoundary>
+      <Suspense fallback={<RouteFallback />}>{children}</Suspense>
+    </ErrorBoundary>
+  );
+}
+
 function App() {
   return (
     <ThemeProvider>
@@ -177,7 +169,7 @@ function App() {
                   {/* Top-level crash guard (QA 08-07 #10): a render throw anywhere
                   in the routed tree shows a recoverable fallback card instead
                   of white-screening ("the page refreshed itself"). */}
-                  <ErrorBoundary>
+                  <RouteBoundary>
                     <Routes>
                       {/* Public Routes */}
                       <Route
@@ -553,7 +545,7 @@ function App() {
                       {/* 404 Catch-all */}
                       <Route path="*" element={<HomeRedirect />} />
                     </Routes>
-                  </ErrorBoundary>
+                  </RouteBoundary>
                   <DemoModeBanner />
                   <CoverRequestBanner />
                   <ViewAsBanner />
@@ -563,6 +555,7 @@ function App() {
                   <div className="fixed bottom-3 left-3 z-[9998] flex flex-col gap-2 max-md:bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] max-md:right-3">
                     <SyncHealthBanner />
                     <EmailHealthBanner />
+                    <UpdateAvailableBanner />
                   </div>
                   <AccessBounceToast />
                   <V4Splash />

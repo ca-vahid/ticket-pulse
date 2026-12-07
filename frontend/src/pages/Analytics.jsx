@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { motionReduced } from '../utils/motionPreference';
 import {
   AlertTriangle,
@@ -27,7 +27,6 @@ import {
   XCircle,
   FileText,
 } from 'lucide-react';
-import AnalyticsReports from '../components/analytics/AnalyticsReports';
 import UrgentResponseOps from '../components/analytics/UrgentResponseOps';
 import AiPickAccuracy from '../components/analytics/AiPickAccuracy';
 import TicketsByDepartment from '../components/analytics/TicketsByDepartment';
@@ -45,12 +44,18 @@ import 'highcharts/modules/sankey';
 import 'highcharts/modules/accessibility';
 import HighchartsReact from 'highcharts-react-official';
 import { chartPalette, useChartPalette, useHighchartsTheme } from '../utils/highchartsTheme';
-import * as XLSX from 'xlsx';
 import AppShell from '../components/AppShell';
 import CategoryFilter from '../components/CategoryFilter';
 import CanonicalCategoryFilter from '../components/CanonicalCategoryFilter';
 import { analyticsAPI, getGlobalExcludeNoise, setGlobalExcludeNoise } from '../services/api';
 import { useWorkspace } from '../contexts/WorkspaceContext';
+import { useTechnicianPhotos } from '../hooks/useTechnicianPhotos';
+import ErrorBoundary from '../components/ErrorBoundary';
+import { lazyRoute } from '../utils/lazyRoute';
+
+// Reports is the only tab drawn with recharts (~350 KB): load it with the tab
+// (perf plan Phase 2C).
+const AnalyticsReports = lazyRoute(() => import('../components/analytics/AnalyticsReports'));
 
 const RANGE_OPTIONS = [
   { value: '7d', label: 'Last 7 days' },
@@ -614,6 +619,36 @@ function initials(name) {
     .toUpperCase() || '?';
 }
 
+const AGENT_AVATAR_SIZES = {
+  sm: 'h-6 w-6 text-[9px]',
+  md: 'h-8 w-8 text-[10px]',
+};
+
+// Photo over initials: the initials show while the photo loads, when there is
+// none, and if it fails (the image hides itself). Decorative — the name is
+// always printed beside it.
+export function AgentAvatar({ name, photoUrl, size = 'md' }) {
+  return (
+    <span
+      className={`relative flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-muted font-bold text-muted-foreground ring-1 ring-border ${AGENT_AVATAR_SIZES[size] || AGENT_AVATAR_SIZES.md}`}
+      aria-hidden="true"
+      data-testid="agent-avatar"
+    >
+      {/* Drawn by CSS, so the initials never leak into a copied table row or a
+          cell's text (the name sits right beside the avatar). */}
+      <span data-initials={initials(name)} className="before:content-[attr(data-initials)]" />
+      {photoUrl ? (
+        <img
+          src={photoUrl}
+          alt=""
+          className="absolute inset-0 h-full w-full object-cover"
+          onError={(event) => { event.currentTarget.style.display = 'none'; }}
+        />
+      ) : null}
+    </span>
+  );
+}
+
 function EmptyState({ text = 'No data for this range.' }) {
   return <div className="rounded-lg border border-dashed border-border p-8 text-center text-sm text-muted-foreground">{text}</div>;
 }
@@ -978,7 +1013,9 @@ export function buildCapacityExportRows(team) {
   }));
 }
 
-function exportAnalyticsWorkbook(payload, activeTab) {
+// xlsx (~430 KB) loads only when Export is clicked (perf plan Phase 2C).
+async function exportAnalyticsWorkbook(payload, activeTab) {
+  const XLSX = await import('xlsx');
   const wb = XLSX.utils.book_new();
   const addSheet = (name, rows) => {
     if (!rows?.length) return;
@@ -1014,6 +1051,10 @@ export default function Analytics({ view = 'standard' }) {
   const initialParams = new URLSearchParams(location.search);
   const isCategoryMapPage = view === 'category-map';
   const { currentWorkspace } = useWorkspace();
+  // Photos for Team Balance, Capacity and the Agent Lens come from the shared,
+  // cached photo map (perf Phase 2C) — the analytics rows carry ids only.
+  const technicianPhotos = useTechnicianPhotos(currentWorkspace?.id);
+  const photoOf = (technicianId) => (technicianId ? technicianPhotos.get(Number(technicianId)) || null : null);
   const isMobile = useMediaQuery('(max-width: 767px)');
   const categoryMapZoomScale = useBrowserZoomCompensation(isCategoryMapPage);
   const [activeTab, setActiveTab] = useState(() => {
@@ -1227,7 +1268,7 @@ export default function Analytics({ view = 'standard' }) {
         data[dataset] = res.data;
       }))]);
       if (controller.signal.aborted) return;
-      exportAnalyticsWorkbook(data, activeTab);
+      await exportAnalyticsWorkbook(data, activeTab);
     } finally {
       if (exportControllerRef.current === controller) exportControllerRef.current = null;
       setExporting(false);
@@ -3164,17 +3205,7 @@ export default function Analytics({ view = 'standard' }) {
                           : 'border-border bg-card hover:border-blue-200 dark:hover:border-blue-500/30 hover:bg-blue-50/50 dark:hover:bg-blue-500/10'
                       }`}
                     >
-                      <span className="relative flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-muted text-[10px] font-bold text-muted-foreground ring-1 ring-border">
-                        <span>{initials(agent.name)}</span>
-                        {agent.photoUrl ? (
-                          <img
-                            src={agent.photoUrl}
-                            alt=""
-                            className="absolute inset-0 h-full w-full object-cover"
-                            onError={(event) => { event.currentTarget.style.display = 'none'; }}
-                          />
-                        ) : null}
-                      </span>
+                      <AgentAvatar name={agent.name} photoUrl={agent.photoUrl || photoOf(agent.technicianId)} />
                       <span className="min-w-0">
                         <span className="block truncate text-xs font-bold text-foreground">{firstName(agent.name)}</span>
                         <span className="block truncate text-[10px] font-semibold text-muted-foreground">
@@ -3530,9 +3561,12 @@ export default function Analytics({ view = 'standard' }) {
                       }`}
                     >
                       <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-bold text-foreground">{row.name}</p>
-                          <p className="mt-0.5 text-xs text-muted-foreground">{row.assigned} assigned · {row.openNow} open · {row.pendingNow || 0} pending</p>
+                        <div className="flex min-w-0 items-start gap-2">
+                          <AgentAvatar name={row.name} photoUrl={photoOf(row.technicianId)} />
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-bold text-foreground">{row.name}</p>
+                            <p className="mt-0.5 text-xs text-muted-foreground">{row.assigned} assigned · {row.openNow} open · {row.pendingNow || 0} pending</p>
+                          </div>
                         </div>
                         {(() => {
                           const active = (row.openNow || 0) + (row.pendingNow || 0);
@@ -3607,10 +3641,13 @@ export default function Analytics({ view = 'standard' }) {
           {teamRows.map((row) => (
             <div key={row.technicianId} className="rounded-lg border border-border bg-card p-3">
               <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-bold text-foreground">{row.name}</p>
-                  <p className="text-xs text-muted-foreground">{row.assigned} assigned · {row.openNow} open · {row.pendingNow || 0} pending · {row.closed} closed</p>
-                  <p className="text-xs text-muted-foreground">{row.availableDays} available days · {row.assignedPerAvailableDay ?? '—'} / available day</p>
+                <div className="flex min-w-0 items-start gap-2">
+                  <AgentAvatar name={row.name} photoUrl={photoOf(row.technicianId)} />
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-bold text-foreground">{row.name}</p>
+                    <p className="text-xs text-muted-foreground">{row.assigned} assigned · {row.openNow} open · {row.pendingNow || 0} pending · {row.closed} closed</p>
+                    <p className="text-xs text-muted-foreground">{row.availableDays} available days · {row.assignedPerAvailableDay ?? '—'} / available day</p>
+                  </div>
                 </div>
                 <button
                   type="button"
@@ -3678,7 +3715,14 @@ export default function Analytics({ view = 'standard' }) {
                 <tr key={row.technicianId} className="hover:bg-muted/50">
                   {TEAM_TABLE_COLUMNS.map(([key]) => (
                     key === 'name'
-                      ? <td key={key} className="px-3 py-2 font-semibold text-foreground">{row.name}</td>
+                      ? (
+                        <td key={key} className="px-3 py-2 font-semibold text-foreground">
+                          <span className="flex items-center gap-2">
+                            <AgentAvatar name={row.name} photoUrl={photoOf(row.technicianId)} size="sm" />
+                            <span className="min-w-0 truncate">{row.name}</span>
+                          </span>
+                        </td>
+                      )
                       : <td key={key} className="px-3 py-2 text-right tabular-nums text-foreground/85">{teamCell(row, key)}</td>
                   ))}
                 </tr>
@@ -3707,7 +3751,10 @@ export default function Analytics({ view = 'standard' }) {
               <div key={row.technicianId} className="rounded-lg border border-border bg-card p-4">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <h3 className="truncate text-sm font-bold text-foreground">{row.name}</h3>
+                    <h3 className="flex items-center gap-2 text-sm font-bold text-foreground">
+                      <AgentAvatar name={row.name} photoUrl={photoOf(row.technicianId)} size="sm" />
+                      <span className="min-w-0 truncate">{row.name}</span>
+                    </h3>
                     <p className="text-xs text-muted-foreground">
                       {row.assigned} assigned · {row.openNow} open · {row.pendingNow || 0} pending · {row.closed} closed
                     </p>
@@ -3827,7 +3874,10 @@ export default function Analytics({ view = 'standard' }) {
           <div className="max-h-[31rem] space-y-2 overflow-auto sm:hidden">
             {capacityRows.map((row) => (
               <div key={row.technicianId} className="rounded-lg border border-border bg-card p-3">
-                <p className="truncate text-sm font-bold text-foreground">{row.name}</p>
+                <p className="flex items-center gap-2 text-sm font-bold text-foreground">
+                  <AgentAvatar name={row.name} photoUrl={photoOf(row.technicianId)} size="sm" />
+                  <span className="min-w-0 truncate">{row.name}</span>
+                </p>
                 <p className="mt-0.5 text-xs text-muted-foreground">
                   {row.assigned || 0} assigned · {formatSharePct(shareOf(row))} of team · close {closeRateCell(row)}
                 </p>
@@ -3868,7 +3918,12 @@ export default function Analytics({ view = 'standard' }) {
               <tbody className="divide-y divide-border/60 bg-card">
                 {capacityRows.map((row) => (
                   <tr key={row.technicianId} className="hover:bg-muted/50">
-                    <td className="px-3 py-2 font-semibold text-foreground">{row.name}</td>
+                    <td className="px-3 py-2 font-semibold text-foreground">
+                      <span className="flex items-center gap-2">
+                        <AgentAvatar name={row.name} photoUrl={photoOf(row.technicianId)} size="sm" />
+                        <span className="min-w-0 truncate">{row.name}</span>
+                      </span>
+                    </td>
                     <td className="px-3 py-2 text-right tabular-nums text-foreground/85">{row.assigned || 0}</td>
                     <td className="px-3 py-2 text-right tabular-nums text-foreground/85">{formatSharePct(shareOf(row))}</td>
                     <td className="w-32 px-3 py-2">
@@ -3914,7 +3969,10 @@ export default function Analytics({ view = 'standard' }) {
             <div className="grid gap-3 lg:grid-cols-2 2xl:grid-cols-3">
               {capacityRows.map((row) => (
                 <div key={row.technicianId} className="rounded-lg border border-border bg-card p-4">
-                  <h3 className="truncate text-sm font-bold text-foreground">{row.name}</h3>
+                  <h3 className="flex items-center gap-2 text-sm font-bold text-foreground">
+                    <AgentAvatar name={row.name} photoUrl={photoOf(row.technicianId)} size="sm" />
+                    <span className="min-w-0 truncate">{row.name}</span>
+                  </h3>
                   <p className="text-xs text-muted-foreground">
                     {row.assigned || 0} assigned · {row.closed || 0} closed · {row.openNow || 0} open · {row.pendingNow || 0} pending
                   </p>
@@ -4357,7 +4415,15 @@ export default function Analytics({ view = 'standard' }) {
   const renderActiveTab = () => {
     // Reports is its own surface (saved snapshots + AI narrative) — it does
     // not ride the deterministic analytics payload machinery.
-    if (activeTab === 'reports') return <AnalyticsReports initialReportId={selectedReportId} onReportSelected={setSelectedReportId} />;
+    if (activeTab === 'reports') {
+      return (
+        <ErrorBoundary variant="inline" label="Reports tab">
+          <Suspense fallback={<div className="flex justify-center py-16" role="status" aria-label="Loading reports"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" aria-hidden="true" /></div>}>
+            <AnalyticsReports initialReportId={selectedReportId} onReportSelected={setSelectedReportId} />
+          </Suspense>
+        </ErrorBoundary>
+      );
+    }
     const tabKey = TAB_PAYLOAD_KEY[activeTab] || 'overview';
     // Each tab renders as soon as ITS data lands — no waiting on siblings.
     // This tab's own failure under the current filters (never a sibling's).

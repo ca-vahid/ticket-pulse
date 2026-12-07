@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import * as Icons from 'lucide-react';
-import * as XLSX from 'xlsx';
 import { QRCodeSVG } from 'qrcode.react';
 import AppShell from '../components/AppShell';
 import ItSummitFeedbackPanel from '../components/ItSummitFeedbackPanel';
@@ -1315,18 +1314,30 @@ export default function SummitTaxonomyWorkshop() {
   const latestParticipant = [...(votes.participantStats || [])]
     .sort((a, b) => new Date(b.joinedAt || 0).getTime() - new Date(a.joinedAt || 0).getTime())[0];
 
-  const exportExcel = () => {
-    const workbook = XLSX.utils.book_new();
-    const feedback = normalizeFeedbackExport(feedbackExport);
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(flattenRows(state)), 'Categories');
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(votes.totals || []), 'Votes');
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(votes.mergeSuggestions || []), 'Merge Suggestions');
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(votes.categorySuggestions || []), 'Category Ideas');
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(votes.participantStats || []), 'Voter Stats');
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(summarizeFeedback(feedback)), 'Feedback Summary');
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(flattenFeedbackItems(feedback)), 'Feedback Items');
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(flattenFeedbackComments(feedback)), 'Feedback Comments');
-    XLSX.writeFile(workbook, 'BGC-IT-Summit-2026-Workshop.xlsx');
+  const exportExcel = async () => {
+    try {
+      // xlsx loads on the click, not with the page (perf plan Phase 2C).
+      const XLSX = await import('xlsx');
+      const workbook = XLSX.utils.book_new();
+      const feedback = normalizeFeedbackExport(feedbackExport);
+      XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(flattenRows(state)), 'Categories');
+      XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(votes.totals || []), 'Votes');
+      XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(votes.mergeSuggestions || []), 'Merge Suggestions');
+      XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(votes.categorySuggestions || []), 'Category Ideas');
+      XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(votes.participantStats || []), 'Voter Stats');
+      XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(summarizeFeedback(feedback)), 'Feedback Summary');
+      XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(flattenFeedbackItems(feedback)), 'Feedback Items');
+      XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(flattenFeedbackComments(feedback)), 'Feedback Comments');
+      XLSX.writeFile(workbook, 'BGC-IT-Summit-2026-Workshop.xlsx');
+    } catch (err) {
+      // Offline, or the spreadsheet library could not load after a release.
+      pushToast({
+        title: 'Could not export the workbook',
+        message: err?.message || 'The Excel export could not be created. Check the connection and try again.',
+        icon: 'AlertTriangle',
+        tone: 'red',
+      });
+    }
   };
 
   const importJson = async (event) => {

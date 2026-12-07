@@ -8403,6 +8403,8 @@ export default function NotificationWorkflowsPanel({
     active: editorDirty,
     // The panel's own tabs (/workflows/<tab>) keep the working copy in memory.
     isInside: (pathname) => /^\/workflows(\/|$)/.test(pathname || ''),
+    // A stale-release reload is held while dirty; this writes the draft now.
+    flush: flushDraftAutosave,
     onBlocked: ({ kind, proceed }) => {
       flushDraftAutosave();
       setLeaveError(null);

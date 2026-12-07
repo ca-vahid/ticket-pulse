@@ -21,7 +21,6 @@ vi.mock('../../contexts/DashboardContext', () => ({
 }));
 vi.mock('../../utils/demoMode', () => ({ useDemoMode: () => false, scrubFreeText: (s) => s }));
 vi.mock('../ChangelogModal', () => ({ default: () => null }));
-vi.mock('../../data/changelog', () => ({ APP_VERSION: '0.0.0-test' }));
 
 const { default: MobileTabBar } = await import('./MobileTabBar');
 

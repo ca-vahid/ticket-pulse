@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   Archive, CheckCircle2, Clock3, LogOut, Search, ShieldCheck, UserRound,
@@ -8,8 +8,14 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { agentAPI } from '../services/api';
-import ItSummitFeedbackPanel from '../components/ItSummitFeedbackPanel';
-import ItSummitCategoriesPanel from '../components/ItSummitCategoriesPanel';
+import ErrorBoundary from '../components/ErrorBoundary';
+import { lazyRoute } from '../utils/lazyRoute';
+
+// The archived IT Summit panels draw any lucide icon by name, which bundles the
+// whole icon set (~620 KB). Load them with the Summit tab, not with every
+// agent's landing page (perf plan Phase 2C).
+const ItSummitFeedbackPanel = lazyRoute(() => import('../components/ItSummitFeedbackPanel'));
+const ItSummitCategoriesPanel = lazyRoute(() => import('../components/ItSummitCategoriesPanel'));
 
 const LEVELS = [
   { value: '', label: 'No experience', short: '-', rank: 0, className: 'bg-muted text-muted-foreground/75 border-border' },
@@ -739,11 +745,21 @@ export default function MyCompetencies() {
             <section className="rounded-xl border border-border bg-card/95 px-4 py-3 text-sm text-muted-foreground shadow-sm">
               IT Summit 2026 is archived. Results remain available for reference, but voting, comments, and new submissions are closed.
             </section>
-            {activeSummitTab === 'categories' ? (
-              <ItSummitCategoriesPanel />
-            ) : (
-              <ItSummitFeedbackPanel mode="participant" readOnly />
-            )}
+            <ErrorBoundary variant="inline" label="IT Summit results">
+              <Suspense
+                fallback={(
+                  <div className="flex min-h-[30vh] items-center justify-center" role="status" aria-label="Loading IT Summit results">
+                    <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" aria-hidden="true" />
+                  </div>
+                )}
+              >
+                {activeSummitTab === 'categories' ? (
+                  <ItSummitCategoriesPanel />
+                ) : (
+                  <ItSummitFeedbackPanel mode="participant" readOnly />
+                )}
+              </Suspense>
+            </ErrorBoundary>
           </div>
         )}
 

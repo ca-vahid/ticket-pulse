@@ -53,9 +53,9 @@ export default function ExportButton({
       await new Promise(resolve => setTimeout(resolve, 100));
 
       if (format === 'csv') {
-        exportToCSV(tickets, technicians, filename);
+        await exportToCSV(tickets, technicians, filename);
       } else if (format === 'xlsx') {
-        exportToXLSX(tickets, technicians, filename);
+        await exportToXLSX(tickets, technicians, filename);
       }
     } catch (error) {
       console.error('Export failed:', error);

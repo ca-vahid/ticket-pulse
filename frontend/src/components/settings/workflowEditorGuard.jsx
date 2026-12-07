@@ -27,6 +27,7 @@ import { useCallback, useContext, useEffect, useRef } from 'react';
 import { UNSAFE_NavigationContext } from 'react-router-dom';
 import { AlertCircle, FilePen, History, X } from 'lucide-react';
 import { formatPacificFull, formatPacificWhen } from '../../utils/ticketDates';
+import { registerUnsavedWork } from '../../utils/unsavedWork';
 
 export const WORKFLOW_DRAFT_AUTOSAVE_MS = 3000;
 const DRAFT_KEY_PREFIX = 'tp:wf-draft:v1';
@@ -202,15 +203,27 @@ function targetPathname(to) {
  * addresses still keep the editor mounted (its own tabs). `onBlocked` gets
  * `{ kind: 'navigate' | 'back', proceed }`; call `leave(proceed)` to go.
  */
-export function useLeaveGuard({ active, isInside = () => false, onBlocked }) {
+export function useLeaveGuard({ active, isInside = () => false, onBlocked, flush = null }) {
   const navigationContext = useContext(UNSAFE_NavigationContext);
   const navigator = navigationContext?.navigator || null;
   const onBlockedRef = useRef(onBlocked);
   const isInsideRef = useRef(isInside);
+  const flushRef = useRef(flush);
   const bypassRef = useRef(false);
   const guardedAddressRef = useRef(null);
   onBlockedRef.current = onBlocked;
   isInsideRef.current = isInside;
+  flushRef.current = flush;
+
+  // Perf Phase 2C: a stale-release auto-reload asks the unsaved-work registry
+  // first — while dirty it never reloads, and `flush` writes the draft now.
+  useEffect(() => {
+    if (!active) return undefined;
+    return registerUnsavedWork('mail-workflows-editor', {
+      isDirty: () => !bypassRef.current,
+      flush: () => flushRef.current?.(),
+    });
+  }, [active]);
 
   // Reload / tab close / full-page jumps: the browser's own prompt.
   useEffect(() => {

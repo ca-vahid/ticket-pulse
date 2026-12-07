@@ -541,7 +541,8 @@ export function calculateDailyDashboard(technicians, dateStart, dateEnd, isViewi
       id: tech.id,
       name: tech.name,
       email: tech.email,
-      photoUrl: tech.photoUrl,
+      // No photoUrl (perf Phase 2C): the dashboard merges photos from the
+      // shared, cached GET /api/tickets/meta/photos map.
       timezone: tech.timezone,
       ...stats,
     };
@@ -597,7 +598,8 @@ export function calculateWeeklyDashboard(technicians, weekStart, weekEnd, timezo
       id: tech.id,
       name: tech.name,
       email: tech.email,
-      photoUrl: tech.photoUrl,
+      // No photoUrl (perf Phase 2C): the dashboard merges photos from the
+      // shared, cached GET /api/tickets/meta/photos map.
       timezone: tech.timezone,
       ...stats,
     };
