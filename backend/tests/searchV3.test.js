@@ -79,7 +79,8 @@ describe('conversations', () => {
       { entry_id: 5n, ticket_id: 10, actor_name: 'Dana Field', occurred_at: new Date('2026-11-01T18:00:00Z'), event_type: 'customer_reply', rank: 0.5, snippet: 'reset my [[password]]', subject: 'Login', status: 'Open', origin: 'ticketpulse', native_number: 42, freshservice_ticket_id: null, total: 201n },
     ]);
     const res = await globalSearchService.search(1, { q: 'password', types: 'conversations' });
-    const [strings, ...values] = prismaMock.$queryRaw.mock.calls[0];
+    // One Prisma.sql object (buildConversationSql): its strings and values.
+    const { strings, values } = prismaMock.$queryRaw.mock.calls[0][0];
     const sql = strings.join('?');
     // ts_headline runs once, in the outer query over the picked rows — not inside the ranking CTE.
     expect(sql.match(/ts_headline/g)).toHaveLength(1);

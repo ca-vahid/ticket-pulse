@@ -1,6 +1,14 @@
-export const APP_VERSION = '4.4.53-preview';
+export const APP_VERSION = '4.4.54-preview';
 
 export const changelog = [
+  {
+    version: '4.4.54-preview',
+    date: 'December 7, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>Message search gets its own index</strong> &mdash; searching the text of conversations will read a dedicated, ready-made search index instead of re-reading message bodies, so the Conversations section of search comes back much faster once it is switched on.' },
+      { type: 'changed', html: '<strong>Message search covers open tickets and the last 12 months</strong> &mdash; like the rest of search, the Conversations section now looks at messages from the last 12 months plus any message on a ticket that is still open. Choose all history to search everything.' },
+    ],
+  },
   {
     version: '4.4.53-preview',
     date: 'December 7, 2026',

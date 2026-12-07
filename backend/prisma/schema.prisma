@@ -1900,6 +1900,8 @@ model TicketThreadEntry {
   editedBy            String?   @map("edited_by") @db.VarChar(255)
   // The whole inbound e-mail behind a reply (inline answers, 21 Nov 2026), kept out of raw_payload.
   original            TicketThreadEntryOriginal?
+  // Perf Phase 3G: the parsed body for message-text search (trigger-maintained).
+  searchRow           TicketThreadSearch?
 
   @@unique([ticketId, externalEntryId])
   @@index([workspaceId, occurredAt])
@@ -1925,6 +1927,32 @@ model TicketThreadEntryOriginal {
 
   @@index([workspaceId])
   @@map("ticket_thread_entry_originals")
+}
+
+// Perf Phase 3G (7 Dec 2026): one row per thread entry with searchable words,
+// holding the parsed body (tsv) so the header search's message-text section
+// ranks without re-parsing bodies. Written ONLY by the trigger
+// ticket_thread_search_sync() on ticket_thread_entries (migration
+// 20261207120000_thread_search_index) and scripts/backfill-thread-search.mjs;
+// read by raw SQL in globalSearchService. Never write it through Prisma: the
+// trigger owns it. Modelled here only so `prisma migrate diff` does not
+// propose dropping the table (the trigger itself is invisible to Prisma).
+// The GIN index is built in production by `backfill-thread-search.mjs
+// --build-index` (CONCURRENTLY, after the backfill) and recorded by migration
+// 20261207120100_thread_search_tsv_index (IF NOT EXISTS, a no-op there), so
+// the @@index below matches both the migration history and the live database.
+// No other indexes on purpose (see the 20261207120000 migration header).
+model TicketThreadSearch {
+  entryId     Int                     @id @map("entry_id")
+  entry       TicketThreadEntry       @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  ticketId    Int                     @map("ticket_id")
+  workspaceId Int                     @map("workspace_id")
+  occurredAt  DateTime                @map("occurred_at")
+  isPrivate   Boolean                 @default(false) @map("is_private")
+  tsv         Unsupported("tsvector")
+
+  @@index([tsv], map: "ticket_thread_search_tsv_idx", type: Gin)
+  @@map("ticket_thread_search")
 }
 
 // Pinned workflow cards (Custom Fields Activation Phase 1): an add_note node
