@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.4.54-preview';
+export const APP_VERSION = '4.4.55-preview';
 
 export const changelog = [
+  {
+    version: '4.4.55-preview',
+    date: 'December 7, 2026',
+    entries: [
+      { type: 'fixed', html: '<strong>The survey check no longer makes old tickets look changed</strong> &mdash; checking a FreshService ticket for a satisfaction survey stamped the ticket as changed, and a ticket that looked recently changed was checked again the next day. After the history imports that kept about 127,000 old IT and Accounting tickets &ldquo;changed&rdquo; every day, for integrations asking what changed (API <code>updatedFrom</code>), and spent about 8,600 FreshService calls a day for nothing. The check now records itself without touching the ticket&rsquo;s last-changed time and only looks at tickets closed or changed in FreshService recently. Putting back the last-changed time already moved is a separate step.' },
+    ],
+  },
   {
     version: '4.4.54-preview',
     date: 'December 7, 2026',

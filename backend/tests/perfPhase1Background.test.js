@@ -60,6 +60,13 @@ test('CSAT pick: workspace + no response + checked-at NULLS FIRST, created_at DE
   expect(args.where.csatResponseId).toBeNull();
   expect(args.orderBy).toEqual([{ csatCheckedAt: { sort: 'asc', nulls: 'first' } }, { createdAt: 'desc' }]);
   expect(args.take).toBe(30);
+  // 7 Dec 2026: recent in FreshService, never by updated_at (an imported old ticket is not a candidate).
+  expect(args.where.OR).toEqual([
+    { closedAt: { gte: new Date('2026-11-01T00:00:00Z') } },
+    { resolvedAt: { gte: new Date('2026-11-01T00:00:00Z') } },
+    { freshserviceUpdatedAt: { gte: new Date('2026-11-01T00:00:00Z') } },
+  ]);
+  expect(JSON.stringify(args.where)).not.toMatch(/"updatedAt"/);
 });
 
 describe('sync logs', () => {

@@ -57,6 +57,12 @@ function upsertValuesEqual(prev, next) {
   return false;
 }
 
+/**
+ * Fields that only record that a background job looked at a ticket. Writing them
+ * must never move tickets.updated_at (see updateByFreshserviceId). Prisma name -> column.
+ */
+const BOOKKEEPING_ONLY_FIELDS = Object.freeze({ csatCheckedAt: 'csat_checked_at' });
+
 class TicketRepository {
   /**
    * Get all tickets created today (timezone-aware)
@@ -548,6 +554,21 @@ class TicketRepository {
    */
   async updateByFreshserviceId(freshserviceTicketId, data) {
     try {
+      // Bookkeeping only ("we looked at this ticket"): plain SQL, so tickets.updated_at
+      // stays as it was (7 Dec 2026). Prisma stamps updated_at on updateMany too, and the
+      // CSAT sweep's "checked" stamp made ~105,000 old FS-born tickets look changed to
+      // API v1 readers (updatedFrom, sort=updatedAt); it also fed the sweep's own
+      // "recently updated" pick, so the same tickets were re-checked every day.
+      const keys = Object.keys(data || {});
+      if (keys.length && keys.every((k) => BOOKKEEPING_ONLY_FIELDS[k])) {
+        const sets = keys.map((k, i) => `${BOOKKEEPING_ONLY_FIELDS[k]} = $${i + 2}`).join(', ');
+        const count = await prisma.$executeRawUnsafe(
+          `UPDATE tickets SET ${sets} WHERE freshservice_ticket_id = $1 AND origin = '${TICKET_ORIGIN.FRESHSERVICE}'`,
+          BigInt(freshserviceTicketId), ...keys.map((k) => data[k]),
+        );
+        return { count: Number(count) || 0 };
+      }
+      // A real change (a survey result arrived): the normal update, updated_at moves.
       // FS-derived maintenance (CSAT sweep etc.) — origin filter keeps it off
       // TP-born rows; count 0 (missing or TP-born) is a silent no-op.
       return await prisma.ticket.updateMany({
@@ -592,10 +613,13 @@ class TicketRepository {
       const where = {
         origin: TICKET_ORIGIN.FRESHSERVICE, // CSAT lives in FS; TP-born tickets use TicketFeedback
         status: { in: ['Resolved', 'Closed'] },
+        // "Recent" means recent in FreshService, never updated_at (7 Dec 2026): a history
+        // import inserts old tickets with today's updated_at, and every check used to
+        // stamp it again, so ~40,000 old Accounting tickets were re-checked every day.
         OR: [
           { closedAt: { gte: cutoffDate } },
           { resolvedAt: { gte: cutoffDate } },
-          { updatedAt: { gte: cutoffDate } },
+          { freshserviceUpdatedAt: { gte: cutoffDate } },
         ],
         csatResponseId: null,
         // Either never checked, OR last checked more than minRecheckHours ago

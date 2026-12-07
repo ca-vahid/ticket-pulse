@@ -121,10 +121,10 @@ describe('ticketRepository dual-origin guardrails', () => {
   });
 
   describe('updateByFreshserviceId', () => {
-    test('only targets FS-born rows (CSAT sweep etc.)', async () => {
+    test('a real change only targets FS-born rows (a survey result arrived)', async () => {
       prismaMock.ticket.updateMany.mockResolvedValue({ count: 0 });
 
-      await ticketRepository.updateByFreshserviceId(777, { csatCheckedAt: new Date() });
+      await ticketRepository.updateByFreshserviceId(777, { csatScore: 4, csatCheckedAt: new Date() });
 
       expect(prismaMock.ticket.updateMany).toHaveBeenCalledWith(expect.objectContaining({
         where: expect.objectContaining({
@@ -132,6 +132,20 @@ describe('ticketRepository dual-origin guardrails', () => {
           origin: 'freshservice',
         }),
       }));
+    });
+
+    // 7 Dec 2026: the CSAT sweep's stamp moved updated_at on ~105,000 old tickets.
+    test('"checked" alone is plain SQL on FS-born rows: updated_at never moves', async () => {
+      prismaMock.$executeRawUnsafe = jest.fn().mockResolvedValue(1);
+      const at = new Date('2026-12-07T18:00:00Z');
+
+      await expect(ticketRepository.updateByFreshserviceId(777, { csatCheckedAt: at })).resolves.toEqual({ count: 1 });
+
+      expect(prismaMock.ticket.updateMany).not.toHaveBeenCalled();
+      const [sql, ...params] = prismaMock.$executeRawUnsafe.mock.calls[0];
+      expect(sql).toBe("UPDATE tickets SET csat_checked_at = $2 WHERE freshservice_ticket_id = $1 AND origin = 'freshservice'");
+      expect(sql).not.toMatch(/(^|[\s,])updated_at\s*=/);
+      expect(params).toEqual([BigInt(777), at]);
     });
   });
 
