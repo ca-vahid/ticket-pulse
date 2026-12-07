@@ -6,7 +6,7 @@ import { personalKeyNameOf } from '../components/apiKeys/personalKeyText';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ticketShortLink } from '../utils/ticketShortLink';
 import {
-  Image as ImageIcon, Reply, Activity, SlidersHorizontal, GitBranch, AlertCircle, AlertTriangle, ArrowLeft, ArrowRightLeft, Bell, BellRing, BadgeCheck, CheckCheck, CheckCircle2, Lightbulb, CheckSquare, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleMinus, Copy, CopyPlus, Download, ExternalLink, Eye, FileText, Flame, Forward, GitMerge, Hand, History, Inbox, Info, Loader2, Lock, Mail, MapPin, MessageCircleQuestion, MessageSquare, MoreHorizontal, Paperclip, Pencil, Phone, Plus, RefreshCw, Scissors, Send, ShieldCheck, Smartphone, Smile, Sparkles, Stamp, StickyNote, Trash2, VolumeX, X, XCircle, PauseCircle, Play, Keyboard,
+  Image as ImageIcon, Reply, Activity, SlidersHorizontal, GitBranch, AlertCircle, AlertTriangle, ArrowLeft, ArrowRightLeft, Bell, BellRing, BadgeCheck, CheckCheck, CheckCircle2, Lightbulb, CheckSquare, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleMinus, Copy, CopyPlus, Download, ExternalLink, Eye, FileText, Flame, Forward, GitMerge, Hand, History, Inbox, Info, Loader2, Lock, Mail, MapPin, MessageCircleQuestion, MessageSquare, MoreHorizontal, Paperclip, Pencil, Phone, Plus, RefreshCw, Scissors, Send, ShieldCheck, Smartphone, Smile, Sparkles, Stamp, StickyNote, Trash2, VolumeX, X, XCircle, PauseCircle, Play, Keyboard, UsersRound,
 } from 'lucide-react';
 import ComposerShortcuts, { Keys, MOD } from '../components/tickets/composer/ComposerShortcuts';
 import EmojiPicker from '../components/tickets/composer/EmojiPicker';
@@ -118,6 +118,7 @@ import TeamForwardDialog from '../components/tickets/TeamForwardDialog';
 import HandOverDialog from '../components/tickets/HandOverDialog';
 import HandOverEventCard, { isHandOverEntry } from '../components/tickets/HandOverEventCard';
 import { handOverHidesOtherTeams, handedOverLabel, pickerHandOverTeamsFrom, ticketMayHandOver } from '../utils/handOver';
+import HandedOverAssignee from '../components/tickets/HandedOverAssignee';
 import { baseStatusOf, fsBornStatusNames, isTerminalStatus, statusDefsFromMeta, statusDotClass, statusToneFromDefs } from '../components/tickets/statusDefs';
 import { looksLikeRealHtml } from '../utils/htmlContent';
 import { readTicketList } from '../utils/lastTicketList';
@@ -4099,17 +4100,25 @@ export default function TicketDetail() {
             <div className="lg:hidden mb-4 flex items-center gap-2 rounded-xl border border-border bg-card p-2 shadow-sm print-hide">
               <button
                 type="button"
-                onClick={() => { if (canWrite || fsEditable) setMobileAssignOpen(true); }}
-                disabled={!(canWrite || fsEditable)}
-                aria-label={ticket.assignedTech ? `Assignee ${ticket.assignedTech.name} — tap to change` : 'Assign this ticket'}
+                onClick={() => { if ((canWrite || fsEditable) && !ticket.handedOverTo) setMobileAssignOpen(true); }}
+                disabled={!(canWrite || fsEditable) || Boolean(ticket.handedOverTo)}
+                aria-label={ticket.handedOverTo
+                  ? `Assignee: ${ticket.handedOverTo}, handed over. Reopen the ticket to take it back.`
+                  : (ticket.assignedTech ? `Assignee ${ticket.assignedTech.name} — tap to change` : 'Assign this ticket')}
                 className="tp-focus-ring flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left disabled:opacity-100"
               >
-                <PersonAvatar name={ticket.assignedTech?.name} photoUrl={ticket.assignedTech?.photoUrl} size="h-8 w-8" />
+                {ticket.handedOverTo ? (
+                  <span className="grid h-8 w-8 flex-none place-items-center rounded-lg bg-primary/10 text-primary" aria-hidden="true">
+                    <UsersRound className="h-4 w-4" />
+                  </span>
+                ) : (
+                  <PersonAvatar name={ticket.assignedTech?.name} photoUrl={ticket.assignedTech?.photoUrl} size="h-8 w-8" />
+                )}
                 <span className="min-w-0">
-                  <span className="block text-[10px] uppercase tracking-wide font-semibold text-muted-foreground/75">Assignee</span>
-                  <span className="block truncate text-sm font-semibold text-foreground/85">{ticket.assignedTech?.name || 'Unassigned'}</span>
+                  <span className="block text-[10px] uppercase tracking-wide font-semibold text-muted-foreground/75">{ticket.handedOverTo ? 'Handed over to' : 'Assignee'}</span>
+                  <span className="block truncate text-sm font-semibold text-foreground/85">{ticket.handedOverTo || ticket.assignedTech?.name || 'Unassigned'}</span>
                 </span>
-                {(canWrite || fsEditable) && <ChevronDown className="ml-auto h-4 w-4 flex-shrink-0 text-muted-foreground/50" aria-hidden="true" />}
+                {(canWrite || fsEditable) && !ticket.handedOverTo && <ChevronDown className="ml-auto h-4 w-4 flex-shrink-0 text-muted-foreground/50" aria-hidden="true" />}
               </button>
               <button
                 type="button"
@@ -5505,7 +5514,9 @@ export default function TicketDetail() {
                   )}
 
                   <SidebarField label="Assignee" flash={Boolean(liveChanges.assignedTechId)} onAck={() => ackChange('assignedTechId')}>
-                    {(canWrite || fsEditable) ? (
+                    {ticket.handedOverTo ? (
+                      <HandedOverAssignee team={ticket.handedOverTo} at={ticket.handedOverAt} by={ticket.handedOverBy} technicians={meta?.technicians || []} />
+                    ) : (canWrite || fsEditable) ? (
                       <AssigneePicker
                         ticketId={ticketId}
                         value={ticket.assignedTechId}

@@ -10,6 +10,7 @@ import { assignmentAPI, ticketsAPI } from '../../services/api';
 import { useCurrentIdentity } from '../../utils/currentIdentity';
 import { asksChangeReason, isSignedInAs, splitTeams } from '../../utils/handBack';
 import { offersHandOver, visibleOtherTeams } from '../../utils/handOver';
+import HandedOverAssignee from './HandedOverAssignee';
 
 /**
  * Rich assignee dropdown shared by the queue rows, peek drawer, and detail
@@ -21,7 +22,27 @@ import { offersHandOver, visibleOtherTeams } from '../../utils/handOver';
  * section with one-click Approve, so review-mode recommendations are
  * actionable right where assignment happens.
  */
-export default function AssigneePicker({
+/**
+ * Dec 2026: a ticket handed over to another team shows that team, locked,
+ * instead of the picker (`handedOver` = handedOverOf(ticket)). Reopening the
+ * ticket clears the hand-over; the server refuses an assign meanwhile.
+ */
+export default function AssigneePicker({ handedOver = null, ...props }) {
+  if (handedOver?.to) {
+    return (
+      <HandedOverAssignee
+        team={handedOver.to}
+        at={handedOver.at}
+        by={handedOver.by}
+        technicians={props.technicians}
+        size={props.size === 'sm' ? 'sm' : 'md'}
+      />
+    );
+  }
+  return <AssigneePickerControl {...props} />;
+}
+
+function AssigneePickerControl({
   ticketId,
   value = null, // assignedTechId | null
   technicians = [],

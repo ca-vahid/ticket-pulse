@@ -6256,7 +6256,7 @@ class TicketService {
     return { ...updated, displayRef: ticketDisplayRef(updated), changed: true };
   }
 
-  async assignTicket(ticketId, workspaceId, technicianId, actor, { fromFreshService = false, handBack: handBackInput = null, allowAssignableOnly = false, assignableOnlyFact = false, notifyLifecycle = true, handOver = null } = {}) {
+  async assignTicket(ticketId, workspaceId, technicianId, actor, { fromFreshService = false, handBack: handBackInput = null, allowAssignableOnly = false, assignableOnlyFact = false, notifyLifecycle = true, handOver = null, refuseHandedOver = false } = {}) {
     const ticket = await this._requireNativeTicket(ticketId, workspaceId);
     const targetId = technicianId === null || technicianId === undefined ? null : Number(technicianId);
     // QA 10-16 item 1: a change from one person to another may carry the same
@@ -6266,6 +6266,13 @@ class TicketService {
     // Hand-over (`handOver: { teamLabel }`, DS hand-over Nov 2026): a plain
     // unassign — no reason asked, no hand-back row, no rebound, no rejection.
     const handingOver = Boolean(handOver) && targetId === null;
+    // Dec 2026 (TP-15577): a ticket handed over to another team is theirs. Nobody here
+    // picks it up until it is reopened, which clears the hand-over (handOverMarker).
+    // FreshService's own echo is a fact and still lands. Only a person's pick is refused
+    // (`refuseHandedOver` from the assign route): workflows and the pipeline keep theirs.
+    if (refuseHandedOver && targetId !== null && ticket.handedOverTo && !fromFreshService) {
+      throw new ConflictError(`This ticket was handed over to ${ticket.handedOverTo}. Reopen it to take it back before assigning it.`);
+    }
     // Hand-back reason (QA 09-25 item 3) — validated before anything changes.
     const handBack = handingOver ? null : (targetId === null
       ? normalizeHandBack(handBackInput)

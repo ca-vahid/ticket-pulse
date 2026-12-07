@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.4.52-preview';
+export const APP_VERSION = '4.4.53-preview';
 
 export const changelog = [
+  {
+    version: '4.4.53-preview',
+    date: 'December 7, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>Handed-over tickets show their team as the assignee</strong> &mdash; once a ticket is handed over to another team (Digital Solutions, for example), the Assignee field shows that team with a lock, who handed it over and when, instead of an empty &ldquo;Assign&rdquo;. It can&rsquo;t be given to anyone here until it is reopened, which hands it back. The same lock shows in the preview, the list and on phones.' },
+    ],
+  },
   {
     version: '4.4.52-preview',
     date: 'December 7, 2026',
