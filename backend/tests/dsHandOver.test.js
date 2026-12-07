@@ -499,7 +499,7 @@ describe('the close and the unassign a hand-over uses', () => {
 
   test('a handed-over ticket cannot be given to someone here until it is reopened (TP-15577)', async () => {
     current = { ...TICKET, status: 'Closed', assignedTechId: null, handedOverTo: 'Example Solutions Team', handedOverAt: new Date(), handedOverBy: 'ada@example.com' };
-    await expect(ticketService.assignTicket(501, 1, 7, actor)).rejects.toThrow('handed over to Example Solutions Team. Reopen it to take it back');
+    await expect(ticketService.assignTicket(501, 1, 7, actor, { refuseHandedOver: true })).rejects.toThrow('handed over to Example Solutions Team. Reopen it to take it back');
     expect(prismaMock.ticket.update.mock.calls.find(([{ data }]) => 'assignedTechId' in data)).toBeUndefined();
   });
 

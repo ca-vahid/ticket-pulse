@@ -2267,7 +2267,7 @@ router.post('/:id/assign', requireNativeTicketing, asyncHandler(async (req, res)
   const ticket = await ticketService.assignTicket(
     parseTicketId(req), req.workspaceId, technicianId, req.ticketActor,
     // Review N1: the manual picker may choose assignable-only people.
-    { handBack: req.body?.handBack ?? null, allowAssignableOnly: true },
+    { handBack: req.body?.handBack ?? null, allowAssignableOnly: true, refuseHandedOver: true },
   );
   res.json({ success: true, data: ticket });
 }));
