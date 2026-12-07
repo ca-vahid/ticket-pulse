@@ -130,3 +130,22 @@ export function handedOverLabel(ticket) {
   const team = String(ticket?.handedOverTo || '').trim();
   return team ? `Handed over to ${team}` : '';
 }
+
+/**
+ * Who handed the ticket over, for the locked Assignee card: the technician's
+ * name when the stored address is one of ours, else the part before the @.
+ */
+export function handedOverByName(by, technicians = []) {
+  const raw = String(by || '').trim();
+  if (!raw) return '';
+  const email = raw.toLowerCase();
+  const tech = (Array.isArray(technicians) ? technicians : []).find((t) => String(t?.email || '').toLowerCase() === email);
+  if (tech?.name) return tech.name;
+  return raw.includes('@') ? raw.split('@')[0] : raw;
+}
+
+/** The hand-over facts the Assignee slot needs, or null when the team still owns it. */
+export function handedOverOf(ticket) {
+  const to = String(ticket?.handedOverTo || '').trim();
+  return to ? { to, at: ticket.handedOverAt || null, by: ticket.handedOverBy || null } : null;
+}

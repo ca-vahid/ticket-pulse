@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import { ArrowRightLeft, ChevronDown, ChevronRight, Columns3, CornerUpRight, GripVertical, Loader2, MoveHorizontal, Repeat, RotateCcw, Sparkles } from 'lucide-react';
 import AssigneePicker from './AssigneePicker';
+import { handedOverOf } from '../../utils/handOver';
 import StatusPicker from './StatusPicker';
 import {
   AgentFirstName, PersonAvatar, PriorityDot, QueueStatePill, SlaChip, StatusPill, UnassignedBadge,
@@ -215,6 +216,7 @@ function renderAssignee(ticket, ctx) {
           </span>
         ) : (
           <AssigneePicker
+            handedOver={handedOverOf(ticket)}
             ticketId={ticket.id}
             value={ticket.assignedTechId}
             currentTech={ticket.assignedTech}

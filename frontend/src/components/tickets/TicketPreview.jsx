@@ -24,7 +24,7 @@ import { PinnedCardChipsRow } from './PinnedIntakeCard';
 import RecipientsLine from './RecipientsLine';
 import FsSyncConfirm from './FsSyncConfirm';
 import HandOverDialog from './HandOverDialog';
-import { handOverHidesOtherTeams, handedOverLabel, pickerHandOverTeamsFrom, ticketMayHandOver } from '../../utils/handOver';
+import { handOverHidesOtherTeams, handedOverLabel, handedOverOf, pickerHandOverTeamsFrom, ticketMayHandOver } from '../../utils/handOver';
 import { assignmentAPI, ticketsAPI } from '../../services/api';
 import { baseStatusOf, fsBornStatusNames, isTerminalStatus, statusDefsFromMeta, statusToneFromDefs } from './statusDefs';
 import { FRESHSERVICE_DOMAIN } from '../tech-detail/constants';
@@ -589,6 +589,7 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
               <span className="block text-[10px] font-semibold uppercase tracking-wide text-muted-foreground/75 mb-0.5">Assignee</span>
               {(canWrite || fsEditable) ? (
                 <AssigneePicker
+                  handedOver={handedOverOf(ticket)}
                   ticketId={ticketId}
                   value={ticket.assignedTechId}
                   currentTech={ticket.assignedTech}
