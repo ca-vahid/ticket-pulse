@@ -26,6 +26,10 @@ const { default: graphMailClient } = await import('../src/integrations/graphMail
 const connection = { id: 1, workspaceId: 2, address: 'ap@ourco.example' };
 const email = { id: 'AAMk', subject: 'New Invoice from Acme Supplies', from: 'noreply@getbalance.com', fromName: 'Acme Supplies via Balance', hasAttachments: true };
 const flush = () => new Promise((r) => { setTimeout(r, 0); });
+/** The naming queue is fed in the background: wait (briefly) until `n` files reached it. */
+const queued = async (n) => {
+  for (let i = 0; i < 100 && queueEmailAttachment.mock.calls.length < n; i += 1) await flush();
+};
 
 beforeEach(() => { jest.clearAllMocks(); });
 
@@ -43,10 +47,14 @@ describe('e-mail attachments go to the naming queue', () => {
     expect(notice).toBe('');
     expect(upload).toHaveBeenCalledTimes(2);
     expect(upload.mock.calls[0][0]).toMatchObject({ source: 'email', fileName: 'INV-100234.pdf' });
+    await queued(2);
     expect(queueEmailAttachment).toHaveBeenCalledTimes(2);
-    expect(queueEmailAttachment.mock.calls[0][0]).toMatchObject({ fileName: 'INV-100234.pdf', source: 'email' });
-    expect(queueEmailAttachment.mock.calls[0][1]).toEqual({ email, isInline: false, documentCount: 1 });
-    expect(queueEmailAttachment.mock.calls[1][1]).toMatchObject({ isInline: true });
+    // Each file is queued from its own background import: under load the two can
+    // finish in either order, so the calls are matched by file, not by position.
+    const callFor = (fileName) => queueEmailAttachment.mock.calls.find(([row]) => row.fileName === fileName);
+    expect(callFor('INV-100234.pdf')[0]).toMatchObject({ fileName: 'INV-100234.pdf', source: 'email' });
+    expect(callFor('INV-100234.pdf')[1]).toEqual({ email, isInline: false, documentCount: 1 });
+    expect(callFor('picture-1-AAMk-image001.png')[1]).toMatchObject({ isInline: true });
   });
 
   test('a PDF that Apple Mail flagged inline is still a document; the mail\'s document count is passed', async () => {
@@ -62,14 +70,15 @@ describe('e-mail attachments go to the naming queue', () => {
       ],
     });
     await svc._captureAttachments(connection, email, { id: 1042, workspaceId: 2 }, 7);
-    await flush();
+    await queued(4);
     const calls = queueEmailAttachment.mock.calls.map(([row, opts]) => [row.fileName, opts.isInline, opts.documentCount]);
-    expect(calls).toEqual([
+    const byName = (a, b) => a[0].localeCompare(b[0]);
+    expect(calls.sort(byName)).toEqual([
       ['Invoice_28401.pdf', false, 3],
       ['Terms.pdf', false, 3],
       ['W9.pdf', false, 3],
       ['logo.png', false, 3], // queued, and skipped there as a picture by type and extension
-    ]);
+    ].sort(byName));
   });
 
   test('a naming failure never fails intake', async () => {

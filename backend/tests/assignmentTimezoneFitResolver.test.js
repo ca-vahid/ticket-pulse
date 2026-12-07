@@ -70,10 +70,12 @@ describe('resolveRequesterTimezone', () => {
 
 describe('offsets', () => {
   test('November offsets', () => {
+    // Current tz data (2026e): BC is permanent UTC-7 from 1 Nov 2026 and Alberta
+    // stays on UTC-6, so neither falls back an hour in November.
     expect(utcOffsetMinutes('America/Santiago', NOV)).toBe(-180);
     expect(utcOffsetMinutes('America/Toronto', NOV)).toBe(-300);
-    expect(utcOffsetMinutes('America/Edmonton', NOV)).toBe(-420);
-    expect(utcOffsetMinutes('America/Vancouver', NOV)).toBe(-480);
+    expect(utcOffsetMinutes('America/Edmonton', NOV)).toBe(-360);
+    expect(utcOffsetMinutes('America/Vancouver', NOV)).toBe(-420);
     expect(utcOffsetMinutes('Europe/London', NOV)).toBe(0);
     expect(utcOffsetMinutes('America/St_Johns', NOV)).toBe(-210);
     expect(utcOffsetMinutes('Not/AZone', NOV)).toBeNull();

@@ -43,8 +43,8 @@ const { default: avTeams, urgencyOf, orderForApprover, waitedFor } = await impor
 const { toDay } = await import('../src/services/availability/availabilityRules.js');
 
 const APPROVER = 'alex.rivera@example.com';
-// Mon 16 Nov 2026, 9:15 AM in Vancouver.
-const MON_915 = new Date('2026-11-16T17:15:00Z');
+// Mon 16 Nov 2026, 9:15 AM in Vancouver (BC is permanent UTC-7 from 1 Nov 2026).
+const MON_915 = new Date('2026-11-16T16:15:00Z');
 const req = (id, email, start, end, createdAt, over = {}) => ({
   id, email, leaveTypeId: 1, startDate: toDay(start), endDate: toDay(end), dayPart: 'full', startMinute: null, endMinute: null,
   days: 1, hours: 8, createdAt: new Date(createdAt), updatedAt: new Date(createdAt), ...over,
@@ -95,7 +95,7 @@ describe('the morning list', () => {
   });
 
   test('none on a weekend or a holiday', async () => {
-    expect((await avTeams.runApproverReminders(new Date('2026-11-15T17:15:00Z'))).skipped).toEqual({ not_a_working_day: 1 }); // Sunday
+    expect((await avTeams.runApproverReminders(new Date('2026-11-15T16:15:00Z'))).skipped).toEqual({ not_a_working_day: 1 }); // Sunday
     prismaMock.holiday.findMany.mockResolvedValue([{ date: toDay('2026-11-16'), isRecurring: false, isEnabled: true, workspaceId: null }]);
     expect((await avTeams.runApproverReminders(MON_915)).skipped).toEqual({ not_a_working_day: 1 });
     // Another workspace's holiday does not count for this approver.
@@ -104,10 +104,10 @@ describe('the morning list', () => {
   });
 
   test('not before 9:00 in the approver\'s own time zone', async () => {
-    expect((await avTeams.runApproverReminders(new Date('2026-11-16T16:45:00Z'))).skipped).toEqual({ not_now: 1 }); // 8:45 in Vancouver
-    // In Halifax it is already 12:45: the card goes.
+    expect((await avTeams.runApproverReminders(new Date('2026-11-16T15:45:00Z'))).skipped).toEqual({ not_now: 1 }); // 8:45 in Vancouver (UTC-7)
+    // In Halifax it is already 11:45: the card goes.
     prismaMock.technician.findMany.mockResolvedValue([{ id: 21, name: 'Alex Rivera', email: APPROVER, workspaceId: 1, timezone: 'America/Halifax' }]);
-    expect((await avTeams.runApproverReminders(new Date('2026-11-16T16:45:00Z'))).sent).toBe(1);
+    expect((await avTeams.runApproverReminders(new Date('2026-11-16T15:45:00Z'))).sent).toBe(1);
   });
 
   test('stops by itself: only requests still waiting are read, and none waiting means no card', async () => {
@@ -133,7 +133,7 @@ describe('the morning list', () => {
     expect(urgencyOf(toDay('2026-11-15'), today).label).toBe('Started yesterday');
     expect(urgencyOf(toDay('2026-11-18'), today)).toMatchObject({ urgent: true, label: 'Starts in 2 days' });
     expect(urgencyOf(toDay('2026-11-19'), today)).toMatchObject({ urgent: false, label: null });
-    expect(waitedFor('2026-11-16T12:00:00Z', MON_915)).toBe('waiting 5 hours');
+    expect(waitedFor('2026-11-16T11:00:00Z', MON_915)).toBe('waiting 5 hours');
   });
 
   test('approver away today: skipped (the list waits for their return); before their shift: tried again later', async () => {
@@ -173,10 +173,10 @@ describe('the morning list', () => {
   });
 
   test('first-day skip: a request that arrived (or was changed) today waits for tomorrow morning', async () => {
-    const NEW = req(203, 'jo.park@example.com', '2026-11-30', '2026-11-30', '2026-11-16T16:00:00Z'); // 8:00 today
+    const NEW = req(203, 'jo.park@example.com', '2026-11-30', '2026-11-30', '2026-11-16T15:00:00Z'); // 8:00 today
     prismaMock.avRequest.findMany.mockResolvedValue([NEW]);
     expect((await avTeams.runApproverReminders(MON_915)).skipped).toEqual({ first_day: 1 });
-    const CHANGED = { ...LATER, updatedAt: new Date('2026-11-16T16:30:00Z') };
+    const CHANGED = { ...LATER, updatedAt: new Date('2026-11-16T15:30:00Z') };
     prismaMock.avRequest.findMany.mockResolvedValue([CHANGED, NEW, TOMORROW]);
     await avTeams.runApproverReminders(MON_915);
     expect(teamsMock._send.mock.calls[0][1].title).toBe('1 time-away request is waiting for you');

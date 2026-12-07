@@ -1,0 +1,124 @@
+name: CI
+
+# Checks on pull requests to main: backend lint, the backend Jest suite in four
+# shards, and the frontend tests, dark-token lint and build — all in parallel.
+# No deploys and no secrets here: production deploys stay in backend.yml and
+# the Static Web Apps workflow (push to main only; PR previews are disabled).
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  backend-lint:
+    name: Backend lint
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma client
+        run: npx prisma generate
+
+      - name: Lint
+        run: npm run lint
+
+  backend-test:
+    name: Backend tests (shard ${{ matrix.shard }}/4)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://u:p@localhost:5432/test
+      SESSION_SECRET: ci-only-dummy-session-secret-not-used-anywhere-0123456789
+      ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef
+      ANTHROPIC_API_KEY: test-key
+      TZ: America/Vancouver
+      # The same ICU time-zone files production loads (backend/tzdata/README.md):
+      # BC is permanent UTC-7 from 1 Nov 2026. Node reads this at process start.
+      ICU_TIMEZONE_FILES_DIR: ${{ github.workspace }}/backend/tzdata/2026e
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma client
+        run: npx prisma generate
+
+      - name: Check the time-zone data loaded
+        run: |
+          node --input-type=module -e "
+            import { checkTimeZoneData } from './src/utils/tzDataCheck.js';
+            const r = checkTimeZoneData();
+            console.log(JSON.stringify(r));
+            if (!r.ok) process.exit(1);
+          "
+
+      - name: Jest
+        run: node scripts/run-jest.mjs --ci --shard=${{ matrix.shard }}/4 --maxWorkers=2
+
+  frontend:
+    name: Frontend tests, dark-token lint and build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --dir frontend --frozen-lockfile
+
+      - name: Vitest
+        working-directory: frontend
+        run: npx vitest run
+
+      - name: Dark-token lint
+        run: npm run lint:dark --prefix frontend
+
+      - name: Build
+        run: npm run build --prefix frontend
+        env:
+          # Harmless placeholders: the build only inlines them.
+          VITE_API_URL: http://localhost:3000
+          VITE_FRESHSERVICE_DOMAIN: example.freshservice.com
+          VITE_AZURE_AD_CLIENT_ID: 00000000-0000-0000-0000-000000000000
+          VITE_AZURE_AD_TENANT_ID: 00000000-0000-0000-0000-000000000000

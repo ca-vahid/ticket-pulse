@@ -11,7 +11,8 @@
  *
  * Applied at send time (notificationDeliveryService.sendDelivery), so Shadow
  * e-mails (never sent) never reach an observer, and a person already on To,
- * Cc or Bcc is not added twice. Storage: one app_settings key per workspace
+ * Cc or Bcc is not added twice. Hand-over forwards (not workflow e-mails) Bcc
+ * the all-workflows observers too (handoverObserverBcc, ticketService.forwardTicket). Storage: one app_settings key per workspace
  * (`workflow_mail_observers_ws<N>`), no migration. Read errors mean "nobody":
  * an observer is a convenience and must never stop or slow a real e-mail.
  */
@@ -118,9 +119,46 @@ export async function observerBccFor({ workspaceId, workflowId, to = [], cc = []
   }
 }
 
+/** Bare lowercase address of "Name <a@b>" or "a@b". */
+const bare = (v) => {
+  const s = String(v || '');
+  const angle = s.match(/<([^<>]+)>/);
+  return lc(angle ? angle[1] : s);
+};
+
+/**
+ * The addresses to Bcc on a HAND-OVER forward (Dec 2026). A hand-over is not a
+ * workflow e-mail, so the send-time rule above never sees it; observers who
+ * watch every workflow (`workflowIds` null) asked to see these too. Scoped
+ * observers (a list of workflows) and ended ones are left out, as is anyone
+ * already on To / Cc and every address in `exclude` (the partner team's shared
+ * address and its members). Deduped. Never throws: a failed read means nobody
+ * is Bcc'd and the forward still goes.
+ */
+export async function handoverObserverBcc({ workspaceId, to = [], cc = [], exclude = [], now = Date.now() } = {}) {
+  try {
+    const { observers } = await getObservers(workspaceId);
+    if (!observers.length) return [];
+    const present = new Set([...to, ...cc, ...exclude].map(bare).filter(Boolean));
+    const out = [];
+    for (const o of observers) {
+      if (new Date(o.until).getTime() <= now) continue;
+      if (Array.isArray(o.workflowIds) && o.workflowIds.length) continue;
+      const email = bare(o.email);
+      if (!email || present.has(email)) continue;
+      present.add(email);
+      out.push(email);
+    }
+    return out;
+  } catch (err) {
+    logger.warn(`Workflow mail observers: hand-over Bcc skipped for workspace ${workspaceId} (the forward goes without it): ${err.message}`);
+    return [];
+  }
+}
+
 export function invalidateObserverCache(workspaceId = null) {
   if (workspaceId === null) cache.clear();
   else cache.delete(Number(workspaceId));
 }
 
-export default { getObservers, setObservers, observerBccFor, cleanObserver, observerSettingKey, invalidateObserverCache, MAX_OBSERVERS, MAX_DAYS };
+export default { getObservers, setObservers, observerBccFor, handoverObserverBcc, cleanObserver, observerSettingKey, invalidateObserverCache, MAX_OBSERVERS, MAX_DAYS };

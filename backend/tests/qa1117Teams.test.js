@@ -173,8 +173,10 @@ describe('digest times: schedule maths (Pacific, DST-safe)', () => {
     const sunSlots = slots.digestSlotsFor({ now: sun, firstTime: '08:00', firstTz: 'America/Toronto', extras: ['22:00'] });
     expect(sunSlots.map((s) => s.time)).not.toContain('22:00');
     expect(slots.dueDigestSlot({ slots: sunSlots, lastDigestAt: at('2026-11-20', '22:05'), now: sun })).toBeNull();
-    // Monday 8:00 in Toronto comes on time (05:00 PT).
-    const mon = at('2026-11-23', '05:10');
+    // Monday 8:00 in Toronto comes on time (06:00 PT: BC stays UTC-7 from 1 Nov
+    // 2026 while Toronto falls back to UTC-5, so they are 2 hours apart in winter).
+    expect(slots.dueDigestSlot({ slots: slots.digestSlotsFor({ now: at('2026-11-23', '05:10'), firstTime: '08:00', firstTz: 'America/Toronto', extras: ['22:00'] }), lastDigestAt: at('2026-11-20', '22:05'), now: at('2026-11-23', '05:10') })).toBeNull();
+    const mon = at('2026-11-23', '06:10');
     const monSlots = slots.digestSlotsFor({ now: mon, firstTime: '08:00', firstTz: 'America/Toronto', extras: ['22:00'] });
     expect(slots.dueDigestSlot({ slots: monSlots, lastDigestAt: at('2026-11-20', '22:05'), now: mon })).toMatchObject({ time: '08:00', first: true, tz: 'America/Toronto' });
   });

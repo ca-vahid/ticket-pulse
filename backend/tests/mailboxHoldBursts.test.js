@@ -253,7 +253,8 @@ describe('the daily digest: people are listed as people', () => {
   test('people only: "Alex Rivera: 11 e-mails", their subjects, the reason in plain words, and a subject line with no alerts in it', () => {
     const { subject, html } = buildHoldDigest({ workspaceName: 'Accounting', count: 12, groups: [person], singles: [invoice], rows, link: 'https://tp.example/tickets/mail-review?ws=1', linkIsUrl: true });
     expect(subject).toBe('Ticket Pulse: 12 held e-mails waiting for review in Accounting');
-    expect(html).toContain('<strong>Alex Rivera</strong>: 11 e-mails, Tue 10 Nov, 9:10 AM to 11:18 AM');
+    // 17:10Z–19:18Z in BC Pacific time: UTC-7 (BC is permanent UTC-7 from 1 Nov 2026).
+    expect(html).toContain('<strong>Alex Rivera</strong>: 11 e-mails, Tue 10 Nov, 10:10 AM to 12:18 PM');
     expect(html).toContain(ALEX + ' · Held because: a team member’s own e-mail, and it is not clear who it is for.');
     expect(html).toContain('RE: &lt;b&gt;Statement&lt;/b&gt; for October'); // escaped
     expect(html).toContain('RE: Reminder: 71 Days Outstanding Invoice - 4053801 - Northwind');

@@ -43,15 +43,16 @@ const { invalidateMachineSenderCache } = await import('../src/services/machineSe
 const WS = 1;
 const ELI = 12;
 const DANA = 11;
-const pst = (hhmm) => new Date(`2026-11-23T${hhmm}:00.000-08:00`);
-const NOW = pst('10:16');
+// BC Pacific clock times on Mon 23 Nov 2026 (BC is permanent UTC-7 from 1 Nov 2026).
+const pt = (hhmm) => new Date(`2026-11-23T${hhmm}:00.000-07:00`);
+const NOW = pt('10:16');
 
 const NEW_TICKET = {
-  id: 2001, workspaceId: WS, requesterId: 77, createdAt: pst('10:15'), subject: "Still can't sign in to Teams", triageMode: null, origin: 'ticketpulse',
+  id: 2001, workspaceId: WS, requesterId: 77, createdAt: pt('10:15'), subject: "Still can't sign in to Teams", triageMode: null, origin: 'ticketpulse',
   occurrenceCount: 0, requester: { email: 'dana.fox@corp.example.com', unattended: false }, internalCategoryId: null, internalSubcategoryId: null,
 };
 const FIRST = {
-  id: 2000, subject: "Can't sign in to Teams", createdAt: pst('09:47'), status: 'Open', origin: 'ticketpulse', nativeNumber: 1042, freshserviceTicketId: null,
+  id: 2000, subject: "Can't sign in to Teams", createdAt: pt('09:47'), status: 'Open', origin: 'ticketpulse', nativeNumber: 1042, freshserviceTicketId: null,
   triageMode: null, occurrenceCount: 0, requester: { email: 'dana.fox@corp.example.com', unattended: false },
   internalCategoryId: 10, internalSubcategoryId: 101, assignedTechId: ELI, assignedTech: { id: ELI, name: 'Eli Park' },
 };
@@ -99,8 +100,8 @@ describe('findSameDayRelatedOpenTicket', () => {
     expect(found).toMatchObject({ ticketId: 2000, ref: 'TP-1042', matchedOn: 'subcategory', similarity: 1, owner: { techId: ELI, techName: 'Eli Park' } });
     const where = prismaMock.ticket.findMany.mock.calls[0][0].where;
     expect(where).toMatchObject({ workspaceId: WS, requesterId: 77, id: { not: 2001 }, isNoise: false, status: { in: ['Open', 'Pending'] } });
-    expect(where.createdAt.gte.toISOString()).toBe('2026-11-23T08:00:00.000Z'); // Pacific midnight
-    expect(where.createdAt.lt).toEqual(pst('10:15')); // earlier than this ticket only
+    expect(where.createdAt.gte.toISOString()).toBe('2026-11-23T07:00:00.000Z'); // Pacific midnight (UTC-7)
+    expect(where.createdAt.lt).toEqual(pt('10:15')); // earlier than this ticket only
   });
 
   test('the production shape: same subcategory and one shared word ("Teams") is a repeat', async () => {
@@ -244,7 +245,7 @@ describe('evaluate: the repeat raises priority one level (item 5)', () => {
   test('after hours: a High repeat stays High and says why (never pages on-call)', async () => {
     isBusinessHours.mockResolvedValue({ isBusinessHours: false });
     const rec = { ...REC(), assessedPriority: 'High', assessedPriorityId: 3 };
-    const out = await service.evaluate({ workspaceId: WS, ticketId: 2001, recommendation: rec, now: pst('22:30') });
+    const out = await service.evaluate({ workspaceId: WS, ticketId: 2001, recommendation: rec, now: pt('22:30') });
     expect(out.bump).toBeNull();
     expect(rec).toMatchObject({ assessedPriority: 'High', assessedPriorityId: 3 });
     expect(rec.repeatReport).toMatchObject({
@@ -432,10 +433,10 @@ describe('once per ticket: the raise never stacks across re-runs (review MUST 1)
   });
 
   test('a person\'s change after the raise wins: raised to High, agent set Medium, the re-run leaves Medium', async () => {
-    prismaMock.assignmentPipelineRun.findMany.mockResolvedValue([{ ...raisedRun, createdAt: pst('09:50') }]);
+    prismaMock.assignmentPipelineRun.findMany.mockResolvedValue([{ ...raisedRun, createdAt: pt('09:50') }]);
     priorityRows = [
-      { performedAt: pst('10:05'), details: { source: 'agent', actorKind: 'human', actorName: 'Eli Park', from: 'High', to: 'Medium' } },
-      { performedAt: pst('09:51'), details: { source: 'repeat_report', from: 'Medium', to: 'High', relatedRef: 'TP-1042' } },
+      { performedAt: pt('10:05'), details: { source: 'agent', actorKind: 'human', actorName: 'Eli Park', from: 'High', to: 'Medium' } },
+      { performedAt: pt('09:51'), details: { source: 'repeat_report', from: 'Medium', to: 'High', relatedRef: 'TP-1042' } },
     ];
     const rec = REC(); // the AI answers Medium
     const out = await service.evaluate({ workspaceId: WS, ticketId: 2001, runId: 12, recommendation: rec, now: NOW });
@@ -451,13 +452,13 @@ describe('once per ticket: the raise never stacks across re-runs (review MUST 1)
   });
 
   test('the requester\'s status link counts as a person; a change BEFORE the raise does not', async () => {
-    prismaMock.assignmentPipelineRun.findMany.mockResolvedValue([{ ...raisedRun, createdAt: pst('09:50') }]);
-    priorityRows = [{ performedAt: pst('10:00'), details: { source: 'requester_link', actorKind: 'human', to: 'Urgent' } }];
+    prismaMock.assignmentPipelineRun.findMany.mockResolvedValue([{ ...raisedRun, createdAt: pt('09:50') }]);
+    priorityRows = [{ performedAt: pt('10:00'), details: { source: 'requester_link', actorKind: 'human', to: 'Urgent' } }];
     expect(await service.priorRaise(2001)).toMatchObject({ overridden: true, overriddenTo: 'Urgent' });
-    priorityRows = [{ performedAt: pst('09:30'), details: { source: 'agent', actorKind: 'human', to: 'Low' } }];
+    priorityRows = [{ performedAt: pt('09:30'), details: { source: 'agent', actorKind: 'human', to: 'Low' } }];
     expect(await service.priorRaise(2001)).toMatchObject({ overridden: false, raisedTo: 'High' });
     // A workflow or the AI changing it later is not a person: the raise is held.
-    priorityRows = [{ performedAt: pst('10:00'), details: { source: 'ai_assessment', actorKind: 'ai', to: 'Medium' } }];
+    priorityRows = [{ performedAt: pt('10:00'), details: { source: 'ai_assessment', actorKind: 'ai', to: 'Medium' } }];
     expect(await service.priorRaise(2001)).toMatchObject({ overridden: false, raisedTo: 'High' });
   });
 

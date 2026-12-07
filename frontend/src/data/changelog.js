@@ -1,6 +1,14 @@
-export const APP_VERSION = '4.4.45-preview';
+export const APP_VERSION = '4.4.46-preview';
 
 export const changelog = [
+  {
+    version: '4.4.46-preview',
+    date: 'December 6, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>Hand-over forwards copy the IT observers</strong> &mdash; the forward to a partner team now Bccs the workspace&rsquo;s workflow-mail observers, as workflow e-mails already did, so whoever keeps an eye on IT&rsquo;s mail sees every hand-over too. The partner team&rsquo;s own people are never added.' },
+      { type: 'improved', html: '<strong>Faster, safer releases</strong> &mdash; every change is now checked by the full automatic test suites on GitHub before it can ship, and the tests use the 2026 time-zone rules (British Columbia on UTC&minus;7 all year).' },
+    ],
+  },
   {
     version: '4.4.45-preview',
     date: 'December 6, 2026',

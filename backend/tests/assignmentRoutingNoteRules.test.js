@@ -131,15 +131,18 @@ describe('Level match with routing notes', () => {
 });
 
 describe('Time-zone fit with routing notes (same test as Level match)', () => {
+  // 30 Nov 2026: Halifax is UTC-4 and BC stays UTC-7 (permanent from 1 Nov 2026),
+  // so the Vancouver pick is 3 h from the requester (not "close enough") and the
+  // Halifax person is 0 h away. (Toronto would now be only 2 h from Vancouver.)
   const NOW = new Date('2026-11-30T19:00:00Z');
   const run = (note) => tzDecide({
-    requester: { timezone: 'America/Toronto', confidence: 'high' },
+    requester: { timezone: 'America/Halifax', confidence: 'high' },
     requiredLevel: 'basic',
     aiPickId: 1,
     now: NOW,
     candidates: [
       person(1, 'Tech A', 'advanced', { timezone: 'America/Vancouver' }),
-      person(2, 'Tech B', 'advanced', { rank: 2, timezone: 'America/Toronto', routingNote: note }),
+      person(2, 'Tech B', 'advanced', { rank: 2, timezone: 'America/Halifax', routingNote: note }),
     ],
   });
 
