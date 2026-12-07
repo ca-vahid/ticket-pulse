@@ -1,6 +1,16 @@
-export const APP_VERSION = '4.4.47-preview';
+export const APP_VERSION = '4.4.48-preview';
 
 export const changelog = [
+  {
+    version: '4.4.48-preview',
+    date: 'December 6, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>Search is fast again</strong> &mdash; the header search looks in open tickets and the last 12 months first, with &ldquo;Search all history&rdquo; one click away (the panel always says which). Message text is searched from 3 letters, snippets are made only for the results shown, counts stop at &ldquo;200+&rdquo;, and every keystroke cancels the search before it.' },
+      { type: 'improved', html: '<strong>Ticket list and filters respond faster</strong> &mdash; filter counts are worked out together and only when filters change, a typed search keeps your date window unless you pick All time, and the page no longer carries everyone&rsquo;s photo inside every row. Stat cards and counts still update right after your own changes.' },
+      { type: 'improved', html: '<strong>Lighter on the network</strong> &mdash; responses are compressed, the browser keeps the app&rsquo;s files instead of re-checking them every 30 seconds, and repeated permission and session checks are cached briefly.' },
+      { type: 'improved', html: '<strong>Quieter background work</strong> &mdash; background sync jobs no longer read every ticket on each run, and old sync logs are cleared after 30 days (the last successful sync is always kept).' },
+    ],
+  },
   {
     version: '4.4.47-preview',
     date: 'December 6, 2026',

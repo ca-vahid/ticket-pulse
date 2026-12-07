@@ -25,6 +25,7 @@ import { scrubResponse, maybeScrub, scrubFreeText } from './scrubber.js';
 export {
   isDemoMode,
   setDemoMode,
+  subscribeDemoMode,
   reshuffleIdentities,
   arePhotosEnabled,
   setPhotosEnabled,

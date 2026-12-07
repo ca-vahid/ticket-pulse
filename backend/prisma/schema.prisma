@@ -1447,6 +1447,10 @@ model Requester {
   @@index([email])
   @@index([entraOfficeLocation])
   @@index([entraCountry])
+  // GIN trigram indexes on name / email for ILIKE search live in SQL only
+  // (requesters_name_ilike_trgm_idx, requesters_email_ilike_trgm_idx;
+  // 20261206230000_perf_phase0_indexes) — Prisma cannot express them.
+  // `prisma migrate dev` will propose dropping them: NEVER accept that drop.
   @@map("requesters")
 }
 
@@ -1773,6 +1777,15 @@ model Ticket {
   @@index([taxonomyReviewNeeded])
   @@index([workspaceId, origin])
   @@index([mirrorState])
+  // Perf Phase 0 (6 Dec 2026, 20261206230000_perf_phase0_indexes): default list
+  // sort and Analytics ranges. The same migration also holds indexes Prisma
+  // cannot express, kept in SQL only: tickets_subject_trgm_idx (GIN trigram on
+  // subject, for ILIKE search) and the partial tickets_requester_unlinked_idx,
+  // tickets_csat_pending_idx and tickets_origin_ws_idx (background jobs).
+  // WARNING: because they are missing here, `prisma migrate dev` / `migrate
+  // diff` will propose dropping them (and the older hand-applied FTS/trigram
+  // indexes). NEVER accept such a DROP INDEX — remove it from the migration.
+  @@index([workspaceId, createdAt(sort: Desc)], map: "tickets_ws_created_at_idx")
   @@map("tickets")
 }
 
@@ -2098,6 +2111,11 @@ model SyncLog {
 
   @@index([startedAt])
   @@index([workspaceId])
+  // Perf Phase 0 (6 Dec 2026, 20261206230000_perf_phase0_indexes): latest
+  // successful sync per type, running syncs, recent logs.
+  @@index([workspaceId, status, syncType, completedAt(sort: Desc)], map: "sync_logs_ws_status_type_completed_idx")
+  @@index([workspaceId, status, startedAt], map: "sync_logs_ws_status_started_idx")
+  @@index([workspaceId, startedAt(sort: Desc)], map: "sync_logs_ws_started_idx")
   @@map("sync_logs")
 }
 

@@ -1,6 +1,6 @@
 import axios from 'axios';
 import { formatDateLocal } from '../utils/dateHelpers';
-import { isDemoMode, maybeScrub } from '../utils/demoMode';
+import { arePhotosEnabled, getDemoSeed, isDemoMode, maybeScrub, subscribeDemoMode } from '../utils/demoMode';
 import { currentApiOrigin } from '../config/apiOrigin';
 
 // The API host follows the page's host (config/apiOrigin.js): ticketpulse.bgcsi.com
@@ -817,6 +817,88 @@ export function buildThreadPayload(body = {}) {
   ];
 }
 
+// Perf Phase 1 (6 Dec 2026): technician photos (base64 data URLs) left
+// /tickets/meta and the list rows. They come from GET /tickets/meta/photos,
+// kept here per workspace for 10 minutes, and are merged back into the meta
+// and list responses so every avatar consumer keeps reading `photoUrl`.
+const PHOTO_MAP_TTL_MS = 10 * 60 * 1000;
+const PHOTO_MAP_RETRY_MS = 60 * 1000;
+const technicianPhotoCache = new Map(); // `${workspaceId}|${mode}` -> { map, at, ttl } | { pending }
+
+/** Test hook. */
+export function _resetTechnicianPhotoCache() {
+  technicianPhotoCache.clear();
+}
+
+// Demo mode: the photo response is scrubbed by the response interceptor like
+// any other (rows carry the name, so a person keeps the same fake face as on
+// every other page). The cache key carries the demo state, seed and photo
+// switch, and any demo-mode change empties it — a map fetched in one mode is
+// never merged into a response scrubbed (or not) for another.
+export function photoCacheMode() {
+  if (!isDemoMode()) return 'real';
+  return `demo:${getDemoSeed()}:${arePhotosEnabled() ? 'photos' : 'nophotos'}`;
+}
+try { subscribeDemoMode(() => technicianPhotoCache.clear()); } catch { /* no window (tests) */ }
+
+export function technicianPhotoMap() {
+  const key = `${String(_workspaceId ?? '')}|${photoCacheMode()}`;
+  const hit = technicianPhotoCache.get(key);
+  if (hit?.map && Date.now() - hit.at < hit.ttl) return Promise.resolve(hit.map);
+  if (hit?.pending) return hit.pending;
+  const pending = api.get('/tickets/meta/photos')
+    .then((res) => {
+      const map = new Map();
+      for (const t of res?.data?.technicians || []) {
+        const id = Number(t?.id);
+        if (Number.isFinite(id) && t?.photoUrl) map.set(id, t.photoUrl);
+      }
+      technicianPhotoCache.set(key, { map, at: Date.now(), ttl: PHOTO_MAP_TTL_MS });
+      return map;
+    })
+    .catch(() => {
+      // Avatars fall back to initials; ask again in a minute, not on every call.
+      const map = new Map();
+      technicianPhotoCache.set(key, { map, at: Date.now(), ttl: PHOTO_MAP_RETRY_MS });
+      return map;
+    });
+  technicianPhotoCache.set(key, { pending });
+  return pending;
+}
+
+function fillPhoto(person, id, photos) {
+  if (!person || person.photoUrl) return person;
+  const url = photos.get(Number(id));
+  return url ? { ...person, photoUrl: url } : person;
+}
+
+/** Puts photoUrl back on meta.technicians and meta.members (by technicianId). */
+export function mergeMetaPhotos(res, photos) {
+  const data = res?.data;
+  if (!data || !photos?.size) return res;
+  return {
+    ...res,
+    data: {
+      ...data,
+      ...(Array.isArray(data.technicians) ? { technicians: data.technicians.map((t) => fillPhoto(t, t?.id, photos)) } : {}),
+      ...(Array.isArray(data.members) ? { members: data.members.map((m) => (m?.technicianId ? fillPhoto(m, m.technicianId, photos) : m)) } : {}),
+    },
+  };
+}
+
+/** Puts photoUrl back on each list row's assignedTech. */
+export function mergeListPhotos(res, photos) {
+  const items = res?.data?.items;
+  if (!Array.isArray(items) || !photos?.size) return res;
+  return {
+    ...res,
+    data: {
+      ...res.data,
+      items: items.map((t) => (t?.assignedTech ? { ...t, assignedTech: fillPhoto(t.assignedTech, t.assignedTech.id, photos) } : t)),
+    },
+  };
+}
+
 /**
  * Native ticketing API (/api/tickets) — tickets born inside Ticket Pulse plus
  * read access to FS-born tickets. All methods return the {success, data} envelope.
@@ -824,8 +906,13 @@ export function buildThreadPayload(body = {}) {
 export const ticketsAPI = {
   // Note: the shared response interceptor already unwraps to the
   // {success, data} envelope — return it directly like the other APIs.
-  list: async (params = {}) => {
-    return await api.get('/tickets', { params });
+  // `signal` (perf Phase 1) lets the queue cancel a superseded request.
+  list: async (params = {}, { signal } = {}) => {
+    const [res, photos] = await Promise.all([
+      api.get('/tickets', { params, ...(signal ? { signal } : {}) }),
+      technicianPhotoMap(),
+    ]);
+    return mergeListPhotos(res, photos);
   },
 
   // `reconcile:false` skips the live FreshService deletion/closure check — use
@@ -839,7 +926,8 @@ export const ticketsAPI = {
   },
 
   meta: async () => {
-    return await api.get('/tickets/meta');
+    const [res, photos] = await Promise.all([api.get('/tickets/meta'), technicianPhotoMap()]);
+    return mergeMetaPhotos(res, photos);
   },
 
   // FreshService switch: "Adopt to edit" an imported FreshService ticket.
@@ -1711,8 +1799,18 @@ export const uiPreferencesAPI = {
 export const searchAPI = {
   // Search v3: `types` may include 'conversations' (opt-in full-text over
   // bodies); `scope: 'all'` searches every workspace the caller may see.
-  global: async (q, types, { scope } = {}) => {
-    return await api.get('/search', { params: { q, ...(types ? { types } : {}), ...(scope === 'all' ? { scope: 'all' } : {}) } });
+  // Perf Phase 1: `history: 'all'` is "Search all history" (tickets default to
+  // open + the last 12 months, D1); `signal` cancels a superseded keystroke.
+  global: async (q, types, { scope, history, signal } = {}) => {
+    return await api.get('/search', {
+      params: {
+        q,
+        ...(types ? { types } : {}),
+        ...(scope === 'all' ? { scope: 'all' } : {}),
+        ...(history === 'all' ? { history: 'all' } : {}),
+      },
+      ...(signal ? { signal } : {}),
+    });
   },
 };
 

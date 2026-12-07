@@ -33,15 +33,28 @@ export const SEARCH_IDLE_MS = 400;
  * opens to every status (?status=any), because the count above covers them all.
  * Plain Enter still keeps the filters you had (applies the text only).
  */
-export function viewAllSearch(q) {
+export function viewAllSearch(q, { allTime = false } = {}) {
   const params = new URLSearchParams();
   const text = String(q || '').trim();
   if (text) params.set('q', text);
   params.set('status', 'any');
+  // Perf D1/D2: the list opens on the same scope the dropdown counted — open
+  // work + the last 12 months (a link-only window), or All time after
+  // "Search all history" — so the count it promised still holds.
+  params.set('created', allTime ? 'all' : '365d');
   return params.toString();
 }
 const MIN_QUERY = 2;
+// Perf D3 (6 Dec 2026): message text is searched from 3 characters, in its own
+// request beside the ticket sections, so the slower full-text query never
+// holds up the ticket rows.
+export const CONVERSATION_MIN_QUERY = 3;
 const TICKET_ROWS = 5;
+/** A capped count from the server ("200+"). */
+export function countLabel(n, capped) {
+  if (!Number.isFinite(n)) return '';
+  return capped ? `${n}+` : String(n);
+}
 
 function escapeRegExp(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 
@@ -65,6 +78,9 @@ export function directRef(q) {
   if (fs) return { kind: 'fs', number: Number(fs[1]), label: `#${fs[1]}` };
   return null;
 }
+
+// Perf Phase 1: the list's 3-character rule lives in ./listSearch (re-exported here).
+export { LIST_SEARCH_MIN, listSearchText } from './listSearch';
 
 const CONVERSATIONS_KEY = 'tp_search_conversations';
 const SCOPE_KEY = 'tp_search_scope';
@@ -128,8 +144,14 @@ export default function TicketSearchBox({
   const [open, setOpen] = useState(false);
   const [recent, setRecent] = useState(() => getRecentSearches());
   const [recentTickets, setRecentTickets] = useState(() => getRecentTickets());
-  const [results, setResults] = useState(null); // { sections, totals, query }
+  const [results, setResults] = useState(null); // { sections, totals, totalsCapped, query }
+  // Conversations arrive in their own request (D3): { query, rows, total, capped } | null.
+  const [conversations, setConversations] = useState(null);
   const [searching, setSearching] = useState(false);
+  // Perf D1: tickets default to open work + the last 12 months; this widens
+  // one search to every date. Back to the default when the box is cleared.
+  const [allHistory, setAllHistory] = useState(false);
+  const abortRef = useRef(null);
   const [active, setActive] = useState(-1);
   // Search v3: full-text over conversation bodies, and a workspace scope.
   // QA 11-09 #6: conversations are ON unless this person turned them off
@@ -172,25 +194,55 @@ export default function TicketSearchBox({
     return () => document.removeEventListener('keydown', onKey);
   }, [inputRef, shortcut]);
 
-  // Auto-search after the person stops typing.
+  // Clearing the box returns to the default scope (D1).
+  useEffect(() => { if (!q) setAllHistory(false); }, [q]);
+
+  // Auto-search after the person stops typing. Every keystroke cancels the
+  // request still in flight for the previous text (perf Phase 1).
   useEffect(() => {
     if (timerRef.current) clearTimeout(timerRef.current);
-    if (q.length < MIN_QUERY) { setResults(null); setSearching(false); return undefined; }
-    setSearching(true);
     const seq = ++seqRef.current;
+    if (q.length < MIN_QUERY) { setResults(null); setConversations(null); setSearching(false); return undefined; }
+    setSearching(true);
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    abortRef.current = controller;
     timerRef.current = setTimeout(() => {
-      const types = withConversations ? 'tickets,tasks,agents,requesters,departments,conversations' : undefined;
-      searchAPI.global(q, types, { scope: allWorkspaces && canSwitchScope ? 'all' : undefined })
+      const opts = {
+        scope: allWorkspaces && canSwitchScope ? 'all' : undefined,
+        history: allHistory ? 'all' : undefined,
+        ...(controller ? { signal: controller.signal } : {}),
+      };
+      searchAPI.global(q, undefined, opts)
         .then((res) => {
           if (seqRef.current !== seq) return;
           const data = res?.data || res || {};
-          setResults({ query: q, sections: data.sections || {}, totals: data.totals || {} });
+          setResults({ query: q, sections: data.sections || {}, totals: data.totals || {}, totalsCapped: data.totalsCapped || {} });
           setSearching(false);
         })
-        .catch(() => { if (seqRef.current === seq) { setResults({ query: q, sections: {}, totals: {}, error: true }); setSearching(false); } });
+        .catch(() => { if (seqRef.current === seq) { setResults({ query: q, sections: {}, totals: {}, totalsCapped: {}, error: true }); setSearching(false); } });
+      if (withConversations && q.length >= CONVERSATION_MIN_QUERY) {
+        searchAPI.global(q, 'conversations', opts)
+          .then((res) => {
+            if (seqRef.current !== seq) return;
+            const data = res?.data || res || {};
+            setConversations({
+              query: q,
+              rows: data.sections?.conversations || [],
+              total: data.totals?.conversations,
+              capped: Boolean(data.totalsCapped?.conversations),
+            });
+          })
+          // The ticket sections stand on their own; a failed text search just shows nothing.
+          .catch(() => { if (seqRef.current === seq) setConversations({ query: q, rows: [], total: 0, capped: false }); });
+      } else {
+        setConversations(null);
+      }
     }, SEARCH_IDLE_MS);
-    return () => clearTimeout(timerRef.current);
-  }, [q, withConversations, allWorkspaces, canSwitchScope]);
+    return () => {
+      clearTimeout(timerRef.current);
+      controller?.abort();
+    };
+  }, [q, withConversations, allWorkspaces, canSwitchScope, allHistory]);
 
   // A hit in another workspace: switch there, then open. switchWorkspace()
   // reloads the app, so the destination rides along as the path to land on.
@@ -239,15 +291,18 @@ export default function TicketSearchBox({
     for (const t of (s.tickets || []).slice(0, TICKET_ROWS)) {
       out.push({ key: `t-${t.workspaceId || 'w'}-${t.id}`, kind: 'ticket', ticket: t, run: (e) => { setRecent(rememberSearch(q)); openInWorkspace(t, () => onOpenTicket?.(t.id, { newTab: Boolean(e?.metaKey || e?.ctrlKey) })); setOpen(false); } });
     }
-    for (const c of (s.conversations || [])) {
+    for (const c of (conversations?.rows || [])) {
       out.push({ key: `c-${c.workspaceId || 'w'}-${c.id}`, kind: 'conversation', conversation: c, run: (e) => { setRecent(rememberSearch(q)); openInWorkspace(c, () => onOpenTicket?.(c.ticketId, { newTab: Boolean(e?.metaKey || e?.ctrlKey) })); setOpen(false); } });
     }
+    // "View all N" opens the list on the dropdown's own scope (viewAllSearch:
+    // created=365d, or All time after "Search all history"), so N holds.
     const total = results?.totals?.tickets;
+    const totalCapped = Boolean(results?.totalsCapped?.tickets);
     if ((s.tickets || []).length > 0) {
-      out.push({ key: 'view-all', kind: 'view-all', total, run: () => {
+      out.push({ key: 'view-all', kind: 'view-all', total, totalCapped, run: () => {
         if (!onViewAll) { apply(q); return; }
         setRecent(rememberSearch(q));
-        onViewAll(q);
+        onViewAll(q, { allTime: allHistory });
         setOpen(false);
       } });
     }
@@ -255,8 +310,11 @@ export default function TicketSearchBox({
     for (const a of (s.agents || [])) out.push({ key: `a-${a.id}`, kind: 'agent', agent: a, run: () => { onOpenAgent?.(a); setOpen(false); } });
     for (const d of (s.departments || [])) out.push({ key: `d-${d.name}`, kind: 'department', department: d, run: () => { onFilterDepartment?.(d.name); setOpen(false); } });
     for (const task of (s.tasks || [])) out.push({ key: `k-${task.id}`, kind: 'task', task, run: () => { onOpenTask?.(task); setOpen(false); } });
+    // The scope link (drawn at the top of the panel) is the last stop of the
+    // arrow keys, so ↑ from the first result reaches it; Enter switches scope.
+    out.push({ key: 'scope', kind: 'scope', run: () => setAllHistory((v) => !v) });
     return out;
-  }, [q, recent, recentTickets, results, apply, onViewAll, onOpenTicket, onOpenRequester, onOpenAgent, onFilterDepartment, onOpenTask, openInWorkspace]);
+  }, [q, recent, recentTickets, results, conversations, allHistory, apply, onViewAll, onOpenTicket, onOpenRequester, onOpenAgent, onFilterDepartment, onOpenTask, openInWorkspace]);
 
   const onKeyDown = (e) => {
     if (e.key === 'Escape') { setOpen(false); inputRef.current?.blur(); return; }
@@ -273,9 +331,13 @@ export default function TicketSearchBox({
 
   const showPanel = open;
   const empty = q.length < MIN_QUERY;
+  // D3: 1–2 characters never search message text — say so instead of going quiet.
+  const shortForText = withConversations && q.length > 0 && q.length < CONVERSATION_MIN_QUERY;
+  const scopeIndex = rows.findIndex((r) => r.kind === 'scope');
   let idx = -1;
   const rowClass = (i) => `tp-focus-ring flex w-full items-center gap-2.5 rounded-lg px-3 py-1.5 text-left text-sm ${i === active ? 'bg-blue-50 dark:bg-blue-500/15' : 'hover:bg-muted/60'}`;
-  const noResults = !empty && results && !searching && !results.error && Object.values(results.sections || {}).every((list) => !list || list.length === 0) && !directRef(q);
+  const noResults = !empty && results && !searching && !results.error && Object.values(results.sections || {}).every((list) => !list || list.length === 0)
+    && !(conversations?.rows || []).length && !directRef(q);
 
   return (
     <div ref={rootRef} className={`relative ${className}`} data-testid="ticket-search">
@@ -307,7 +369,7 @@ export default function TicketSearchBox({
         )}
       </div>
 
-      {showPanel && (empty ? (recent.length > 0 || recentTickets.length > 0) : true) && (
+      {showPanel && (empty ? (recent.length > 0 || recentTickets.length > 0 || shortForText) : true) && (
         <div
           id="ticket-search-panel"
           role="listbox"
@@ -347,7 +409,26 @@ export default function TicketSearchBox({
             </>
           ) : (
             <>
+              {/* Perf D1: the ticket scope is always in view, with the way to widen or narrow it. */}
+              <div className="mb-1 flex items-center justify-between gap-3 border-b border-border/60 px-3 pb-1.5 pt-1 text-[11px] text-muted-foreground" data-testid="search-scope">
+                <span className="inline-flex min-w-0 items-center gap-1.5">
+                  <History className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{allHistory ? 'All history' : 'Open tickets and the last 12 months'}</span>
+                </span>
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={scopeIndex === active}
+                  onMouseEnter={() => setActive(scopeIndex)}
+                  onClick={() => setAllHistory(!allHistory)}
+                  className={`tp-focus-ring shrink-0 rounded px-1.5 py-0.5 font-semibold text-primary hover:underline ${scopeIndex === active ? 'bg-blue-50 underline dark:bg-blue-500/15' : ''}`}
+                  data-testid="search-scope-link"
+                >
+                  {allHistory ? 'Back to recent' : 'Search all history'}
+                </button>
+              </div>
               {rows.map((row, i) => {
+                if (row.kind === 'scope') return null; // drawn in the scope line above
                 if (row.kind === 'direct') {
                   return (
                     <div key={row.key} className="flex items-center border-b border-border/60 mb-1 pb-1">
@@ -367,7 +448,18 @@ export default function TicketSearchBox({
                 return (
                   <div key={row.key}>
                     {first && row.kind !== 'view-all' && (
-                      <SectionHeading icon={meta.Icon} right={row.kind === 'ticket' && Number.isFinite(results?.totals?.tickets) ? <span className="text-[11px] tabular-nums text-muted-foreground">{results.totals.tickets}</span> : null}>{meta.label}</SectionHeading>
+                      <SectionHeading
+                        icon={meta.Icon}
+                        right={row.kind === 'ticket' && Number.isFinite(results?.totals?.tickets) ? (
+                          <span className="text-[11px] tabular-nums text-muted-foreground">
+                            {countLabel(results.totals.tickets, results?.totalsCapped?.tickets)}
+                          </span>
+                        ) : row.kind === 'conversation' && Number.isFinite(conversations?.total) ? (
+                          <span className="text-[11px] tabular-nums text-muted-foreground">{countLabel(conversations.total, conversations.capped)}</span>
+                        ) : null}
+                      >
+                        {meta.label}
+                      </SectionHeading>
                     )}
                     {row.kind === 'ticket' && (
                       <div className="flex items-center">
@@ -388,7 +480,7 @@ export default function TicketSearchBox({
                     {row.kind === 'view-all' && (
                       <button type="button" role="option" aria-selected={i === active} onMouseEnter={() => setActive(i)} onClick={() => row.run()} className={`${rowClass(i)} text-[13px] font-semibold text-primary`}>
                         <CornerDownLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        View all{Number.isFinite(row.total) ? ` ${row.total}` : ''} in the list
+                        View all{Number.isFinite(row.total) ? ` ${countLabel(row.total, row.totalCapped)}` : ''} in the list
                       </button>
                     )}
                     {row.kind === 'requester' && (
@@ -440,11 +532,30 @@ export default function TicketSearchBox({
                 );
               })}
               {noResults && (
-                <p className="px-3 py-3 text-sm text-muted-foreground">Nothing matches “{q}”. Press Enter to filter the list anyway.</p>
+                <div className="px-3 py-3 text-sm text-muted-foreground">
+                  {allHistory ? (
+                    <p>Nothing matches “{q}”. Press Enter to filter the list anyway.</p>
+                  ) : (
+                    <>
+                      <p className="font-medium text-foreground/85">No match in open tickets or the last 12 months</p>
+                      <p className="mt-0.5 text-[13px]">Older closed tickets aren’t included.</p>
+                      <button type="button" onClick={() => setAllHistory(true)} className="tp-focus-ring mt-1.5 inline-flex items-center gap-1.5 rounded text-[13px] font-semibold text-primary hover:underline">
+                        <History className="h-3.5 w-3.5" aria-hidden="true" /> Search all history
+                      </button>
+                    </>
+                  )}
+                </div>
               )}
               {results?.error && <p className="px-3 py-3 text-sm text-red-700 dark:text-red-200">Search is unavailable right now — Enter still filters the list.</p>}
               {!results && searching && <p className="px-3 py-3 text-sm text-muted-foreground">Searching…</p>}
             </>
+          )}
+          {/* Perf D3: 1–2 characters never reach message text — say so, where the conversations would be. */}
+          {shortForText && (
+            <p className="flex items-center gap-1.5 px-3 py-2 text-[12px] text-muted-foreground" data-testid="search-text-hint">
+              <MessageSquareText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              Type 3 or more letters to search message text
+            </p>
           )}
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/60 px-3 pt-2 pb-1 text-[11px] text-muted-foreground">
             <label className="inline-flex cursor-pointer items-center gap-1.5">

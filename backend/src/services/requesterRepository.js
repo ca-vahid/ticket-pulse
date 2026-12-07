@@ -251,12 +251,17 @@ class RequesterRepository {
   async getUncachedRequesterIds() {
     try {
       // Find all unique requester_freshservice_id from tickets
-      // where we don't have a matching requester in the requesters table
+      // where we don't have a matching requester in the requesters table.
+      // Perf Phase 1: only tickets not linked to a requester yet — a linked
+      // ticket already has its person — so the partial index
+      // tickets_requester_unlinked_idx serves this instead of a scan of all
+      // 148k tickets on every sync.
       const result = await prisma.$queryRaw`
         SELECT DISTINCT t.requester_freshservice_id
         FROM tickets t
         LEFT JOIN requesters r ON t.requester_freshservice_id = r.freshservice_id
         WHERE t.requester_freshservice_id IS NOT NULL
+          AND t.requester_id IS NULL
           AND r.id IS NULL
       `;
 
@@ -278,12 +283,14 @@ class RequesterRepository {
 
       // Update all tickets that have a requester_freshservice_id
       // but don't have a requester_id set yet
+      // Both partial-index conditions spelled out (tickets_requester_unlinked_idx).
       const result = await prisma.$executeRaw`
         UPDATE tickets t
         SET requester_id = r.id
         FROM requesters r
         WHERE t.requester_freshservice_id = r.freshservice_id
           AND t.requester_id IS NULL
+          AND t.requester_freshservice_id IS NOT NULL
       `;
 
       logger.info(`Linked ${result} tickets to requesters`);

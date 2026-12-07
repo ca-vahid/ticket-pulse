@@ -22,6 +22,7 @@ import { filterTickets, getTicketCategoryLabel, hasCategoryFilters } from '../ut
 import { getHolidayTooltip, getHolidayInfo, registerDynamicHolidays } from '../utils/holidays';
 import api from '../services/api';
 import { usePrefetch } from '../hooks/usePrefetch';
+import { useVisibleInterval } from '../hooks/useVisibleInterval';
 import { useDashboardAccess } from '../components/nav/navDestinations';
 import { aiAssignedShare, assignerKind, assignerNamesOf } from '../utils/assignerKind';
 import {
@@ -403,27 +404,19 @@ export default function Dashboard() {
     fetchMonthlyDashboard(monthStartStr, 'America/Vancouver');
   }, [viewMode, selectedMonth, formatDateLocal, fetchMonthlyDashboard]);
 
-  // Poll for background sync status every 5 seconds (deferred until primary data arrives)
-  useEffect(() => {
-    if (!primaryDataReady || viewOnly) return;
-
-    const checkBackgroundSync = async () => {
-      try {
-        const status = await syncAPI.getStatus();
-        const isRunning = status.data?.sync?.isRunning || false;
-        setBackgroundSyncRunning(isRunning);
-        setBackgroundSyncStep(status.data?.sync?.progress?.currentStep || null);
-      } catch (err) {
-        // Ignore errors, sync status is not critical
-      }
-    };
-
-    checkBackgroundSync();
-
-    const interval = setInterval(checkBackgroundSync, 5000);
-
-    return () => clearInterval(interval);
-  }, [primaryDataReady, viewOnly]);
+  // Poll for background sync status every 5 seconds (deferred until primary data arrives).
+  // Perf Phase 1: paused while the tab is hidden; one check on return.
+  const checkBackgroundSync = useCallback(async () => {
+    try {
+      const status = await syncAPI.getStatus();
+      const isRunning = status.data?.sync?.isRunning || false;
+      setBackgroundSyncRunning(isRunning);
+      setBackgroundSyncStep(status.data?.sync?.progress?.currentStep || null);
+    } catch (err) {
+      // Ignore errors, sync status is not critical
+    }
+  }, []);
+  useVisibleInterval(checkBackgroundSync, 5000, Boolean(primaryDataReady && !viewOnly));
 
   const addSyncLog = (message, type = 'info') => {
     const timestamp = new Date().toLocaleTimeString();

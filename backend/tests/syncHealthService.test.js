@@ -410,4 +410,21 @@ describe('getHealth cache', () => {
       if (prev === undefined) delete process.env.SYNC_HEALTH_CACHE_MS; else process.env.SYNC_HEALTH_CACHE_MS = prev;
     }
   });
+
+  test('perf Phase 1: the background monitor tick (no clock) reads the same cached answer', async () => {
+    getAllActiveMock.mockResolvedValue([{ id: 1, name: 'IT', syncIntervalMinutes: 5 }]);
+    getLatestSuccessfulMock.mockResolvedValue({ completedAt: new Date().toISOString() });
+    const prev = process.env.SYNC_HEALTH_CACHE_MS;
+    process.env.SYNC_HEALTH_CACHE_MS = '30000';
+    try {
+      const service = new SyncHealthService();
+      getAllActiveMock.mockClear();
+      await service.getHealth(); // an admin page
+      await service.checkAndAlert(); // the monitor tick
+      await service.checkAndAlert();
+      expect(getAllActiveMock).toHaveBeenCalledTimes(1);
+    } finally {
+      if (prev === undefined) delete process.env.SYNC_HEALTH_CACHE_MS; else process.env.SYNC_HEALTH_CACHE_MS = prev;
+    }
+  });
 });

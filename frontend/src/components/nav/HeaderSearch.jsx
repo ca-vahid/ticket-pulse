@@ -31,7 +31,7 @@ export default function HeaderSearch({ className = '', inputRef = null }) {
       navigate(`/tickets?q=${encodeURIComponent(text)}`);
     }
   };
-  const viewAll = (q) => navigate(`/tickets?${viewAllSearch(q)}`);
+  const viewAll = (q, opts) => navigate(`/tickets?${viewAllSearch(q, opts)}`);
   const openTicket = (id, { newTab } = {}) => {
     const path = `/tickets/${id}`;
     if (newTab) window.open(path, '_blank', 'noopener');

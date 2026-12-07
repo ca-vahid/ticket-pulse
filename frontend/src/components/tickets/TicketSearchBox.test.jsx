@@ -16,7 +16,7 @@ vi.mock('../../services/api', () => apiMock);
 const wsMock = vi.hoisted(() => ({ switchWorkspace: vi.fn() }));
 vi.mock('../../contexts/WorkspaceContext', () => ({ useWorkspace: () => ({ currentWorkspace: { id: 1, name: 'IT' }, availableWorkspaces: [{ id: 1, name: 'IT' }, { id: 2, name: 'Accounting' }], switchWorkspace: wsMock.switchWorkspace }) }));
 
-import TicketSearchBox, { SEARCH_IDLE_MS, directRef, viewAllSearch } from './TicketSearchBox';
+import TicketSearchBox, { SEARCH_IDLE_MS, directRef, listSearchText, viewAllSearch } from './TicketSearchBox';
 import { RECENT_SEARCHES_KEY, RECENT_TICKETS_KEY } from '../../utils/recentSearches';
 
 const sections = {
@@ -29,6 +29,9 @@ const sections = {
   departments: [{ name: 'Sabina Dept' }],
   tasks: [{ id: 5, title: 'Call Sabina', ticket: { id: 77, displayRef: 'TP-77' } }],
 };
+
+// Result rows in order, without the scope link at the top of the panel (also an option for the arrow keys).
+const resultOptions = (panel) => within(panel).getAllByRole('option').filter((o) => o.dataset.testid !== 'search-scope-link');
 
 function Harness(props) {
   const [value, setValue] = useState(props.initial || '');
@@ -87,12 +90,18 @@ describe('TicketSearchBox', () => {
     fireEvent.change(box, { target: { value: 'sabina' } });
     expect(screen.getByLabelText('Searching')).toBeInTheDocument();
     expect(apiMock.searchAPI.global).not.toHaveBeenCalled();
-    // QA 11-09 #6: conversations are searched by default.
-    await waitFor(() => expect(apiMock.searchAPI.global).toHaveBeenCalledWith('sabina', 'tickets,tasks,agents,requesters,departments,conversations', { scope: undefined }), { timeout: SEARCH_IDLE_MS + 1500 });
+    // QA 11-09 #6: conversations are searched by default — perf D3: in their
+    // own request beside the ticket sections, each cancellable.
+    await waitFor(() => expect(apiMock.searchAPI.global).toHaveBeenCalledWith('sabina', undefined, expect.objectContaining({ scope: undefined, history: undefined, signal: expect.any(AbortSignal) })), { timeout: SEARCH_IDLE_MS + 1500 });
+    expect(apiMock.searchAPI.global).toHaveBeenCalledWith('sabina', 'conversations', expect.objectContaining({ scope: undefined }));
     const panel = await screen.findByRole('listbox', { name: 'Search results' }, { timeout: 2000 });
     expect(within(panel).getByText('Tickets')).toBeInTheDocument();
     expect(within(panel).getByText('196')).toBeInTheDocument();
+    // D1: the scope is in view at the top of the panel, with the way to widen it.
+    expect(within(panel).getByTestId('search-scope')).toHaveTextContent('Open tickets and the last 12 months');
+    // D1: "View all N" opens the list on the same scope (created=365d), so N holds; all history is one click.
     expect(within(panel).getByText('View all 196 in the list')).toBeInTheDocument();
+    expect(within(panel).getByRole('option', { name: 'Search all history' })).toBeInTheDocument();
     expect(within(panel).getAllByText('Sabina').length).toBeGreaterThan(0); // highlighted fragment
     expect(within(panel).getByText('Requesters')).toBeInTheDocument();
     expect(within(panel).getByText('12 tickets →')).toBeInTheDocument();
@@ -120,13 +129,13 @@ describe('TicketSearchBox', () => {
     fireEvent.change(box, { target: { value: '#242054' } });
     await screen.findAllByText(/DNS and Microsoft 365 support/, {}, { timeout: 2000 });
     const panel = screen.getByRole('listbox', { name: 'Search results' });
-    expect(within(panel).getAllByRole('option')[0]).toHaveTextContent(/Open #242054 — DNS and Microsoft 365 support/);
+    expect(resultOptions(panel)[0]).toHaveTextContent(/Open #242054 — DNS and Microsoft 365 support/);
     fireEvent.keyDown(box, { key: 'Enter' });
     expect(onOpenTicket).toHaveBeenCalledWith(21787, { newTab: false });
 
     fireEvent.change(box, { target: { value: 'printer' } });
     apiMock.searchAPI.global.mockResolvedValue({ data: { sections: {}, totals: {} } });
-    await screen.findByText(/Nothing matches/, {}, { timeout: 2000 });
+    await screen.findByText('No match in open tickets or the last 12 months', {}, { timeout: 2000 });
     fireEvent.keyDown(box, { key: 'Enter' });
     expect(onApply).toHaveBeenCalledWith('printer');
   });
@@ -179,7 +188,8 @@ describe('TicketSearchBox', () => {
     await screen.findByRole('listbox', { name: 'Search results' }, { timeout: 2000 });
     expect(screen.getByLabelText('Include conversations')).toBeChecked();
     fireEvent.click(screen.getByLabelText('All my workspaces'));
-    await waitFor(() => expect(apiMock.searchAPI.global).toHaveBeenLastCalledWith('jabra', 'tickets,tasks,agents,requesters,departments,conversations', { scope: 'all' }), { timeout: 2000 });
+    await waitFor(() => expect(apiMock.searchAPI.global).toHaveBeenLastCalledWith('jabra', 'conversations', expect.objectContaining({ scope: 'all' })), { timeout: 2000 });
+    expect(apiMock.searchAPI.global).toHaveBeenCalledWith('jabra', undefined, expect.objectContaining({ scope: 'all' }));
     expect(localStorage.getItem('tp_search_scope')).toBe('1');
     const panel = await screen.findByRole('listbox', { name: 'Search results' });
     expect(within(panel).getByText('In conversations')).toBeInTheDocument();
@@ -205,9 +215,85 @@ describe('TicketSearchBox', () => {
     const box = screen.getByRole('combobox', { name: 'Search tickets' });
     fireEvent.change(box, { target: { value: 'Slope/W License' } });
     fireEvent.click(await screen.findByText('View all 18 in the list', {}, { timeout: SEARCH_IDLE_MS + 2000 }));
-    expect(onViewAll).toHaveBeenCalledWith('Slope/W License');
+    expect(onViewAll).toHaveBeenCalledWith('Slope/W License', { allTime: false });
     expect(onApply).not.toHaveBeenCalled();
     expect(JSON.parse(localStorage.getItem(RECENT_SEARCHES_KEY))).toEqual(['Slope/W License']);
+  });
+
+  // Perf D1 (6 Dec 2026): open + last 12 months first; "Search all history" widens one search.
+  test('"Search all history" re-runs with history=all; then "View all N" promises N on an All-time list', async () => {
+    apiMock.searchAPI.global.mockResolvedValue({ data: { query: 'slope', sections, totals: { tickets: 18 } } });
+    const onViewAll = vi.fn();
+    render(<Harness onViewAll={onViewAll} />);
+    const box = screen.getByRole('combobox', { name: 'Search tickets' });
+    fireEvent.change(box, { target: { value: 'slope' } });
+    fireEvent.click(await screen.findByRole('option', { name: 'Search all history' }, { timeout: SEARCH_IDLE_MS + 2000 }));
+    await waitFor(() => expect(apiMock.searchAPI.global).toHaveBeenCalledWith('slope', undefined, expect.objectContaining({ history: 'all' })), { timeout: SEARCH_IDLE_MS + 2000 });
+    const scope = screen.getByTestId('search-scope');
+    expect(scope).toHaveTextContent('All history');
+    fireEvent.click(await screen.findByText('View all 18 in the list', {}, { timeout: 2000 }));
+    expect(onViewAll).toHaveBeenCalledWith('slope', { allTime: true });
+  });
+
+  test('"Back to recent" returns to open tickets · last 12 months', async () => {
+    apiMock.searchAPI.global.mockResolvedValue({ data: { sections, totals: { tickets: 18 } } });
+    render(<Harness />);
+    fireEvent.change(screen.getByRole('combobox', { name: 'Search tickets' }), { target: { value: 'slope' } });
+    fireEvent.click(await screen.findByRole('option', { name: 'Search all history' }, { timeout: SEARCH_IDLE_MS + 2000 }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Back to recent' }));
+    expect(screen.getByTestId('search-scope')).toHaveTextContent('Open tickets and the last 12 months');
+    await waitFor(() => expect(apiMock.searchAPI.global).toHaveBeenLastCalledWith('slope', expect.anything(), expect.objectContaining({ history: undefined })), { timeout: SEARCH_IDLE_MS + 2000 });
+  });
+
+  test('D3: one or two letters say message text needs three; three letters drop the hint', async () => {
+    apiMock.searchAPI.global.mockResolvedValue({ data: { sections: {}, totals: {} } });
+    render(<Harness />);
+    const box = screen.getByRole('combobox', { name: 'Search tickets' });
+    fireEvent.change(box, { target: { value: 'p' } });
+    expect(await screen.findByTestId('search-text-hint')).toHaveTextContent('Type 3 or more letters to search message text');
+    fireEvent.change(box, { target: { value: 'pa' } });
+    expect(screen.getByTestId('search-text-hint')).toBeInTheDocument();
+    fireEvent.change(box, { target: { value: 'pas' } });
+    expect(screen.queryByTestId('search-text-hint')).not.toBeInTheDocument();
+  });
+
+  test('no hint when "Include conversations" is off', async () => {
+    localStorage.setItem('tp_search_conversations', '0');
+    apiMock.searchAPI.global.mockResolvedValue({ data: { sections: {}, totals: {} } });
+    render(<Harness />);
+    fireEvent.change(screen.getByRole('combobox', { name: 'Search tickets' }), { target: { value: 'pa' } });
+    await screen.findByRole('listbox', { name: 'Search results' });
+    expect(screen.queryByTestId('search-text-hint')).not.toBeInTheDocument();
+  });
+
+  test('a capped count reads "200+"; nothing found offers all history', async () => {
+    apiMock.searchAPI.global.mockResolvedValue({ data: { sections: { tickets: sections.tickets }, totals: { tickets: 200 }, totalsCapped: { tickets: true } } });
+    render(<Harness />);
+    const box = screen.getByRole('combobox', { name: 'Search tickets' });
+    fireEvent.change(box, { target: { value: 'password' } });
+    const panel = await screen.findByRole('listbox', { name: 'Search results' }, { timeout: SEARCH_IDLE_MS + 2000 });
+    expect(await within(panel).findByText('200+')).toBeInTheDocument();
+
+    apiMock.searchAPI.global.mockResolvedValue({ data: { sections: {}, totals: {} } });
+    fireEvent.change(box, { target: { value: 'zzqx' } });
+    expect(await screen.findByText('No match in open tickets or the last 12 months', {}, { timeout: SEARCH_IDLE_MS + 2000 })).toBeInTheDocument();
+    // The empty state offers the same way out as the scope line.
+    expect(screen.getByRole('option', { name: 'Search all history' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Search all history' })).toBeInTheDocument();
+  });
+
+  test('perf: each keystroke cancels the request in flight; two letters search tickets but not conversations', async () => {
+    apiMock.searchAPI.global.mockImplementation(() => new Promise(() => {}));
+    render(<Harness />);
+    const box = screen.getByRole('combobox', { name: 'Search tickets' });
+    fireEvent.change(box, { target: { value: 'pa' } });
+    await waitFor(() => expect(apiMock.searchAPI.global).toHaveBeenCalledTimes(1), { timeout: SEARCH_IDLE_MS + 1500 });
+    expect(apiMock.searchAPI.global.mock.calls[0][1]).toBeUndefined(); // tickets & people only
+    const firstSignal = apiMock.searchAPI.global.mock.calls[0][2].signal;
+    expect(firstSignal.aborted).toBe(false);
+    fireEvent.change(box, { target: { value: 'pas' } });
+    expect(firstSignal.aborted).toBe(true);
+    await waitFor(() => expect(apiMock.searchAPI.global).toHaveBeenCalledWith('pas', 'conversations', expect.anything()), { timeout: SEARCH_IDLE_MS + 1500 });
   });
 
   // QA 11-09 #6: on for everyone; an explicit off is remembered.
@@ -221,7 +307,7 @@ describe('TicketSearchBox', () => {
     expect(toggle).toBeChecked();
     fireEvent.click(toggle);
     expect(localStorage.getItem('tp_search_conversations')).toBe('0');
-    await waitFor(() => expect(apiMock.searchAPI.global).toHaveBeenLastCalledWith('printer', undefined, { scope: undefined }), { timeout: 2000 });
+    await waitFor(() => expect(apiMock.searchAPI.global).toHaveBeenLastCalledWith('printer', undefined, expect.objectContaining({ scope: undefined })), { timeout: 2000 });
     unmount();
 
     render(<Harness initial="printer" />);
@@ -239,15 +325,41 @@ describe('TicketSearchBox', () => {
     fireEvent.change(screen.getByRole('combobox', { name: 'Search tickets' }), { target: { value: 'TP-11639' } });
     const panel = await screen.findByRole('listbox', { name: 'Search results' }, { timeout: 2000 });
     await within(panel).findAllByText(/Second monitor flickers/, {}, { timeout: 2000 });
-    expect(within(panel).getAllByRole('option')[0]).toHaveTextContent(/Open TP-11639 — Second monitor flickers/);
+    expect(resultOptions(panel)[0]).toHaveTextContent(/Open TP-11639 — Second monitor flickers/);
     const marks = within(panel).getAllByTestId('combined-into');
     expect(marks[0]).toHaveTextContent('Combined into TP-11638');
     fireEvent.click(within(marks[0]).getByRole('link', { name: 'Combined into TP-11638: open TP-11638' }));
     expect(onOpenTicket).toHaveBeenCalledWith(119897, { newTab: false });
   });
 
-  test('viewAllSearch keeps the text and opens every status, nothing else', () => {
-    expect(viewAllSearch('Slope/W License')).toBe('q=Slope%2FW+License&status=any');
-    expect(viewAllSearch('  ')).toBe('status=any');
+  test('viewAllSearch keeps the text, opens every status, and the dropdown\'s own date scope', () => {
+    // Default scope: open work + the last 12 months (a link-only list window).
+    expect(viewAllSearch('Slope/W License')).toBe('q=Slope%2FW+License&status=any&created=365d');
+    expect(viewAllSearch('  ')).toBe('status=any&created=365d');
+    // After "Search all history" the list opens on All time.
+    expect(viewAllSearch('slope', { allTime: true })).toBe('q=slope&status=any&created=all');
+  });
+
+  test('keyboard: ↑ from the first result reaches the scope link; Enter switches to all history', async () => {
+    apiMock.searchAPI.global.mockResolvedValue({ data: { sections, totals: { tickets: 2 } } });
+    render(<Harness />);
+    const box = screen.getByRole('combobox', { name: 'Search tickets' });
+    fireEvent.change(box, { target: { value: 'sabina' } });
+    await screen.findByText('12 tickets →', {}, { timeout: SEARCH_IDLE_MS + 2000 });
+    fireEvent.keyDown(box, { key: 'ArrowUp' }); // from nothing highlighted: the last stop
+    const link = screen.getByTestId('search-scope-link');
+    expect(link).toHaveAttribute('aria-selected', 'true');
+    fireEvent.keyDown(box, { key: 'Enter' });
+    await waitFor(() => expect(apiMock.searchAPI.global).toHaveBeenCalledWith('sabina', undefined, expect.objectContaining({ history: 'all' })), { timeout: SEARCH_IDLE_MS + 2000 });
+    expect(screen.getByTestId('search-scope')).toHaveTextContent('All history');
+  });
+
+  test('listSearchText: the list searches text from 3 characters, a ticket number at any length', () => {
+    expect(listSearchText('pr')).toBe('');
+    expect(listSearchText(' pri ')).toBe('pri');
+    expect(listSearchText('42')).toBe('42');
+    expect(listSearchText('#7')).toBe('#7');
+    expect(listSearchText('tp-12')).toBe('tp-12');
+    expect(listSearchText('')).toBe('');
   });
 });

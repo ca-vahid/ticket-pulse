@@ -18,6 +18,7 @@ import {
 } from './createdWindow';
 import { useTicketTypes } from '../../hooks/useTicketTypes';
 import { rememberRequesterName, useRequesterNames } from './requesterNames';
+import { listSearchText } from './listSearch';
 import 'react-day-picker/style.css';
 
 // Approval facet (16 Sep 2026): one pick, mirrors the API's `approval` param.
@@ -1695,7 +1696,7 @@ export default function TicketFilterRail({ meta, stats = null, facets = null, ca
             </div>
             {!win.custom && win.key !== 'all' && (
               <p className="px-1.5 pb-1.5 text-[10px] text-muted-foreground/75">
-                {win.searching ? 'A search looks at every date.' : 'Open and pending tickets always show, whatever their age.'}
+                {win.searching ? 'The search stays in this window; pick All time to search every date.' : 'Open and pending tickets always show, whatever their age.'}
               </p>
             )}
             <p id={presetCaptionId} className="px-1.5 pb-0.5 text-[10px] font-medium text-muted-foreground" data-testid="rail-presets-caption">
@@ -2002,7 +2003,9 @@ export function ActiveFilterBar({ meta }) {
   const q = get('q');
   // QA 11-26 #7: the search term is its own chip (drawn apart below) so it is
   // easy to find and clear: a search often outlives the moment (F5 keeps ?q=).
-  if (q) chips.push({ search: true, label: `Search: ${q}`, onRemove: () => patch({ q: null }) });
+  // Perf Phase 1: a 1–2 letter term is not applied to the list — the chip says
+  // so (muted, "Type 3 or more letters") instead of the list ignoring it silently.
+  if (q) chips.push({ search: true, short: !listSearchText(q), label: `Search: ${q}`, onRemove: () => patch({ q: null }) });
   const segment = get('segment');
   if (segment && segment !== 'all') chips.push({ label: SEGMENT_LABELS[segment] || segment, onRemove: () => patch({ segment: null }) });
   const statusRaw = searchParams.get('status');
@@ -2110,18 +2113,24 @@ export function ActiveFilterBar({ meta }) {
           // and a labelled Clear button, so it never reads as one more filter.
           <span
             key="search"
-            className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 py-0.5 pl-2 pr-0.5 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-100"
+            className={chip.short
+              ? 'inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md border border-border bg-muted/50 py-0.5 pl-2 pr-0.5 text-xs text-muted-foreground'
+              : 'inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 py-0.5 pl-2 pr-0.5 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-100'}
             data-testid="search-chip"
+            data-short={chip.short ? 'true' : undefined}
           >
             <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span className="min-w-0 truncate" title={q}>
+            <span className="min-w-0 truncate" title={chip.short ? 'The list searches from 3 letters (a ticket number works at any length)' : q}>
               <span className="font-medium">Search:</span> <span className="font-semibold">{q}</span>
+              {chip.short && <span> · Type 3 or more letters</span>}
             </span>
             <button
               type="button"
               onClick={chip.onRemove}
               aria-label="Clear search"
-              className="tp-focus-ring inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-1 font-semibold text-amber-800 hover:bg-amber-100 dark:text-amber-200 dark:hover:bg-amber-500/25"
+              className={chip.short
+                ? 'tp-focus-ring inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-1 font-semibold text-muted-foreground hover:bg-muted'
+                : 'tp-focus-ring inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-1 font-semibold text-amber-800 hover:bg-amber-100 dark:text-amber-200 dark:hover:bg-amber-500/25'}
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
               Clear

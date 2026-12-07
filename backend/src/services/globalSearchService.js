@@ -30,7 +30,8 @@ import { getDepartmentMap } from './departmentMapService.js';
  *   values, scoped to requesters WITH at least one ticket in this workspace
  *   (`tickets: { some: { workspaceId } }` — cheap: requesters is a small
  *   table and tickets.requester_id is indexed). Global distinct would surface
- *   departments this workspace has never seen.
+ *   departments this workspace has never seen. The distinct list is cached
+ *   per workspace for 5 minutes and filtered in memory (perf Phase 1).
  */
 
 export const SEARCH_SECTIONS = ['tickets', 'tasks', 'agents', 'requesters', 'departments', 'conversations'];
@@ -42,6 +43,28 @@ let trigramAvailable = null; // null = unknown, false = extension missing (check
 
 const SECTION_TAKE = 7;
 const MIN_QUERY_LENGTH = 2;
+// Perf Phase 1 (D3, 6 Dec 2026): message-text search only from 3 characters —
+// two letters match half the conversations and say nothing.
+export const CONVERSATION_MIN_LENGTH = 3;
+// Counts stop here and read "200+": an exact count of a common word means
+// reading every match, and nobody pages through 2,000 search hits.
+export const COUNT_CAP = 200;
+// Ticket search resolves matching requesters first (name/email ILIKE on the
+// trigram indexes), then filters tickets by those ids — an indexable IN list
+// instead of a per-row subquery. Capped: a query matching more people than
+// this is too broad to be about one of them.
+export const REQUESTER_ID_CAP = 200;
+// D1: the header search looks at open work + tickets created in the last 12
+// months first; "Search all history" (history=all) drops the window.
+export const RECENT_HISTORY_WINDOW = '365d';
+// Distinct department names per workspace, filtered in memory (5 min).
+const DEPARTMENT_CACHE_TTL_MS = 5 * 60_000;
+const departmentCache = new Map(); // workspaceId -> { names, at } | { pending }
+
+/** Test hook: forget cached department lists. */
+export function _resetSearchCaches() {
+  departmentCache.clear();
+}
 
 /** Parse ?types= into a validated, de-duplicated section list (default: all). */
 export function parseSearchTypes(raw) {
@@ -59,32 +82,82 @@ class GlobalSearchService {
    *   scope switch) runs the ticket / conversation / task sections across every
    *   workspace the caller may see, tagging rows with their workspace.
    */
-  async search(workspaceId, { q, types, workspaceIds = null } = {}) {
+  async search(workspaceId, { q, types, workspaceIds = null, history = 'recent' } = {}) {
     const query = String(q || '').trim();
     const wanted = parseSearchTypes(types);
     const sections = {};
     for (const section of wanted) sections[section] = [];
-    if (query.length < MIN_QUERY_LENGTH) return { query, sections, totals: {} };
+    const allHistory = String(history || '') === 'all';
+    const scopeInfo = { history: allHistory ? 'all' : 'recent' };
+    if (query.length < MIN_QUERY_LENGTH) return { query, sections, totals: {}, totalsCapped: {}, ...scopeInfo };
 
     const scopes = Array.isArray(workspaceIds) && workspaceIds.length ? [...new Set(workspaceIds.map(Number).filter(Number.isFinite))] : null;
     const across = scopes && (scopes.length > 1 || scopes[0] !== Number(workspaceId));
+    // The requester table is global: resolve the matching ids once per search,
+    // even when the ticket section runs across several workspaces.
+    let requesterIdsPromise = null;
+    const searchedWorkspaces = across ? scopes : [Number(workspaceId)];
+    const requesterIds = () => { requesterIdsPromise ||= this._matchingRequesterIds(query, searchedWorkspaces); return requesterIdsPromise; };
+    const ticketOpts = { allHistory, requesterIds };
     const runners = {
-      tickets: () => (across ? this._acrossWorkspaces(scopes, (ws) => this._tickets(ws, query)) : this._tickets(workspaceId, query)),
+      tickets: () => (across ? this._acrossWorkspaces(scopes, (ws) => this._tickets(ws, query, ticketOpts)) : this._tickets(workspaceId, query, ticketOpts)),
       tasks: () => (across ? this._acrossWorkspaces(scopes, (ws) => this._tasks(ws, query)) : this._tasks(workspaceId, query)),
       agents: () => this._agents(workspaceId, query),
       requesters: () => this._requesters(query, workspaceId),
       departments: () => this._departments(workspaceId, query),
-      conversations: () => (across ? this._acrossWorkspaces(scopes, (ws) => this._conversations(ws, query)) : this._conversations(workspaceId, query)),
+      // D3: no message-text search under 3 characters.
+      conversations: () => {
+        if (query.length < CONVERSATION_MIN_LENGTH) return { rows: [], total: 0 };
+        return across ? this._acrossWorkspaces(scopes, (ws) => this._conversations(ws, query)) : this._conversations(workspaceId, query);
+      },
     };
     const results = await Promise.all(wanted.map((section) => runners[section]()));
     const totals = {};
+    const totalsCapped = {};
     wanted.forEach((section, i) => {
       const r = results[i];
       // Sections may return { rows, total } (tickets) or a bare array.
-      if (r && !Array.isArray(r) && Array.isArray(r.rows)) { sections[section] = r.rows; totals[section] = r.total; }
-      else sections[section] = r;
+      if (r && !Array.isArray(r) && Array.isArray(r.rows)) {
+        sections[section] = r.rows;
+        totals[section] = r.total;
+        // The count stopped at COUNT_CAP: the UI reads it as "200+".
+        if (r.totalCapped) totalsCapped[section] = true;
+      } else sections[section] = r;
     });
-    return { query, sections, totals };
+    return { query, sections, totals, totalsCapped, ...scopeInfo };
+  }
+
+  /**
+   * Ids of requesters whose name or e-mail contains the query (ILIKE, served
+   * by the requesters_*_ilike_trgm_idx indexes) AND who have a ticket in one
+   * of the searched workspaces (EXISTS on tickets.requester_id, indexed), at
+   * most REQUESTER_ID_CAP, lowest id first so the same query always picks the
+   * same people. No isActive filter — the same people the list's requester
+   * match has always covered. `capped` says the cap was reached, so the
+   * ticket count may be short (the UI reads it as "N+").
+   * @returns {Promise<{ ids: number[], capped: boolean }>}
+   */
+  async _matchingRequesterIds(q, workspaceIds = []) {
+    if (typeof prisma.requester?.findMany !== 'function') return { ids: [], capped: false };
+    const wsIds = [...new Set((workspaceIds || []).map(Number).filter(Number.isFinite))];
+    try {
+      const rows = await prisma.requester.findMany({
+        where: {
+          OR: [
+            { name: { contains: q, mode: 'insensitive' } },
+            { email: { contains: q, mode: 'insensitive' } },
+          ],
+          ...(wsIds.length ? { tickets: { some: { workspaceId: wsIds.length === 1 ? wsIds[0] : { in: wsIds } } } } : {}),
+        },
+        select: { id: true },
+        orderBy: { id: 'asc' },
+        take: REQUESTER_ID_CAP,
+      });
+      const ids = (rows || []).map((r) => r.id);
+      return { ids, capped: ids.length >= REQUESTER_ID_CAP };
+    } catch {
+      return { ids: [], capped: false };
+    }
   }
 
   /** Run a per-workspace section across several workspaces; rows carry workspaceId/workspaceName. */
@@ -93,14 +166,16 @@ class GlobalSearchService {
     const results = await Promise.all(workspaceIds.map(async (ws) => {
       try { return [ws, await run(ws)]; } catch { return [ws, []]; }
     }));
-    let rows = []; let total = 0; let hasTotal = false;
+    let rows = []; let total = 0; let hasTotal = false; let totalCapped = false;
     for (const [ws, r] of results) {
       const list = Array.isArray(r) ? r : (r?.rows || []);
       if (r && !Array.isArray(r) && Number.isFinite(r.total)) { total += r.total; hasTotal = true; }
+      if (r?.totalCapped) totalCapped = true;
       rows.push(...list.map((row) => ({ ...row, workspaceId: ws, workspaceName: names.get(ws) || null })));
     }
     rows = rows.slice(0, SECTION_TAKE * 2);
-    return hasTotal ? { rows, total } : rows;
+    if (!hasTotal) return rows;
+    return totalCapped ? { rows, total, totalCapped } : { rows, total };
   }
 
   /**
@@ -111,36 +186,54 @@ class GlobalSearchService {
   async _conversations(workspaceId, q) {
     if (typeof prisma.$queryRaw !== 'function') return { rows: [], total: 0 };
     try {
+      // Perf Phase 1 (6 Dec 2026): "password" in IT matched 2,136 entries and
+      // built a highlighted snippet + an exact window count for every one of
+      // them to show 7 (766 ms). Now the matches are ranked as bare ids, the
+      // top 7 are picked, and only those 7 get a ts_headline; the count stops
+      // at COUNT_CAP + 1 (read as "200+"). `visible` is referenced twice, so
+      // Postgres materialises it once for both the top-7 pick and the count.
       const rows = await prisma.$queryRaw`
         WITH hits AS (
-          SELECT e.id AS entry_id, e.ticket_id, e.actor_name, e.occurred_at, e.event_type,
-                 ts_rank(to_tsvector('english', coalesce(e.body_text, '')), plainto_tsquery('english', ${q})) AS rank,
-                 ts_headline('english', left(coalesce(e.body_text, ''), 4000), plainto_tsquery('english', ${q}),
-                             'MaxWords=18, MinWords=8, StartSel=[[, StopSel=]], MaxFragments=1') AS snippet
+          SELECT e.id AS entry_id, e.ticket_id, e.occurred_at,
+                 ts_rank(to_tsvector('english', coalesce(e.body_text, '')), plainto_tsquery('english', ${q})) AS rank
           FROM ticket_thread_entries e
           WHERE e.workspace_id = ${workspaceId}
             AND to_tsvector('english', coalesce(e.body_text, '')) @@ plainto_tsquery('english', ${q})
           UNION ALL
-          SELECT NULL AS entry_id, t.id AS ticket_id, NULL AS actor_name, t.created_at AS occurred_at, 'description' AS event_type,
-                 ts_rank(to_tsvector('english', coalesce(t.subject, '') || ' ' || coalesce(t.description_text, '')), plainto_tsquery('english', ${q})) AS rank,
-                 ts_headline('english', left(coalesce(t.description_text, ''), 4000), plainto_tsquery('english', ${q}),
-                             'MaxWords=18, MinWords=8, StartSel=[[, StopSel=]], MaxFragments=1') AS snippet
+          SELECT NULL AS entry_id, t.id AS ticket_id, t.created_at AS occurred_at,
+                 ts_rank(to_tsvector('english', coalesce(t.subject, '') || ' ' || coalesce(t.description_text, '')), plainto_tsquery('english', ${q})) AS rank
           FROM tickets t
           WHERE t.workspace_id = ${workspaceId} AND (t.is_noise = false OR t.noise_rule_matched LIKE 'Grouped: same request%')
             AND to_tsvector('english', coalesce(t.subject, '') || ' ' || coalesce(t.description_text, '')) @@ plainto_tsquery('english', ${q})
+        ),
+        visible AS (
+          SELECT h.entry_id, h.ticket_id, h.occurred_at, h.rank
+          FROM hits h JOIN tickets t ON t.id = h.ticket_id
+          -- A person's request that grouping combined into another ticket stays
+          -- findable by its words (QA 11-09 #5); alert repeats and noise do not.
+          WHERE (t.is_noise = false OR t.noise_rule_matched LIKE 'Grouped: same request%')
+        ),
+        top_hits AS (
+          SELECT * FROM visible ORDER BY rank DESC, occurred_at DESC LIMIT ${SECTION_TAKE}
         )
-        SELECT h.entry_id, h.ticket_id, h.actor_name, h.occurred_at, h.event_type, h.rank, h.snippet,
+        SELECT th.entry_id, th.ticket_id, e.actor_name, th.occurred_at,
+               CASE WHEN th.entry_id IS NULL THEN 'description' ELSE e.event_type END AS event_type,
+               th.rank,
+               ts_headline('english',
+                           left(coalesce(CASE WHEN th.entry_id IS NULL THEN t.description_text ELSE e.body_text END, ''), 4000),
+                           plainto_tsquery('english', ${q}),
+                           'MaxWords=18, MinWords=8, StartSel=[[, StopSel=]], MaxFragments=1') AS snippet,
                t.subject, t.status, t.origin, t.native_number, t.freshservice_ticket_id,
-               count(*) OVER () AS total
-        FROM hits h JOIN tickets t ON t.id = h.ticket_id
-        -- A person's request that grouping combined into another ticket stays
-        -- findable by its words (QA 11-09 #5); alert repeats and noise do not.
-        WHERE (t.is_noise = false OR t.noise_rule_matched LIKE 'Grouped: same request%')
-        ORDER BY h.rank DESC, h.occurred_at DESC
-        LIMIT ${SECTION_TAKE}`;
-      const total = rows.length ? Number(rows[0].total) : 0;
+               (SELECT count(*) FROM (SELECT 1 FROM visible LIMIT ${COUNT_CAP + 1}) capped) AS total
+        FROM top_hits th
+        JOIN tickets t ON t.id = th.ticket_id
+        LEFT JOIN ticket_thread_entries e ON e.id = th.entry_id
+        ORDER BY th.rank DESC, th.occurred_at DESC`;
+      const counted = rows.length ? Number(rows[0].total) : 0;
+      const total = Math.min(counted, COUNT_CAP);
       return {
         total,
+        ...(counted > COUNT_CAP ? { totalCapped: true } : {}),
         rows: rows.map((r) => ({
           id: r.entry_id === null ? `t-${r.ticket_id}` : Number(r.entry_id),
           entryId: r.entry_id === null ? null : Number(r.entry_id),
@@ -186,7 +279,7 @@ class GlobalSearchService {
    * Search v2 (16 Sep 2026): rows carry status / priority / assignee / date
    * for the richer dropdown, and `total` feeds "View all (N)".
    */
-  async _tickets(workspaceId, q) {
+  async _tickets(workspaceId, q, { allHistory = false, requesterIds = null } = {}) {
     // QA 11-09 #5: "TP-11639" must find TP-11639 even when grouping closed it
     // into another ticket (a grouped copy carries is_noise) — exactRefAnyState
     // lets a bare ticket number past the noise / Deleted / window defaults.
@@ -194,7 +287,14 @@ class GlobalSearchService {
     // suggestions (fail closed) and skips their lookups. Search rows never
     // carry AI fields, and one search may span workspaces where the caller's
     // role differs, so no single actor would be right here anyway.
-    const { items, total } = await ticketService.listTickets(workspaceId, { q, pageSize: SECTION_TAKE, exactRefAnyState: true });
+    // Perf Phase 1: open work + the last 12 months unless "Search all
+    // history" (D1); requester match by pre-resolved ids; count capped.
+    const query = { q, pageSize: SECTION_TAKE, exactRefAnyState: true };
+    if (!allHistory) query.createdWithin = RECENT_HISTORY_WINDOW;
+    const people = typeof requesterIds === 'function' ? await requesterIds() : await this._matchingRequesterIds(q, [workspaceId]);
+    const { items, total, totalCapped: countCapped } = await ticketService.listTickets(workspaceId, query, { qRequesterIds: people.ids, countCap: COUNT_CAP });
+    // More matching people than the cap: some of their tickets were left out, so the count is a floor.
+    const totalCapped = countCapped || people.capped;
     const rows = items.map((t) => ({
       id: t.id,
       displayRef: t.displayRef,
@@ -208,7 +308,11 @@ class GlobalSearchService {
       // The ticket this one was closed into (grouping or a merge), for the "Combined into TP-…" hint.
       combinedInto: t.combinedInto || null,
     }));
-    return { rows, total: Number.isFinite(Number(total)) ? Number(total) : rows.length };
+    return {
+      rows,
+      total: Number.isFinite(Number(total)) ? Number(total) : rows.length,
+      ...(totalCapped ? { totalCapped: true } : {}),
+    };
   }
 
   async _tasks(workspaceId, q) {
@@ -340,33 +444,56 @@ class GlobalSearchService {
   }
 
   async _departments(workspaceId, q) {
-    const scoped = { tickets: { some: { workspaceId } } };
-    const [locals, entras] = await Promise.all([
-      prisma.requester.findMany({
-        where: { ...scoped, department: { contains: q, mode: 'insensitive' } },
-        select: { department: true },
-        distinct: ['department'],
-        take: SECTION_TAKE * 4, // overshoot: the two columns are merged + re-capped below
-      }),
-      prisma.requester.findMany({
-        where: { ...scoped, entraDepartment: { contains: q, mode: 'insensitive' } },
-        select: { entraDepartment: true },
-        distinct: ['entraDepartment'],
-        take: SECTION_TAKE * 4,
-      }),
-    ]);
-    // Case-insensitive union across the two columns; first spelling wins.
-    const seen = new Map();
-    for (const value of [...locals.map((r) => r.department), ...entras.map((r) => r.entraDepartment)]) {
-      const name = String(value || '').trim();
-      if (!name) continue;
-      const key = name.toLowerCase();
-      if (!seen.has(key)) seen.set(key, name);
-    }
-    return [...seen.values()]
-      .sort((a, b) => a.localeCompare(b))
+    // Perf Phase 1: each keystroke used to scan the workspace's tickets twice
+    // (EXISTS per requester, per column). The distinct list is small and
+    // changes slowly, so it is loaded once per workspace (5 min) and filtered here.
+    const names = await this._departmentNames(workspaceId);
+    const lq = q.toLowerCase();
+    return names
+      .filter((name) => name.toLowerCase().includes(lq))
       .slice(0, SECTION_TAKE)
       .map((name) => ({ name }));
+  }
+
+  /** Every distinct department name of requesters with a ticket here, sorted. Cached per workspace. */
+  async _departmentNames(workspaceId) {
+    const key = Number(workspaceId);
+    const hit = departmentCache.get(key);
+    if (hit?.names && Date.now() - hit.at < DEPARTMENT_CACHE_TTL_MS) return hit.names;
+    if (hit?.pending) return hit.pending;
+    const pending = (async () => {
+      const scoped = { tickets: { some: { workspaceId } } };
+      const [locals, entras] = await Promise.all([
+        prisma.requester.findMany({
+          where: { ...scoped, department: { not: null } },
+          select: { department: true },
+          distinct: ['department'],
+        }),
+        prisma.requester.findMany({
+          where: { ...scoped, entraDepartment: { not: null } },
+          select: { entraDepartment: true },
+          distinct: ['entraDepartment'],
+        }),
+      ]);
+      // Case-insensitive union across the two columns; first spelling wins.
+      const seen = new Map();
+      for (const value of [...locals.map((r) => r.department), ...entras.map((r) => r.entraDepartment)]) {
+        const name = String(value || '').trim();
+        if (!name) continue;
+        const k = name.toLowerCase();
+        if (!seen.has(k)) seen.set(k, name);
+      }
+      return [...seen.values()].sort((a, b) => a.localeCompare(b));
+    })();
+    departmentCache.set(key, { pending });
+    try {
+      const names = await pending;
+      departmentCache.set(key, { names, at: Date.now() });
+      return names;
+    } catch (err) {
+      departmentCache.delete(key);
+      throw err;
+    }
   }
 }
 

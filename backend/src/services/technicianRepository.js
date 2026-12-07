@@ -2,6 +2,7 @@ import prisma from './prisma.js';
 import logger from '../utils/logger.js';
 import statusService from './statusService.js';
 import { DatabaseError, NotFoundError } from '../utils/errors.js';
+import { technicianAccessChanged } from './accessCacheBus.js';
 
 const ticketCategoryInclude = {
   requester: true,
@@ -54,6 +55,12 @@ const techDetailTicketInclude = {
 // exact timezone-aware boundaries; the query only needs a SUPERSET, so two
 // days either side covers every timezone offset and DST edge.
 const SCOPE_PAD_MS = 2 * 24 * 60 * 60 * 1000;
+
+// Perf Phase 1 review fix: the agent tier caches "is an active technician here"
+// for 30 s (workspaceRepository). A technician switched off clears it at once.
+function forgetTechnicianAccess() {
+  technicianAccessChanged();
+}
 
 /**
  * Build the ticket `where` for a period-scoped technician load. Mirrors every
@@ -381,10 +388,12 @@ class TechnicianRepository {
 
       updateData.updatedAt = new Date();
 
-      return await prisma.technician.update({
+      const updated = await prisma.technician.update({
         where: { id },
         data: updateData,
       });
+      if (data.isActive === false || data.email !== undefined) forgetTechnicianAccess();
+      return updated;
     } catch (error) {
       if (error.code === 'P2025') {
         throw new NotFoundError(`Technician with ID ${id} not found`);
@@ -482,6 +491,7 @@ class TechnicianRepository {
           updatedAt: new Date(),
         },
       });
+      if (result.count) forgetTechnicianAccess();
 
       return result.count;
     } catch (error) {
@@ -513,6 +523,7 @@ class TechnicianRepository {
         where: { ...where, id: { in: rows.map(r => r.id) } },
         data: { isActive: false, updatedAt: new Date() },
       });
+      forgetTechnicianAccess();
       return rows;
     } catch (error) {
       logger.error(`Error disabling FreshService-deactivated technicians in workspace ${workspaceId}:`, error);
@@ -556,6 +567,7 @@ class TechnicianRepository {
           updatedAt: new Date(),
         },
       });
+      if (result.count) forgetTechnicianAccess();
 
       return result.count;
     } catch (error) {

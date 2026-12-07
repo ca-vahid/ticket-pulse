@@ -16,6 +16,7 @@ import TicketFilterRail, { ActiveFilterBar } from '../components/tickets/TicketF
 import CreatedWindowControl from '../components/tickets/CreatedWindowControl';
 import { WINDOW_PREF_KEY, isWindowKey, readStoredWindow, resolveCreatedWindow, storeWindow, windowChoice } from '../components/tickets/createdWindow';
 import TicketSearchBox, { directRef, viewAllSearch } from '../components/tickets/TicketSearchBox';
+import { listSearchText } from '../components/tickets/listSearch';
 import CombinedIntoMark from '../components/tickets/CombinedIntoMark';
 import MentionMark from '../components/tickets/MentionMark';
 import StickyScrollbar from '../components/tickets/StickyScrollbar';
@@ -71,6 +72,10 @@ import { useDelayedFlag } from '../hooks/useDelayedFlag';
 // mirror + the queue.pageSize preference). The list route allows up to 200.
 const PAGE_SIZE_CHOICES = [25, 50, 100, 200];
 const DEFAULT_PAGE_SIZE = 25;
+// The rail's facet counts (QA 09-18 #2) and how long they stay good through
+// live refreshes before the next refresh asks again (perf Phase 1).
+const LIST_FACETS = 'source,parked,status,priority';
+const FACETS_MAX_AGE_MS = 60_000;
 const KBD = 'font-mono border border-border rounded px-1 bg-card';
 // Bulk delete cap (2 Oct 2026) — matches the server's /tickets/bulk-delete cap.
 const BULK_DELETE_MAX = 25;
@@ -801,7 +806,9 @@ export default function Tickets() {
     // The board has no pager (its columns load more on their own, QA 10-27 #4),
     // so it always reads page 1 — a ?page= left over from the list must not
     // empty it.
-    const params = { page: boardMode ? 1 : page, pageSize: effectivePageSize, sort, dir, facets: 'source,parked,status,priority' };
+    // Facets are added per request in fetchTickets (perf Phase 1: only on the
+    // first load, a real filter change, or when they are a minute old).
+    const params = { page: boardMode ? 1 : page, pageSize: effectivePageSize, sort, dir };
     // A segment supplies its own status scope; the checkboxes apply otherwise.
     // Board mode sends the SAME status scope as the list (QA 08-04 #16/#15 —
     // silently fetching every status made the board disagree with the rail
@@ -850,7 +857,9 @@ export default function Tickets() {
     if (approvalCategory) params.approvalCategory = approvalCategory;
     if (requesterId) params.requesterId = requesterId;
     for (const [k, v] of JSON.parse(cfSerialized)) params[k] = v;
-    if (debouncedSearch) params.q = debouncedSearch;
+    // Perf Phase 1: text search from 3 characters (any ticket number counts).
+    const listQ = listSearchText(debouncedSearch);
+    if (listQ) params.q = listQ;
     return params;
   }, [page, boardMode, effectivePageSize, statuses, statusesRaw, statusFilterNames, assignee, priority, origin, segment, sort, dir, debouncedSearch,
     type, category, subcategory, group, source, createdFrom, createdTo, resolvedFrom, resolvedTo, createdWin.applied, createdWin.key, due, noise, solution, parkedFilter, parkKindFilter, reopenedFilter, mentionedFilter, mentionedSince, mentionedUnseen, tag, tagMode, impactFilter, urgencyFilter, aiState, approval, approvalCategory, requesterId, cfSerialized]);
@@ -914,26 +923,52 @@ export default function Tickets() {
   // Latest request wins (5 Nov 2026): two quick sorts used to race, and a slow
   // first answer could land last and overwrite the newer order.
   const fetchSeqRef = useRef(0);
+  // Perf Phase 1: the request a newer one replaced is cancelled, and the rail's
+  // facet counts (seven grouped counts over the view) ride along only on the
+  // first load, a real filter change, or once they are a minute old — not on
+  // every live refresh.
+  const fetchAbortRef = useRef(null);
+  const facetsStateRef = useRef({ key: null, at: 0 });
+  // When this page last changed a ticket (swallows our own SSE echo, and
+  // makes the next fetch re-read the facets).
+  const lastLocalMutationRef = useRef(0);
   const fetchTickets = useCallback(async ({ silent = false, diffAgainst = null } = {}) => {
     const seq = ++fetchSeqRef.current;
     if (!silent) setIsLoading(true);
     if (silent) setBoardRefresh((n) => n + 1);
+    fetchAbortRef.current?.abort();
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    fetchAbortRef.current = controller;
+    const { page: _fp, pageSize: _fps, sort: _fs, dir: _fd, ...facetScope } = queryParams;
+    const facetKey = JSON.stringify(facetScope);
+    // Something was changed from this page since the facets were read (status,
+    // assignee, bulk edit…): read them again, past the server's 15 s cache.
+    const mutatedSinceFacets = (lastLocalMutationRef.current || 0) > facetsStateRef.current.at;
+    const wantFacets = mutatedSinceFacets || facetsStateRef.current.key !== facetKey || Date.now() - facetsStateRef.current.at > FACETS_MAX_AGE_MS;
     try {
-      const res = await ticketsAPI.list(queryParams);
+      const res = await ticketsAPI.list(
+        wantFacets ? { ...queryParams, facets: LIST_FACETS, ...(mutatedSinceFacets ? { fresh: '1' } : {}) } : queryParams,
+        controller ? { signal: controller.signal } : {},
+      );
       if (seq !== fetchSeqRef.current) return;
       const items = res.data.items || [];
       setTickets(items);
       setTotal(res.data.total || 0);
-      setFacets(res.data.facets || null);
+      if (wantFacets) {
+        setFacets(res.data.facets || null);
+        facetsStateRef.current = { key: facetKey, at: Date.now() };
+      }
       setLoadError(null);
 
       // FR 09-09: ask what the filters are hiding, but only when the answer is
-      // worth showing — nothing found, or a text search is running. On the
-      // plain default view this would just report the 16,000 closed tickets we
-      // are deliberately not showing, which is noise, not help.
-      const worthAsking = items.length === 0 || Boolean(String(queryParams.q || '').trim());
-      if (!worthAsking) {
+      // worth showing. Perf Phase 1: only when nothing was found (it used to
+      // run on every typed search too — eight more counts per keystroke). A
+      // live refresh that still finds nothing keeps the notice it has.
+      const worthAsking = items.length === 0 && !silent;
+      if (items.length > 0) {
         setRelief(null);
+      } else if (!worthAsking) {
+        /* keep the current notice */
       } else if (typeof ticketsAPI.filterRelief === 'function') {
         const { page: _p, pageSize: _ps, ...scope } = queryParams;
         ticketsAPI.filterRelief(scope)
@@ -994,7 +1029,10 @@ export default function Tickets() {
     } finally {
       // Only the newest request settles the loading state: a loud fetch
       // overtaken by a quiet one is finished when the quiet one is.
-      if (seq === fetchSeqRef.current) setIsLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setIsLoading(false);
+        if (fetchAbortRef.current === controller) fetchAbortRef.current = null;
+      }
     }
   }, [queryParams, syncAiHold]);
 
@@ -1047,7 +1085,6 @@ export default function Tickets() {
   const focus = layout === 'focus';
   const cellPad = dense ? 'py-1' : 'py-2.5';
   const [pendingCount, setPendingCount] = useState(0);
-  const lastLocalMutationRef = useRef(0);
 
   // ---- AI assignment: live modal + the Assignment Review connector chip ----
   const [aiTicket, setAiTicket] = useState(null); // ticket whose pipeline modal is open
@@ -2318,7 +2355,7 @@ export default function Tickets() {
                     value={search}
                     onChange={setSearch}
                     onApply={(q) => { setSearch(q); setParams({ q: q || null }); }}
-                    onViewAll={(q) => { setSearch(q); setSearchParams(new URLSearchParams(viewAllSearch(q))); }}
+                    onViewAll={(q, opts) => { setSearch(q); setSearchParams(new URLSearchParams(viewAllSearch(q, opts))); }}
                     onOpenTicket={(id, { newTab } = {}) => { if (newTab) openTicket(id); else openPreview(id); }}
                     onOpenRequester={(r) => navigate(`/requesters/${r.id}`, { state: { from: `${location.pathname}${location.search}` } })}
                     onOpenAgent={(a) => navigate(`/technician/${a.id}`)}
@@ -2403,7 +2440,6 @@ export default function Tickets() {
                     className="hidden sm:inline-flex order-2 h-9"
                     value={createdWin.key}
                     custom={createdWin.custom}
-                    searching={createdWin.searching && !createdWin.custom}
                     onPick={pickCreatedWindow}
                   />
                   {/* Columns customizer (Phase QC) — list layouts only; the

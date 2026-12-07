@@ -367,6 +367,16 @@ router.get('/department-map', asyncHandler(async (_req, res) => {
   res.json({ success: true, data: await describeDepartmentMap() });
 }));
 
+// Perf Phase 1 (6 Dec 2026): technician photos, apart from /meta and the list
+// rows, so the base64 data crosses the wire once per 10 minutes instead of in
+// every meta and list response. Private cache + the default ETag (a 304 when
+// nothing changed). [{ id, photoUrl }] so demo mode scrubs it like any photo.
+router.get('/meta/photos', asyncHandler(async (req, res) => {
+  const technicians = await ticketService.getTechnicianPhotos(req.workspaceId);
+  res.set('Cache-Control', 'private, max-age=600');
+  res.json({ success: true, data: { technicians } });
+}));
+
 router.get('/meta', asyncHandler(async (req, res) => {
   const meta = await ticketService.getMeta(req.workspaceId);
   // QA 09-18 #4: the composer's greeting settings ride along so agents (who

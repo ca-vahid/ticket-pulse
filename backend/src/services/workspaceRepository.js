@@ -2,6 +2,7 @@ import prisma from './prisma.js';
 import logger from '../utils/logger.js';
 import { DatabaseError, NotFoundError } from '../utils/errors.js';
 import { roleOverrideForRequest } from './viewAsContext.js';
+import { onTechnicianAccessChanged } from './accessCacheBus.js';
 
 /**
  * Merge access-row workspaces with technician workspaces, deduped by id.
@@ -15,6 +16,41 @@ export function mergeWorkspaceLists(accessible = [], technician = []) {
   for (const ws of technician) byId.set(ws.id, ws);
   for (const ws of accessible) byId.set(ws.id, ws); // access-role wins
   return [...byId.values()].sort((a, b) => String(a.name).localeCompare(String(b.name)));
+}
+
+// Workspace access role per (email, workspace), 30 s (perf Phase 1; see getAccessRole).
+const ACCESS_ROLE_TTL_MS = 30_000;
+const ACCESS_ROLE_MAX_ENTRIES = 5_000;
+const accessRoleCache = new Map(); // `${email}|${workspaceId}` -> { role, at }
+const accessRoleKey = (email, workspaceId) => `${String(email || '').toLowerCase()}|${Number(workspaceId)}`;
+
+/**
+ * Forget cached access roles: one (email, workspace), every workspace of one
+ * email, or everything (no arguments). Called by every write path of
+ * workspace_access rows.
+ */
+// Bumped by every invalidation: a read that started before one never writes
+// its (possibly pre-change) answer back into the cache.
+let accessRoleGeneration = 0;
+
+/** Forget every cached technician check (a technician was switched off). */
+export function invalidateTechnicianAccessCache() {
+  accessRoleGeneration += 1;
+  for (const k of [...accessRoleCache.keys()]) if (k.startsWith('tech|')) accessRoleCache.delete(k);
+}
+onTechnicianAccessChanged(invalidateTechnicianAccessCache);
+
+export function invalidateAccessRoleCache(email = null, workspaceId = null) {
+  accessRoleGeneration += 1;
+  if (!email) { accessRoleCache.clear(); return; }
+  if (workspaceId !== null && workspaceId !== undefined) {
+    const key = accessRoleKey(email, workspaceId);
+    accessRoleCache.delete(key);
+    accessRoleCache.delete(`tech|${key}`);
+    return;
+  }
+  const prefix = `${String(email).toLowerCase()}|`;
+  for (const k of [...accessRoleCache.keys()]) if (k.startsWith(prefix) || k.startsWith(`tech|${prefix}`)) accessRoleCache.delete(k);
 }
 
 class WorkspaceRepository {
@@ -199,6 +235,15 @@ class WorkspaceRepository {
    * profile grants the ticket queue's read set (/sse, ticket types).
    */
   async hasActiveTechnician(email, workspaceId) {
+    // Perf Phase 1: same 30 s cache as getAccessRole (the agent tier asks on
+    // every request). A technician switched off loses this path within 30 s.
+    const ttl = this.accessRoleCacheTtlMs ?? (process.env.NODE_ENV === 'test' ? 0 : ACCESS_ROLE_TTL_MS);
+    const key = `tech|${accessRoleKey(email, workspaceId)}`;
+    if (ttl) {
+      const hit = accessRoleCache.get(key);
+      if (hit && Date.now() - hit.at < ttl) return hit.role;
+    }
+    const generation = accessRoleGeneration;
     try {
       const tech = await prisma.technician.findFirst({
         where: {
@@ -208,7 +253,12 @@ class WorkspaceRepository {
         },
         select: { id: true },
       });
-      return Boolean(tech);
+      const isTech = Boolean(tech);
+      if (ttl && generation === accessRoleGeneration) {
+        if (accessRoleCache.size >= ACCESS_ROLE_MAX_ENTRIES) accessRoleCache.delete(accessRoleCache.keys().next().value);
+        accessRoleCache.set(key, { role: isTech, at: Date.now() });
+      }
+      return isTech;
     } catch (error) {
       // 16 Sep 2026: a swallowed DB error read as "not a member" and 12 users
       // saw "You do not have access" during a 17-minute database outage.
@@ -227,11 +277,28 @@ class WorkspaceRepository {
     // "View as a role": the role being tried on, for the viewer in this request only.
     const tried = roleOverrideForRequest(email, workspaceId);
     if (tried !== undefined) return tried;
+    // Perf Phase 1 (6 Dec 2026): every gated request asked the database for
+    // this row (often twice). The answer is kept 30 s per (email, workspace);
+    // grantAccess / revokeAccess clear it at once, so a change made in the
+    // app applies on the next request. Errors are never cached.
+    const ttl = this.accessRoleCacheTtlMs ?? (process.env.NODE_ENV === 'test' ? 0 : ACCESS_ROLE_TTL_MS);
+    const key = accessRoleKey(email, workspaceId);
+    if (ttl) {
+      const hit = accessRoleCache.get(key);
+      if (hit && Date.now() - hit.at < ttl) return hit.role;
+    }
+    const generation = accessRoleGeneration;
     try {
       const record = await prisma.workspaceAccess.findUnique({
         where: { email_workspaceId: { email: email.toLowerCase(), workspaceId } },
       });
-      return record?.role || null;
+      const role = record?.role || null;
+      // A grant/revoke landed while this read was in flight: answer, don't cache.
+      if (ttl && generation === accessRoleGeneration) {
+        if (accessRoleCache.size >= ACCESS_ROLE_MAX_ENTRIES) accessRoleCache.delete(accessRoleCache.keys().next().value);
+        accessRoleCache.set(key, { role, at: Date.now() });
+      }
+      return role;
     } catch (error) {
       // See hasActiveTechnician: a DB failure must never masquerade as "no access".
       logger.error(`Error checking workspace access for ${email}:`, error);
@@ -251,6 +318,8 @@ class WorkspaceRepository {
     } catch (error) {
       logger.error(`Error granting workspace access for ${email}:`, error);
       throw new DatabaseError('Failed to grant workspace access', error);
+    } finally {
+      invalidateAccessRoleCache(email, workspaceId);
     }
   }
 
@@ -266,6 +335,8 @@ class WorkspaceRepository {
       if (error.code === 'P2025') return false;
       logger.error(`Error revoking workspace access for ${email}:`, error);
       throw new DatabaseError('Failed to revoke workspace access', error);
+    } finally {
+      invalidateAccessRoleCache(email, workspaceId);
     }
   }
 

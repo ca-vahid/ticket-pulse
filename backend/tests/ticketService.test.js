@@ -1774,6 +1774,9 @@ describe('ticketService queue consumers resolve the workspace registry (Phase 8b
       return [{ all: scans, openCount: 1, unassigned: 0, dueToday: 0, overdue: 0, resolved: 0, deleted: 0, noise: 0, createdThisWeek: 0, createdThisMonth: 0, createdThisYear: 0, parked: 0, parkedWakingWeek: 0 }];
     });
     ticketService.queueStatsTtlMs = 15_000;
+    // Full recompute on every change (the perf Phase 1 history floor is
+    // covered in perfPhase1Tickets.test.js).
+    ticketService.queueStatsHistoryFloorMs = 0;
     try {
       markQueueStatsDirty(42);
       const [a, b] = await Promise.all([ticketService.getQueueStats(42), ticketService.getQueueStats(42)]);
@@ -1790,6 +1793,7 @@ describe('ticketService queue consumers resolve the workspace registry (Phase 8b
       expect((await ticketService.getQueueStats(43)).all).toBe(3);
     } finally {
       ticketService.queueStatsTtlMs = undefined;
+      ticketService.queueStatsHistoryFloorMs = undefined;
     }
   });
 

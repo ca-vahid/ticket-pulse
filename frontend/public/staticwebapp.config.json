@@ -6,7 +6,10 @@
   "routes": [
     { "route": "/api/*", "allowedRoles": ["anonymous"] },
     { "route": "/health", "allowedRoles": ["anonymous"] },
-    { "route": "/sw.js", "headers": { "Cache-Control": "no-cache" } }
+    { "route": "/sw.js", "headers": { "Cache-Control": "no-cache" } },
+    { "route": "/assets/*", "headers": { "Cache-Control": "public, max-age=31536000, immutable" } },
+    { "route": "/index.html", "headers": { "Cache-Control": "no-cache" } },
+    { "route": "/", "headers": { "Cache-Control": "no-cache" } }
   ],
   "mimeTypes": { ".webmanifest": "application/manifest+json" },
   "globalHeaders": {

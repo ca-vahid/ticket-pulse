@@ -95,7 +95,8 @@ const row = (id, status) => ({
 
 // The page's own list fetch (it asks for the rail's facets); board columns
 // fetch per status on their own since QA 10-27 #4.
-const lastListParams = () => listSpy.mock.calls.filter(([p]) => p?.facets).at(-1)[0];
+// Perf Phase 1: facets ride only on some page fetches; the abort signal is on every one.
+const lastListParams = () => listSpy.mock.calls.filter(([, opts]) => opts?.signal).at(-1)[0];
 
 function LocationProbe() {
   const location = useLocation();
@@ -421,9 +422,9 @@ describe('Board density — 50-card page (QA 08-07 #12)', () => {
     localStorage.setItem('tp_ticket_layout', 'board');
     listSpy.mockClear();
     mount('/tickets?page=2');
-    await waitFor(() => expect(listSpy.mock.calls.some(([p]) => !p?.facets)).toBe(true));
+    await waitFor(() => expect(listSpy.mock.calls.some(([, opts]) => !opts?.signal)).toBe(true));
     expect(lastListParams().page).toBe(1);
-    const columnCalls = listSpy.mock.calls.map(([p]) => p).filter((p) => !p?.facets);
+    const columnCalls = listSpy.mock.calls.filter(([, opts]) => !opts?.signal).map(([p]) => p);
     expect(columnCalls.every((p) => p.pageSize === 50 && p.page === 1 && p.parkedSplit === '1')).toBe(true);
     expect(columnCalls.map((p) => p.status)).toEqual(expect.arrayContaining([expect.stringContaining('Open'), expect.stringContaining('Pending'), expect.stringContaining('Closed')]));
     expect(screen.queryByRole('button', { name: 'Next page' })).not.toBeInTheDocument();
@@ -431,7 +432,7 @@ describe('Board density — 50-card page (QA 08-07 #12)', () => {
 
   test('board column headers carry each column\'s own total, not an "on page" count', async () => {
     localStorage.setItem('tp_ticket_layout', 'board');
-    listSpy.mockImplementation((p) => Promise.resolve(p?.facets
+    listSpy.mockImplementation((p, opts) => Promise.resolve(opts?.signal
       ? { data: { items: [row(1, 'Open')], total: 51 } }
       : { data: { items: String(p.status).startsWith('Open') ? [row(1, 'Open')] : [], total: String(p.status).startsWith('Open') ? 51 : 0 } }));
     mount();
