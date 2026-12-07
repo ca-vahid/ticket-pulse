@@ -103,6 +103,8 @@ describe('disabled members stay out of the team views (QA 11-05 #4)', () => {
   });
 
   test('request history for the workspace leaves them out', async () => {
+    // Dec 2026: history of others needs an admin of the workspace (here: an admin access row of ws 2).
+    prismaMock.workspaceAccess.findMany.mockResolvedValue([{ workspaceId: 2 }]);
     await svc.requestHistory(SUPER_DISABLED_HERE, { workspaceId: 2 });
     const where = prismaMock.avRequest.findMany.mock.calls[0][0].where;
     expect(where.email.in).toEqual(['alexa@bgc.ca']);

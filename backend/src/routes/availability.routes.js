@@ -51,7 +51,7 @@ router.use(asyncHandler(async (_req, _res, next) => {
 router.get('/me', asyncHandler(async (req, res) => {
   const user = me(req);
   const person = await availabilityService.ensurePerson(user);
-  const [settings, types, offices, balances, isAdmin, pending] = await Promise.all([
+  const [settings, types, offices, balances, isAdmin, pending, adminHere] = await Promise.all([
     availabilityService.getSettings(),
     // 26 Nov 2026: each type says whether this person can book it (bookable),
     // after the per-workspace switches; the form offers only those.
@@ -60,6 +60,8 @@ router.get('/me', asyncHandler(async (req, res) => {
     availabilityService.balances(person.email),
     availabilityService.isAdmin(user),
     availabilityService.listPendingFor(user),
+    // Dec 2026: "Booking for" someone else is offered to the admins of the workspace on screen.
+    wsOf(req) ? availabilityService.canAdministerWorkspace(user, wsOf(req)) : false,
   ]);
   ok(res, {
     person: { ...person, dailyHours: Number(person.dailyHours) },
@@ -73,6 +75,7 @@ router.get('/me', asyncHandler(async (req, res) => {
     offices,
     balances,
     isAdmin,
+    adminHere: Boolean(adminHere),
     // The badge counts what is waiting for THIS person; a super admin's
     // step-in list (other people's approvals) is not their to-do.
     pendingApprovals: pending.filter((r) => r.mine !== false).length,
@@ -85,12 +88,13 @@ router.get('/requests/mine', asyncHandler(async (req, res) => {
 }));
 
 router.post('/requests/preview', asyncHandler(async (req, res) => {
-  ok(res, await availabilityService.preview(me(req), req.body || {}));
+  // Dec 2026: the workspace on screen decides whether its admin may book a one-time exception.
+  ok(res, await availabilityService.preview(me(req), req.body || {}, { workspaceId: wsOf(req) }));
 }));
 
 router.post('/requests', asyncHandler(async (req, res) => {
   const body = req.body || {};
-  ok(res, await availabilityService.submit(me(req), body, { onBehalfOf: body.onBehalfOf || null }));
+  ok(res, await availabilityService.submit(me(req), body, { onBehalfOf: body.onBehalfOf || null, workspaceId: wsOf(req) }));
 }));
 
 router.get('/requests/:id', asyncHandler(async (req, res) => {

@@ -8,7 +8,7 @@ import {
 import {
   WEEKDAY_SHORT, collapseDuplicateEntries, daysUntil, isWeekend, nextWorkingDayKey, rangeDays, weekStartKey,
 } from './calendarModel';
-import { TeamAvatar, entryLabel, personName, useRoster } from './teamViews';
+import { TeamAvatar, entryExceptionWords, entryLabel, personName, useRoster } from './teamViews';
 
 /**
  * Overview, the default tab (redesigned 15 Nov 2026, Vahid).
@@ -270,7 +270,7 @@ function WeekBoard({ week, today, byEmail, holidays, holidayNames, teamSize }) {
                   </ul>
                 )}
                 {remotePeople.length > 0 && !holiday && (
-                  <p className="mt-3 flex items-center gap-2 border-t border-dashed border-border pt-2 text-[11px] text-muted-foreground" title={remotePeople.map((e) => `${personName(e.email, byEmail)} (${e.label ? entryLabel(e) : 'remote'})`).join(', ')}>
+                  <p className="mt-3 flex items-center gap-2 border-t border-dashed border-border pt-2 text-[11px] text-muted-foreground" title={remotePeople.map((e) => `${personName(e.email, byEmail)} (${e.label ? entryLabel(e) : 'remote'}${e.exception ? `, ${entryExceptionWords(e, byEmail)}` : ''})`).join(', ')}>
                     <span className="flex -space-x-1.5">
                       {remotePeople.slice(0, 3).map((e) => (
                         <span key={e.email} className="rounded-full ring-2 ring-card"><TeamAvatar email={e.email} name={personName(e.email, byEmail)} byEmail={byEmail} size="h-5 w-5" textSize="text-[8px]" /></span>

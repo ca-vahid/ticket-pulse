@@ -65,9 +65,12 @@ test('no session → 401', async () => {
 test('preview, submit, decision and cancel pass the caller through', async () => {
   const a = app();
   await request(a).post('/api/availability/requests/preview').send({ leaveTypeId: 3, startDate: '2026-10-14' }).expect(200);
-  expect(svc.preview).toHaveBeenCalledWith(expect.objectContaining({ email: 'ana@bgc.ca' }), { leaveTypeId: 3, startDate: '2026-10-14' });
+  expect(svc.preview).toHaveBeenCalledWith(expect.objectContaining({ email: 'ana@bgc.ca' }), { leaveTypeId: 3, startDate: '2026-10-14' }, expect.any(Object));
   await request(a).post('/api/availability/requests').send({ leaveTypeId: 3, startDate: '2026-10-14' }).expect(200);
-  expect(svc.submit).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ leaveTypeId: 3 }), { onBehalfOf: null });
+  expect(svc.submit).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ leaveTypeId: 3 }), expect.objectContaining({ onBehalfOf: null }));
+  // Dec 2026: the workspace on screen goes with a booking (a one-time exception is checked against it).
+  await request(a).post('/api/availability/requests').set('X-Workspace-Id', '4').send({ leaveTypeId: 3, startDate: '2026-10-14', onBehalfOf: 'lee.park@example.com' }).expect(200);
+  expect(svc.submit).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), { onBehalfOf: 'lee.park@example.com', workspaceId: 4 });
   await request(a).post('/api/availability/requests/5/decision').send({ action: 'deny', note: 'busy week' }).expect(200);
   expect(svc.decideRequest).toHaveBeenCalledWith('5', 'deny', expect.anything(), 'busy week');
   await request(a).post('/api/availability/requests/5/cancel').send({ reason: 'plans changed' }).expect(200);

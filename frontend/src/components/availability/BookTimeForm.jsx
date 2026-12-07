@@ -176,11 +176,45 @@ export function SiteOfficeField({ offices = [], value = '', location = '', onCha
   );
 }
 
+export const EXCEPTION_REASON_MIN = 3;
+export const EXCEPTION_REASON_MAX = 500;
+
+/**
+ * The booking as the API takes it (Dec 2026): for whom (`onBehalfOf`, an
+ * admin booking for someone else) and, for those only, the one-time
+ * exception with its reason.
+ */
+export function bookingBody(body, { forEmail = '', exception = false, reason = '' } = {}) {
+  if (!forEmail) return body;
+  return {
+    ...body,
+    onBehalfOf: forEmail,
+    ...(exception ? { exception: { reason: String(reason || '').trim() } } : {}),
+  };
+}
+
+/**
+ * What a one-time exception would skip, from the ordinary check for that
+ * person and those dates: each rule that refuses or sends it for approval
+ * ("Booking window — Working from home can be booked this week and next
+ * only"), or the check's own reason when no rule is behind it (a type that
+ * needs approval, a short balance, a past start). An empty list: nothing
+ * stops it.
+ */
+export function skippedRules(check) {
+  if (!check || check.outcome === 'approved' || check.outcome === 'exception') return [];
+  const stops = (check.fired || []).filter((f) => f && (f.outcome === 'refuse' || f.outcome === 'needs_approval'));
+  if (stops.length) return stops.map((f) => (f.message ? `${f.name} — ${f.message}` : f.name));
+  return check.reason ? [check.reason] : [];
+}
+
 /** What the dry run says, in the words the form has always used. */
-function verdictLook(preview, editing) {
+function verdictLook(preview, editing, forOther = false) {
   const { outcome } = preview;
+  if (outcome === 'exception') return { Icon: CheckCircle2, cls: 'text-emerald-700 dark:text-emerald-300', text: 'Approved straight away as a one-time exception' };
   if (outcome === 'approved') return { Icon: CheckCircle2, cls: 'text-emerald-700 dark:text-emerald-300', text: editing ? 'The change will be approved automatically' : 'Will be approved automatically' };
-  if (outcome === 'pending') return { Icon: Clock3, cls: 'text-amber-700 dark:text-amber-300', text: editing ? 'The change goes to your approvers' : 'Goes to your approvers' };
+  // Booking for someone else, it goes to THEIR approvers (review, Dec 2026).
+  if (outcome === 'pending') return { Icon: Clock3, cls: 'text-amber-700 dark:text-amber-300', text: editing ? 'The change goes to your approvers' : forOther ? 'Goes to their approvers' : 'Goes to your approvers' };
   return { Icon: XCircle, cls: 'text-red-700 dark:text-red-300', text: preview.reason || 'This request cannot be booked' };
 }
 
@@ -230,9 +264,9 @@ export function Verdict({ preview, unit, editing = false }) {
  * to your approvers", then what is left after it, the rules' messages and
  * warnings underneath in small type.
  */
-export function RequestCheck({ preview, unit, typeName, editing = false, hideReason = null }) {
+export function RequestCheck({ preview, unit, typeName, editing = false, hideReason = null, forOther = false }) {
   if (!preview) return null;
-  const look = verdictLook(preview, editing);
+  const look = verdictLook(preview, editing, forOther);
   const messages = (preview.fired || []).filter((f) => f.message && f.outcome !== 'warn' && f.message !== preview.reason);
   const warnings = preview.warnings || [];
   const extra = [
@@ -320,11 +354,29 @@ export default function BookTimeForm({
   holidays = NO_HOLIDAYS,
   today = todayKey(),
   notice = null,
+  // Dec 2026: the people an admin may book for (from the roster); null = not offered.
+  people = null,
 }) {
   const uid = useId().replace(/:/g, '');
   const ids = {
     what: `bt-${uid}-what`, when: `bt-${uid}-when`, more: `bt-${uid}-more`, note: `bt-${uid}-note`, noteError: `bt-${uid}-note-error`, radio: `leaveType-${uid}`,
+    forWhom: `bt-${uid}-for`, exception: `bt-${uid}-exception`, exceptionHint: `bt-${uid}-exception-hint`, skips: `bt-${uid}-exception-skips`,
+    reason: `bt-${uid}-reason`, reasonError: `bt-${uid}-reason-error`,
   };
+  // Book for someone else (admins, new bookings only): "Myself" or one of the team.
+  const myEmail = String(me.person?.email || '').toLowerCase();
+  // Only for an admin of the workspace on screen (me.adminHere, review Dec 2026); the server checks each person.
+  const bookable = useMemo(() => (me.adminHere === true && !editing && Array.isArray(people)
+    ? people.filter((p) => p?.email && String(p.email).toLowerCase() !== myEmail)
+      .sort((a, b) => String(a.name || a.email).localeCompare(String(b.name || b.email)))
+    : []), [me.adminHere, editing, people, myEmail]);
+  const [forEmail, setForEmail] = useState('');
+  const [exceptionOn, setExceptionOn] = useState(false);
+  const [exceptionReason, setExceptionReason] = useState('');
+  const [reasonError, setReasonError] = useState(null);
+  const onBehalf = Boolean(forEmail) && bookable.some((p) => p.email === forEmail);
+  const exception = onBehalf && exceptionOn;
+  const forName = onBehalf ? (bookable.find((p) => p.email === forEmail)?.name || forEmail) : null;
   // 26 Nov 2026: a type switched off for the person's team (bookable false) is
   // not offered, except as the type of the waiting request being changed.
   const editingTypeId = editing?.leaveTypeId ?? null;
@@ -381,7 +433,8 @@ export default function BookTimeForm({
   // Any type can be booked in the past (as before the redesign); one that is
   // not "booked after the fact" then goes to an approver, and the summary says so.
   const startsInPast = picked && form.startDate < today;
-  const pastNeedsApprover = startsInPast && !type?.allowPastDated;
+  // A one-time exception is approved by the admin booking it: no "an approver confirms" sentence.
+  const pastNeedsApprover = startsInPast && !type?.allowPastDated && !exception;
   const valid = Boolean(type && picked && (isHours || (form.endDate && form.endDate >= form.startDate))
     && (!isHours || (form.startTime && form.endTime && form.endTime > form.startTime)));
   // "Which office?" (25 Nov 2026): required for a site visit when booking, and
@@ -395,10 +448,19 @@ export default function BookTimeForm({
   const bodyKey = JSON.stringify(body);
   // The dry run does not depend on the place or the note, so typing either does
   // not re-ask it (nor flip the footer back to "Checking…").
-  const previewKey = useMemo(() => {
+  // Booking for someone, it is their check; a one-time exception skips the rules (the reason does not change it).
+  // `rulesKey`: the ordinary check for that person and those dates (what an exception would skip).
+  const rulesKey = useMemo(() => {
     if (!body) return 'null';
-    return JSON.stringify(Object.fromEntries(Object.entries(body).filter(([k]) => !['siteOfficeId', 'siteLocation', 'note'].includes(k))));
-  }, [body]);
+    return JSON.stringify({
+      ...Object.fromEntries(Object.entries(body).filter(([k]) => !['siteOfficeId', 'siteLocation', 'note'].includes(k))),
+      ...(onBehalf ? { onBehalfOf: forEmail } : {}),
+    });
+  }, [body, onBehalf, forEmail]);
+  const previewKey = useMemo(() => {
+    if (!exception || rulesKey === 'null') return rulesKey;
+    return JSON.stringify({ ...JSON.parse(rulesKey), exception: true });
+  }, [rulesKey, exception]);
   const originalKey = useMemo(() => {
     if (!original) return null;
     const t = types.find((x) => String(x.id) === original.leaveTypeId);
@@ -422,11 +484,33 @@ export default function BookTimeForm({
     return () => clearTimeout(t);
   }, [previewKey, valid, editing]);
 
+  // Dec 2026 (UI lead): with the exception ticked, the ordinary check still runs
+  // for the same person and dates, so the form can say which rules it skips.
+  // Unticked, the footer's own check is that ordinary check.
+  const [rulesPreview, setRulesPreview] = useState(null);
+  const rulesSeq = useRef(0);
+  useEffect(() => {
+    if (!exception || !valid) { setRulesPreview(null); return undefined; }
+    const mine = ++rulesSeq.current;
+    const t = setTimeout(() => {
+      availabilityAPI.preview(JSON.parse(rulesKey))
+        .then((res) => { if (mine === rulesSeq.current) setRulesPreview(res?.data ? { ...res.data, forKey: rulesKey } : null); })
+        .catch((err) => { if (mine === rulesSeq.current) setRulesPreview({ error: err?.message || 'Could not check the rules', forKey: rulesKey }); });
+    }, 350);
+    return () => clearTimeout(t);
+  }, [rulesKey, exception, valid]);
+
+  // The calendar marks the booker's own days; booking for someone else, it marks none.
   const booked = useMemo(
-    () => bookedByDay(requests, typeById, { excludeId: editing?.id ?? null, holidaySet }),
-    [requests, typeById, editing, holidaySet],
+    () => bookedByDay(onBehalf ? NO_REQUESTS : requests, typeById, { excludeId: editing?.id ?? null, holidaySet }),
+    [onBehalf, requests, typeById, editing, holidaySet],
   );
   const fresh = valid && preview?.forKey === previewKey ? preview : null;
+  // What the rules say for this person and these dates, without the exception.
+  const rulesCheck = !onBehalf || !valid ? null
+    : exception ? (rulesPreview?.forKey === rulesKey ? rulesPreview : null)
+      : fresh;
+  const skipsLines = rulesCheck && !rulesCheck.error ? skippedRules(rulesCheck) : null;
 
   if (!types.length) {
     return <p className="text-sm text-muted-foreground">No leave types are set up yet — ask a Vacation Pulse admin.</p>;
@@ -527,9 +611,13 @@ export default function BookTimeForm({
   // ---- Footer
   const refused = fresh?.outcome === 'refused';
   const stays = type?.availability === 'WFH' || type?.availability === 'ONSITE';
+  // Booking for someone else, their name is on the heading and the button (UI lead, Dec 2026):
+  // booking for the wrong person should be hard.
+  const forFirst = forName ? String(forName).trim().split(/\s+/)[0] : null;
   const submitLabel = editing
     ? (fresh?.outcome === 'approved' ? 'Save changes' : 'Send changes for approval')
-    : 'Send request';
+    : onBehalf ? (exception ? `Book exception for ${forFirst}` : `Book for ${forFirst}`)
+      : 'Send request';
   const waitingOn = (editing?.waitingOn || []).map((p) => p.name || p.email).filter(Boolean);
 
   const submit = async (e) => {
@@ -547,23 +635,41 @@ export default function BookTimeForm({
       document.getElementById(ids.note)?.focus?.();
       return;
     }
+    if (exception) {
+      const n = exceptionReason.trim().length;
+      if (n < EXCEPTION_REASON_MIN || n > EXCEPTION_REASON_MAX) {
+        setReasonError(n < EXCEPTION_REASON_MIN ? 'Say why this is an exception (a few words)' : `Keep it to ${EXCEPTION_REASON_MAX} characters`);
+        document.getElementById(ids.reason)?.focus?.();
+        return;
+      }
+    }
     setSaving(true);
     setSubmitError(null);
-    const extras = {
+    // "Add to my Outlook calendar" / "my automatic reply" are the booker's own; not offered for someone else.
+    const extras = onBehalf ? {} : {
       ...(me.settings?.outlookEventsEnabled ? { wantsOutlookEvent: form.wantsOutlookEvent } : {}),
       ...(me.settings?.autoRepliesEnabled ? { wantsAutoReply: form.wantsAutoReply } : {}),
     };
     try {
       const res = editing
         ? await availabilityAPI.updateRequest(editing.id, { ...body, ...extras })
-        : await availabilityAPI.createRequest({ ...body, ...extras });
+        : await availabilityAPI.createRequest(bookingBody({ ...body, ...extras }, { forEmail: onBehalf ? forEmail : '', exception, reason: exceptionReason }));
       const status = res?.data?.status;
+      const forWords = onBehalf ? ` for ${forName}` : '';
+      const approvers = onBehalf ? 'their approvers' : 'your approvers';
       if (editing) toast?.(status === 'approved' ? `${type.name} changed and approved` : 'Your changes went to your approvers');
-      else toast?.(status === 'approved' ? `${type.name} booked and approved` : `${type.name} sent to your approvers`);
+      else if (exception) toast?.(`${type.name} booked${forWords} as a one-time exception`);
+      else toast?.(status === 'approved' ? `${type.name} booked${forWords} and approved` : `${type.name}${forWords} sent to ${approvers}`);
       if (!editing) {
-        const what = `${leaveLabel(type.name, sitePlace(siteBody(form, type), me.offices))}, ${rangeWords(form.startDate, body.endDate, { today })}`;
+        const what = `${leaveLabel(type.name, sitePlace(siteBody(form, type), me.offices))}${forWords}, ${rangeWords(form.startDate, body.endDate, { today })}`;
         setForm(emptyForm(type.id));
-        setSent({ text: status === 'approved' ? `${what}: booked and approved.` : `${what}: sent to your approvers.` });
+        // An exception is one-time: the next booking starts as an ordinary one.
+        setExceptionOn(false);
+        setExceptionReason('');
+        setSent({
+          text: exception ? `${what}: approved as a one-time exception.`
+            : status === 'approved' ? `${what}: booked and approved.` : `${what}: sent to ${approvers}.`,
+        });
       }
       setPreview(null);
       onBooked?.(res?.data);
@@ -586,9 +692,9 @@ export default function BookTimeForm({
       : <span className="text-sm text-muted-foreground" data-testid="booking-pick-first">Pick a day to continue</span>;
   } else if (!valid) { statusWords = 'Pick a start and an end time'; status = <span className="text-sm text-muted-foreground">{statusWords}</span>; }
   else if (fresh) {
-    const look = verdictLook(fresh, Boolean(editing));
+    const look = verdictLook(fresh, Boolean(editing), onBehalf);
     statusWords = fresh.outcome === 'refused' ? look.text : `${verdictAmount(fresh, type?.unit)} · ${typeName} · ${look.text}`;
-    status = <RequestCheck preview={fresh} unit={type?.unit} typeName={typeName} editing={Boolean(editing)} hideReason={pastNeedsApprover ? PAST_SENTENCE : null} />;
+    status = <RequestCheck preview={fresh} unit={type?.unit} typeName={typeName} editing={Boolean(editing)} hideReason={pastNeedsApprover ? PAST_SENTENCE : null} forOther={onBehalf} />;
   } else if (previewing) status = <span className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />Checking…</span>;
   // One polite live region for the whole card: the pick, then what the check says (or the confirmation).
   const live = [spoken, statusWords].filter(Boolean).join('. ');
@@ -600,7 +706,7 @@ export default function BookTimeForm({
       noValidate
       // The sticky footer never covers the field in focus.
       className="space-y-5 [&_input]:scroll-mb-28 [&_select]:scroll-mb-28 [&_textarea]:scroll-mb-28 [&_td]:scroll-mb-28 [&_button]:scroll-mb-28"
-      aria-label={editing ? 'Change your request' : 'Book time away'}
+      aria-label={editing ? 'Change your request' : onBehalf ? `Book time away for ${forName}` : 'Book time away'}
       data-booking-form="true"
       data-editing={editing ? 'true' : undefined}
     >
@@ -615,8 +721,93 @@ export default function BookTimeForm({
             {' '}It stays the same request; the rules check it again and your approvers see what changed.
           </p>
         </div>
+      ) : onBehalf ? (
+        <h2 className="text-base font-semibold text-foreground" data-testid="booking-heading">
+          Booking for <span className="text-primary">{forName}</span>
+        </h2>
       ) : (
-        <h2 className="text-base font-semibold text-foreground">Book time away</h2>
+        <h2 className="text-base font-semibold text-foreground" data-testid="booking-heading">Book time away</h2>
+      )}
+
+      {/* Dec 2026: an admin books for someone on their team, and may make it a one-time exception. */}
+      {bookable.length > 0 && (
+        <div className="space-y-2.5" data-testid="book-for">
+          <div className="grid min-w-0 gap-1 text-sm sm:max-w-sm">
+            <label htmlFor={ids.forWhom} className="text-xs font-medium text-muted-foreground">Booking for</label>
+            <select
+              id={ids.forWhom}
+              className={INPUT}
+              value={onBehalf ? forEmail : ''}
+              onChange={(e) => {
+                setForEmail(e.target.value);
+                // A different person starts over: the exception and its reason are about one person (review, Dec 2026).
+                setExceptionOn(false);
+                setExceptionReason('');
+                setReasonError(null);
+                setSubmitError(null);
+                setSent(null);
+              }}
+            >
+              <option value="">Myself</option>
+              {bookable.map((p) => <option key={p.email} value={p.email}>{p.name || p.email}</option>)}
+            </select>
+          </div>
+          {onBehalf && (
+            <div className="space-y-2">
+              <div className="flex items-start gap-2.5 text-sm text-foreground">
+                <input
+                  id={ids.exception}
+                  type="checkbox"
+                  className="tp-focus-ring mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-input accent-primary"
+                  checked={exceptionOn}
+                  onChange={(e) => { setExceptionOn(e.target.checked); setReasonError(null); setSubmitError(null); setSent(null); }}
+                  aria-describedby={`${ids.exceptionHint} ${ids.skips}`}
+                />
+                <span className="min-w-0">
+                  <label htmlFor={ids.exception} className="cursor-pointer font-medium">One-time exception</label>
+                  <span id={ids.exceptionHint} className="block text-xs text-muted-foreground">
+                    Skips the rules and doesn&apos;t count toward office limits. Approved straight away in your name.
+                    {type?.tracksBalance && ' Days still come off their balance.'}
+                  </span>
+                  {/* What it would skip for this person and these dates, in plain words (the ordinary check). */}
+                  <span id={ids.skips} className="mt-1 block space-y-0.5 text-xs" data-testid="exception-skips" aria-live="polite">
+                    {!valid ? (
+                      exceptionOn && <span className="block text-muted-foreground">Pick the days to see which rules it skips.</span>
+                    ) : !rulesCheck ? (
+                      <span className="flex items-center gap-1.5 text-muted-foreground"><Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />Checking the rules…</span>
+                    ) : rulesCheck.error ? (
+                      <span className="block text-muted-foreground">{rulesCheck.error}</span>
+                    ) : skipsLines.length === 0 ? (
+                      <span className="block text-muted-foreground">No rule stops this booking; it doesn&apos;t need an exception.</span>
+                    ) : (
+                      skipsLines.map((line) => (
+                        <span key={line} className="block text-foreground/85"><span className="font-medium">Skips:</span> {line}</span>
+                      ))
+                    )}
+                  </span>
+                </span>
+              </div>
+              {exceptionOn && (
+                <div className="grid min-w-0 gap-1 pl-[1.625rem] text-sm animate-fadeIn">
+                  <label htmlFor={ids.reason} className="text-xs font-medium text-muted-foreground">Why the exception (required)</label>
+                  <textarea
+                    id={ids.reason}
+                    rows={2}
+                    className={`${TEXTAREA}${reasonError ? ' border-destructive' : ''}`}
+                    value={exceptionReason}
+                    onChange={(e) => { setExceptionReason(e.target.value); setReasonError(null); }}
+                    maxLength={EXCEPTION_REASON_MAX}
+                    placeholder="For example: fixed holiday stretch, agreed with their manager"
+                    aria-required="true"
+                    aria-invalid={reasonError ? true : undefined}
+                    aria-describedby={reasonError ? ids.reasonError : undefined}
+                  />
+                  {reasonError && <p id={ids.reasonError} role="alert" className="text-xs text-destructive">{reasonError}</p>}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       )}
 
       {/* 1. What */}
@@ -752,7 +943,7 @@ export default function BookTimeForm({
         {noteError && <p id={ids.noteError} role="alert" className="text-xs text-red-700 dark:text-red-300">{noteError}</p>}
       </div>
 
-      {(me.settings?.outlookEventsEnabled || me.settings?.autoRepliesEnabled) && (
+      {!onBehalf && (me.settings?.outlookEventsEnabled || me.settings?.autoRepliesEnabled) && (
         <div className="space-y-1.5">
           {me.settings.outlookEventsEnabled && (
             <Toggle checked={form.wantsOutlookEvent} onChange={(v) => set({ wantsOutlookEvent: v })} label="Add to my Outlook calendar" />

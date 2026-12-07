@@ -3,7 +3,7 @@ import { ChevronDown, Loader2 } from 'lucide-react';
 import { PersonAvatar } from '../tickets/ticketUi';
 import { availabilityAPI } from '../../services/api';
 import {
-  BTN_QUIET, ColorSwatch, ErrorNote, Field, INPUT, Loading, REQUEST_STATUS, SectionTitle, StatusDot, fmtAmount, fmtRange, leaveLabel, nameFromEmail, sitePlace,
+  BTN_QUIET, ColorSwatch, ErrorNote, ExceptionLabel, exceptionWords, Field, INPUT, Loading, REQUEST_STATUS, SectionTitle, StatusDot, fmtAmount, fmtRange, leaveLabel, nameFromEmail, sitePlace,
 } from './availabilityUi';
 
 /**
@@ -16,6 +16,7 @@ import {
 const EVENT_WORDS = {
   created: 'Booked',
   auto_approved: 'Approved by the rules',
+  exception_approved: 'Approved as a one-time exception',
   sent_for_approval: 'Sent for approval',
   approved: 'Approved',
   denied: 'Denied',
@@ -77,9 +78,11 @@ function eventDetail(e) {
   return d.reason || d.note || d.error || null;
 }
 
-function HistoryRow({ r, type, nameOf, offices = [] }) {
+function HistoryRow({ r, type, nameOf, listedName = null, offices = [] }) {
   const [open, setOpen] = useState(false);
   const name = r.name || nameOf(r.email);
+  // Dec 2026: "Exception · approved by Sam Admin: <reason>", the admin named as the trail names actors.
+  const exception = r.decision?.exception === true ? exceptionWords(r.decision, listedName) : null;
   const status = REQUEST_STATUS[r.status] || { tone: 'grey', label: r.status };
   const vt = r.vacationTracker || {};
   const booked = (r.events || []).find((e) => e.kind === 'created' || e.kind === 'imported');
@@ -99,7 +102,10 @@ function HistoryRow({ r, type, nameOf, offices = [] }) {
           <span className="block text-foreground/85">{fmtRange(r)}</span>
         </span>
         <span className="min-w-[10rem] flex-1 space-y-1">
-          <StatusDot tone={status.tone} label={status.label} />
+          <span className="flex flex-wrap items-center gap-x-2">
+            <StatusDot tone={status.tone} label={status.label} />
+            {exception && <ExceptionLabel testId={`history-${r.id}-exception`} title={exception} />}
+          </span>
           <span className="flex items-start gap-1.5 text-xs text-foreground/85" data-testid="history-vt">
             <span className={`mt-1 h-2 w-2 shrink-0 rounded-full ${VT_DOT[VT_TONE[vt.state] || 'grey']}`} aria-hidden="true" />
             {vt.label || 'Vacation Tracker: unknown'}
@@ -120,6 +126,7 @@ function HistoryRow({ r, type, nameOf, offices = [] }) {
         {bookedBy ? `Booked by ${bookedBy}` : 'Booked'}{booked?.createdAt || r.createdAt ? ` · ${when(booked?.createdAt || r.createdAt)}` : ''}
         {r.note ? ` · Note: ${r.note}` : ''}
       </p>
+      {exception && <p className="mt-0.5 pl-9 text-xs text-muted-foreground" data-testid={`history-${r.id}-exception-words`}>{exception}</p>}
       {open && (
         <ol className="mt-2 space-y-1 border-l border-border pl-4 ml-9 text-xs" aria-label="Request history">
           {(r.events || []).map((e, i) => {
@@ -159,7 +166,8 @@ export default function RequestHistoryPanel({ me, config, initialEmail = '' }) {
     [config],
   );
   const nameByEmail = useMemo(() => new Map((config?.people || []).map((p) => [String(p.email).toLowerCase(), p.name])), [config]);
-  const nameOf = (e) => nameByEmail.get(String(e || '').toLowerCase()) || nameFromEmail(e);
+  const listedName = (e) => nameByEmail.get(String(e || '').toLowerCase()) || null;
+  const nameOf = (e) => listedName(e) || nameFromEmail(e);
 
   useEffect(() => {
     let cancelled = false;
@@ -224,7 +232,7 @@ export default function RequestHistoryPanel({ me, config, initialEmail = '' }) {
             <p className="py-6 text-sm text-muted-foreground">No requests match.</p>
           ) : (
             <ul className="divide-y divide-border">
-              {rows.map((r) => <HistoryRow key={r.id} r={r} type={typeById.get(r.leaveTypeId)} nameOf={nameOf} offices={config?.offices || me?.offices || []} />)}
+              {rows.map((r) => <HistoryRow key={r.id} r={r} type={typeById.get(r.leaveTypeId)} nameOf={nameOf} listedName={listedName} offices={config?.offices || me?.offices || []} />)}
             </ul>
           )}
         </>

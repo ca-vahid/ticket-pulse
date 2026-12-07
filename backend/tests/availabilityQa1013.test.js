@@ -88,7 +88,8 @@ describe('#8 workspace admins act on their own people only', () => {
     prismaMock.avApprovalGroupMember.findMany.mockResolvedValue([{ group: { id: 1, approvers: [{ email: 'gaby@bgc.ca' }] } }]);
     await expect(svc.getRequest(140, WS_ADMIN)).rejects.toThrow('Request not found');
     await expect(svc.cancelRequest(140, WS_ADMIN)).rejects.toThrow('You can only cancel your own requests');
-    prismaMock.workspaceAccess.findFirst.mockImplementation(async ({ where }) => (where.role === 'admin' ? { id: 1 } : null)); // an admin, of workspace 5
+    // An admin, of workspace 5 (their own access row only: Reza has none).
+    prismaMock.workspaceAccess.findFirst.mockImplementation(async ({ where }) => (where.role === 'admin' && where.email === WS_ADMIN.email ? { id: 1 } : null));
     await expect(svc.adjustBalance({ email: 'reza@bgc.ca', leaveTypeId: 1, year: 2026, days: 5, note: 'x' }, { ...WS_ADMIN })).rejects.toThrow(/workspaces you administer/);
     expect(prismaMock.avBalanceAdjustment.create).not.toHaveBeenCalled();
   });
