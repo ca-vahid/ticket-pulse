@@ -111,9 +111,10 @@ jobs:
         working-directory: frontend
         run: npx vitest run
         env:
-          # Same clock as the backend jobs and production (BC, 2026e tz data).
+          # Pacific clock, with Node's built-in tz data: the frontend formats
+          # times in each person's browser, whose tz data is not ours to set,
+          # and its tests are written against the built-in data (as run locally).
           TZ: America/Vancouver
-          ICU_TIMEZONE_FILES_DIR: ${{ github.workspace }}/backend/tzdata/2026e
 
       - name: Dark-token lint
         run: npm run lint:dark --prefix frontend
