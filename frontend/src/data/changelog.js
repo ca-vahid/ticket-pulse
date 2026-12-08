@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.4.62-preview';
+export const APP_VERSION = '4.4.63-preview';
 
 export const changelog = [
+  {
+    version: '4.4.63-preview',
+    date: 'December 8, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>Searching all history is now instant</strong> &mdash; ticket descriptions get their own ready-made search index, like messages did yesterday, so the Conversations part of search no longer re-reads long descriptions. Searching a common word across all history went from about 1.8 seconds to about 0.1 seconds, with the same results.' },
+    ],
+  },
   {
     version: '4.4.62-preview',
     date: 'December 8, 2026',

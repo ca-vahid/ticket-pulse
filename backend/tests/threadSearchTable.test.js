@@ -72,8 +72,13 @@ beforeEach(() => {
   prismaMock.appSettings.findUnique.mockResolvedValue(null);
   prismaMock.workspace.findMany.mockResolvedValue([{ id: 1, name: 'IT' }, { id: 2, name: 'Accounting' }]);
   statusNamesForBase.mockResolvedValue(OPEN_NAMES);
-  prismaMock.$queryRawUnsafe.mockResolvedValue([{ valid: true }]);
+  // Only the message table's index is valid here, so these tests cover the
+  // message half alone (the description half keeps the tickets expression);
+  // tests/descriptionSearchTable.test.js covers the description table.
+  prismaMock.$queryRawUnsafe.mockResolvedValue([{ name: THREAD_SEARCH_INDEX, valid: true }]);
 });
+// Warnings about the message table only (a missing description index logs its own line once).
+const messageWarns = () => warn.mock.calls.filter((c) => !/ticket_description_search_tsv_idx/.test(c[0]));
 afterAll(() => {
   if (savedEnv === undefined) delete process.env.THREAD_SEARCH_TABLE;
   else process.env.THREAD_SEARCH_TABLE = savedEnv;
@@ -118,19 +123,20 @@ describe('the switch', () => {
     prismaMock.appSettings.findUnique.mockResolvedValue({ value: 'on' });
     prismaMock.$queryRawUnsafe.mockResolvedValue([]);
     expect(await threadSearchTableOn(1_000)).toBe(false);
-    expect(prismaMock.$queryRawUnsafe.mock.calls[0][0]).toMatch(/SELECT i\.indisvalid AS valid\s+FROM pg_index i\s+JOIN pg_class c ON c\.oid = i\.indexrelid/);
-    expect(prismaMock.$queryRawUnsafe.mock.calls[0][0]).toContain(`c.relname = '${THREAD_SEARCH_INDEX}'`);
+    // One catalog query for both search indexes (Phase 3H), each judged on its own row.
+    expect(prismaMock.$queryRawUnsafe.mock.calls[0][0]).toMatch(/SELECT c\.relname AS name, i\.indisvalid AS valid\s+FROM pg_index i\s+JOIN pg_class c ON c\.oid = i\.indexrelid/);
+    expect(prismaMock.$queryRawUnsafe.mock.calls[0][0]).toContain(`c.relname IN ('${THREAD_SEARCH_INDEX}', 'ticket_description_search_tsv_idx')`);
     expect(THREAD_SEARCH_INDEX).toBe('ticket_thread_search_tsv_idx');
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0][0]).toMatch(/missing or invalid — using the old query \(run backfill-thread-search\.mjs --build-index\)/);
+    expect(messageWarns()).toHaveLength(1);
+    expect(messageWarns()[0][0]).toMatch(/ticket_thread_search_tsv_idx is missing or invalid — using the old query \(run backfill-thread-search\.mjs --build-index\)/);
     // Re-checked a minute later; still missing → still off, not logged again.
     expect(await threadSearchTableOn(62_000)).toBe(false);
-    expect(warn).toHaveBeenCalledTimes(1);
+    expect(messageWarns()).toHaveLength(1);
   });
 
   test('an INVALID index (a failed CONCURRENTLY build) counts as missing, also when env forces on', async () => {
     process.env.THREAD_SEARCH_TABLE = 'on';
-    prismaMock.$queryRawUnsafe.mockResolvedValue([{ valid: false }]);
+    prismaMock.$queryRawUnsafe.mockResolvedValue([{ name: THREAD_SEARCH_INDEX, valid: false }]);
     expect(await threadSearchTableOn()).toBe(false);
     _resetSearchCaches();
     prismaMock.$queryRawUnsafe.mockRejectedValue(new Error('permission denied for table pg_index'));
@@ -139,7 +145,7 @@ describe('the switch', () => {
 
   test('the index check is cached with the switch (once a minute), and turns on once the index is valid', async () => {
     prismaMock.appSettings.findUnique.mockResolvedValue({ value: 'on' });
-    prismaMock.$queryRawUnsafe.mockResolvedValueOnce([{ valid: false }]);
+    prismaMock.$queryRawUnsafe.mockResolvedValueOnce([{ name: THREAD_SEARCH_INDEX, valid: false }]);
     expect(await threadSearchTableOn(1_000)).toBe(false);
     expect(await threadSearchTableOn(30_000)).toBe(false); // cached: no second catalog read
     expect(prismaMock.$queryRawUnsafe).toHaveBeenCalledTimes(1);
@@ -251,12 +257,12 @@ describe('switch on: ticket_thread_search', () => {
     expect(valuesOf(prismaMock.$queryRaw.mock.calls[1])).toEqual(valuesOf(prismaMock.$queryRaw.mock.calls[0]));
     expect(res.sections.conversations).toHaveLength(1);
     expect(res.sections.conversations[0]).toMatchObject({ entryId: 5, displayRef: 'TP-42' });
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0][0]).toMatch(/ticket_thread_search query failed, using the old query/);
+    expect(messageWarns()).toHaveLength(1);
+    expect(messageWarns()[0][0]).toMatch(/: ticket_thread_search query failed, using the old query/);
     // A second failure within the minute falls back again but does not log again.
     prismaMock.$queryRaw.mockRejectedValueOnce(new Error('canceling statement due to statement timeout')).mockResolvedValueOnce([]);
     await globalSearchService.search(1, { q: 'password', types: 'conversations' });
-    expect(warn).toHaveBeenCalledTimes(1);
+    expect(messageWarns()).toHaveLength(1);
   });
 
   test('both queries failing leaves the section empty and marked unavailable, as before', async () => {
