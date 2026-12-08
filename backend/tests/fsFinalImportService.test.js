@@ -10,10 +10,12 @@ const settings = new Map();
 const tickets = []; // rows the TICKET_SQL would return, newest first per workspace
 const updates = [];
 const prismaMock = {
-  $queryRawUnsafe: jest.fn(async (sql, ws, beforeId, floorId, limit) => {
-    const rows = tickets.filter((t) => t.workspaceId === ws && t.id < beforeId && t.id > floorId).sort((a, b) => b.id - a.id);
-    if (/count\(\*\)/.test(sql)) return [{ n: rows.length }];
-    return rows.slice(0, limit);
+  $queryRawUnsafe: jest.fn(async (sql, ws, beforeId, floorId, a4, a5) => {
+    const isCount = /count\(\*\)/.test(sql);
+    const scope = isCount ? a4 : a5;
+    const rows = tickets.filter((t) => t.workspaceId === ws && t.id < beforeId && t.id > floorId && (scope === 'noise') === Boolean(t.isNoise)).sort((a, b) => b.id - a.id);
+    if (isCount) return [{ n: rows.length }];
+    return rows.slice(0, a4);
   }),
   ticket: { update: jest.fn(async (args) => { updates.push(args); return {}; }) },
   $executeRawUnsafe: jest.fn(async (sql, ...params) => { updates.push({ sql, params }); return 1; }),
@@ -181,6 +183,18 @@ describe('the walk', () => {
     await svc.tick(NIGHT);
     expect(fsRead).toHaveBeenCalledTimes(1);
     expect(fsRead).toHaveBeenCalledWith('/tickets/6060?include=conversations');
+  });
+
+  test('a noise lap takes only the tickets marked noise, which the first lap skipped (7 Dec 2026)', async () => {
+    const state = await svc.arm([2, { workspaceId: 1, scope: 'noise' }]);
+    expect(state.plan.map((p) => p.scope)).toEqual(['tickets', 'noise']);
+    tickets.push({ id: 70, workspaceId: 1, fsId: '7070', isNoise: true }, { id: 60, workspaceId: 1, fsId: '6060' });
+    fsRead.mockImplementation(async (path) => fsTicket(Number(path.match(/\d+/)[0])));
+    await svc.tick(NIGHT); // ws2: nothing, finished
+    await svc.tick(NIGHT);
+    expect(fsRead).toHaveBeenCalledTimes(1);
+    expect(fsRead).toHaveBeenCalledWith('/tickets/7070?include=conversations');
+    expect(await svc.status()).toMatchObject({ ticketsLeft: { 1: 0 } });
   });
 
   test('status says how many tickets are left per workspace', async () => {

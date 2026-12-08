@@ -60,7 +60,9 @@ const TICKET_SQL = `
     AND t.freshservice_ticket_id IS NOT NULL
     AND COALESCE(t.mirror_state, '') <> 'adopted'
     AND t.status NOT IN ('Deleted', 'Spam')
-    AND t.is_noise IS NOT TRUE
+    -- scope 'noise' (7 Dec 2026): a later lap over the tickets marked noise, which the first lap skipped;
+    -- the mark is not authoritative where auto-close is off, so an FS exit copies them too.
+    AND (CASE WHEN $5 = 'noise' THEN t.is_noise IS TRUE ELSE t.is_noise IS NOT TRUE END)
     AND t.id < $2 AND t.id > $3
   ORDER BY t.id DESC
   LIMIT $4`;
@@ -73,8 +75,11 @@ const COUNT_SQL = `
     AND t.freshservice_ticket_id IS NOT NULL
     AND COALESCE(t.mirror_state, '') <> 'adopted'
     AND t.status NOT IN ('Deleted', 'Spam')
-    AND t.is_noise IS NOT TRUE
+    AND (CASE WHEN $4 = 'noise' THEN t.is_noise IS TRUE ELSE t.is_noise IS NOT TRUE END)
     AND t.id < $2 AND t.id > $3`;
+
+/** A plan item's scope: 'noise' (only tickets marked noise) or 'tickets' (the rest; the default). */
+export const scopeOf = (item) => (item?.scope === 'noise' ? 'noise' : 'tickets');
 
 const emptyTotals = () => ({ tickets: 0, entries: 0, fileRows: 0, filesStored: 0, filesAlready: 0, filesFailed: 0, bytes: 0, gone: 0, failed: 0 });
 
@@ -126,9 +131,14 @@ class FsFinalImportService {
   /**
    * Arm a plan: workspaces in order, each walked from its newest ticket down.
    * `floorId` limits a later catch-up lap to tickets newer than an earlier lap.
+   * An entry may be `{ workspaceId, scope: 'noise', floorId }`: scope 'noise' walks only the
+   * tickets marked noise (the first lap skips them).
    */
   async arm(workspaceIds, { floorId = 0, note = null } = {}) {
-    const plan = workspaceIds.map((workspaceId) => ({ workspaceId: Number(workspaceId), beforeId: null, floorId: Number(floorId) || 0, done: false, totals: emptyTotals() }));
+    const plan = workspaceIds.map((entry) => {
+      const o = entry && typeof entry === 'object' ? entry : { workspaceId: entry };
+      return { workspaceId: Number(o.workspaceId), beforeId: null, floorId: Number(o.floorId ?? floorId) || 0, scope: scopeOf(o), done: false, totals: emptyTotals() };
+    });
     const state = { plan, current: 0, done: false, armedAt: new Date().toISOString(), note };
     await this._save(state);
     return state;
@@ -256,7 +266,7 @@ class FsFinalImportService {
       if (shouldYield(this._limiterStats(client))) return { skipped: 'freshservice_busy' };
 
       const beforeId = item.beforeId ?? 2147483647;
-      const rows = await prisma.$queryRawUnsafe(TICKET_SQL, item.workspaceId, beforeId, item.floorId || 0, TICKETS_PER_TICK);
+      const rows = await prisma.$queryRawUnsafe(TICKET_SQL, item.workspaceId, beforeId, item.floorId || 0, TICKETS_PER_TICK, scopeOf(item));
       if (!rows.length) {
         const plan = state.plan.map((p, i) => (i === state.current ? { ...p, done: true, finishedAt: new Date().toISOString() } : p));
         const last = state.current + 1 >= plan.length;
@@ -303,7 +313,7 @@ class FsFinalImportService {
     const left = {};
     for (const p of state.plan) {
       if (p.done) { left[p.workspaceId] = 0; continue; }
-      const r = await prisma.$queryRawUnsafe(COUNT_SQL, p.workspaceId, p.beforeId ?? 2147483647, p.floorId || 0).catch(() => [{ n: null }]);
+      const r = await prisma.$queryRawUnsafe(COUNT_SQL, p.workspaceId, p.beforeId ?? 2147483647, p.floorId || 0, scopeOf(p)).catch(() => [{ n: null }]);
       left[p.workspaceId] = r[0]?.n ?? null;
     }
     return { armed: true, ...state, ticketsLeft: left, quietHoursNow: isQuietHours(), enabled: await this._enabled() };
