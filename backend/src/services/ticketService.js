@@ -37,6 +37,7 @@ import { isFsReplyAsAgentEnabled } from './fsReplyAsAgentService.js';
 import { isFsBornRepliesViaTicketPulseEnabled } from './fsBornReplyLaneService.js';
 import { createHash } from 'node:crypto';
 import { handOverClearedOnReopen, HAND_OVER_CLEARED } from '../utils/handOverMarker.js';
+import { handBackFromActivities } from '../utils/handBackMarker.js';
 import { hideAiSuggestionsFor } from './aiSuggestionVisibility.js';
 
 // FS agent id by (workspace, e-mail) for reply attribution — see _fsAgentIdByEmail.
@@ -1139,7 +1140,7 @@ class TicketService {
     };
   }
 
-  async _applyFsEditNatively(ticket, workspaceId, input = {}, actor, { allowAssignableOnly = false, assignableOnlyFact = false, notifyLifecycle = true } = {}) {
+  async _applyFsEditNatively(ticket, workspaceId, input = {}, actor, { allowAssignableOnly = false, assignableOnlyFact = false, notifyLifecycle = true, suppressRequesterMail = false } = {}) {
     const numOrNull = (v) => (v === null || v === '' ? null : Number(v));
     const fields = {};
     if (input.priority !== undefined) fields.priority = Number(input.priority);
@@ -1185,6 +1186,7 @@ class TicketService {
       const techId = input.assignedTechId === null || input.assignedTechId === '' ? null : Number(input.assignedTechId);
       await step(['assignedTechId'], () => this.assignTicket(ticket.id, workspaceId, techId, actor, {
         handBack: input.handBack ?? null, allowAssignableOnly, ...(assignableOnlyFact ? { assignableOnlyFact: true } : {}), notifyLifecycle,
+        ...(suppressRequesterMail ? { suppressRequesterMail: true } : {}),
       }));
     }
     if (input.status !== undefined) {
@@ -1616,7 +1618,7 @@ class TicketService {
     return results;
   }
 
-  async _notifyLifecycle(existingTicket, upsertedTicket, { allow = true, suppressRequesterAck = false, actorKind = null, actor = null } = {}) {
+  async _notifyLifecycle(existingTicket, upsertedTicket, { allow = true, suppressRequesterAck = false, suppressRequesterMail = false, actorKind = null, actor = null } = {}) {
     await ticketLifecycleNotificationService.emitTicketLifecycleNotifications({
       existingTicket,
       upsertedTicket,
@@ -1625,6 +1627,10 @@ class TicketService {
       // suppressRequesterAck (mail-in agent-Cc intake): ticket.created still
       // fires for the team, but the engine drops the requester recipient.
       ...(suppressRequesterAck ? { suppressRequesterAck: true } : {}),
+      // suppressRequesterMail (hand-back give-back, 8 Dec 2026): every event of
+      // this write still fires (webhooks, Teams, SSE, history, workflows), but
+      // the workflows send nothing to the requester side.
+      ...(suppressRequesterMail ? { suppressRequesterMail: true } : {}),
       ...(actorKind ? { actorKind } : {}),
       ...(actor ? { actor: { name: actor.name || null, email: actor.email || null, technicianId: actor.technicianId ?? null } } : {}),
       // Personal API keys (4.4.05): the status webhook says the person resolved through their key.
@@ -3638,6 +3644,11 @@ class TicketService {
       // QA 11-23 item 2: "Why this priority" — the latest priority_changed row
       // that still describes the current priority, else the assessment rationale.
       priorityReason: priorityReasonFrom(ticket, activities || []),
+      // 8 Dec 2026: "Back from <team> · <writer> wrote to IT on <date>" while
+      // the ticket is open after a hand-back (handBackService).
+      handBack: handBackFromActivities(activities || [], ticket, {
+        closed: detailStatusSets?.terminal?.has(ticket.status) === true || ['Resolved', 'Closed', 'Deleted', 'Spam'].includes(String(ticket.status)),
+      }),
       approvals: (approvals || []).map((a) => { const e = earlierConditionsFor(a, approvals); return e ? { ...a, earlierConditions: e } : a; }),
       attachments: shownAttachments,
       pinnedCards,
@@ -5341,7 +5352,7 @@ class TicketService {
    * our row — an FS failure (or silent non-acceptance) changes NOTHING
    * locally, so the two systems can never diverge through this path.
    */
-  async updateFsTicket(ticketId, workspaceId, input, actor, { allowAssignableOnly = false, assignableOnlyFact = false, notifyLifecycle = true, auditDetails = null, handOver = false } = {}) {
+  async updateFsTicket(ticketId, workspaceId, input, actor, { allowAssignableOnly = false, assignableOnlyFact = false, notifyLifecycle = true, auditDetails = null, handOver = false, suppressRequesterMail = false } = {}) {
     const ticket = await prisma.ticket.findFirst({
       where: { id: ticketId, workspaceId },
       include: TICKET_INCLUDE,
@@ -5355,7 +5366,7 @@ class TicketService {
     if (!(await this._fsBornWritable(ticket, workspaceId, 'writeback'))) {
       const adopted = await this._adoptForWrite(ticket, workspaceId, actor);
       if (!adopted) return this._importedLeftAsIs(ticket);
-      return this._applyFsEditNatively(adopted, workspaceId, input, actor, { allowAssignableOnly, assignableOnlyFact, notifyLifecycle, auditDetails });
+      return this._applyFsEditNatively(adopted, workspaceId, input, actor, { allowAssignableOnly, assignableOnlyFact, notifyLifecycle, auditDetails, suppressRequesterMail });
     }
 
     const workspace = await this._getWorkspace(workspaceId);
@@ -5840,7 +5851,7 @@ class TicketService {
     // The workflow engine's writes pass notifyLifecycle:false — its standing rule that
     // workflow status writes never fire status_changed, so workflows cannot set each other off.
     if (notifyLifecycle && (changes.status || 'assignee' in changes || 'assignedTechId' in changes)) {
-      await this._notifyLifecycle(ticket, updated, { actorKind: resolvedByKindFromActor(actor), actor });
+      await this._notifyLifecycle(ticket, updated, { actorKind: resolvedByKindFromActor(actor), actor, ...(suppressRequesterMail ? { suppressRequesterMail: true } : {}) });
     } else if (changes.status) {
       // A workflow's write-back tells no lifecycle listener (notifyLifecycle
       // false), so a close it makes ends the ticket's open approvals here
@@ -6263,7 +6274,7 @@ class TicketService {
     return { ...updated, displayRef: ticketDisplayRef(updated), changed: true };
   }
 
-  async assignTicket(ticketId, workspaceId, technicianId, actor, { fromFreshService = false, handBack: handBackInput = null, allowAssignableOnly = false, assignableOnlyFact = false, notifyLifecycle = true, handOver = null, refuseHandedOver = false } = {}) {
+  async assignTicket(ticketId, workspaceId, technicianId, actor, { fromFreshService = false, handBack: handBackInput = null, allowAssignableOnly = false, assignableOnlyFact = false, notifyLifecycle = true, handOver = null, refuseHandedOver = false, auditNote = null, suppressRequesterMail = false } = {}) {
     const ticket = await this._requireNativeTicket(ticketId, workspaceId);
     const targetId = technicianId === null || technicianId === undefined ? null : Number(technicianId);
     // QA 10-16 item 1: a change from one person to another may carry the same
@@ -6359,7 +6370,8 @@ class TicketService {
     await this._audit(ticket.id, 'assigned', actor, {
       fromTechId: ticket.assignedTechId,
       toTechId: targetId,
-      note: fromFreshService
+      // auditNote: an automatic assignment says why (the hand-back's "Back from <team>: …").
+      note: auditNote ? String(auditNote) : fromFreshService
         ? `Reassigned in FreshService by ${String(actor?.name || '').replace(/ \(in FreshService\)$/, '')}`
         : (targetId === null
           ? (handingOver ? `Unassigned — handed over to ${handOver.teamLabel || 'another team'}`
@@ -6372,7 +6384,11 @@ class TicketService {
     // notifyLifecycle:false (a workflow's write, carried from updateFsTicket on
     // a just-adopted ticket) tells no lifecycle listener, as on the FS path.
     if (notifyLifecycle) {
-      if (actor) await this._notifyLifecycle(ticket, updated, { actor });
+      // suppressRequesterMail (hand-back give-back): the events still fire; the
+      // workflows they start send nothing to the requester side.
+      const quiet = suppressRequesterMail ? { suppressRequesterMail: true } : {};
+      if (actor) await this._notifyLifecycle(ticket, updated, { actor, ...quiet });
+      else if (suppressRequesterMail) await this._notifyLifecycle(ticket, updated, quiet);
       else await this._notifyLifecycle(ticket, updated);
     }
     this._broadcast(workspaceId, 'assignment', updated, { fromTechId: ticket.assignedTechId });

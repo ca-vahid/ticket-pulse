@@ -51,6 +51,7 @@ export function pipelineTriggerLabel(source) {
     priority_assessment_after_hours: 'after-hours assessment',
     manual: 'manual trigger',
     app_native: 'created in Ticket Pulse',
+    requester_reopen: 'reopened by a reply',
   };
   return map[source] || String(source || '').replace(/_/g, ' ');
 }

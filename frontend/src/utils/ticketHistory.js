@@ -181,6 +181,26 @@ export function parseFsFeedLine(entry) {
 const IMPORTANCE = { status: 3, assignment: 3, created: 3, priority: 2, group: 2, ownership: 2, reopen: 3, note: 1, reply: 2, category: 1, accepted: 1, field: 1, due: 1, ai: 1, workflow: 0, system: 0, forward: 2, noise: 2, task: 1 };
 const TERMINAL = new Set(['resolved', 'closed']);
 
+/** The hand-back row's words (8 Dec 2026): "handed it back (wrote to IT)" after the writer's name. */
+export function handedBackSentence(d = {}) {
+  const ws = String(d.workspaceName || '').trim();
+  return `handed it back (wrote to ${ws || 'this team'})`;
+}
+
+/** "Back from Example Team · given back to Jordan Lee" / "· sent for assignment (Jordan Lee is away)". */
+export function handedBackDetail(d = {}) {
+  const team = String(d.teamLabel || '').trim();
+  const who = String(d.assignedTechName || d.handedOverByName || '').trim();
+  const why = { hander_away: 'is away', hander_inactive: 'is not active here', hander_unknown: null, assign_failed: 'could not be assigned' }[d.notGivenBack];
+  let what = null;
+  if (d.outcome === 'assigned_back') what = who ? `given back to ${who}` : 'given back to whoever handed it over';
+  else if (d.outcome === 'sent_for_assignment') what = `sent for assignment${why && who ? ` (${who} ${why})` : ''}`;
+  else if (d.outcome === 'already_assigned') what = 'already assigned';
+  // Nobody had it: the coordinators (or admins) were told.
+  const told = Number(d.coordinatorsAlerted) > 0 ? 'coordinators told' : null;
+  return [team ? `Back from ${team}` : null, what, told].filter(Boolean).join(' · ') || null;
+}
+
 function baseItem(partial) {
   const importance = partial.importance ?? IMPORTANCE[partial.event] ?? 1;
   return { detail: null, from: null, to: null, source: 'ticketpulse', ...partial, importance };
@@ -344,6 +364,14 @@ export function buildHistoryItems({ activities = [], assignmentEpisodes = [], pi
       // The owner was away when the requester replied (13 Oct 2026): the ticket
       // went back for assignment. Worth seeing, so it is not folded as machine chatter.
       item = baseItem({ event: 'assignment', verb: 'sent the ticket back for assignment', from: d.technicianName || null, detail: d.note || null, importance: 3, machine: false });
+    } else if (t === 'handed_back') {
+      // 8 Dec 2026: the requester wrote to us again on a ticket handed over to
+      // another team; it reopened and came back (to whoever handed it over, or
+      // to the assignment run).
+      item = baseItem({ event: 'assignment', verb: handedBackSentence(d), detail: handedBackDetail(d), importance: 3, machine: false });
+    } else if (t === 'reopen_sent_for_assignment') {
+      // 8 Dec 2026: a reply reopened it with no one assigned; it went to the assignment run.
+      item = baseItem({ event: 'assignment', verb: 'sent the reopened ticket for assignment', detail: d.note || null, importance: 2, machine: false });
     } else if (t === 'requester_reply_stays_closed') {
       // When a requester replies (14 Oct 2026): a thank-you / out-of-office
       // left the ticket closed. The conversation has the quiet line too.
@@ -737,7 +765,7 @@ function pipelineRunLabelSafe(pr) {
   return pr.outcome || pr.status || 'run';
 }
 function pipelineTriggerLabelSafe(source) {
-  const map = { webhook: 'webhook', scheduled: 'schedule', manual: 'manual run', after_hours: 'after-hours assessment', assignment_fast_sync: 'fast sync' };
+  const map = { webhook: 'webhook', scheduled: 'schedule', manual: 'manual run', after_hours: 'after-hours assessment', assignment_fast_sync: 'fast sync', requester_reopen: 'reopened by a reply' };
   return map[source] || (source ? humanize(source) : 'pipeline');
 }
 

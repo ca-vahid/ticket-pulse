@@ -49,6 +49,8 @@ jest.unstable_mockModule('../src/services/autoCloseResolvedService.js', () => ({
 jest.unstable_mockModule('../src/services/ticketRollUpService.js', () => ({ default: { openChildrenOf: jest.fn(async () => []) } }));
 jest.unstable_mockModule('../src/services/ticketReopenService.js', () => ({ default: { observeStatusTransition: jest.fn(async () => ({})) } }));
 jest.unstable_mockModule('../src/services/reviewQueueSettleService.js', () => ({ default: { settleOnChange: jest.fn(async () => ({})) } }));
+const followUpMock = { afterRequesterReplyEvent: jest.fn(async () => ({})) };
+jest.unstable_mockModule('../src/services/requesterReplyFollowUp.js', () => ({ ...followUpMock, default: followUpMock }));
 
 const { handOverClearedOnReopen, terminalBaseByName, HAND_OVER_CLEARED } = await import('../src/utils/handOverMarker.js');
 const { executeUpdateTicketNode } = await import('../src/services/notificationWorkflowEngine.js');
@@ -104,6 +106,36 @@ describe('the workflow update-ticket step (TP-born): a reopen clears the marker'
     await executeUpdateTicketNode(NODE, CTX, { actor: ACTOR });
     const patch = prismaMock.ticket.update.mock.calls.map(([{ data }]) => data).find((d) => d.status === 'Open');
     expect(patch).not.toHaveProperty('handedOverTo');
+  });
+
+  // 8 Dec 2026: the reply follow-ups (hand-back, nobody-has-it) after a reopen
+  // that came after a Wait step — the first pass left the ticket closed.
+  const flush = async () => { for (let i = 0; i < 4; i += 1) await new Promise((r) => setImmediate(r)); };
+  const closedHanded = () => ({
+    id: 100, workspaceId: 1, origin: 'ticketpulse', status: 'Closed', createdAt: new Date('2026-11-20T17:00:00Z'), ...HANDED,
+  });
+
+  test('a resumed reply run that reopens runs the follow-ups with the row as it was (marker included)', async () => {
+    prismaMock.ticket.findUnique.mockResolvedValue(closedHanded());
+    const ctx = { ...CTX, event: { type: 'ticket.reply_received', dedupeStamp: 'reply:7001', extra: { entryId: 7001, from: 'alex@example.com' } } };
+    await executeUpdateTicketNode(NODE, ctx, { actor: ACTOR, resumed: true });
+    await flush();
+    expect(followUpMock.afterRequesterReplyEvent).toHaveBeenCalledTimes(1);
+    expect(followUpMock.afterRequesterReplyEvent).toHaveBeenCalledWith({
+      before: expect.objectContaining({ id: 100, handedOverTo: 'Example Solutions Team', handedOverBy: 'ada@example.com' }),
+      statusBaseBefore: 'Closed',
+      stamp: 'reply:7001',
+      extra: { entryId: 7001, from: 'alex@example.com' },
+    });
+  });
+
+  test('the first pass (not resumed) and other events leave it to the event door', async () => {
+    prismaMock.ticket.findUnique.mockResolvedValue(closedHanded());
+    await executeUpdateTicketNode(NODE, CTX, { actor: ACTOR });
+    prismaMock.ticket.findUnique.mockResolvedValue(closedHanded());
+    await executeUpdateTicketNode(NODE, { ...CTX, event: { type: 'ticket.updated' } }, { actor: ACTOR, resumed: true });
+    await flush();
+    expect(followUpMock.afterRequesterReplyEvent).not.toHaveBeenCalled();
   });
 });
 

@@ -118,6 +118,71 @@ async function teamsService() {
   return teams;
 }
 
+const handBackInFlight = new Set();
+const escapeHtmlText = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+/** "Wed 2 Dec" in Pacific time ('' when unknown). */
+export function pacificShortDay(value) {
+  const at = value ? new Date(value) : null;
+  if (!at || Number.isNaN(at.getTime())) return '';
+  return new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Vancouver', weekday: 'short', day: 'numeric', month: 'short' }).format(at).replace(',', '');
+}
+
+/**
+ * The hand-back alert's words (8 Dec 2026). Pure.
+ *   audience 'hander'       the agent it was given back to ("which you handed …").
+ *   audience 'coordinator'  the workspace's coordinators / admins when nobody
+ *                           has it: the agent could not take it and no AI run
+ *                           will assign it ("which <handerName> handed …",
+ *                           then "Nobody has it yet.").
+ * { title, sentence, teamsLines, emailSubject, emailHtml }
+ */
+export function handBackAlertParts({
+  writerName, teamLabel, ref, subject = null, handedOverAt = null, excerpt = '', suggestion = null, workspaceName = null, url = null,
+  audience = 'hander', handerName = null, whyNotHander = null,
+} = {}) {
+  const writer = String(writerName || 'The requester').trim();
+  const team = String(teamLabel || 'another team').trim();
+  const ws = String(workspaceName || '').trim() || 'your team';
+  const day = pacificShortDay(handedOverAt);
+  const coordinator = audience === 'coordinator';
+  const who = coordinator ? (String(handerName || '').trim() || 'an agent') : 'you';
+  const sentence = `${writer} wrote to ${ws} again on ${ref}, which ${who} handed to ${team}${day ? ` on ${day}` : ''}.`;
+  const why = String(whyNotHander || '').trim();
+  const back = coordinator ? `Nobody has it yet.${why ? ` ${why}` : ''}` : 'It has been given back to you.';
+  const reason = String(suggestion?.reason || '').replace(/\s+/g, ' ').trim();
+  const newRequest = reason ? `Looks like a new request: ${reason}` : '';
+  const quote = String(excerpt || '').trim();
+  const md = (s) => String(s || '').replace(/[[\]*_`]/g, '').replace(/\s+/g, ' ').trim();
+  const teamsLines = [
+    `${md(sentence)} ${back}`,
+    ...(newRequest ? [md(newRequest).slice(0, 300)] : []),
+    ...(quote ? [`> ${md(quote).slice(0, 300)}`] : []),
+    ...(url ? [`[Open ${md(ref)}](${url})`] : []),
+  ];
+  // No ticket number in the subject: an answer to this e-mail must never thread onto the ticket.
+  const about = String(subject || '').replace(/\[[^\]]*\]/g, ' ').replace(/\bTP-\d+\b/gi, ' ').replace(/#\d+/g, ' ').replace(/\s+/g, ' ').trim();
+  const emailSubject = (coordinator
+    ? `Nobody has it: ${writer} wrote to ${ws} again on a handed-over ticket${about ? `: ${about}` : ''}`
+    : `${writer} wrote to ${ws} again on a ticket you handed over${about ? `: ${about}` : ''}`).slice(0, 250);
+  const footer = coordinator
+    ? `You get this as a coordinator of ${escapeHtmlText(ws)}: ${escapeHtmlText(ref)} came back from ${escapeHtmlText(team)} and nobody has it yet. Answer from the ticket, not by replying here.`
+    : `You get this because you handed ${escapeHtmlText(ref)} over to ${escapeHtmlText(team)}. Answer from the ticket, not by replying here.`;
+  const font = 'font-family:Calibri,\'Segoe UI\',Arial,sans-serif;font-size:14.5px;line-height:21px;color:#111827;';
+  const emailHtml = `<div style="${font}">`
+    + `<p style="margin:0 0 14px;">${escapeHtmlText(sentence)} ${escapeHtmlText(back)}</p>`
+    + (newRequest ? `<p style="margin:0 0 14px;"><strong>${escapeHtmlText('Looks like a new request:')}</strong> ${escapeHtmlText(reason)}</p>` : '')
+    + (quote
+      ? `<div style="margin:0;padding:2px 0 2px 12px;border-left:3px solid #d1d5db;color:#374151;">${
+        quote.split(/\n{2,}/).map((p) => `<p style="margin:0 0 8px;">${escapeHtmlText(p)}</p>`).join('')}</div>`
+      : '')
+    + (url ? `<p style="margin:18px 0 0;"><a href="${escapeHtmlText(url)}" target="_blank" style="color:#2563eb;font-weight:600;text-decoration:none;">Open the ticket&nbsp;&rarr;</a></p>` : '')
+    + `<p style="margin:22px 0 0;font-size:12.5px;line-height:18px;color:#6b7280;">${footer}</p>`
+    + '</div>';
+  const title = coordinator ? `Nobody has it: back from ${team}, ${ref}` : `Back from ${team}: ${ref}`;
+  return { title: title.slice(0, 150), sentence, teamsLines, emailSubject, emailHtml };
+}
+
 class AgentAlertService {
   constructor() {
     this._timer = null;
@@ -577,6 +642,107 @@ class AgentAlertService {
         await emailHealthService.recordFailure({ workspaceId, channel, context: 'agent alert', provider: 'twilio', error: new Error(result.error || 'send failed') });
       }
     } catch { /* telemetry must not break delivery */ }
+  }
+
+  // ---- hand-back alert (8 Dec 2026) -------------------------------------
+
+  /**
+   * "<Writer> wrote to IT again on <ref>, which you handed to <team> on
+   * <date>." — to the agent a hand-back gave the ticket back to
+   * (handBackService). Not a subscription: it goes whatever their alert
+   * settings, like the hand-over reply notice. Teams when they have a chat with
+   * the bot (an alert never installs the app), and e-mail. The e-mail's
+   * subject names no ticket number and its Reply-To is the agent, so an answer
+   * never threads onto the ticket. One `alert_sent` row (kind 'handback');
+   * once per `key` (the reply): a row with that key that reached the person on
+   * any channel means it was already sent. Never throws.
+   *
+   * audience 'coordinator' (+ handerName, whyNotHander): the same alert to a
+   * workspace coordinator / admin when nobody has the ticket, with "Nobody has
+   * it yet." The caller passes one key per person. A person with no technician
+   * row here (an admin by access only) gets the e-mail alone.
+   * @returns {Promise<{ sent: boolean, channels?: object, reason?: string }>}
+   */
+  async sendHandBackAlert({
+    ticket, technician, writerName, teamLabel, handedOverAt = null, excerpt = '', suggestion = null, workspaceName = null, key = null,
+    audience = 'hander', handerName = null, whyNotHander = null,
+  } = {}) {
+    const flight = key ? `${ticket?.id}\u0000${key}` : null;
+    try {
+      if (!ticket?.id || (!technician?.id && !technician?.email)) return { sent: false, reason: 'no_recipient' };
+      if (!key) return { sent: false, reason: 'no_key' };
+      if (handBackInFlight.has(flight)) return { sent: false, reason: 'duplicate' };
+      handBackInFlight.add(flight);
+      const already = await prisma.ticketActivity.findFirst({
+        where: { ticketId: ticket.id, activityType: 'alert_sent', details: { path: ['handbackKey'], equals: String(key) } },
+        select: { id: true },
+      });
+      if (already) return { sent: false, reason: 'duplicate' };
+
+      const publicBase = resolvePublicBaseUrl({ warn: (m) => logger.warn(m) });
+      const url = ticketLinkUrl(publicBase, ticket);
+      const parts = handBackAlertParts({
+        writerName, teamLabel, ref: ticketDisplayRef(ticket), subject: ticket.subject, handedOverAt, excerpt, suggestion, workspaceName, url,
+        audience, handerName, whyNotHander,
+      });
+      const deliveries = [];
+
+      if (technician.id) {
+        const teams = await teamsService();
+        const viaTeams = await teams.sendAgentAlert({
+          workspaceId: ticket.workspaceId,
+          technician,
+          title: parts.title,
+          lines: parts.teamsLines,
+          url,
+        }).catch((err) => ({ sent: false, error: err.message }));
+        // Teams off, or no chat with the bot: not a failure, just not a channel.
+        if (viaTeams?.sent || viaTeams?.error) deliveries.push({ channel: 'teams', sent: Boolean(viaTeams.sent), error: viaTeams.error || null });
+      }
+
+      if (technician.email) {
+        let viaEmail;
+        try {
+          const { sendTransactionalEmail } = await import('./transactionalEmailService.js');
+          viaEmail = await sendTransactionalEmail({
+            workspaceId: ticket.workspaceId,
+            to: [String(technician.email).toLowerCase()],
+            subject: parts.emailSubject,
+            html: parts.emailHtml,
+            label: 'hand-back alert',
+            replyTo: String(technician.email).toLowerCase(),
+            mailboxTicket: { workspaceId: ticket.workspaceId, groupId: ticket.groupId ?? null, internalGroupId: ticket.internalGroupId ?? null },
+          });
+        } catch (err) {
+          viaEmail = { sent: false, error: err.message };
+        }
+        deliveries.push({ channel: 'email', sent: viaEmail?.sent === true, error: viaEmail?.sent === true ? null : String(viaEmail?.error || viaEmail?.reason || 'not sent') });
+      }
+
+      const sent = deliveries.some((d) => d.sent);
+      const { recordAlertActivity, alertReason } = await import('./alertActivityService.js');
+      await recordAlertActivity({
+        ticketId: ticket.id,
+        kind: 'handback',
+        technicianId: technician.id ?? null,
+        technicianName: technician.name || technician.email || null,
+        reason: alertReason({ kind: 'handback', audience }),
+        deliveries,
+        // The once-only key only on an alert that reached them: a later copy may retry a failed one.
+        extra: {
+          ...(sent ? { handbackKey: String(key) } : { handbackKeyFailed: String(key) }),
+          teamLabel: teamLabel || null,
+          ...(audience === 'coordinator' ? { audience: 'coordinator' } : {}),
+        },
+      });
+      logger.info(`Hand-back alert (${audience}) for ${ticketDisplayRef(ticket)} ${sent ? 'sent' : 'not sent'} to ${technician.name || technician.email || `technician ${technician.id}`}`);
+      return { sent, channels: Object.fromEntries(deliveries.map((d) => [d.channel, d.sent])) };
+    } catch (err) {
+      logger.warn(`Hand-back alert for ticket ${ticket?.id} failed (non-fatal): ${err.message}`);
+      return { sent: false, reason: 'error', error: err.message };
+    } finally {
+      if (flight) handBackInFlight.delete(flight);
+    }
   }
 
   async _twilio(kind, args) {

@@ -169,6 +169,25 @@ describe('assignTicket — TP-born hand-back', () => {
     expect(queueReboundRunMock).toHaveBeenCalledTimes(1);
   });
 
+  test('8 Dec 2026: the hand-back give-back is a normal assignment (lifecycle fired) marked suppressRequesterMail, with its audit note', async () => {
+    const { default: lifecycle } = await import('../src/services/ticketLifecycleNotificationService.js');
+    prismaMock.ticket.findFirst.mockResolvedValue({ ...tpTicket, assignedTechId: null, assignedTech: null, handedOverTo: null });
+    prismaMock.technician.findFirst.mockResolvedValue({ id: 9, name: 'Jordan Lee', freshserviceId: null, origin: 'local' });
+    prismaMock.ticket.update.mockImplementation(({ data }) => Promise.resolve({ ...tpTicket, ...data, assignedTech: { id: 9, name: 'Jordan Lee', email: null } }));
+    prismaMock.ticketAssignmentEpisode.create.mockResolvedValue({ id: 1 });
+    prismaMock.assignmentPipelineRun.findFirst.mockResolvedValue(null);
+    const actor = { name: 'Ticket Pulse (hand-back)', email: null, role: 'automation', technicianId: null };
+
+    await ticketService.assignTicket(501, 1, 9, actor, { suppressRequesterMail: true, auditNote: 'Back from Example Solutions: Alex Example wrote to IT' });
+
+    expect(lifecycle.emitTicketLifecycleNotifications).toHaveBeenCalledWith(expect.objectContaining({
+      allowNotificationWorkflows: true, suppressRequesterMail: true, upsertedTicket: expect.objectContaining({ assignedTechId: 9 }),
+    }));
+    expect(ticketActivityCreate).toHaveBeenCalledWith(expect.objectContaining({
+      activityType: 'assigned', details: expect.objectContaining({ toTechId: 9, note: 'Back from Example Solutions: Alex Example wrote to IT' }),
+    }));
+  });
+
   test('a bad reason is refused before anything changes', async () => {
     await expect(ticketService.assignTicket(501, 1, null, agent, { handBack: { code: 'other' } })).rejects.toThrow(ValidationError);
     expect(prismaMock.ticket.update).not.toHaveBeenCalled();

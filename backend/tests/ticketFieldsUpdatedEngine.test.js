@@ -245,6 +245,39 @@ describe('recipients', () => {
     expect(recipientExclusions({ event: { type: 'ticket.created', extra: {} }, requester: { email: 'rita@example.com' } })).toEqual({ emails: [], output: {} });
   });
 
+  // 8 Dec 2026: the hand-back give-back is a normal assignment; only the
+  // requester side is kept out of the mail its workflows send.
+  test('suppressRequesterMail drops the requester and the ticket\'s Also-for / reply Cc; the agent and typed addresses stay', async () => {
+    const definition = buildDefaultWorkflowDefinition('ticket.created');
+    const recipients = definition.nodes.find((n) => n.type === 'recipient_resolver');
+    recipients.data = { ...recipients.data, to: ['requester', 'assigned_agent', 'custom_emails'], cc: ['original_ccs'], customEmails: ['ops@example.com'] };
+    const ctx = {
+      ...baseContext,
+      ticket: { ...baseContext.ticket, ccEmails: ['boss@example.com'], replyCcEmails: ['pal@example.com'] },
+      event: { type: 'ticket.assigned', source: 'ticketpulse_native', occurredAt: '2026-12-08T18:00:00.000Z', dedupeStamp: 'a1', extra: { suppressRequesterMail: true, actorKind: 'human', source: 'ticketpulse_native' } },
+    };
+    const result = await executeDefinition({ workflow: workflowFor(4, definition), definition, eventContext: ctx, dryRun: false, triggerSource: 'test' });
+    const step = result.steps.find((s) => s.nodeType === 'recipient_resolver');
+    expect(step.output.recipients.to).toEqual(['agent@example.com', 'ops@example.com']);
+    expect(step.output.recipients.cc).toEqual([]);
+    expect(step.output.requesterMailSuppressed).toMatch(/requester side left out/);
+    expect(recipientExclusions(ctx).emails).toEqual(['rita@example.com', 'boss@example.com', 'pal@example.com']);
+  });
+
+  test('suppressRequesterMail: a requester-only e-mail is not sent at all', async () => {
+    const definition = buildDefaultWorkflowDefinition('ticket.created');
+    definition.nodes.find((n) => n.type === 'recipient_resolver').data.to = ['requester'];
+    const ctx = {
+      ...baseContext,
+      event: { type: 'ticket.assigned', source: 'ticketpulse_native', occurredAt: '2026-12-08T18:00:00.000Z', dedupeStamp: 'a2', extra: { suppressRequesterMail: true } },
+    };
+    prismaMock.notificationDelivery.create.mockClear();
+    const result = await executeDefinition({ workflow: workflowFor(5, definition), definition, eventContext: ctx, dryRun: false, triggerSource: 'test' });
+    const send = result.steps.find((s) => s.output?.requesterMailSuppressed === true && s.nodeType !== 'recipient_resolver');
+    expect(send?.output).toMatchObject({ skipped: true });
+    expect(prismaMock.notificationDelivery.create).not.toHaveBeenCalled();
+  });
+
   test('last_replying_agent + watchers resolve from the DB (non-fatal when empty)', async () => {
     prismaMock.ticketThreadEntry.findFirst.mockResolvedValue({ actorEmail: 'last@example.com' });
     prismaMock.ticketWatchSubscription.findMany.mockResolvedValue([{ userEmail: 'watcher@example.com' }, { userEmail: 'watcher@example.com' }]);

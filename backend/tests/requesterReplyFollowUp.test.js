@@ -9,6 +9,7 @@ const prismaMock = { ticket: { findUnique: jest.fn() }, technician: { findUnique
 const engineMock = { executeForEvent: jest.fn() };
 const ownerAwayMock = { afterRequesterReply: jest.fn() };
 const newRequestMock = { afterRequesterReply: jest.fn() };
+const handBackMock = { detect: jest.fn(), afterReplyReopen: jest.fn() };
 const settingsMock = { get: jest.fn(), set: jest.fn() };
 const statusServiceMock = { resolveBaseStatus: jest.fn() };
 
@@ -24,6 +25,7 @@ jest.unstable_mockModule('../src/services/statusService.js', () => ({
 jest.unstable_mockModule('../src/services/settingsRepository.js', () => ({ default: settingsMock }));
 jest.unstable_mockModule('../src/services/ownerAwayRerouteService.js', () => ({ default: ownerAwayMock }));
 jest.unstable_mockModule('../src/services/newRequestSuggestionService.js', () => ({ default: newRequestMock }));
+jest.unstable_mockModule('../src/services/handBackService.js', () => ({ default: handBackMock }));
 jest.unstable_mockModule('../src/utils/logger.js', () => ({ default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
 jest.unstable_mockModule('../src/services/webhookDispatchService.js', () => ({ dispatchWebhookEvent: jest.fn(), default: { dispatchWebhookEvent: jest.fn() } }));
 jest.unstable_mockModule('../src/services/ticketSentimentService.js', () => ({ default: { scheduleRefresh: jest.fn() } }));
@@ -59,6 +61,8 @@ beforeEach(() => {
   engineMock.executeForEvent.mockResolvedValue({ status: 'completed' });
   ownerAwayMock.afterRequesterReply.mockResolvedValue({ rerouted: false, reason: 'owner_not_away' });
   newRequestMock.afterRequesterReply.mockResolvedValue({ suggested: false, reason: 'not_a_new_request' });
+  handBackMock.detect.mockResolvedValue(null);
+  handBackMock.afterReplyReopen.mockResolvedValue({ skipped: 'assigned' });
   settingsMock.get.mockResolvedValue(null);
   settingsMock.set.mockResolvedValue({});
 });
@@ -125,6 +129,28 @@ describe('afterRequesterReplyEvent', () => {
     const out = await afterRequesterReplyEvent({ before: TICKET, statusBaseBefore: 'Resolved', stamp: 's', extra: {} });
     expect(out.ownerAway).toBeNull();
     expect(newRequestMock.afterRequesterReply).toHaveBeenCalledTimes(1);
+    expect(handBackMock.afterReplyReopen).toHaveBeenCalledTimes(1);
+  });
+
+  test('8 Dec 2026: a hand-back is read first, the new-request check reads it, and the reopen follow-up runs last with the suggestion', async () => {
+    const order = [];
+    const hand = { teamLabel: 'Example Solutions', handedOverAt: '2026-12-02T19:00:00.000Z', handedOverBy: 'jordan.lee@example.com', source: 'arrival', writer: { kind: 'requester' } };
+    const suggestion = { suggested: true, reason: 'Asks for a software licence.' };
+    const away = { rerouted: false, reason: 'no_owner' };
+    handBackMock.detect.mockImplementation(async () => { order.push('detect'); return hand; });
+    ownerAwayMock.afterRequesterReply.mockImplementation(async () => { order.push('owner_away'); return away; });
+    newRequestMock.afterRequesterReply.mockImplementation(async () => { order.push('new_request'); return suggestion; });
+    handBackMock.afterReplyReopen.mockImplementation(async () => { order.push('reopen'); return { handBack: true, outcome: 'assigned_back' }; });
+    const extra = { entryId: 7001, from: 'kwong@example.com' };
+
+    const out = await afterRequesterReplyEvent({ before: TICKET, statusBaseBefore: 'Closed', stamp: 'reply:7001', extra });
+
+    expect(order).toEqual(['detect', 'owner_away', 'new_request', 'reopen']);
+    expect(newRequestMock.afterRequesterReply).toHaveBeenCalledWith(expect.objectContaining({ handBack: { teamLabel: 'Example Solutions', handedOverAt: '2026-12-02T19:00:00.000Z' } }));
+    expect(handBackMock.afterReplyReopen).toHaveBeenCalledWith({
+      before: TICKET, statusBaseBefore: 'Closed', stamp: 'reply:7001', extra, handBack: hand, newRequest: suggestion, ownerAway: away,
+    });
+    expect(out.reopen).toEqual({ handBack: true, outcome: 'assigned_back' });
   });
 });
 

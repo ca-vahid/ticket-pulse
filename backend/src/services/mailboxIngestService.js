@@ -2632,6 +2632,16 @@ class MailboxIngestService {
     // (also kept on the reply's history row for the editor's "try it on a past reply").
     const wfMail = requesterSide && !keepClosed && !partnerSide && !workflowRef ? await this._workflowMailInThread(connection.workspaceId, email) : null;
     const replyToWorkflowEmail = workflowRef || Boolean(wfMail);
+    // Hand-back (8 Dec 2026): the hand-over still in effect when this reply
+    // ARRIVED. A reopen clears the marker inside its own status write, so the
+    // follow-up after the workflows reads it from here (handBackService).
+    const handOverAtArrival = requesterSide && !keepClosed && !partnerSide && !isForward && closedOnArrival && String(ticket.handedOverTo || '').trim()
+      ? {
+        to: String(ticket.handedOverTo).trim(),
+        by: ticket.handedOverBy || null,
+        at: ticket.handedOverAt ? new Date(ticket.handedOverAt).toISOString() : null,
+      }
+      : null;
     await ticketActivityRepository.create({
       ticketId: ticket.id,
       activityType: isAgentReply ? 'agent_reply' : 'requester_reply',
@@ -2643,6 +2653,7 @@ class MailboxIngestService {
         source: 'email_inbound',
         entryId: entry.id,
         ...(requesterSide ? { replyToWorkflowEmail } : {}),
+        ...(handOverAtArrival ? { handOverAtArrival } : {}),
         ...(keepClosed || partnerSide ? { keptClosed: true } : {}),
         ...(partnerNote ? { partnerReply: { teamForwardId: partnerTeam.id, teamLabel: partnerTeam.label } } : {}),
         ...(partnerCopied ? { partnerCopied: { teamForwardId: partnerCopied.team.id, teamLabel: partnerCopied.team.label } } : {}),
@@ -2730,6 +2741,7 @@ class MailboxIngestService {
               via,
               replyToWorkflowEmail,
               ...(wfMail?.name ? { replyToWorkflow: wfMail.name } : {}),
+              ...(handOverAtArrival ? { handOverAtArrival } : {}),
               ...(isForward ? { forwardedBy: agent.email } : {}),
             },
           });

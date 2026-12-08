@@ -2240,7 +2240,26 @@ export function recipientExclusions(context) {
     if (requesterEmail) emails.push(requesterEmail);
     output.requesterAckSuppressed = 'requester ack suppressed: agent already replied';
   }
+  if (extra.suppressRequesterMail === true) {
+    const side = requesterSideEmails(context);
+    emails.push(...side);
+    output.requesterMailSuppressed = 'requester side left out: Ticket Pulse gave a handed-back ticket back to its agent';
+  }
   return { emails, output };
+}
+
+/**
+ * Hand-back give-back (8 Dec 2026, event.extra.suppressRequesterMail): the
+ * requester side of a ticket — the requester and the ticket's "Also for" /
+ * reply Cc — whom a workflow started by that quiet assignment must not mail.
+ */
+export function requesterSideEmails(context) {
+  const ticket = context?.ticket || {};
+  return uniqueEmails([
+    [requesterEmailFromContext(context || {})],
+    Array.isArray(ticket.ccEmails) ? ticket.ccEmails : [],
+    Array.isArray(ticket.replyCcEmails) ? ticket.replyCcEmails : [],
+  ]);
 }
 
 function workflowVersion(workflow) {
@@ -2708,6 +2727,8 @@ async function executeNode({
       state,
       // Producer id for the fields_updated loop guard (TU-5/TU-9).
       workflowId: workflow?.id ?? null,
+      // 8 Dec 2026: a reopen after a Wait step runs the reply follow-ups itself.
+      resumed: resumed === true,
     });
   }
 
@@ -2924,6 +2945,11 @@ async function executeNode({
   if (node.type === 'propose_reply') {
     const ticketId = Number(eventContext.ticket?.id);
     if (!Number.isFinite(ticketId) || ticketId <= 0) return { skipped: true, reason: 'No ticket in event context' };
+    // A reply to the requester is requester-facing: not from a run started by
+    // the hand-back's quiet give-back (8 Dec 2026).
+    if (eventContext.event?.extra?.suppressRequesterMail === true) {
+      return { skipped: true, requesterMailSuppressed: true, reason: 'Not proposed: the ticket was given back to its agent after a hand-back; nothing goes to the requester' };
+    }
 
     // Draft source: a pinned producer (contentFrom) wins; otherwise LLM
     // output first, else the rendered template (QA 07-07 #5).
@@ -3524,7 +3550,22 @@ async function executeNode({
   }
 
   if (EMAIL_NODE_TYPES.has(node.type)) {
-    const recipients = state.recipients || { to: [], cc: [], bcc: [] };
+    let recipients = state.recipients || { to: [], cc: [], bcc: [] };
+    // Hand-back give-back (8 Dec 2026): whatever filled the recipients, the
+    // requester side is left out of a run started by that quiet assignment.
+    if (eventContext?.event?.extra?.suppressRequesterMail === true) {
+      const side = requesterSideEmails(eventContext);
+      if (side.length) {
+        recipients = {
+          to: excludeExistingEmails(recipients.to || [], side),
+          cc: excludeExistingEmails(recipients.cc || [], side),
+          bcc: excludeExistingEmails(recipients.bcc || [], side),
+        };
+      }
+      if (![...recipients.to, ...recipients.cc, ...recipients.bcc].length) {
+        return { skipped: true, requesterMailSuppressed: true, reason: 'Not sent: the ticket was given back to its agent after a hand-back, and this e-mail was only for the requester side' };
+      }
+    }
     // Content addressing: a pinned source wins over the shared slot — this is
     // what lets one graph carry several drafts and send a specific one.
     const contentFrom = String(node.data?.contentFrom || '').trim() || null;
@@ -4506,7 +4547,7 @@ async function emitWorkflowFieldsUpdated({ ticket, changes, customFieldResult, w
  * counter, mirror, live update) with `actor` naming Ticket Pulse instead of
  * a workflow.
  */
-export async function executeUpdateTicketNode(node, eventContext, { dryRun = false, scope = null, state = null, workflowId = null, actor = null } = {}) {
+export async function executeUpdateTicketNode(node, eventContext, { dryRun = false, scope = null, state = null, workflowId = null, actor = null, resumed = false } = {}) {
   const who = updateActor(actor);
   const ticketId = Number(eventContext.ticket?.id);
   let setStatus = node.data?.setStatus || null;
@@ -4714,6 +4755,7 @@ export async function executeUpdateTicketNode(node, eventContext, { dryRun = fal
   const patch = {};
   const changes = {};
   let rollUpSkip = null;
+  let reopenedFromBase = null; // set when this write reopens the ticket
 
   if (setStatus && setStatus !== ticket.status) {
     // Base-status lifecycle (Phase 8a): custom labels stamp/clear resolution
@@ -4772,6 +4814,7 @@ export async function executeUpdateTicketNode(node, eventContext, { dryRun = fal
       patch.resolvedByKind = null;
       // A reopened hand-over is the team's ticket again (DS hand-over, Nov 2026).
       Object.assign(patch, handOverClearedOnReopen(ticket, { fromBase: oldBase, toBase: newBase, toStatus: setStatus }));
+      if (!['Deleted', 'Spam'].includes(String(setStatus))) reopenedFromBase = oldBase;
     }
     // Resolution reason (Simorgh C4): a workflow that resolves says why too,
     // from the node's own data — the benign-verdict template sets
@@ -4913,6 +4956,24 @@ export async function executeUpdateTicketNode(node, eventContext, { dryRun = fal
   // deliberately still NOT emitted from workflow writes: that is a standing
   // decision to keep status-setting workflows from cascading into each other.
   await emitWorkflowReopened({ ticket, patch, workflowId, actor });
+  // 8 Dec 2026: the reply follow-ups (owner away, new request, hand-back /
+  // nobody has it) run after the workflows' first pass only when the ticket is
+  // open by then. A reopen workflow with a Wait step reopens later, here: run
+  // them now, with the row as it was before this write (its hand-over marker
+  // included). Each follow-up keeps its own once-per-reply guard.
+  // Known gap (not handled): a FreshService-born ticket never gets here — its
+  // reopen after a Wait goes through applyFsBornStatusWriteback above, so a
+  // hand-back or unassigned reopen on such a ticket gets no follow-up.
+  if (resumed === true && reopenedFromBase && eventContext.event?.type === 'ticket.reply_received') {
+    import('./requesterReplyFollowUp.js')
+      .then(({ afterRequesterReplyEvent }) => afterRequesterReplyEvent({
+        before: ticket,
+        statusBaseBefore: reopenedFromBase,
+        stamp: eventContext.event?.dedupeStamp || null,
+        extra: eventContext.event?.extra || null,
+      }))
+      .catch((error) => logger.warn(`Reply follow-ups after a delayed reopen skipped for ticket ${ticket.id}: ${error.message}`));
+  }
   // MEGA 11-14 Part B: a workflow that closes the ticket settles its open AI
   // review suggestions (this write never reaches the lifecycle service).
   if (patch.status && patch.status !== ticket.status) {

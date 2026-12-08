@@ -957,6 +957,12 @@ export async function emitTicketLifecycleNotifications({
   // Mail-in agent-Cc intake: ticket.created still fires, but the engine drops
   // the requester recipient (the agent already replied to them).
   suppressRequesterAck = false,
+  // Hand-back give-back (8 Dec 2026): EVERY event of this write still fires —
+  // webhooks, Teams cards, SSE, history, workflows — but each carries
+  // event.extra.suppressRequesterMail, so the workflows it starts send nothing
+  // to the requester side (notificationWorkflowEngine.recipientExclusions,
+  // propose_reply).
+  suppressRequesterMail = false,
   // Event-level actor kind for the status/assignment events (TU-10): native
   // callers pass the writer's kind; sync sources are 'freshservice'.
   actorKind = null,
@@ -1076,6 +1082,7 @@ export async function emitTicketLifecycleNotifications({
         event.extra.actorTechnicianId = actor.technicianId || null;
       }
     }
+    if (suppressRequesterMail === true) event.extra = { ...(event.extra || {}), suppressRequesterMail: true };
     emitted.push(event.type);
     // "Ticket ready" follows "Ticket arrived" (30 Sep 2026): only a ticket
     // whose arrival reached the workflows can become ready, with the same

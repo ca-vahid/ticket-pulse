@@ -132,6 +132,11 @@ class AssignmentPipelineService {
     // Set when this run is being created because the ticket bounced back from
     // a prior assignee. Persisted on the run so the UI / LLM can show context.
     const reboundFrom = options.reboundFrom || null;
+    // A requester reply reopened an old ticket and nobody has it (8 Dec 2026,
+    // handBackService): a run like a new ticket's, minus the new-ticket guards
+    // (alert pairing, grouping, duplicate burst), which would read an old
+    // ticket's subject and date as if it had just arrived.
+    const isRequesterReopen = triggerSource === 'requester_reopen';
 
     if (signal?.aborted) {
       return { skipped: true, reason: 'cancelled_before_start' };
@@ -232,7 +237,7 @@ class AssignmentPipelineService {
     // both resolve; a burst of alerts folds under one parent. Runs before
     // the duplicate guard and before any queueing, so a correlated alert
     // never waits for business hours and never reaches the LLM.
-    if (!isManual && !reboundFrom && !isPriorityAssessmentOnly) {
+    if (!isManual && !reboundFrom && !isPriorityAssessmentOnly && !isRequesterReopen) {
       try {
         const { default: alertCorrelationService } = await import('./alertCorrelationService.js');
         const correlation = await alertCorrelationService.evaluateTicket(ticketId, workspaceId, { triggerSource });
@@ -258,7 +263,7 @@ class AssignmentPipelineService {
     // second ticket about the same request: closed into the first one before
     // any AI run is queued (plans/TICKET_GROUPING_PLAN.md). Off unless the
     // workspace turned it on; every action has an undo under Tickets, Grouped.
-    if (!isManual && !reboundFrom && !isPriorityAssessmentOnly) {
+    if (!isManual && !reboundFrom && !isPriorityAssessmentOnly && !isRequesterReopen) {
       try {
         const { default: ticketGroupingService } = await import('./ticketGrouping/groupingService.js');
         const grouping = await ticketGroupingService.evaluateTicket(ticketId, workspaceId, { triggerSource });
@@ -288,7 +293,7 @@ class AssignmentPipelineService {
       logger.debug('Duplicate-burst guard skipped: disabled for this workspace', {
         ticketId, workspaceId, triggerSource,
       });
-    } else if (!isManual && !reboundFrom) {
+    } else if (!isManual && !reboundFrom && !isRequesterReopen) {
       try {
         const { default: duplicateBurstService } = await import('./duplicateBurstService.js');
         const original = await duplicateBurstService.detectBurstDuplicate(ticketId, workspaceId);
@@ -2041,13 +2046,13 @@ class AssignmentPipelineService {
         // when the workspace opted into the observation carve-out (accounting
         // wants AR tickets categorized while assignment stays mocked).
         if (observeApplyCategories) {
-          await this._persistInternalClassification(ticketId, workspaceId, recommendation);
+          await this._persistInternalClassification(ticketId, workspaceId, recommendation, { triggerSource });
         }
         logger.info(`Pipeline: observe-only group — ${observeApplyCategories ? 'applied category only; ' : ''}skipped ${observeApplyCategories ? '' : 'classification/'}priority/type/noise ticket writes`, {
           runId, ticketId, workspaceId,
         });
       } else if (recommendation) {
-        await this._persistInternalClassification(ticketId, workspaceId, recommendation);
+        await this._persistInternalClassification(ticketId, workspaceId, recommendation, { triggerSource });
         if (priorityAssessmentEnabled) {
           // A same-day repeat raise rides in recommendation.repeatReport; its
           // history row is written by executePriorityWriteback, where the real
@@ -2478,7 +2483,7 @@ class AssignmentPipelineService {
     return row?.triageMode === 'trusted';
   }
 
-  async _persistInternalClassification(ticketId, workspaceId, recommendation) {
+  async _persistInternalClassification(ticketId, workspaceId, recommendation, { triggerSource = null } = {}) {
     if (await this._isTrustedIntake(ticketId)) {
       logger.info('Classification not written: trusted-intake ticket', { ticketId });
       return;
@@ -2573,6 +2578,15 @@ class AssignmentPipelineService {
       // creation (fit 'template'); the AI run that picks the owner leaves it.
       if (priorClassification?.internalCategoryId && priorClassification.internalCategoryFit === 'template') {
         logger.info('Classification not written: category set by the onboarding/offboarding template', { ticketId });
+        return;
+      }
+      // 8 Dec 2026: a run for an old ticket a requester reply reopened
+      // (handBackService) only picks an owner when the ticket already has a
+      // category. The ticket row does not record whether a person or the AI set
+      // or confirmed it, so any existing category is kept — never overwritten
+      // by a re-read of an old ticket. A ticket with none is categorised as usual.
+      if (triggerSource === 'requester_reopen' && priorClassification?.internalCategoryId) {
+        logger.info('Classification not written: requester-reopen run keeps the existing category', { ticketId });
         return;
       }
 

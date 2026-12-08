@@ -118,6 +118,7 @@ import FsDeleteDialog from '../components/tickets/FsDeleteDialog';
 import TeamForwardDialog from '../components/tickets/TeamForwardDialog';
 import HandOverDialog from '../components/tickets/HandOverDialog';
 import HandOverEventCard, { isHandOverEntry } from '../components/tickets/HandOverEventCard';
+import HandBackMarker from '../components/tickets/HandBackMarker';
 import { handOverHidesOtherTeams, handedOverByName, handedOverLabel, pickerHandOverTeamsFrom, ticketMayHandOver } from '../utils/handOver';
 import { mayAssignToMe } from '../utils/assignToMe';
 import { FOLD_ORDER, FOLD_ORDER_CLOSED, useActionFold } from '../hooks/useActionFold';
@@ -4192,6 +4193,10 @@ export default function TicketDetail() {
                         </span>
                       )}
                     </p>
+                  )}
+                  {/* 8 Dec 2026: back from the other team while it is open again. */}
+                  {!ticket.handedOverTo && ticket.handBack && (
+                    <HandBackMarker handBack={ticket.handBack} technicians={meta?.technicians || []} />
                   )}
                   <GroupedBanner ticket={ticket} onOpen={goToTicket} />
                   <MentionNotice mentions={mentionNotice} onJump={jumpToEntry} onDismiss={() => setMentionNotice(null)} />
