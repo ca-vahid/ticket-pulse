@@ -1,8 +1,8 @@
-export const APP_VERSION = '4.4.61-preview';
+export const APP_VERSION = '4.4.60-preview';
 
 export const changelog = [
   {
-    version: '4.4.61-preview',
+    version: '4.4.60-preview',
     date: 'December 7, 2026',
     entries: [
       { type: 'new', html: '<strong>FreshService exit: a full archive of everything FreshService holds</strong> &mdash; FreshService will not export our account, so before it ends Ticket Pulse keeps its own copy in private storage: every FreshService ticket exactly as FreshService has it (every field and custom field, the full conversation, the complete activity history, time logged and survey answers), and the account&rsquo;s lists once (people, groups, departments, locations, form fields, SLA policies, business hours, the service catalog, the knowledge base with its files, software, vendors and more). It runs at night after the conversation copy, changes nothing in Ticket Pulse, and admins can follow it at <code>/api/sync/fs-raw-archive</code>.' },
