@@ -17,7 +17,7 @@ jest.unstable_mockModule('../src/utils/logger.js', () => ({
 }));
 
 const {
-  default: ticketEmbeddingService, cosineSimilarity, EMBEDDING_MODEL, embedTicketBatch, embeddingContentOf, embeddingHashOf, embeddingIsCurrent,
+  default: ticketEmbeddingService, cosineSimilarity, EMBEDDING_MODEL, embedTicketBatch, embedTicketBatchSkippingRefused, embeddingContentOf, embeddingHashOf, embeddingIsCurrent,
   embedQueryTexts, isEmbeddingSandbox,
 } = await import('../src/services/ticketEmbeddingService.js');
 
@@ -194,13 +194,36 @@ describe('semantic search helpers (8 Dec 2026)', () => {
       { id: 32, workspaceId: 2, subject: '', descriptionText: null },
       { id: 33, workspaceId: 2, subject: 'Vendor setup', descriptionText: null },
     ]);
-    expect(out).toEqual({ embedded: 2, skippedEmpty: 1, tokens: 42 });
+    expect(out).toEqual({ embedded: 2, skippedEmpty: 1, skippedGone: 0, tokens: 42 });
     expect(embedMock).toHaveBeenCalledTimes(1);
     expect(embedMock.mock.calls[0][0].input).toEqual(['Invoice stuck\nApproval pending', 'Vendor setup']);
     expect(embedMock.mock.calls[0]).toHaveLength(1); // no request options unless asked
     const first = prismaMock.ticketEmbedding.upsert.mock.calls[0][0];
     expect(first.where).toEqual({ ticketId: 31 });
     expect(first.create).toMatchObject({ ticketId: 31, workspaceId: 2, embedding: [1, 0], model: EMBEDDING_MODEL, contentHash: embeddingHashOf('Invoice stuck\nApproval pending') });
+  });
+
+  test('embedTicketBatch skips a ticket deleted mid-run (P2003) and keeps going; other DB errors throw', async () => {
+    embedMock.mockResolvedValue(embedResponse(vec(1, 0), vec(0, 1)));
+    prismaMock.ticketEmbedding.upsert
+      .mockRejectedValueOnce(Object.assign(new Error('Foreign key constraint failed'), { code: 'P2003' }))
+      .mockResolvedValueOnce({});
+    const out = await embedTicketBatch([
+      { id: 71, workspaceId: 1, subject: 'Gone', descriptionText: 'deleted meanwhile' },
+      { id: 72, workspaceId: 1, subject: 'Here', descriptionText: 'still here' },
+    ]);
+    expect(out).toMatchObject({ embedded: 1, skippedGone: 1 });
+
+    embedMock.mockResolvedValue(embedResponse(vec(1, 0)));
+    prismaMock.ticketEmbedding.upsert.mockRejectedValueOnce(Object.assign(new Error('connection lost'), { code: 'P1017' }));
+    await expect(embedTicketBatch([{ id: 73, workspaceId: 1, subject: 'A', descriptionText: 'b' }])).rejects.toThrow('connection lost');
+  });
+
+  test('embedTicketBatchSkippingRefused: all refused = the request is wrong → throws', async () => {
+    const bad = Object.assign(new Error('invalid model'), { status: 400 });
+    const embed = jest.fn().mockRejectedValue(bad);
+    await expect(embedTicketBatchSkippingRefused([{ id: 1 }, { id: 2 }], { embed })).rejects.toThrow('invalid model');
+    expect(embed).toHaveBeenCalledTimes(3); // the batch, then each one
   });
 
   test('embedTicketBatch throws on an API error (the script retries or stops with a resume point)', async () => {
@@ -240,6 +263,47 @@ describe('refreshRecent (every 10 minutes)', () => {
     expect(where).toEqual({ workspaceId: 1, createdAt: { gte: new Date('2026-12-08T14:00:00Z') }, status: { notIn: ['Deleted', 'Spam'] } });
     expect(embedMock).toHaveBeenCalledTimes(1);
     expect(prismaMock.ticketEmbedding.upsert.mock.calls.map((c) => c[0].where.ticketId)).toEqual([41, 43]);
+  });
+
+  test('also re-embeds OLDER FreshService-born tickets edited in the window, only when their text changed, within a cap', async () => {
+    const unchanged = embeddingContentOf({ subject: 'Old printer', descriptionText: 'same text' });
+    prismaMock.ticket.findMany
+      .mockResolvedValueOnce([]) // nothing created in the window
+      .mockResolvedValueOnce([
+        { id: 51, subject: 'Old VPN ticket', descriptionText: 'description edited in FreshService', embedding: { model: EMBEDDING_MODEL, contentHash: embeddingHashOf('Old VPN ticket\nfirst text') } },
+        { id: 52, subject: 'Old printer', descriptionText: 'same text', embedding: { model: EMBEDDING_MODEL, contentHash: embeddingHashOf(unchanged) } },
+      ]);
+    embedMock.mockResolvedValue(embedResponse(vec(1, 0)));
+    const out = await ticketEmbeddingService.refreshRecent(1, { now, editedMax: 150 });
+    expect(out).toEqual({ embedded: 1, scanned: 2 });
+    const edited = prismaMock.ticket.findMany.mock.calls[1][0];
+    expect(edited.where).toEqual({
+      workspaceId: 1,
+      freshserviceUpdatedAt: { gte: new Date('2026-12-08T14:00:00Z') },
+      createdAt: { lt: new Date('2026-12-08T14:00:00Z') },
+      status: { notIn: ['Deleted', 'Spam'] },
+    });
+    expect(edited.take).toBe(150);
+    expect(edited.orderBy).toEqual({ freshserviceUpdatedAt: 'desc' });
+    expect(prismaMock.ticketEmbedding.upsert.mock.calls.map((c) => c[0].where.ticketId)).toEqual([51]);
+  });
+
+  test('one ticket the API refuses (400) is skipped; the rest of the batch is still embedded', async () => {
+    prismaMock.ticket.findMany
+      .mockResolvedValueOnce([
+        { id: 61, subject: 'Fine', descriptionText: 'short', embedding: null },
+        { id: 62, subject: 'Huge pasted log', descriptionText: 'x', embedding: null },
+        { id: 63, subject: 'Also fine', descriptionText: 'short', embedding: null },
+      ])
+      .mockResolvedValueOnce([]);
+    const tooLong = Object.assign(new Error('maximum context length'), { status: 400 });
+    embedMock.mockImplementation(async ({ input }) => {
+      if (input.some((t) => t.startsWith('Huge'))) throw tooLong;
+      return embedResponse(...input.map(() => vec(1, 0)));
+    });
+    const out = await ticketEmbeddingService.refreshRecent(1, { now });
+    expect(out.embedded).toBe(2);
+    expect(prismaMock.ticketEmbedding.upsert.mock.calls.map((c) => c[0].where.ticketId)).toEqual([61, 63]);
   });
 
   test('never throws; a sandbox is skipped', async () => {

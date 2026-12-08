@@ -16,8 +16,8 @@
 -- writer that does not know `vec` exists stays correct. The cost is one
 -- 256-number cast per embedding write.
 --
--- The trigger never fails a write: an embedding that is NULL, not 256 numbers
--- long, or holds NULL / NaN / Infinity (pgvector rejects those) gets vec =
+-- The trigger never fails a write: an embedding that is NULL, not a flat
+-- (one-dimensional) list of 256 numbers, or holds NULL / NaN / Infinity (pgvector rejects those) gets vec =
 -- NULL, and search ignores that row. Checked up front rather than with an
 -- EXCEPTION block, which would open a subtransaction per row (a 2,000-row
 -- backfill batch would overflow the subtransaction cache).
@@ -74,10 +74,16 @@ SET lock_timeout = '2s';
 
 -- plpgsql resolves types at the first call, not here, so this function can be
 -- created on a server without pgvector (the DO block then skips the trigger).
+-- SET search_path FROM CURRENT pins the path this migration runs with (the
+-- schema the extension and table live in), so `vector` resolves the same way
+-- whoever writes the row and whatever their session's search_path is.
 CREATE OR REPLACE FUNCTION ticket_embeddings_vec_sync() RETURNS trigger
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql
+SET search_path FROM CURRENT
+AS $$
 BEGIN
   IF NEW.embedding IS NULL
+     OR array_ndims(NEW.embedding) IS DISTINCT FROM 1
      OR cardinality(NEW.embedding) <> 256
      OR array_position(NEW.embedding, NULL) IS NOT NULL
      OR 'NaN'::float8 = ANY (NEW.embedding)

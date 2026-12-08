@@ -223,7 +223,11 @@ export default function TicketSearchBox({
   useEffect(() => {
     if (timerRef.current) clearTimeout(timerRef.current);
     const seq = ++seqRef.current;
-    if (q.length < MIN_QUERY) { setResults(null); setConversations(null); setSimilar(null); setSearching(false); return undefined; }
+    // Meaning rows belong to one query: a new search drops them at once (the
+    // render also checks similar.query === q), so the previous query's rows
+    // never sit under the new one while its request is out.
+    setSimilar(null);
+    if (q.length < MIN_QUERY) { setResults(null); setConversations(null); setSearching(false); return undefined; }
     setSearching(true);
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     abortRef.current = controller;
@@ -268,8 +272,6 @@ export default function TicketSearchBox({
             setSimilar({ query: q, rows: data.unavailable?.similar ? [] : (data.sections?.similar || []) });
           })
           .catch(() => { if (seqRef.current === seq) setSimilar({ query: q, rows: [] }); });
-      } else {
-        setSimilar(null);
       }
     }, SEARCH_IDLE_MS);
     return () => {
@@ -288,7 +290,9 @@ export default function TicketSearchBox({
     open();
   }, [currentWorkspace?.id, switchWorkspace]);
 
-  useEffect(() => { setActive(-1); }, [q, results, open]);
+  // Late-arriving meaning rows change the row list too: the highlight starts
+  // over rather than land on a different row than the one the person picked.
+  useEffect(() => { setActive(-1); }, [q, results, open, similar]);
 
   // "Combined into TP-…" (QA 11-09 #5): open the ticket the conversation went to.
   const openSurvivor = useCallback((id, e) => {
@@ -340,14 +344,19 @@ export default function TicketSearchBox({
         setOpen(false);
       } });
     }
-    // Under the keyword ticket sections: meaning matches the keywords missed.
-    for (const t of dedupeSimilar(similar?.rows, (s.tickets || []).slice(0, TICKET_ROWS))) {
-      out.push({ key: `m-${ticketKey(t)}`, kind: 'similar', ticket: t, run: (e) => { setRecent(rememberSearch(q)); openInWorkspace(t, () => onOpenTicket?.(t.id, { newTab: Boolean(e?.metaKey || e?.ctrlKey) })); setOpen(false); } });
-    }
     for (const r of (s.requesters || [])) out.push({ key: `r-${r.id}`, kind: 'requester', requester: r, run: () => { setRecent(rememberSearch(q)); onOpenRequester?.(r); setOpen(false); } });
     for (const a of (s.agents || [])) out.push({ key: `a-${a.id}`, kind: 'agent', agent: a, run: () => { onOpenAgent?.(a); setOpen(false); } });
     for (const d of (s.departments || [])) out.push({ key: `d-${d.name}`, kind: 'department', department: d, run: () => { onFilterDepartment?.(d.name); setOpen(false); } });
     for (const task of (s.tasks || [])) out.push({ key: `k-${task.id}`, kind: 'task', task, run: () => { onOpenTask?.(task); setOpen(false); } });
+    // Last, under every keyword section: meaning matches the keywords missed.
+    // Appended after the other rows so their arrival (it is the slowest
+    // request) never moves a row the person may be on; only rows for THIS
+    // query, never a previous one's.
+    if (similar && similar.query === q) {
+      for (const t of dedupeSimilar(similar.rows, (s.tickets || []).slice(0, TICKET_ROWS))) {
+        out.push({ key: `m-${ticketKey(t)}`, kind: 'similar', ticket: t, run: (e) => { setRecent(rememberSearch(q)); openInWorkspace(t, () => onOpenTicket?.(t.id, { newTab: Boolean(e?.metaKey || e?.ctrlKey) })); setOpen(false); } });
+      }
+    }
     // The scope link (drawn at the top of the panel) is the last stop of the
     // arrow keys, so ↑ from the first result reaches it; Enter switches scope.
     out.push({ key: 'scope', kind: 'scope', run: () => setAllHistory((v) => !v) });
@@ -526,7 +535,7 @@ export default function TicketSearchBox({
                             {row.ticket.assigneeName && <span className="max-w-[120px] truncate">→ {row.ticket.assigneeName}</span>}
                             {row.ticket.status && <StatusPill status={row.ticket.status} size="sm" />}
                           </span>
-                          <span className="shrink-0 text-[11px] italic text-muted-foreground/75">matched by meaning</span>
+                          <span className="hidden shrink-0 text-[11px] italic text-muted-foreground/75 sm:inline">matched by meaning</span>
                         </button>
                         {!row.ticket.workspaceName && <CombinedIntoMark into={row.ticket.combinedInto} onOpen={openSurvivor} className="pr-3" />}
                       </div>

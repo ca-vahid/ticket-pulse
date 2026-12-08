@@ -46,10 +46,11 @@ describe('migration 20261208130000_ticket_embeddings_vec', () => {
   test('a BEFORE INSERT / UPDATE OF embedding trigger keeps vec = embedding::vector and never fails a write', () => {
     expect(code).toMatch(/CREATE OR REPLACE TRIGGER ticket_embeddings_vec_sync BEFORE INSERT OR UPDATE OF embedding ON "ticket_embeddings" FOR EACH ROW EXECUTE FUNCTION ticket_embeddings_vec_sync\(\);/);
     const fn = code.slice(code.indexOf('CREATE OR REPLACE FUNCTION'), code.indexOf('$$;') + 3);
-    expect(fn).toMatch(/LANGUAGE plpgsql/);
+    expect(fn).toMatch(/LANGUAGE plpgsql SET search_path FROM CURRENT AS \$\$/);
     expect(fn).toMatch(/NEW\.vec := NEW\.embedding::vector\(256\);/);
-    // Invalid input gets vec NULL instead of an error: NULL, wrong length, NULL element, NaN, ±Infinity.
+    // Invalid input gets vec NULL instead of an error: NULL, not one-dimensional, wrong length, NULL element, NaN, ±Infinity.
     expect(fn).toMatch(/NEW\.embedding IS NULL/);
+    expect(fn).toMatch(/array_ndims\(NEW\.embedding\) IS DISTINCT FROM 1/);
     expect(fn).toMatch(/cardinality\(NEW\.embedding\) <> 256/);
     expect(fn).toMatch(/array_position\(NEW\.embedding, NULL\) IS NOT NULL/);
     expect(fn).toMatch(/'NaN'::float8 = ANY \(NEW\.embedding\)/);
@@ -99,11 +100,32 @@ describe('migration 20261208130100_ticket_embeddings_vec_hnsw_index', () => {
     expect(INDEX_MIGRATION).toContain('npx prisma migrate resolve --applied 20261208130100_ticket_embeddings_vec_hnsw_index');
     expect(INDEX_MIGRATION).toMatch(/do NOT apply this file to build the index/);
   });
+
+  test('fails fast on locks, and never builds a blocking index on a big table (>10,000 vectors: NOTICE, use the script)', () => {
+    expect(indexCode).toMatch(/^ ?SET lock_timeout = '2s';/);
+    expect(indexCode).toMatch(/RESET lock_timeout;\s*$/);
+    expect(indexCode).toMatch(/c\.relname = 'ticket_embeddings_vec_hnsw_idx'[^;]*\) THEN RETURN;/);
+    const guard = indexCode.indexOf('LIMIT 10001) big) > 10000 THEN RAISE NOTICE');
+    const build = indexCode.indexOf('CREATE INDEX IF NOT EXISTS');
+    expect(guard).toBeGreaterThan(-1);
+    expect(guard).toBeLessThan(build);
+    // (Raw text: the NOTICE string itself contains "--build-index", which the comment stripper would eat.)
+    expect(INDEX_MIGRATION).toMatch(/embed-all-tickets\.mjs --build-index';\s+RETURN;\s+END IF;/);
+  });
+
+  test('no stale migration names anywhere (renamed to 20261208130000 / 20261208130100)', () => {
+    const scriptText = fs.readFileSync(path.join(here, '..', 'scripts', 'embed-all-tickets.mjs'), 'utf8');
+    const serviceText = fs.readFileSync(path.join(here, '..', 'src', 'services', 'semanticSearchService.js'), 'utf8');
+    const embedText = fs.readFileSync(path.join(here, '..', 'src', 'services', 'ticketEmbeddingService.js'), 'utf8');
+    for (const text of [MIGRATION, INDEX_MIGRATION, SCHEMA, scriptText, serviceText, embedText]) {
+      expect(text).not.toMatch(/2026120812\d{4}/);
+    }
+  });
 });
 
 describe('parseArgs', () => {
   test('defaults and flags', () => {
-    expect(parseArgs([])).toMatchObject({ batch: 100, page: 500, tpm: 1_000_000, pauseMs: 200, dry: false, prod: false, fromId: null, max: null, workspace: null });
+    expect(parseArgs([])).toMatchObject({ batch: 100, page: 500, tpm: 600_000, pauseMs: 200, dry: false, prod: false, fromId: null, max: null, workspace: null });
     expect(parseArgs(['--dry', '--workspace', '2'])).toMatchObject({ dry: true, workspace: 2 });
     expect(parseArgs(['--workspace', '1', '--from-id', '51234', '--max', '5000', '--batch', '150', '--tpm', '5000000', '--prod']))
       .toMatchObject({ workspace: 1, fromId: 51234, max: 5000, batch: 150, tpm: 5_000_000, prod: true });
@@ -328,6 +350,16 @@ describe('runEmbedAll', () => {
       .rejects.toThrow(/invalid model/);
   });
 
+  test('a ticket deleted mid-run (P2003, skipped by embedTicketBatch) is counted, not fatal', async () => {
+    const prisma = fakePrisma({ workspaces: [{ id: 1, name: 'IT' }], tickets: [t(2, 1), t(1, 1)] });
+    const embedBatch = jest.fn(async () => ({ embedded: 1, skippedGone: 1, tokens: 2 }));
+    const lines = [];
+    const out = await runEmbedAll({ prisma, embedBatch, contentOf, isCurrent, pauseMs: 0, log: (l) => lines.push(l), sleep: noSleep });
+    expect(out).toMatchObject({ embedded: 1, reason: 'done' });
+    expect(out.workspaces[0].gone).toBe(1);
+    expect(lines.join('\n')).toMatch(/1 deleted mid-run/);
+  });
+
   test('refuses a sandbox workspace outright', async () => {
     await expect(runEmbedAll({ prisma: fakePrisma({ workspaces: [], tickets: [] }), embedBatch: jest.fn(), contentOf, isCurrent, workspace: 7, log: quiet }))
       .rejects.toThrow(/sandbox/);
@@ -350,7 +382,7 @@ describe('runDry', () => {
     expect(out.missing).toBe(110_000);
     expect(out.tokens).toBe(50_000_000);
     expect(out.cost).toBeCloseTo(1.0);
-    expect(out.minutes).toBeCloseTo(50);
+    expect(out.minutes).toBeCloseTo(83.3, 1); // 50M tokens at the default 600k tokens/min
     const [drySqlText, model] = prisma.$queryRawUnsafe.mock.calls[1];
     expect(model).toBe('text-embedding-3-small');
     expect(drySqlText).toMatch(/t\.workspace_id IN \(1, 2\)/);

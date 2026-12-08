@@ -107,7 +107,7 @@ describe('the section', () => {
     expect(text).toMatch(/WITH nearest AS MATERIALIZED \( SELECT e\.ticket_id, e\.workspace_id, e\.vec <=> \?::vector AS distance FROM ticket_embeddings e JOIN tickets t ON t\.id = e\.ticket_id/);
     expect(text).toMatch(/WHERE e\.workspace_id IN \(\?\) AND t\.workspace_id = e\.workspace_id AND e\.model = \? AND e\.vec IS NOT NULL/);
     expect(text).toMatch(/AND t\.is_noise = false AND t\.status NOT IN \('Deleted', 'Spam'\)/);
-    expect(text).toMatch(/ORDER BY distance LIMIT \? \) SELECT ticket_id, workspace_id, 1 - distance AS score FROM nearest ORDER BY distance$/);
+    expect(text).toMatch(/ORDER BY distance LIMIT \? \) SELECT ticket_id, workspace_id, 1 - distance AS score FROM nearest ORDER BY distance \+ 0$/);
     const values = valuesOf(lastSql);
     // Nothing interpolated: the vector, workspace, model and limit are all parameters.
     expect(values[0]).toBe(vectorLiteral(VEC));
@@ -212,14 +212,80 @@ describe('the section', () => {
     expect(prismaMock.$queryRawUnsafe).toHaveBeenCalledTimes(2);
   });
 
-  test('OpenAI failure → empty and unavailable, never an error; then a 30 s backoff without calls', async () => {
+  test('OpenAI failure → empty and unavailable, never an error; 2 outage failures in a row → a 30 s backoff without calls', async () => {
     embedQueryTexts.mockRejectedValue(Object.assign(new Error('Rate limit'), { status: 429 }));
-    const out = await similarTickets(1, 'printer offline');
-    expect(out).toEqual({ rows: [], unavailable: true });
-    expect(warn).toHaveBeenCalledTimes(1);
-    const again = await similarTickets(1, 'scanner jammed');
-    expect(again).toEqual({ rows: [], unavailable: true });
-    expect(embedQueryTexts).toHaveBeenCalledTimes(1);
+    expect(await similarTickets(1, 'printer offline')).toEqual({ rows: [], unavailable: true });
+    // One failure is not an outage yet: the next query still asks.
+    expect(await similarTickets(1, 'scanner jammed')).toEqual({ rows: [], unavailable: true });
+    expect(embedQueryTexts).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledTimes(1); // the backoff starts
+    expect(await similarTickets(1, 'toner low')).toEqual({ rows: [], unavailable: true });
+    expect(embedQueryTexts).toHaveBeenCalledTimes(2);
+  });
+
+  test('a success in between resets the count; 5xx and timeouts count, a 400 never trips the backoff', async () => {
+    embedQueryTexts
+      .mockRejectedValueOnce(Object.assign(new Error('Bad gateway'), { status: 502 }))
+      .mockResolvedValueOnce([VEC])
+      .mockRejectedValueOnce(Object.assign(new Error('Bad gateway'), { status: 502 }))
+      .mockRejectedValueOnce(Object.assign(new Error('too long'), { status: 400 }))
+      .mockRejectedValueOnce(Object.assign(new Error('too long'), { status: 400 }))
+      .mockResolvedValue([VEC]);
+    await embedSearchQuery('q one');
+    await embedSearchQuery('q two'); // success: count back to 0
+    await embedSearchQuery('q three'); // 502: 1
+    await embedSearchQuery('q four'); // 400: not counted
+    await embedSearchQuery('q five'); // 400: not counted
+    expect(await embedSearchQuery('q six')).toBe(VEC); // still asking
+    expect(embedQueryTexts).toHaveBeenCalledTimes(6);
+    expect(semantic.isOutageError({ status: 503 })).toBe(true);
+    expect(semantic.isOutageError(new Error('embeddings call took over 2500 ms'))).toBe(true);
+    expect(semantic.isOutageError({ status: 400 })).toBe(false);
+    expect(semantic.isOutageError({ status: 401 })).toBe(false);
+  });
+
+  test('the text embedded is cut at 500 characters', async () => {
+    await embedSearchQuery(`${'word '.repeat(300)}end`);
+    const sent = embedQueryTexts.mock.calls[0][0][0];
+    expect(sent.length).toBeLessThanOrEqual(semantic.QUERY_MAX_CHARS);
+    expect(sent.endsWith(' ')).toBe(false);
+  });
+
+  test('at most 4 embedding calls in flight across the process; the 5th is unavailable', async () => {
+    const releases = [];
+    embedQueryTexts.mockImplementation(() => new Promise((r) => { releases.push(() => r([VEC])); }));
+    const calls = ['alpha', 'bravo', 'charlie', 'delta'].map((q) => embedSearchQuery(q));
+    expect(await embedSearchQuery('echo')).toBeNull();
+    expect(embedQueryTexts).toHaveBeenCalledTimes(semantic.MAX_CONCURRENT_EMBEDS);
+    releases.forEach((r) => r());
+    await Promise.all(calls);
+    embedQueryTexts.mockResolvedValue([VEC]);
+    expect(await embedSearchQuery('echo')).toBe(VEC); // room again
+  });
+
+  test('per person: 30 embedding calls a minute, cache hits free, others unaffected', async () => {
+    const now = 100_000;
+    for (let i = 0; i < semantic.USER_EMBEDS_PER_MINUTE; i += 1) await embedSearchQuery(`ask ${i}`, { now, userKey: 'Avery@Example.test' });
+    expect(await embedSearchQuery('one too many', { now, userKey: 'avery@example.test' })).toBeNull();
+    expect(await embedSearchQuery('ask 3', { now, userKey: 'avery@example.test' })).toBe(VEC); // cached
+    expect(await embedSearchQuery('someone else', { now, userKey: 'rowan@example.test' })).toBe(VEC);
+    expect(await embedSearchQuery('a minute later', { now: now + 60_001, userKey: 'avery@example.test' })).toBe(VEC);
+  });
+
+  test('the route-level userKey reaches the rate limit through the search', async () => {
+    mockSearch([hit(11, 0.7)]);
+    for (let i = 0; i < semantic.USER_EMBEDS_PER_MINUTE; i += 1) await embedSearchQuery(`warm ${i}`, { userKey: 'jules@example.test' });
+    const out = await globalSearchService.search(1, { q: 'brand new words', types: 'similar', userKey: 'jules@example.test' });
+    expect(out.unavailable).toEqual({ similar: true });
+  });
+
+  test('status lookup fails → the date window alone (no invented open names)', async () => {
+    mockSearch([hit(11, 0.6)]);
+    statusNamesForBase.mockRejectedValue(new Error('registry down'));
+    await similarTickets(1, 'printer offline');
+    const text = textOf(lastSql);
+    expect(text).toMatch(/AND \(\(t\.workspace_id = \? AND t\.created_at >= \?\)\)/);
+    expect(valuesOf(lastSql)).not.toContain('Open');
   });
 
   test('no OpenAI key → unavailable', async () => {

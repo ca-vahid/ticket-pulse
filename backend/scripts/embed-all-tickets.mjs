@@ -38,7 +38,8 @@
  *   node scripts/embed-all-tickets.mjs --build-index         HNSW index CONCURRENTLY, then ANALYZE
  *   --batch 100        tickets per OpenAI request (default 100, at most 500)
  *   --page 500         tickets read per database page (default 500)
- *   --tpm 1000000      token budget per minute (default 1,000,000; raise for a higher OpenAI tier)
+ *   --tpm 600000       token budget per minute (default 600,000: headroom under a 1M-TPM tier
+ *                      for the app's own embedding calls; raise it for a higher tier)
  *   --pause-ms 200     pause between requests (default 200 ms)
  *   --prod             use PROD_DATABASE_URL from scripts/.env.prod
  * Without --prod it uses DATABASE_URL from the environment, else backend/.env.
@@ -58,7 +59,7 @@ export const MAX_CONTENT_CHARS = 6000; // ticketEmbeddingService
 export const DEFAULTS = Object.freeze({
   batch: 100,
   page: 500,
-  tpm: 1_000_000,
+  tpm: 600_000,
   pauseMs: 200,
   fromId: null,
   max: null,
@@ -130,7 +131,7 @@ FROM pg_index i
 JOIN pg_class c ON c.oid = i.indexrelid
 WHERE c.relname = '${INDEX_NAME}'
   AND c.relnamespace = (SELECT n.oid FROM pg_namespace n WHERE n.nspname = current_schema())`;
-// Same name and definition as migration 20261208120100 (the tests compare them).
+// Same name and definition as migration 20261208130100 (the tests compare them).
 export const CREATE_INDEX_SQL = `CREATE INDEX CONCURRENTLY IF NOT EXISTS ${INDEX_NAME} ON ticket_embeddings USING hnsw (vec vector_cosine_ops) WITH (m = 16, ef_construction = 64)`;
 export const DROP_INDEX_SQL = `DROP INDEX CONCURRENTLY IF EXISTS ${INDEX_NAME}`;
 
@@ -289,24 +290,27 @@ export async function sendBatch(batch, { embedBatch, pacer, sleep, log }) {
     await pacer.take(estimated);
     try {
       const result = await embedBatch(batch);
-      return { embedded: Number(result?.embedded || 0), tokens: Number(result?.tokens ?? estimated) || estimated, refused: [] };
+      // skippedGone: tickets deleted mid-run (P2003), skipped by embedTicketBatch.
+      return { embedded: Number(result?.embedded || 0), gone: Number(result?.skippedGone || 0), tokens: Number(result?.tokens ?? estimated) || estimated, refused: [] };
     } catch (err) {
       if (isRefused(err)) {
-        if (batch.length === 1) return { embedded: 0, tokens: 0, refused: [batch[0].id], error: err };
+        if (batch.length === 1) return { embedded: 0, gone: 0, tokens: 0, refused: [batch[0].id], error: err };
         log(`  the API refused a batch of ${batch.length} (${redact(err?.message).slice(0, 140)}); sending them one at a time`);
         let embedded = 0;
+        let gone = 0;
         let tokens = 0;
         const refused = [];
         let lastError = err;
         for (const t of batch) {
           const one = await sendBatch([t], { embedBatch, pacer, sleep, log });
           embedded += one.embedded;
+          gone += one.gone || 0;
           tokens += one.tokens;
           if (one.refused.length) { refused.push(...one.refused); lastError = one.error || lastError; }
         }
         if (refused.length === batch.length) throw lastError;
         if (refused.length) log(`  skipped ticket(s) the API refused: ${refused.join(', ')}`);
-        return { embedded, tokens, refused };
+        return { embedded, gone, tokens, refused };
       }
       if (!isRetryable(err) || attempt >= RETRY_DELAYS_MS.length) throw err;
       const wait = retryDelay(err, attempt);
@@ -353,7 +357,7 @@ export async function runEmbedAll({
     let cursor = startId || MAX_TICKET_ID;
     // Everything at or above resume.fromId in this workspace is done.
     resume = { workspace: ws.id, fromId: startId };
-    const tally = { workspaceId: ws.id, scanned: 0, embedded: 0, empty: 0, current: 0, refused: 0, tokens: 0 };
+    const tally = { workspaceId: ws.id, scanned: 0, embedded: 0, empty: 0, current: 0, refused: 0, gone: 0, tokens: 0 };
     summary.push(tally);
     let pending = [];
     // Flush `pending` in batches; `final` sends the remainder.
@@ -368,6 +372,7 @@ export async function runEmbedAll({
         embedded += result.embedded; tally.embedded += result.embedded;
         tokens += result.tokens; tally.tokens += result.tokens;
         tally.refused += result.refused.length;
+        tally.gone += result.gone || 0;
         // Every ticket at or above the lowest id sent is done (the page is in descending id order).
         const lowest = Math.min(...chunk.map((t) => t.id));
         resume = { workspace: ws.id, fromId: lowest };
@@ -398,12 +403,12 @@ export async function runEmbedAll({
       e.resume = { ...resume };
       throw e;
     }
-    log(`  ws ${ws.id} (${ws.name || 'unnamed'}) done: ${fmt(tally.scanned)} read, ${fmt(tally.embedded)} embedded, ${fmt(tally.current)} already current, ${fmt(tally.empty)} without text${tally.refused ? `, ${fmt(tally.refused)} refused` : ''}`);
+    log(`  ws ${ws.id} (${ws.name || 'unnamed'}) done: ${fmt(tally.scanned)} read, ${fmt(tally.embedded)} embedded, ${fmt(tally.current)} already current, ${fmt(tally.empty)} without text${tally.refused ? `, ${fmt(tally.refused)} refused` : ''}${tally.gone ? `, ${fmt(tally.gone)} deleted mid-run` : ''}`);
     resume = null;
   }
   const elapsed = now() - started;
   log(reason === 'done'
-    ? `Done: ${fmt(embedded)} ticket(s) embedded, ~${fmt(tokens)} tokens (${usd(costOf(tokens))}), ${secs(elapsed)}. Next: --build-index (once), then record migration 20261208120100.`
+    ? `Done: ${fmt(embedded)} ticket(s) embedded, ~${fmt(tokens)} tokens (${usd(costOf(tokens))}), ${secs(elapsed)}. Next: --build-index (once), then record migration 20261208130100.`
     : `Stopped (${reason}) after ${fmt(embedded)} ticket(s), ~${fmt(tokens)} tokens (${usd(costOf(tokens))}).${resume ? ` Resume with ${resumeHint(resume)}, then run once more without --workspace for the workspaces after it.` : ''}`);
   return { embedded, tokens, workspaces: summary, reason, resume };
 }

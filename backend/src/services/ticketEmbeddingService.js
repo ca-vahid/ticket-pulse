@@ -38,6 +38,8 @@ const BACKFILL_NIGHTLY_MAX = 2000;
 // refreshRecent: tickets created in the last 6 hours, missing or edited.
 const RECENT_WINDOW_HOURS = 6;
 const RECENT_SCAN_MAX = 400;
+// ...and FreshService-born tickets edited in that window (created earlier).
+const RECENT_EDITED_MAX = 200;
 // Integration sandboxes (the repo-wide convention, workspaceContactService):
 // never embedded, never searched by meaning.
 export const EMBEDDING_SANDBOX_WORKSPACES = Object.freeze([6, 7, 8, 9]);
@@ -136,29 +138,74 @@ export async function embedQueryTexts(texts, requestOptions = null) {
  * script and the sweeps). `tickets`: [{ id, workspaceId, subject,
  * descriptionText }]. Tickets with no text are skipped. Unlike
  * upsertForTicket this THROWS on an API or database error, so the caller can
- * retry or stop with a resume point. The `vec` column follows through the
- * migration's trigger.
- * → { embedded, skippedEmpty, tokens }
+ * retry or stop with a resume point — except for a ticket deleted while the
+ * batch ran (P2003, its foreign key is gone), which is skipped and counted.
+ * The `vec` column follows through the migration's trigger.
+ * → { embedded, skippedEmpty, skippedGone, tokens }
  */
 export async function embedTicketBatch(tickets) {
   const work = (tickets || [])
     .map((t) => ({ id: Number(t.id), workspaceId: Number(t.workspaceId), content: contentOf(t) }))
     .filter((t) => t.id && t.workspaceId && t.content);
   const skippedEmpty = (tickets || []).length - work.length;
-  if (!work.length) return { embedded: 0, skippedEmpty, tokens: 0 };
+  if (!work.length) return { embedded: 0, skippedEmpty, skippedGone: 0, tokens: 0 };
   const out = await embedTextsWithUsage(work.map((t) => t.content));
   if (!out) throw new Error('OpenAI is not configured (OPENAI_API_KEY is not set)');
   if (out.vectors.length !== work.length) throw new Error(`embeddings API returned ${out.vectors.length} vectors for ${work.length} inputs`);
+  let embedded = 0;
+  let skippedGone = 0;
   for (let i = 0; i < work.length; i += 1) {
     const t = work[i];
     const contentHash = hashOf(t.content);
-    await prisma.ticketEmbedding.upsert({
-      where: { ticketId: t.id },
-      create: { ticketId: t.id, workspaceId: t.workspaceId, embedding: out.vectors[i], model: EMBEDDING_MODEL, contentHash },
-      update: { workspaceId: t.workspaceId, embedding: out.vectors[i], model: EMBEDDING_MODEL, contentHash },
-    });
+    try {
+      await prisma.ticketEmbedding.upsert({
+        where: { ticketId: t.id },
+        create: { ticketId: t.id, workspaceId: t.workspaceId, embedding: out.vectors[i], model: EMBEDDING_MODEL, contentHash },
+        update: { workspaceId: t.workspaceId, embedding: out.vectors[i], model: EMBEDDING_MODEL, contentHash },
+      });
+      embedded += 1;
+    } catch (err) {
+      if (err?.code !== 'P2003') throw err;
+      skippedGone += 1; // the ticket was deleted after it was read
+    }
   }
-  return { embedded: work.length, skippedEmpty, tokens: out.tokens };
+  return { embedded, skippedEmpty, skippedGone, tokens: out.tokens };
+}
+
+/** The embeddings API refused the request (400: e.g. one input over the model's limit). */
+export const isRefusedRequest = (err) => Number(err?.status ?? err?.response?.status) === 400;
+
+/**
+ * embedTicketBatch for the background sweeps: a batch the API refuses as a
+ * whole (400) is retried one ticket at a time and the refused ticket skipped
+ * (logged by id), so one bad ticket never stalls a workspace. If EVERY ticket
+ * is refused the request itself is wrong (model, key scope…) and it throws.
+ * Other errors throw as before. → embedTicketBatch's result + { refused }.
+ */
+export async function embedTicketBatchSkippingRefused(tickets, { embed = embedTicketBatch } = {}) {
+  try {
+    return { ...(await embed(tickets)), refused: [] };
+  } catch (err) {
+    if (!isRefusedRequest(err)) throw err;
+    const sum = { embedded: 0, skippedEmpty: 0, skippedGone: 0, tokens: 0, refused: [] };
+    let lastError = err;
+    for (const t of tickets) {
+      try {
+        const one = await embed([t]);
+        sum.embedded += one.embedded || 0;
+        sum.skippedEmpty += one.skippedEmpty || 0;
+        sum.skippedGone += one.skippedGone || 0;
+        sum.tokens += one.tokens || 0;
+      } catch (oneErr) {
+        if (!isRefusedRequest(oneErr)) throw oneErr;
+        lastError = oneErr;
+        sum.refused.push(Number(t.id));
+      }
+    }
+    if (sum.refused.length && sum.refused.length === tickets.length) throw lastError;
+    if (sum.refused.length) logger.warn(`Embedding: the API refused ticket(s) ${sum.refused.join(', ')} (skipped): ${String(lastError?.message || lastError).slice(0, 160)}`);
+    return sum;
+  }
 }
 
 // ---------- verified-solution vectors (Auto-help P1) ----------
@@ -373,32 +420,17 @@ class TicketEmbeddingService {
     });
 
     let embedded = 0;
+    let refused = 0;
     for (let i = 0; i < missing.length; i += BACKFILL_BATCH) {
       const batch = missing.slice(i, i + BACKFILL_BATCH)
-        .map((t) => ({ id: t.id, content: contentOf(t) }))
-        .filter((t) => t.content);
+        .map((t) => ({ ...t, workspaceId }))
+        .filter((t) => contentOf(t));
       if (!batch.length) continue;
       try {
-        const vectors = await embedTexts(batch.map((t) => t.content));
-        if (!vectors) break;
-        for (let j = 0; j < batch.length; j++) {
-          await prisma.ticketEmbedding.upsert({
-            where: { ticketId: batch[j].id },
-            create: {
-              ticketId: batch[j].id,
-              workspaceId,
-              embedding: vectors[j],
-              model: EMBEDDING_MODEL,
-              contentHash: hashOf(batch[j].content),
-            },
-            update: {
-              embedding: vectors[j],
-              model: EMBEDDING_MODEL,
-              contentHash: hashOf(batch[j].content),
-            },
-          });
-          embedded++;
-        }
+        // A refused ticket (400) is skipped; the rest of the batch still goes.
+        const result = await embedTicketBatchSkippingRefused(batch);
+        embedded += result.embedded;
+        refused += result.refused.length;
       } catch (err) {
         logger.warn(`Embedding backfill batch failed for workspace ${workspaceId}: ${err.message}`);
         break; // rate-limit or outage — the next sweep resumes
@@ -408,7 +440,7 @@ class TicketEmbeddingService {
       }
     }
     if (embedded > 0) logger.info(`Embedding backfill: ${embedded} tickets embedded in workspace ${workspaceId}`);
-    return { embedded, scanned: missing.length };
+    return { embedded, scanned: missing.length, ...(refused ? { refused } : {}) };
   }
 
   /**
@@ -419,29 +451,50 @@ class TicketEmbeddingService {
    * FreshService sync and fast lane, the webhook, mailbox intake, the public
    * API, and a FreshService-born ticket whose description arrives after its
    * first sync. Native create/edit still embed at once (_refreshEmbedding).
-   * One API request per BACKFILL_BATCH tickets; stops on the first failure
-   * (the next run picks the rest up). Never throws.
+   *
+   * Edited OLDER tickets too: a FreshService-born ticket changed in
+   * FreshService in the same window (freshservice_updated_at, indexed — the
+   * app's own updated_at has no index and moves on every status change) is
+   * re-read, up to RECENT_EDITED_MAX, and re-embedded only when its content
+   * hash changed. TicketPulse-born edits are re-embedded where they are saved.
+   *
+   * One API request per BACKFILL_BATCH tickets; a ticket the API refuses is
+   * skipped (the rest still go); stops on any other failure (the next run
+   * picks the rest up). Never throws.
    */
-  async refreshRecent(workspaceId, { hours = RECENT_WINDOW_HOURS, max = RECENT_SCAN_MAX, now = new Date() } = {}) {
+  async refreshRecent(workspaceId, {
+    hours = RECENT_WINDOW_HOURS, max = RECENT_SCAN_MAX, editedMax = RECENT_EDITED_MAX, now = new Date(),
+  } = {}) {
     if (!isEmbeddingConfigured()) return { embedded: 0, skipped: 'unconfigured' };
     if (isEmbeddingSandbox(workspaceId)) return { embedded: 0, skipped: 'sandbox' };
     let embedded = 0;
     try {
       const since = new Date(now.getTime() - hours * 3600 * 1000);
-      const recent = await prisma.ticket.findMany({
-        where: { workspaceId, createdAt: { gte: since }, status: { notIn: NO_EMBED_STATUSES } },
-        orderBy: { createdAt: 'desc' },
-        take: max,
-        select: {
-          id: true, subject: true, descriptionText: true,
-          embedding: { select: { model: true, contentHash: true } },
-        },
-      });
+      const select = {
+        id: true, subject: true, descriptionText: true,
+        embedding: { select: { model: true, contentHash: true } },
+      };
+      const [created, edited] = await Promise.all([
+        prisma.ticket.findMany({
+          where: { workspaceId, createdAt: { gte: since }, status: { notIn: NO_EMBED_STATUSES } },
+          orderBy: { createdAt: 'desc' },
+          take: max,
+          select,
+        }),
+        prisma.ticket.findMany({
+          where: { workspaceId, freshserviceUpdatedAt: { gte: since }, createdAt: { lt: since }, status: { notIn: NO_EMBED_STATUSES } },
+          orderBy: { freshserviceUpdatedAt: 'desc' },
+          take: editedMax,
+          select,
+        }),
+      ]);
+      const seen = new Set();
+      const recent = [...created, ...(edited || [])].filter((t) => (seen.has(t.id) ? false : seen.add(t.id)));
       const due = recent
         .map((t) => ({ ...t, workspaceId, content: contentOf(t) }))
         .filter((t) => t.content && !embeddingIsCurrent(t.embedding, t.content));
       for (let i = 0; i < due.length; i += BACKFILL_BATCH) {
-        const result = await embedTicketBatch(due.slice(i, i + BACKFILL_BATCH));
+        const result = await embedTicketBatchSkippingRefused(due.slice(i, i + BACKFILL_BATCH));
         embedded += result.embedded;
       }
       if (embedded > 0) logger.info(`Embedding refresh: ${embedded} new or edited ticket(s) embedded in workspace ${workspaceId}`);

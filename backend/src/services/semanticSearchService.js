@@ -16,21 +16,24 @@ import {
  *
  * The query text is embedded the way tickets are (text-embedding-3-small,
  * 256 dims), then the HNSW index on ticket_embeddings.vec (migrations
- * 20261208120000 / 20261208120100) returns the nearest tickets by cosine
+ * 20261208130000 / 20261208130100) returns the nearest tickets by cosine
  * distance, filtered by the SAME scope rules as the ticket section
  * (listTickets as globalSearchService._tickets calls it):
  *   - the caller's workspace, or every workspace of the "All my workspaces"
  *     scope (the route resolves which ones the caller may see), minus the
  *     integration sandboxes;
- *   - no noise (is_noise = false: grouped copies included, as in the list);
+ *   - no noise (is_noise = false, so grouped copies, which carry is_noise,
+ *     are left out too — exactly as in the keyword ticket section);
  *   - never Deleted / Spam;
  *   - open work + tickets created in the last 12 months, unless "Search all
- *     history" (history=all) — open = the workspace's Open + Pending bases.
+ *     history" (history=all) — open = the workspace's Open + Pending bases
+ *     (no fallback names: if the status lookup fails, the date window alone).
  *
  * Never an error: no key, a slow or failing embeddings call, a missing column
  * or index (before the migration / the CONCURRENTLY build), or a failing
- * query all give an empty section; the embeddings failure says
- * `unavailable: true` so the UI can stay quiet.
+ * query all give an empty section; when the embeddings call could not be
+ * made (failure, backoff, too many calls at once, the person's rate limit)
+ * it says `unavailable: true` so the UI can stay quiet.
  */
 
 export const SIMILAR_MIN_QUERY_LENGTH = 3;
@@ -48,9 +51,19 @@ export const SIMILAR_EF_SEARCH = 60;
 export const QUERY_EMBED_TIMEOUT_MS = 2500;
 export const QUERY_CACHE_MAX = 500;
 export const QUERY_CACHE_TTL_MS = 10 * 60_000;
-// After an embeddings failure, skip the API for this long (search runs on
-// every pause in typing; an outage must not cost 2.5 s per keystroke).
+// A search box query, not a document: the text embedded is cut here.
+export const QUERY_MAX_CHARS = 500;
+// After this many CONSECUTIVE outage-type failures (429, 5xx, timeout,
+// network) skip the API for EMBED_FAILURE_BACKOFF_MS (search runs on every
+// pause in typing; an outage must not cost 2.5 s per keystroke). A 4xx such
+// as a 400 is about that one query and never trips it.
+export const EMBED_FAILURES_BEFORE_BACKOFF = 2;
 export const EMBED_FAILURE_BACKOFF_MS = 30_000;
+// Process-wide: at most this many query-embedding calls in flight; more → unavailable.
+export const MAX_CONCURRENT_EMBEDS = 4;
+// Per person: at most this many query-embedding calls (cache misses) a minute.
+export const USER_EMBEDS_PER_MINUTE = 30;
+const USER_RATE_MAX_KEYS = 2000;
 export const VEC_INDEX = 'ticket_embeddings_vec_hnsw_idx';
 const READY_TTL_MS = 60_000;
 const RECENT_HISTORY_WINDOW = '365d';
@@ -68,9 +81,33 @@ export const VEC_READY_SQL = `SELECT
 
 const queryCache = new Map(); // normalized text -> { vec, at } (Map order = LRU order)
 const inFlight = new Map(); // normalized text -> Promise<vec|null>
+const userCalls = new Map(); // user key -> timestamps of embedding calls in the last minute
 let embedDownUntil = 0;
+let consecutiveOutages = 0;
 let vecReady = null; // { on, at }
 let lastWarnAt = 0;
+
+/** A failure that says the API is down or throttling (not "this query is bad"). */
+export function isOutageError(err) {
+  const status = Number(err?.status ?? err?.response?.status);
+  if (status === 429 || (status >= 500 && status < 600)) return true;
+  if (Number.isFinite(status) && status > 0) return false;
+  // No HTTP status: a timeout (ours or the SDK's) or a network error.
+  return true;
+}
+
+/** May this person make another embeddings call now? Records it when yes. */
+function userMayCall(userKey, now) {
+  if (!userKey) return true;
+  const key = String(userKey).toLowerCase();
+  const recent = (userCalls.get(key) || []).filter((at) => now - at < 60_000);
+  if (recent.length >= USER_EMBEDS_PER_MINUTE) { userCalls.set(key, recent); return false; }
+  recent.push(now);
+  userCalls.delete(key); // re-insert: oldest keys go first when the map is full
+  if (userCalls.size >= USER_RATE_MAX_KEYS) userCalls.delete(userCalls.keys().next().value);
+  userCalls.set(key, recent);
+  return true;
+}
 
 const warnOncePerMinute = (message) => {
   if (Date.now() - lastWarnAt < 60_000) return;
@@ -78,9 +115,9 @@ const warnOncePerMinute = (message) => {
   logger.warn(message);
 };
 
-/** The cache key and the text embedded: whitespace collapsed, case kept for the API, folded for the key. */
+/** The cache key and the text embedded: whitespace collapsed, cut at 500 characters, case kept for the API, folded for the key. */
 export function normalizeQuery(q) {
-  return String(q || '').replace(/\s+/g, ' ').trim();
+  return String(q || '').replace(/\s+/g, ' ').trim().slice(0, QUERY_MAX_CHARS).trim();
 }
 
 function cacheGet(key, now) {
@@ -108,10 +145,13 @@ function withTimeout(promise, ms) {
 
 /**
  * The query's vector: LRU cache (500 queries, 10 minutes), one in-flight call
- * per text, 2.5 s timeout, no retries. null = unavailable (no key, failure,
- * timeout, or the backoff after a recent failure). Never throws.
+ * per text, at most MAX_CONCURRENT_EMBEDS calls at once and
+ * USER_EMBEDS_PER_MINUTE per person (cache hits are free), 2.5 s timeout, no
+ * retries. null = unavailable (no key, failure, timeout, the backoff after
+ * repeated outage failures, the process or the person at their limit).
+ * Never throws.
  */
-export async function embedSearchQuery(q, { now = Date.now() } = {}) {
+export async function embedSearchQuery(q, { now = Date.now(), userKey = null } = {}) {
   const text = normalizeQuery(q);
   if (!text) return null;
   const key = text.toLowerCase();
@@ -119,19 +159,31 @@ export async function embedSearchQuery(q, { now = Date.now() } = {}) {
   if (cached) return cached;
   if (!isEmbeddingConfigured() || now < embedDownUntil) return null;
   if (inFlight.has(key)) return inFlight.get(key);
+  if (inFlight.size >= MAX_CONCURRENT_EMBEDS) return null;
+  if (!userMayCall(userKey, now)) return null;
   const call = (async () => {
     try {
       const vectors = await withTimeout(
         embedQueryTexts([text], { timeout: QUERY_EMBED_TIMEOUT_MS, maxRetries: 0 }),
         QUERY_EMBED_TIMEOUT_MS,
       );
+      consecutiveOutages = 0;
       const vec = vectors?.[0];
       if (!Array.isArray(vec) || vec.length !== EMBEDDING_DIMENSIONS || !vec.every(Number.isFinite)) return null;
       cacheSet(key, vec, now);
       return vec;
     } catch (err) {
-      embedDownUntil = Date.now() + EMBED_FAILURE_BACKOFF_MS;
-      warnOncePerMinute(`Similar-meaning search: query embedding failed, section unavailable for ${EMBED_FAILURE_BACKOFF_MS / 1000} s (${String(err?.message || err).slice(0, 160)})`);
+      const reason = String(err?.message || err).slice(0, 160);
+      if (isOutageError(err)) {
+        consecutiveOutages += 1;
+        if (consecutiveOutages >= EMBED_FAILURES_BEFORE_BACKOFF) {
+          embedDownUntil = Date.now() + EMBED_FAILURE_BACKOFF_MS;
+          consecutiveOutages = 0;
+          warnOncePerMinute(`Similar-meaning search: query embedding failed ${EMBED_FAILURES_BEFORE_BACKOFF} times in a row, section unavailable for ${EMBED_FAILURE_BACKOFF_MS / 1000} s (${reason})`);
+        }
+      } else {
+        warnOncePerMinute(`Similar-meaning search: the embeddings API refused a query (${reason})`);
+      }
       return null;
     } finally {
       inFlight.delete(key);
@@ -171,8 +223,11 @@ export function vectorLiteral(vec) {
  * primary key, filtered, LIMIT. With hnsw.iterative_scan = relaxed_order the
  * scan continues past filtered-out rows, and rows can come back slightly out
  * of order — hence the MATERIALIZED inner query and the outer ORDER BY (the
- * pgvector-documented pattern). For a small workspace the planner may skip
- * the index and sort that workspace's rows exactly; same answer.
+ * pgvector-documented pattern). The outer sort is `distance + 0`, an
+ * expression rather than the bare column, so no planner (PG 17 included) can
+ * treat the CTE's ordering as already satisfying it and skip the re-sort.
+ * For a small workspace the planner may skip the index and sort that
+ * workspace's rows exactly; same answer.
  */
 export function buildSimilarSql({ workspaceIds, queryVector, windows = null, limit = SIMILAR_CANDIDATES }) {
   const q = Prisma.sql`${queryVector}::vector`;
@@ -198,22 +253,29 @@ export function buildSimilarSql({ workspaceIds, queryVector, windows = null, lim
     )
     SELECT ticket_id, workspace_id, 1 - distance AS score
     FROM nearest
-    ORDER BY distance`;
+    ORDER BY distance + 0`;
 }
 
+/**
+ * The workspace's Open + Pending names, exactly what listTickets' window
+ * reads. No invented fallback: if the lookup fails or finds none, the window
+ * is the date alone (buildSimilarSql's no-names branch).
+ */
 async function openNamesOf(workspaceId) {
   try {
     const names = await statusService.statusNamesForBase(workspaceId, ['Open', 'Pending']);
-    if (Array.isArray(names) && names.length) return names;
-  } catch { /* fall through */ }
-  return ['Open', 'Pending'];
+    if (Array.isArray(names)) return names;
+  } catch { /* the date window alone */ }
+  return [];
 }
 
-/** Test hook: forget the query cache, the backoff and the readiness check. */
+/** Test hook: forget the query cache, the backoff, the rate limits and the readiness check. */
 export function _resetSemanticSearch() {
   queryCache.clear();
   inFlight.clear();
+  userCalls.clear();
   embedDownUntil = 0;
+  consecutiveOutages = 0;
   vecReady = null;
   lastWarnAt = 0;
 }
@@ -223,8 +285,11 @@ export function _resetSemanticSearch() {
  * otherwise the one workspace. → { rows, unavailable? } where rows are shaped
  * like the ticket section's rows plus `score` (0–1, higher = closer), and
  * carry workspaceId/workspaceName when the search spans workspaces.
+ * `userKey` (the signed-in person's e-mail) feeds the per-person rate limit.
  */
-export async function similarTickets(workspaceId, q, { workspaceIds = null, allHistory = false, now = new Date() } = {}) {
+export async function similarTickets(workspaceId, q, {
+  workspaceIds = null, allHistory = false, now = new Date(), userKey = null,
+} = {}) {
   const empty = { rows: [] };
   const text = normalizeQuery(q);
   if (text.length < SIMILAR_MIN_QUERY_LENGTH) return empty;
@@ -234,7 +299,7 @@ export async function similarTickets(workspaceId, q, { workspaceIds = null, allH
   if (!scopes.length) return empty;
   // No column/index yet (before the migration or the CONCURRENTLY build): quietly empty, no API call.
   if (!(await vecSearchReady())) return empty;
-  const vec = await embedSearchQuery(text);
+  const vec = await embedSearchQuery(text, { userKey });
   if (!vec) return { rows: [], unavailable: true };
 
   let hits;

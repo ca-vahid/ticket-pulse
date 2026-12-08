@@ -358,9 +358,10 @@ describe('TicketSearchBox', () => {
 
   // Semantic search (8 Dec 2026): "Similar meaning" — invented tickets only.
   describe('Similar meaning', () => {
-    const keyword = { data: { sections: { tickets: [
-      { id: 501, displayRef: 'TP-501', subject: 'Laptop will not power on', status: 'Open', requesterName: 'Avery Quill' },
-    ] }, totals: { tickets: 1 } } };
+    const keyword = { data: { sections: {
+      tickets: [{ id: 501, displayRef: 'TP-501', subject: 'Laptop will not power on', status: 'Open', requesterName: 'Avery Quill' }],
+      requesters: [{ id: 61, name: 'Laptop Loaner Desk', email: 'loaners@example.test', ticketCount: 3 }],
+    }, totals: { tickets: 1 } } };
     const similarRows = [
       { id: 501, displayRef: 'TP-501', subject: 'Laptop will not power on', status: 'Open', score: 0.71 }, // already a keyword hit
       { id: 777, displayRef: 'TP-777', subject: 'Notebook dead after the weekend', status: 'Closed', requesterName: 'Rowan Pike', score: 0.62 },
@@ -398,12 +399,58 @@ describe('TicketSearchBox', () => {
       expect(rows[0]).toHaveTextContent('Notebook dead after the weekend');
       expect(rows[0]).toHaveTextContent('matched by meaning');
       expect(rows[1]).toHaveTextContent('Computer does not start');
-      // Under the keyword ticket sections: after "View all", before nothing else here.
+      // Last: under every keyword section, people included, so its late
+      // arrival never moves a row above it.
       const options = resultOptions(panel).map((o) => o.textContent);
       const viewAll = options.findIndex((t) => /View all/.test(t));
+      const requester = options.findIndex((t) => /3 tickets →/.test(t));
       const firstSimilar = options.findIndex((t) => /Notebook dead/.test(t));
       expect(viewAll).toBeGreaterThan(-1);
-      expect(firstSimilar).toBeGreaterThan(viewAll);
+      expect(requester).toBeGreaterThan(viewAll);
+      expect(firstSimilar).toBeGreaterThan(requester);
+      expect(firstSimilar).toBe(options.length - 2);
+    });
+
+    test("a new query never shows the previous query's meaning rows while its own request is out", async () => {
+      const pending = {};
+      apiMock.searchAPI.global.mockImplementation(byType((q) => (q === 'laptop dead'
+        ? Promise.resolve({ data: { sections: { similar: similarRows } } })
+        : new Promise((r) => { pending[q] = () => r({ data: { sections: { similar: [{ id: 901, displayRef: 'TP-901', subject: 'Payroll export empty', status: 'Open' }] } } }); }))));
+      render(<Harness withSimilar />);
+      const box = screen.getByRole('combobox', { name: 'Search tickets' });
+      fireEvent.change(box, { target: { value: 'laptop dead' } });
+      await screen.findByText('Notebook dead after the weekend', {}, { timeout: SEARCH_IDLE_MS + 2000 });
+      fireEvent.change(box, { target: { value: 'payroll export' } });
+      // Gone at once, and still gone once the new keyword results are in.
+      expect(screen.queryByText('Notebook dead after the weekend')).not.toBeInTheDocument();
+      await waitFor(() => expect(pending['payroll export']).toBeDefined(), { timeout: SEARCH_IDLE_MS + 2000 });
+      expect(screen.queryByText('Similar meaning')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('similar-row')).not.toBeInTheDocument();
+      pending['payroll export']();
+      expect(await screen.findByText('Payroll export empty')).toBeInTheDocument();
+      expect(screen.queryByText('Notebook dead after the weekend')).not.toBeInTheDocument();
+    });
+
+    test('rows arriving late reset the highlight, so Enter never opens a row the person did not pick', async () => {
+      let release;
+      apiMock.searchAPI.global.mockImplementation(byType(() => new Promise((r) => { release = () => r({ data: { sections: { similar: similarRows } } }); })));
+      const onOpenTicket = vi.fn(); const onApply = vi.fn(); const onOpenRequester = vi.fn();
+      render(<Harness withSimilar onOpenTicket={onOpenTicket} onApply={onApply} onOpenRequester={onOpenRequester} />);
+      const box = screen.getByRole('combobox', { name: 'Search tickets' });
+      fireEvent.change(box, { target: { value: 'laptop dead' } });
+      await screen.findByText('3 tickets →', {}, { timeout: SEARCH_IDLE_MS + 2000 });
+      await waitFor(() => expect(release).toBeDefined());
+      // ↑ from nothing = the last stop (the scope link) — the row the meaning rows would push down.
+      fireEvent.keyDown(box, { key: 'ArrowUp' });
+      expect(screen.getByTestId('search-scope-link')).toHaveAttribute('aria-selected', 'true');
+      release();
+      await screen.findByText('Notebook dead after the weekend');
+      expect(screen.getByTestId('search-scope-link')).toHaveAttribute('aria-selected', 'false');
+      expect(screen.getAllByRole('option').some((o) => o.getAttribute('aria-selected') === 'true')).toBe(false);
+      fireEvent.keyDown(box, { key: 'Enter' });
+      expect(onOpenTicket).not.toHaveBeenCalled();
+      expect(onOpenRequester).not.toHaveBeenCalled();
+      expect(onApply).toHaveBeenCalledWith('laptop dead');
     });
 
     test('unavailable (or a failed request) shows nothing — no heading, no error', async () => {
@@ -433,7 +480,8 @@ describe('TicketSearchBox', () => {
       const box = screen.getByRole('combobox', { name: 'Search tickets' });
       fireEvent.change(box, { target: { value: 'laptop dead' } });
       await screen.findByText('Notebook dead after the weekend', {}, { timeout: SEARCH_IDLE_MS + 2000 });
-      // rows: ticket TP-501, view-all, similar TP-777, similar #300778
+      // rows: ticket TP-501, view-all, requester, similar TP-777, similar #300778
+      fireEvent.keyDown(box, { key: 'ArrowDown' });
       fireEvent.keyDown(box, { key: 'ArrowDown' });
       fireEvent.keyDown(box, { key: 'ArrowDown' });
       fireEvent.keyDown(box, { key: 'ArrowDown' });

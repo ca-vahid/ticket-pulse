@@ -362,7 +362,7 @@ class GlobalSearchService {
    *   scope switch) runs the ticket / conversation / task sections across every
    *   workspace the caller may see, tagging rows with their workspace.
    */
-  async search(workspaceId, { q, types, workspaceIds = null, history = 'recent' } = {}) {
+  async search(workspaceId, { q, types, workspaceIds = null, history = 'recent', userKey = null } = {}) {
     const query = String(q || '').trim();
     const wanted = parseSearchTypes(types);
     const sections = {};
@@ -391,7 +391,7 @@ class GlobalSearchService {
         const opts = { allHistory };
         return across ? this._acrossWorkspaces(scopes, (ws) => this._conversations(ws, query, opts)) : this._conversations(workspaceId, query, opts);
       },
-      similar: () => this._similar(workspaceId, query, { allHistory, workspaceIds: across ? scopes : null }),
+      similar: () => this._similar(workspaceId, query, { allHistory, workspaceIds: across ? scopes : null, userKey }),
     };
     const results = await Promise.all(wanted.map((section) => runners[section]()));
     const totals = {};
@@ -518,10 +518,10 @@ class GlobalSearchService {
    * it in. Never throws; { rows: [], unavailable: true } when the embeddings
    * call is down. Rows carry `score` and no `total` (no count is shown).
    */
-  async _similar(workspaceId, q, { allHistory = false, workspaceIds = null } = {}) {
+  async _similar(workspaceId, q, { allHistory = false, workspaceIds = null, userKey = null } = {}) {
     try {
       const { similarTickets } = await import('./semanticSearchService.js');
-      return await similarTickets(workspaceId, q, { allHistory, workspaceIds });
+      return await similarTickets(workspaceId, q, { allHistory, workspaceIds, userKey });
     } catch {
       return { rows: [], unavailable: true };
     }
