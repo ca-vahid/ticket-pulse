@@ -158,7 +158,7 @@ describe('QA 11-05 #4: back to the filtered list after Close', () => {
   test('the next-ticket arrow carries the return address along', async () => {
     sessionStorage.setItem('tp_ticket_nav', JSON.stringify([501, 502]));
     await renderAt(FROM);
-    fireEvent.click(screen.getByRole('button', { name: 'Next ticket in queue' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next ticket' }));
     await waitFor(() => expect(apiOverrides.get).toHaveBeenCalledWith(502, expect.anything()));
     await screen.findByRole('region', { name: 'Ticket description' });
     const list = await closeTicket();

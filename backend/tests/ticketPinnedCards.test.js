@@ -130,9 +130,10 @@ describe('ticketService.getTicket pinnedCards serialization', () => {
     expect(result.pinnedCards).toEqual([
       { id: 41, kind: 'field_card', payload: CARD.payload, createdAt: CARD.createdAt },
     ]);
-    // Active-only + select shape enforced at the query.
+    // Active-only + select shape enforced at the query. Pinned internal notes
+    // (kind 'note', QA 12-07 #1) never ride here: API v1 reads this shape.
     expect(prismaMock.ticketPinnedCard.findMany).toHaveBeenCalledWith({
-      where: { ticketId: 100, dismissedAt: null },
+      where: { ticketId: 100, dismissedAt: null, kind: { not: 'note' } },
       orderBy: { id: 'asc' },
       select: { id: true, kind: true, payload: true, createdAt: true },
     });

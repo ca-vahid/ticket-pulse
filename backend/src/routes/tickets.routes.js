@@ -410,7 +410,12 @@ router.get('/meta', asyncHandler(async (req, res) => {
     .then(({ getMode }) => getMode(req.workspaceId))
     .catch(() => 'connected');
   const freshserviceEnabled = freshserviceMode === 'connected' || freshserviceMode === 'shadow';
-  res.json({ success: true, data: { ...meta, ...(technicians ? { technicians } : {}), ...(statuses ? { statuses } : {}), resolvedRetired, freshserviceEnabled, freshserviceMode, actor: req.ticketActor, ...(replyGreeting ? { replyGreeting } : {}) } });
+  // QA 12-07 #1: whether agents may pin internal notes here (composer toggle,
+  // the note menu). Cached lookup; a read error means off.
+  const pinnedNotesEnabled = await import('../services/ticketPinnedNoteService.js')
+    .then(({ default: svc }) => svc.isEnabled(req.workspaceId))
+    .catch(() => false);
+  res.json({ success: true, data: { ...meta, ...(technicians ? { technicians } : {}), ...(statuses ? { statuses } : {}), resolvedRetired, freshserviceEnabled, freshserviceMode, pinnedNotesEnabled, actor: req.ticketActor, ...(replyGreeting ? { replyGreeting } : {}) } });
 }));
 
 // Stat cards: several tabs (and the page + its refresh) asked at the same
@@ -1615,6 +1620,29 @@ router.put('/auto-close-settings', asyncHandler(async (req, res) => {
   res.json({ success: true, data: await autoClose.pageContext(req.workspaceId) });
 }));
 
+// ----------------------------- Pinned notes (QA 12-07 #1)
+// The workspace switch that lets agents pin an internal note to the top of a
+// ticket (ticketPinnedNoteService). Read by anyone on tickets (it also rides
+// /meta), written by admins.
+
+router.get('/pinned-notes-settings', asyncHandler(async (req, res) => {
+  const { default: pinnedNotes, MAX_PINNED_NOTES } = await import('../services/ticketPinnedNoteService.js');
+  const settings = await pinnedNotes.getSettings(req.workspaceId);
+  res.json({ success: true, data: { ...settings, maxPerTicket: MAX_PINNED_NOTES } });
+}));
+
+router.put('/pinned-notes-settings', asyncHandler(async (req, res) => {
+  const actor = req.ticketActor;
+  if (!(actor?.role === 'admin' || actor?.workspaceRole === 'admin')) {
+    return res.status(403).json({ success: false, message: 'Changing pinned notes requires admin access.' });
+  }
+  if (typeof req.body?.enabled !== 'boolean') throw new ValidationError('enabled must be true or false');
+  const { default: pinnedNotes, MAX_PINNED_NOTES } = await import('../services/ticketPinnedNoteService.js');
+  const saved = await pinnedNotes.setSettings(req.workspaceId, { enabled: req.body.enabled }, actor);
+  logger.info(`Pinned notes ${saved.enabled ? 'ON' : 'OFF'} for workspace ${req.workspaceId} by ${actor?.email || 'unknown'}`);
+  res.json({ success: true, data: { ...saved, maxPerTicket: MAX_PINNED_NOTES } });
+}));
+
 // "This reply looks like a new request": the suggestion waiting on a ticket,
 // and the two answers. Anyone on the ticket can keep the reply where it is;
 // splitting needs the same access as the Split action.
@@ -2146,6 +2174,27 @@ router.get('/:id', asyncHandler(async (req, res) => {
       ticket.workflowRuns = await import('../services/ticketWorkflowRunsService.js')
         .then(({ listTicketWorkflowRuns }) => listTicketWorkflowRuns(ticketId))
         .catch(() => []);
+    }
+    // QA 12-07 #1: pinned internal notes, from the live entries. Only this
+    // internal route ships them (everyone who reaches it sees the private
+    // thread anyway); getTicket leaves them out of pinnedCards, so API v1,
+    // the peek preview and the public token pages never carry them. [] when
+    // the workspace switch is off.
+    if (ticket) {
+      ticket.pinnedNotes = await import('../services/ticketPinnedNoteService.js')
+        .then(({ default: pinnedNotes }) => pinnedNotes.listForTicket(ticketId, req.workspaceId))
+        .catch(() => []);
+    }
+    // QA 12-07 #2: who wrote the ticket in Ticket Pulse, when that was an agent
+    // other than the requester (the header says "by <agent>" only then).
+    if (ticket?.createdByTechId) {
+      const creator = await Promise.resolve()
+        .then(() => prisma.technician.findFirst({
+          where: { id: ticket.createdByTechId, workspaceId: req.workspaceId },
+          select: { id: true, name: true, email: true },
+        }))
+        .catch(() => null);
+      if (creator) ticket.createdByAgent = creator;
     }
     res.json({ success: true, data: ticket });
   } catch (err) {
@@ -2759,6 +2808,24 @@ router.patch('/:id/notes/:entryId', asyncHandler(async (req, res) => {
     { bodyHtml: req.body?.bodyHtml, bodyText: req.body?.bodyText },
     req.ticketActor,
   );
+  res.json({ success: true, data: result });
+}));
+
+// Pin / unpin an internal note (QA 12-07 #1). The same people as adding a
+// note (native ticketing on; the app-wide guard refuses read-only roles and
+// the service refuses them again), behind the workspace's pinned-notes switch
+// (403 when off). 400 for anything but an internal note, 404 for a note of
+// another ticket, 409 past five pinned notes. Both origins: a pin is Ticket
+// Pulse's own, nothing is written to FreshService.
+router.post('/:id/pinned-notes', requireNativeTicketing, asyncHandler(async (req, res) => {
+  const { default: pinnedNotes } = await import('../services/ticketPinnedNoteService.js');
+  const result = await pinnedNotes.pin(parseTicketId(req), req.workspaceId, req.body?.entryId, req.ticketActor);
+  res.status(result.alreadyPinned ? 200 : 201).json({ success: true, data: result });
+}));
+
+router.delete('/:id/pinned-notes/:entryId', requireNativeTicketing, asyncHandler(async (req, res) => {
+  const { default: pinnedNotes } = await import('../services/ticketPinnedNoteService.js');
+  const result = await pinnedNotes.unpin(parseTicketId(req), req.workspaceId, req.params.entryId, req.ticketActor);
   res.json({ success: true, data: result });
 }));
 

@@ -3581,9 +3581,12 @@ class TicketService {
         // 4.4.08: displayName / originalName / nameSource / nameDetails.
         .then((rows) => (Array.isArray(rows) ? rows.map(withAttachmentNameFields) : rows)),
       // Active pinned workflow cards (field cards) — dismissed ones stay in the
-      // table for re-run bookkeeping but never ship to the client.
+      // table for re-run bookkeeping but never ship to the client. Pinned
+      // internal notes (kind 'note', QA 12-07 #1) never ride here: this shape
+      // also feeds API v1 and the peek preview. The ticket page gets them as
+      // `pinnedNotes` (ticketPinnedNoteService.listForTicket).
       prisma.ticketPinnedCard.findMany({
-        where: { ticketId: ticket.id, dismissedAt: null },
+        where: { ticketId: ticket.id, dismissedAt: null, kind: { not: 'note' } },
         orderBy: { id: 'asc' },
         select: { id: true, kind: true, payload: true, createdAt: true },
       }),

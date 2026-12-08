@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Archive, ArrowDown, ArrowUp, CalendarClock, Check, Eye, EyeOff, FileText, FormInput, Globe as GlobeGlyph, Hand, LayoutGrid, Layers, Loader2, Mail, Pencil, Plus, RefreshCw, Repeat, RotateCcw, Search, Sparkles, Star, StickyNote, Tag as TagGlyph, Timer, Trash2, Users, Wand2 } from 'lucide-react';
+import { AlertTriangle, Archive, ArrowDown, ArrowUp, CalendarClock, Check, Eye, EyeOff, FileText, FormInput, Globe as GlobeGlyph, Hand, LayoutGrid, Layers, Loader2, Mail, Pencil, Pin, Plus, RefreshCw, Repeat, RotateCcw, Search, Sparkles, Star, StickyNote, Tag as TagGlyph, Timer, Trash2, Users, Wand2 } from 'lucide-react';
 import { GREETING_PLACEHOLDERS, fillGreetingPlaceholders } from '../../utils/replyGreeting';
 import { settingsAPI, ticketsAPI, workspaceAPI } from '../../services/api';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
@@ -2239,6 +2239,63 @@ export function AdditionalRequestersSection() {
   );
 }
 
+/**
+ * Pinned notes (QA 12-07 #1): the workspace switch that lets agents pin an
+ * internal note to the top of a ticket, under the description. Default OFF.
+ * Admins change it; the server refuses anyone else.
+ */
+export function PinnedNotesSection() {
+  const [enabled, setEnabled] = useState(null); // null = loading
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  useEffect(() => {
+    let cancelled = false;
+    Promise.resolve()
+      .then(() => ticketsAPI.getPinnedNotesSettings())
+      .then((res) => { if (!cancelled) setEnabled((res?.data?.data ?? res?.data)?.enabled === true); })
+      .catch(() => { if (!cancelled) setEnabled(false); });
+    return () => { cancelled = true; };
+  }, []);
+  const toggle = async () => {
+    if (enabled === null || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await ticketsAPI.updatePinnedNotesSettings(!enabled);
+      setEnabled((res?.data?.data ?? res?.data)?.enabled === true);
+    } catch (e) {
+      setError(e.response?.data?.message || e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <SectionCard
+      icon={Pin}
+      title="Pinned notes"
+      hint="An internal note pinned to a ticket stays at the top, under the description, where the whole team sees it first. Requesters never see it."
+    >
+      <div className="rounded-lg border border-border bg-muted/30 px-3 py-2.5">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-foreground/85">Pinned notes — agents can pin an internal note to the top of a ticket</p>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              A pin toggle appears in the internal-note editor, and Pin to top / Unpin in each note&apos;s menu. Up to 5 pinned notes a ticket.
+            </p>
+          </div>
+          <Switch
+            checked={enabled === true}
+            aria-label={`Pinned notes ${enabled ? 'on' : 'off'}`}
+            onCheckedChange={() => toggle()}
+            disabled={enabled === null || busy}
+          />
+        </div>
+        {error && <p className="text-xs text-red-600 dark:text-red-300 mt-1.5" role="alert">{error}</p>}
+      </div>
+    </SectionCard>
+  );
+}
+
 // ------------------------------------------------ API resubmissions (Phase PA)
 
 /**
@@ -2401,6 +2458,7 @@ export default function TicketOpsPanel() {
       <ReplyGreetingSection />
       <MailSubjectSection />
       <QuickNotesSection />
+      <PinnedNotesSection />
       {/* New-ticket form ABOVE Custom fields: the two lists read as one
           FreshService-style Ticket Fields editor (built-ins, then customs). */}
       <TicketFormSection />

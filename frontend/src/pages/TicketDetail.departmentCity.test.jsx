@@ -142,8 +142,11 @@ describe('TicketDetail — Department and City apart (QA 11-24 #1)', () => {
     expect(await screen.findByTestId('requester-department')).toHaveTextContent(/^Contracts$/);
     expect(screen.getByTestId('requester-city')).toHaveTextContent(/^Vancouver$/);
     expect(screen.queryByText(/Contracts III · Vancouver/)).not.toBeInTheDocument();
-    // The requester card's role line uses the clean department too.
-    expect(screen.getByText('Contracts Administrator · Contracts')).toBeInTheDocument();
+    // QA 12-07 #2: the requester card reads "job title · location"; the clean
+    // department rides in its tooltip (and in the sidebar row above).
+    const role = screen.getByTestId('requester-role-line');
+    expect(role).toHaveTextContent(/^Contracts Administrator · Vancouver$/);
+    expect(role).toHaveAttribute('title', 'Contracts Administrator · Contracts · Vancouver');
   });
 
   test('no Entra profile: the FreshService "department" is the city, and Department is blank', async () => {

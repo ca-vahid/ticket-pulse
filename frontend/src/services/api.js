@@ -1033,6 +1033,11 @@ export const ticketsAPI = {
   updateRequesterReplySettings: async (patch) => await api.put('/tickets/requester-reply-settings', patch),
   getAutoCloseSettings: async () => await api.get('/tickets/auto-close-settings'),
   updateAutoCloseSettings: async (patch) => await api.put('/tickets/auto-close-settings', patch),
+  // Pinned notes (QA 12-07 #1): the workspace switch, and pin / unpin one internal note.
+  getPinnedNotesSettings: async () => await api.get('/tickets/pinned-notes-settings'),
+  updatePinnedNotesSettings: async (enabled) => await api.put('/tickets/pinned-notes-settings', { enabled }),
+  pinNote: async (id, entryId) => await api.post(`/tickets/${id}/pinned-notes`, { entryId }),
+  unpinNote: async (id, entryId) => await api.delete(`/tickets/${id}/pinned-notes/${entryId}`),
   // "This reply looks like a new request" on one ticket.
   getNewRequestSuggestion: async (id) => await api.get(`/tickets/${id}/new-request-suggestion`),
   splitNewRequest: async (id, eventId) => await api.post(`/tickets/${id}/new-request-suggestion/${eventId}/split`),
