@@ -82,15 +82,15 @@ describe('GET /api/search', () => {
       .set('x-workspace-id', '1');
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
-    expect(searchMock).toHaveBeenCalledWith(1, { q: 'printer', types: 'tickets,tasks', history: 'recent' });
+    expect(searchMock).toHaveBeenCalledWith(1, { q: 'printer', types: 'tickets,tasks', history: 'recent', userKey: 'coord@bgc.ca' });
   });
 
   test('perf D1: history=all is passed through as "Search all history"; anything else is recent', async () => {
     getAccessRoleMock.mockResolvedValue('member');
     await request(makeApp(member)).get('/api/search?q=printer&history=all').set('x-workspace-id', '1');
-    expect(searchMock).toHaveBeenLastCalledWith(1, { q: 'printer', types: undefined, history: 'all' });
+    expect(searchMock).toHaveBeenLastCalledWith(1, { q: 'printer', types: undefined, history: 'all', userKey: 'coord@bgc.ca' });
     await request(makeApp(member)).get('/api/search?q=printer&history=bogus').set('x-workspace-id', '1');
-    expect(searchMock).toHaveBeenLastCalledWith(1, { q: 'printer', types: undefined, history: 'recent' });
+    expect(searchMock).toHaveBeenLastCalledWith(1, { q: 'printer', types: undefined, history: 'recent', userKey: 'coord@bgc.ca' });
   });
 
   test('scope=all searches every workspace the caller may see (Search v3)', async () => {
@@ -100,7 +100,7 @@ describe('GET /api/search', () => {
       .set('x-workspace-id', '1');
     expect(res.status).toBe(200);
     expect(resolveUserAccessMock).toHaveBeenCalledWith(member.email.toLowerCase(), member.role);
-    expect(searchMock).toHaveBeenCalledWith(1, { q: 'vpn', types: 'tickets,conversations', history: 'recent', workspaceIds: [1, 2, 5] });
+    expect(searchMock).toHaveBeenCalledWith(1, { q: 'vpn', types: 'tickets,conversations', history: 'recent', workspaceIds: [1, 2, 5], userKey: 'coord@bgc.ca' });
   });
 
   test('agent-role users get in via their active technician profile', async () => {
@@ -109,7 +109,7 @@ describe('GET /api/search', () => {
       .get('/api/search?q=vpn')
       .set('x-workspace-id', '3');
     expect(res.status).toBe(200);
-    expect(searchMock).toHaveBeenCalledWith(3, { q: 'vpn', types: undefined, history: 'recent' });
+    expect(searchMock).toHaveBeenCalledWith(3, { q: 'vpn', types: undefined, history: 'recent', userKey: 'agent@bgc.ca' });
   });
 
   test('admins skip the membership lookups entirely', async () => {

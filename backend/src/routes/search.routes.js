@@ -65,6 +65,8 @@ router.get('/', asyncHandler(async (req, res) => {
     types: req.query.types,
     history: String(req.query.history || '') === 'all' ? 'all' : 'recent',
     ...(workspaceIds ? { workspaceIds } : {}),
+    // Semantic search: the per-person rate limit on query embeddings.
+    userKey: String((req.session?.user ?? req.user)?.email || '').toLowerCase() || null,
   });
   res.json({ success: true, data: result });
 }));

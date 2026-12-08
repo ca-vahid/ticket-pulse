@@ -23,6 +23,10 @@ import { isVacationTrackerRetired, logRetiredOnce } from './availability/vtRetir
 // VT catch-up (4 Oct 2026): check every 5 min; run when the last sync is over 70 min old.
 export const VT_CATCHUP_CHECK_MS = 5 * 60 * 1000;
 export const VT_STALE_MS = 70 * 60 * 1000;
+// Integration sandboxes are never embedded (same list as
+// ticketEmbeddingService.EMBEDDING_SANDBOX_WORKSPACES; kept local so this
+// module does not load the OpenAI client at import).
+const EMBEDDING_SANDBOX_WORKSPACES = [6, 7, 8, 9];
 
 class ScheduledSyncService {
   constructor() {
@@ -491,6 +495,8 @@ class ScheduledSyncService {
   startEmbeddingBackfillForWorkspace(workspace) {
     const wsId = workspace.id;
     this.stopEmbeddingBackfillForWorkspace(wsId);
+    // Semantic search (8 Dec 2026): integration sandboxes are never embedded.
+    if (EMBEDDING_SANDBOX_WORKSPACES.includes(Number(wsId))) return;
     const tz = workspace.defaultTimezone || 'America/Vancouver';
     const job = cron.schedule('30 3 * * *', async () => {
       try {
@@ -503,13 +509,31 @@ class ScheduledSyncService {
         logger.error(`[${workspace.name}] Embedding backfill failed:`, error);
       }
     }, { scheduled: true, timezone: tz });
-    this.embeddingBackfillCronJobs.set(wsId, { job, workspaceName: workspace.name });
+    // Every 10 minutes: new tickets from every intake path (FreshService sync,
+    // webhook, mailbox, API) and edited text get their embedding, so "Similar
+    // meaning" finds today's tickets. Explicit minute list (node-cron's stepped
+    // ranges are unreliable). One run at a time per workspace.
+    let refreshing = false;
+    const recentJob = cron.schedule('4,14,24,34,44,54 * * * *', async () => {
+      if (refreshing) return;
+      refreshing = true;
+      try {
+        const { default: ticketEmbeddingService } = await import('./ticketEmbeddingService.js');
+        await ticketEmbeddingService.refreshRecent(wsId);
+      } catch (error) {
+        logger.error(`[${workspace.name}] Embedding refresh failed:`, error);
+      } finally {
+        refreshing = false;
+      }
+    }, { scheduled: true, timezone: tz });
+    this.embeddingBackfillCronJobs.set(wsId, { job, recentJob, workspaceName: workspace.name });
   }
 
   stopEmbeddingBackfillForWorkspace(wsId) {
     const entry = this.embeddingBackfillCronJobs.get(wsId);
     if (entry) {
       entry.job.stop();
+      entry.recentJob?.stop();
       this.embeddingBackfillCronJobs.delete(wsId);
     }
   }

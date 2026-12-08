@@ -9,9 +9,20 @@ import logger from '../utils/logger.js';
  *
  * Embeddings are 256-dim OpenAI text-embedding-3-small vectors stored as
  * float[]; similarity is cosine computed app-side over a bounded candidate
- * set (the workspace's most recently embedded tickets). pgvector is available
- * on the prod server (0.8.2) but not allow-listed in azure.extensions yet —
- * this design upgrades to an indexed pgvector column without an API change.
+ * set (the workspace's most recently embedded tickets).
+ *
+ * Semantic search (8 Dec 2026): pgvector is enabled. Migration
+ * 20261208130000_ticket_embeddings_vec adds `vec vector(256)`, kept equal to
+ * `embedding` by a BEFORE INSERT/UPDATE trigger, so every writer here (and
+ * any other) stays correct without knowing the column exists; the HNSW index
+ * on it serves the header search's "Similar meaning" section
+ * (semanticSearchService). The float[] stays the source of truth.
+ *
+ * Coverage (owner decision 8 Dec 2026: embed ALL history, every non-sandbox
+ * workspace): scripts/embed-all-tickets.mjs fills history once; afterwards
+ * native create/edit embed at once, refreshRecent (every 10 minutes) picks up
+ * FreshService-born, mailbox and API tickets and edited text, and the nightly
+ * backfillWorkspace sweeps anything still missing, whatever its age.
  *
  * Everything here is best-effort: no OpenAI key → feature quietly off.
  */
@@ -22,6 +33,18 @@ const MAX_CONTENT_CHARS = 6000;
 const CANDIDATE_POOL = 800; // newest embeddings scanned per similarity query
 const BACKFILL_BATCH = 64;
 const BACKFILL_PAUSE_MS = 500;
+// Nightly sweep: anything still missing, newest first, any age.
+const BACKFILL_NIGHTLY_MAX = 2000;
+// refreshRecent: tickets created in the last 6 hours, missing or edited.
+const RECENT_WINDOW_HOURS = 6;
+const RECENT_SCAN_MAX = 400;
+// ...and FreshService-born tickets edited in that window (created earlier).
+const RECENT_EDITED_MAX = 200;
+// Integration sandboxes (the repo-wide convention, workspaceContactService):
+// never embedded, never searched by meaning.
+export const EMBEDDING_SANDBOX_WORKSPACES = Object.freeze([6, 7, 8, 9]);
+export const isEmbeddingSandbox = (workspaceId) => EMBEDDING_SANDBOX_WORKSPACES.includes(Number(workspaceId));
+const NO_EMBED_STATUSES = ['Deleted', 'Spam'];
 
 let client = null;
 
@@ -50,6 +73,16 @@ function hashOf(text) {
   return crypto.createHash('sha256').update(`${EMBEDDING_MODEL}:${EMBEDDING_DIMENSIONS}:${text}`).digest('hex');
 }
 
+/** What a ticket is embedded from (subject + description, cut at 6,000 characters). '' = nothing to embed. */
+export const embeddingContentOf = contentOf;
+/** The content hash stored beside an embedding (model + dims + text). */
+export const embeddingHashOf = hashOf;
+
+/** Does a stored embedding row still match this content (same model, same hash)? */
+export function embeddingIsCurrent(row, content) {
+  return Boolean(row && row.model === EMBEDDING_MODEL && row.contentHash === hashOf(content));
+}
+
 export function cosineSimilarity(a, b) {
   if (!a?.length || !b?.length || a.length !== b.length) return 0;
   let dot = 0;
@@ -64,25 +97,115 @@ export function cosineSimilarity(a, b) {
   return denom === 0 ? 0 : dot / denom;
 }
 
-async function embedTexts(texts) {
+/**
+ * One embeddings request. `requestOptions` (OpenAI SDK per-request options,
+ * e.g. { timeout, maxRetries, signal }) is passed only when given.
+ * → { vectors, tokens } (tokens = the API's usage count, null if absent), or null without a key.
+ */
+async function embedTextsWithUsage(texts, requestOptions = null) {
   const api = getClient();
   if (!api) return null;
-  const res = await api.embeddings.create({
+  const body = {
     model: EMBEDDING_MODEL,
     input: texts,
     dimensions: EMBEDDING_DIMENSIONS,
-  });
-  return res.data
+  };
+  const res = requestOptions ? await api.embeddings.create(body, requestOptions) : await api.embeddings.create(body);
+  const vectors = res.data
     .sort((x, y) => x.index - y.index)
     .map((d) => d.embedding);
+  const tokens = Number(res?.usage?.total_tokens ?? res?.usage?.prompt_tokens);
+  return { vectors, tokens: Number.isFinite(tokens) ? tokens : null };
+}
+
+async function embedTexts(texts, requestOptions = null) {
+  const out = await embedTextsWithUsage(texts, requestOptions);
+  return out ? out.vectors : null;
 }
 
 /**
  * Embed free text the same way ticket content is embedded (model + dims), for
- * query-side similarity (ticketSimilaritySearchService). null when no key.
+ * query-side similarity (ticketSimilaritySearchService, semanticSearchService).
+ * null when no key. `requestOptions` as in embedTextsWithUsage (the header
+ * search passes a short timeout and no retries).
  */
-export async function embedQueryTexts(texts) {
-  return embedTexts(texts);
+export async function embedQueryTexts(texts, requestOptions = null) {
+  return embedTexts(texts, requestOptions);
+}
+
+/**
+ * Embed many tickets in ONE API request and store them (the all-history
+ * script and the sweeps). `tickets`: [{ id, workspaceId, subject,
+ * descriptionText }]. Tickets with no text are skipped. Unlike
+ * upsertForTicket this THROWS on an API or database error, so the caller can
+ * retry or stop with a resume point — except for a ticket deleted while the
+ * batch ran (P2003, its foreign key is gone), which is skipped and counted.
+ * The `vec` column follows through the migration's trigger.
+ * → { embedded, skippedEmpty, skippedGone, tokens }
+ */
+export async function embedTicketBatch(tickets) {
+  const work = (tickets || [])
+    .map((t) => ({ id: Number(t.id), workspaceId: Number(t.workspaceId), content: contentOf(t) }))
+    .filter((t) => t.id && t.workspaceId && t.content);
+  const skippedEmpty = (tickets || []).length - work.length;
+  if (!work.length) return { embedded: 0, skippedEmpty, skippedGone: 0, tokens: 0 };
+  const out = await embedTextsWithUsage(work.map((t) => t.content));
+  if (!out) throw new Error('OpenAI is not configured (OPENAI_API_KEY is not set)');
+  if (out.vectors.length !== work.length) throw new Error(`embeddings API returned ${out.vectors.length} vectors for ${work.length} inputs`);
+  let embedded = 0;
+  let skippedGone = 0;
+  for (let i = 0; i < work.length; i += 1) {
+    const t = work[i];
+    const contentHash = hashOf(t.content);
+    try {
+      await prisma.ticketEmbedding.upsert({
+        where: { ticketId: t.id },
+        create: { ticketId: t.id, workspaceId: t.workspaceId, embedding: out.vectors[i], model: EMBEDDING_MODEL, contentHash },
+        update: { workspaceId: t.workspaceId, embedding: out.vectors[i], model: EMBEDDING_MODEL, contentHash },
+      });
+      embedded += 1;
+    } catch (err) {
+      if (err?.code !== 'P2003') throw err;
+      skippedGone += 1; // the ticket was deleted after it was read
+    }
+  }
+  return { embedded, skippedEmpty, skippedGone, tokens: out.tokens };
+}
+
+/** The embeddings API refused the request (400: e.g. one input over the model's limit). */
+export const isRefusedRequest = (err) => Number(err?.status ?? err?.response?.status) === 400;
+
+/**
+ * embedTicketBatch for the background sweeps: a batch the API refuses as a
+ * whole (400) is retried one ticket at a time and the refused ticket skipped
+ * (logged by id), so one bad ticket never stalls a workspace. If EVERY ticket
+ * is refused the request itself is wrong (model, key scope…) and it throws.
+ * Other errors throw as before. → embedTicketBatch's result + { refused }.
+ */
+export async function embedTicketBatchSkippingRefused(tickets, { embed = embedTicketBatch } = {}) {
+  try {
+    return { ...(await embed(tickets)), refused: [] };
+  } catch (err) {
+    if (!isRefusedRequest(err)) throw err;
+    const sum = { embedded: 0, skippedEmpty: 0, skippedGone: 0, tokens: 0, refused: [] };
+    let lastError = err;
+    for (const t of tickets) {
+      try {
+        const one = await embed([t]);
+        sum.embedded += one.embedded || 0;
+        sum.skippedEmpty += one.skippedEmpty || 0;
+        sum.skippedGone += one.skippedGone || 0;
+        sum.tokens += one.tokens || 0;
+      } catch (oneErr) {
+        if (!isRefusedRequest(oneErr)) throw oneErr;
+        lastError = oneErr;
+        sum.refused.push(Number(t.id));
+      }
+    }
+    if (sum.refused.length && sum.refused.length === tickets.length) throw lastError;
+    if (sum.refused.length) logger.warn(`Embedding: the API refused ticket(s) ${sum.refused.join(', ')} (skipped): ${String(lastError?.message || lastError).slice(0, 160)}`);
+    return sum;
+  }
 }
 
 // ---------- verified-solution vectors (Auto-help P1) ----------
@@ -161,7 +284,7 @@ class TicketEmbeddingService {
    */
   async upsertForTicket(ticketId, workspaceId) {
     try {
-      if (!isEmbeddingConfigured()) return null;
+      if (!isEmbeddingConfigured() || isEmbeddingSandbox(workspaceId)) return null;
       const ticket = await prisma.ticket.findFirst({
         where: { id: ticketId, workspaceId },
         select: { id: true, subject: true, descriptionText: true },
@@ -199,7 +322,7 @@ class TicketEmbeddingService {
    */
   queueEmbedding(ticketId, workspaceId) {
     const id = Number(ticketId);
-    if (!id || !isEmbeddingConfigured() || embedQueued.has(id)) return false;
+    if (!id || !isEmbeddingConfigured() || isEmbeddingSandbox(workspaceId) || embedQueued.has(id)) return false;
     if (embedQueued.size >= EMBED_QUEUE_MAX) return false;
     embedQueued.set(id, workspaceId);
     if (!embedDraining) {
@@ -268,20 +391,28 @@ class TicketEmbeddingService {
   }
 
   /**
-   * Backfill sweep: embed recent tickets that have no embedding row yet.
-   * Rate-limited (batched + paused); safe to run nightly.
+   * Backfill sweep: embed tickets that have no embedding row yet, newest
+   * first. Rate-limited (batched + paused); safe to run nightly.
+   *
+   * Semantic search (8 Dec 2026, embed ALL history): any age by default
+   * (`sinceDays` null), up to BACKFILL_NIGHTLY_MAX a night — after the
+   * one-off scripts/embed-all-tickets.mjs run this only meets the few the
+   * 10-minute refreshRecent missed. Deleted/Spam and text-less tickets are
+   * left out (they would otherwise come back first every night), and
+   * sandboxes are never embedded.
    */
-  async backfillWorkspace(workspaceId, { max = 500, sinceDays = 90 } = {}) {
+  async backfillWorkspace(workspaceId, { max = BACKFILL_NIGHTLY_MAX, sinceDays = null } = {}) {
     if (!isEmbeddingConfigured()) return { embedded: 0, skipped: 'unconfigured' };
-    const since = new Date(Date.now() - sinceDays * 24 * 3600 * 1000);
-    // Recent tickets AND every ticket still in play, whatever its age — the
-    // similarity search (ContinuIT, 23 Sep 2026) looks at open work first,
-    // and 2/3 of open FreshService-born IT tickets were older than 90 days.
+    if (isEmbeddingSandbox(workspaceId)) return { embedded: 0, skipped: 'sandbox' };
+    const since = Number(sinceDays) > 0 ? new Date(Date.now() - Number(sinceDays) * 24 * 3600 * 1000) : null;
     const missing = await prisma.ticket.findMany({
       where: {
         workspaceId,
         embedding: null,
-        OR: [{ createdAt: { gte: since } }, { status: { notIn: ['Resolved', 'Closed', 'Deleted', 'Spam'] } }],
+        status: { notIn: NO_EMBED_STATUSES },
+        ...(since ? { createdAt: { gte: since } } : {}),
+        // Something to embed: a subject or a description.
+        NOT: { AND: [{ OR: [{ subject: null }, { subject: '' }] }, { OR: [{ descriptionText: null }, { descriptionText: '' }] }] },
       },
       orderBy: { createdAt: 'desc' },
       take: max,
@@ -289,32 +420,17 @@ class TicketEmbeddingService {
     });
 
     let embedded = 0;
+    let refused = 0;
     for (let i = 0; i < missing.length; i += BACKFILL_BATCH) {
       const batch = missing.slice(i, i + BACKFILL_BATCH)
-        .map((t) => ({ id: t.id, content: contentOf(t) }))
-        .filter((t) => t.content);
+        .map((t) => ({ ...t, workspaceId }))
+        .filter((t) => contentOf(t));
       if (!batch.length) continue;
       try {
-        const vectors = await embedTexts(batch.map((t) => t.content));
-        if (!vectors) break;
-        for (let j = 0; j < batch.length; j++) {
-          await prisma.ticketEmbedding.upsert({
-            where: { ticketId: batch[j].id },
-            create: {
-              ticketId: batch[j].id,
-              workspaceId,
-              embedding: vectors[j],
-              model: EMBEDDING_MODEL,
-              contentHash: hashOf(batch[j].content),
-            },
-            update: {
-              embedding: vectors[j],
-              model: EMBEDDING_MODEL,
-              contentHash: hashOf(batch[j].content),
-            },
-          });
-          embedded++;
-        }
+        // A refused ticket (400) is skipped; the rest of the batch still goes.
+        const result = await embedTicketBatchSkippingRefused(batch);
+        embedded += result.embedded;
+        refused += result.refused.length;
       } catch (err) {
         logger.warn(`Embedding backfill batch failed for workspace ${workspaceId}: ${err.message}`);
         break; // rate-limit or outage — the next sweep resumes
@@ -324,7 +440,69 @@ class TicketEmbeddingService {
       }
     }
     if (embedded > 0) logger.info(`Embedding backfill: ${embedded} tickets embedded in workspace ${workspaceId}`);
-    return { embedded, scanned: missing.length };
+    return { embedded, scanned: missing.length, ...(refused ? { refused } : {}) };
+  }
+
+  /**
+   * Every 10 minutes (scheduledSyncService): tickets created in the last
+   * RECENT_WINDOW_HOURS with no embedding yet, or whose subject/description
+   * changed since it was made (stale content hash, another model). This is
+   * what keeps every intake path covered without hooking each one: the
+   * FreshService sync and fast lane, the webhook, mailbox intake, the public
+   * API, and a FreshService-born ticket whose description arrives after its
+   * first sync. Native create/edit still embed at once (_refreshEmbedding).
+   *
+   * Edited OLDER tickets too: a FreshService-born ticket changed in
+   * FreshService in the same window (freshservice_updated_at, indexed — the
+   * app's own updated_at has no index and moves on every status change) is
+   * re-read, up to RECENT_EDITED_MAX, and re-embedded only when its content
+   * hash changed. TicketPulse-born edits are re-embedded where they are saved.
+   *
+   * One API request per BACKFILL_BATCH tickets; a ticket the API refuses is
+   * skipped (the rest still go); stops on any other failure (the next run
+   * picks the rest up). Never throws.
+   */
+  async refreshRecent(workspaceId, {
+    hours = RECENT_WINDOW_HOURS, max = RECENT_SCAN_MAX, editedMax = RECENT_EDITED_MAX, now = new Date(),
+  } = {}) {
+    if (!isEmbeddingConfigured()) return { embedded: 0, skipped: 'unconfigured' };
+    if (isEmbeddingSandbox(workspaceId)) return { embedded: 0, skipped: 'sandbox' };
+    let embedded = 0;
+    try {
+      const since = new Date(now.getTime() - hours * 3600 * 1000);
+      const select = {
+        id: true, subject: true, descriptionText: true,
+        embedding: { select: { model: true, contentHash: true } },
+      };
+      const [created, edited] = await Promise.all([
+        prisma.ticket.findMany({
+          where: { workspaceId, createdAt: { gte: since }, status: { notIn: NO_EMBED_STATUSES } },
+          orderBy: { createdAt: 'desc' },
+          take: max,
+          select,
+        }),
+        prisma.ticket.findMany({
+          where: { workspaceId, freshserviceUpdatedAt: { gte: since }, createdAt: { lt: since }, status: { notIn: NO_EMBED_STATUSES } },
+          orderBy: { freshserviceUpdatedAt: 'desc' },
+          take: editedMax,
+          select,
+        }),
+      ]);
+      const seen = new Set();
+      const recent = [...created, ...(edited || [])].filter((t) => (seen.has(t.id) ? false : seen.add(t.id)));
+      const due = recent
+        .map((t) => ({ ...t, workspaceId, content: contentOf(t) }))
+        .filter((t) => t.content && !embeddingIsCurrent(t.embedding, t.content));
+      for (let i = 0; i < due.length; i += BACKFILL_BATCH) {
+        const result = await embedTicketBatchSkippingRefused(due.slice(i, i + BACKFILL_BATCH));
+        embedded += result.embedded;
+      }
+      if (embedded > 0) logger.info(`Embedding refresh: ${embedded} new or edited ticket(s) embedded in workspace ${workspaceId}`);
+      return { embedded, scanned: recent.length };
+    } catch (err) {
+      logger.warn(`Embedding refresh failed for workspace ${workspaceId} (next run retries): ${err.message}`);
+      return { embedded, error: err.message };
+    }
   }
 
   /** Test hook. */

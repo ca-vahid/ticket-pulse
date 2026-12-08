@@ -16,7 +16,9 @@ vi.mock('../../services/api', () => apiMock);
 const wsMock = vi.hoisted(() => ({ switchWorkspace: vi.fn() }));
 vi.mock('../../contexts/WorkspaceContext', () => ({ useWorkspace: () => ({ currentWorkspace: { id: 1, name: 'IT' }, availableWorkspaces: [{ id: 1, name: 'IT' }, { id: 2, name: 'Accounting' }], switchWorkspace: wsMock.switchWorkspace }) }));
 
-import TicketSearchBox, { SEARCH_IDLE_MS, directRef, listSearchText, viewAllSearch } from './TicketSearchBox';
+import TicketSearchBox, {
+  SEARCH_IDLE_MS, dedupeSimilar, directRef, listSearchText, viewAllSearch,
+} from './TicketSearchBox';
 import { RECENT_SEARCHES_KEY, RECENT_TICKETS_KEY } from '../../utils/recentSearches';
 
 const sections = {
@@ -352,6 +354,286 @@ describe('TicketSearchBox', () => {
     fireEvent.keyDown(box, { key: 'Enter' });
     await waitFor(() => expect(apiMock.searchAPI.global).toHaveBeenCalledWith('sabina', undefined, expect.objectContaining({ history: 'all' })), { timeout: SEARCH_IDLE_MS + 2000 });
     expect(screen.getByTestId('search-scope')).toHaveTextContent('All history');
+  });
+
+  // Semantic search (8 Dec 2026): "Similar meaning" — invented tickets only.
+  describe('Similar meaning', () => {
+    const keyword = { data: { sections: {
+      tickets: [{ id: 501, displayRef: 'TP-501', subject: 'Laptop will not power on', status: 'Open', requesterName: 'Avery Quill' }],
+      requesters: [{ id: 61, name: 'Laptop Loaner Desk', email: 'loaners@example.test', ticketCount: 3 }],
+    }, totals: { tickets: 1 } } };
+    const similarRows = [
+      { id: 501, displayRef: 'TP-501', subject: 'Laptop will not power on', status: 'Open', score: 0.71 }, // already a keyword hit
+      { id: 777, displayRef: 'TP-777', subject: 'Notebook dead after the weekend', status: 'Closed', requesterName: 'Rowan Pike', score: 0.62 },
+      { id: 778, displayRef: '#300778', subject: 'Computer does not start', status: 'Open', assigneeName: 'Jules Hart', score: 0.55 },
+    ];
+    const byType = (similar) => (q, types) => {
+      if (types === 'similar') return typeof similar === 'function' ? similar(q) : Promise.resolve(similar);
+      if (types === 'conversations') return Promise.resolve({ data: { sections: { conversations: [] }, totals: { conversations: 0 } } });
+      return Promise.resolve(keyword);
+    };
+
+    test('dedupeSimilar drops tickets the keyword section shows (same workspace + id) and caps the rows', () => {
+      const out = dedupeSimilar(
+        [{ id: 1 }, { id: 2 }, { id: 2, workspaceId: 3 }, { id: 4 }, { id: 5 }, { id: 6 }, { id: 7 }],
+        [{ id: 1 }, { id: 2 }],
+        3,
+      );
+      expect(out.map((t) => `${t.workspaceId || '-'}:${t.id}`)).toEqual(['3:2', '-:4', '-:5']);
+    });
+
+    test('loads in its own request after the keyword rows, under them, without the keyword hits, with the quiet hint', async () => {
+      let release;
+      apiMock.searchAPI.global.mockImplementation(byType(() => new Promise((r) => { release = () => r({ data: { sections: { similar: similarRows } } }); })));
+      render(<Harness withSimilar />);
+      fireEvent.change(screen.getByRole('combobox', { name: 'Search tickets' }), { target: { value: 'laptop dead' } });
+      const panel = await screen.findByRole('listbox', { name: 'Search results' }, { timeout: SEARCH_IDLE_MS + 2000 });
+      await within(panel).findByText('Laptop will not power on', {}, { timeout: 2000 });
+      expect(apiMock.searchAPI.global).toHaveBeenCalledWith('laptop dead', 'similar', expect.objectContaining({ scope: undefined, history: undefined, signal: expect.any(AbortSignal) }));
+      // Keyword rows are on screen while the meaning request is still out.
+      expect(within(panel).queryByText('Similar meaning')).not.toBeInTheDocument();
+      release();
+      expect(await within(panel).findByText('Similar meaning')).toBeInTheDocument();
+      const rows = within(panel).getAllByTestId('similar-row');
+      expect(rows).toHaveLength(2); // TP-501 is already in Tickets
+      expect(rows[0]).toHaveTextContent('Notebook dead after the weekend');
+      expect(rows[0]).toHaveTextContent('matched by meaning');
+      expect(rows[1]).toHaveTextContent('Computer does not start');
+      // Last: under every keyword section, people included, so its late
+      // arrival never moves a row above it.
+      const options = resultOptions(panel).map((o) => o.textContent);
+      const viewAll = options.findIndex((t) => /View all/.test(t));
+      const requester = options.findIndex((t) => /3 tickets →/.test(t));
+      const firstSimilar = options.findIndex((t) => /Notebook dead/.test(t));
+      expect(viewAll).toBeGreaterThan(-1);
+      expect(requester).toBeGreaterThan(viewAll);
+      expect(firstSimilar).toBeGreaterThan(requester);
+      expect(firstSimilar).toBe(options.length - 2);
+    });
+
+    test("a new query never shows the previous query's meaning rows while its own request is out", async () => {
+      const pending = {};
+      apiMock.searchAPI.global.mockImplementation(byType((q) => (q === 'laptop dead'
+        ? Promise.resolve({ data: { sections: { similar: similarRows } } })
+        : new Promise((r) => { pending[q] = () => r({ data: { sections: { similar: [{ id: 901, displayRef: 'TP-901', subject: 'Payroll export empty', status: 'Open' }] } } }); }))));
+      render(<Harness withSimilar />);
+      const box = screen.getByRole('combobox', { name: 'Search tickets' });
+      fireEvent.change(box, { target: { value: 'laptop dead' } });
+      await screen.findByText('Notebook dead after the weekend', {}, { timeout: SEARCH_IDLE_MS + 2000 });
+      fireEvent.change(box, { target: { value: 'payroll export' } });
+      // Gone at once, and still gone once the new keyword results are in.
+      expect(screen.queryByText('Notebook dead after the weekend')).not.toBeInTheDocument();
+      await waitFor(() => expect(pending['payroll export']).toBeDefined(), { timeout: SEARCH_IDLE_MS + 2000 });
+      expect(screen.queryByText('Similar meaning')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('similar-row')).not.toBeInTheDocument();
+      pending['payroll export']();
+      expect(await screen.findByText('Payroll export empty')).toBeInTheDocument();
+      expect(screen.queryByText('Notebook dead after the weekend')).not.toBeInTheDocument();
+    });
+
+    // UI lead (8 Dec 2026): the late meaning rows never move the highlight
+    // under someone's finger — a moved highlight stays on its row, an
+    // untouched one stays exactly as it was.
+    describe('highlight when the meaning rows land', () => {
+      const selected = () => screen.getAllByRole('option').filter((o) => o.getAttribute('aria-selected') === 'true');
+      async function typeAndWait(props = {}) {
+        let release;
+        apiMock.searchAPI.global.mockImplementation(byType(() => new Promise((r) => { release = () => r({ data: { sections: { similar: similarRows } } }); })));
+        render(<Harness withSimilar {...props} />);
+        const box = screen.getByRole('combobox', { name: 'Search tickets' });
+        fireEvent.change(box, { target: { value: 'laptop dead' } });
+        await screen.findByText('3 tickets →', {}, { timeout: SEARCH_IDLE_MS + 2000 });
+        await waitFor(() => expect(release).toBeDefined());
+        return { box, release: () => release() };
+      }
+
+      test('moved with the arrows onto the scope link (the row the meaning rows land above): it stays there; Enter switches scope', async () => {
+        const onOpenTicket = vi.fn();
+        const { box, release } = await typeAndWait({ onOpenTicket });
+        fireEvent.keyDown(box, { key: 'ArrowUp' }); // from nothing: the last stop
+        expect(screen.getByTestId('search-scope-link')).toHaveAttribute('aria-selected', 'true');
+        release();
+        await screen.findByText('Notebook dead after the weekend');
+        expect(selected()).toEqual([screen.getByTestId('search-scope-link')]);
+        fireEvent.keyDown(box, { key: 'Enter' });
+        expect(onOpenTicket).not.toHaveBeenCalled();
+        await waitFor(() => expect(screen.getByTestId('search-scope')).toHaveTextContent('All history'));
+      });
+
+      test('moved with the arrows onto a result: unchanged after the rows land; Enter opens that row', async () => {
+        const onOpenRequester = vi.fn(); const onOpenTicket = vi.fn();
+        const { box, release } = await typeAndWait({ onOpenRequester, onOpenTicket });
+        // rows: TP-501, view-all, requester
+        fireEvent.keyDown(box, { key: 'ArrowDown' });
+        fireEvent.keyDown(box, { key: 'ArrowDown' });
+        fireEvent.keyDown(box, { key: 'ArrowDown' });
+        const requester = screen.getByText('3 tickets →').closest('[role="option"]');
+        expect(requester).toHaveAttribute('aria-selected', 'true');
+        release();
+        await screen.findByText('Notebook dead after the weekend');
+        expect(selected()).toEqual([requester]);
+        fireEvent.keyDown(box, { key: 'Enter' });
+        expect(onOpenRequester).toHaveBeenCalledWith(expect.objectContaining({ id: 61 }));
+        expect(onOpenTicket).not.toHaveBeenCalled();
+      });
+
+      test('moved with the mouse: the hovered row keeps the highlight after the rows land', async () => {
+        const { release } = await typeAndWait();
+        const link = screen.getByTestId('search-scope-link');
+        fireEvent.mouseEnter(link);
+        expect(link).toHaveAttribute('aria-selected', 'true');
+        release();
+        await screen.findByText('Notebook dead after the weekend');
+        expect(selected()).toEqual([link]);
+      });
+
+      test('untouched: still as it was (nothing picked) after the rows land; Enter still applies the text', async () => {
+        const onApply = vi.fn(); const onOpenTicket = vi.fn();
+        const { box, release } = await typeAndWait({ onApply, onOpenTicket });
+        expect(selected()).toEqual([]);
+        release();
+        await screen.findByText('Notebook dead after the weekend');
+        expect(selected()).toEqual([]);
+        fireEvent.keyDown(box, { key: 'Enter' });
+        expect(onOpenTicket).not.toHaveBeenCalled();
+        expect(onApply).toHaveBeenCalledWith('laptop dead');
+      });
+
+      test('untouched with a direct reference on row 1: row 1 still answers Enter after the rows land', async () => {
+        let release;
+        apiMock.searchAPI.global.mockImplementation((q, types) => {
+          if (types === 'similar') return new Promise((r) => { release = () => r({ data: { sections: { similar: similarRows } } }); });
+          if (types === 'conversations') return Promise.resolve({ data: { sections: { conversations: [] } } });
+          return Promise.resolve({ data: { sections: { tickets: [{ id: 900, displayRef: '#300900', subject: 'Dock flickers', status: 'Open' }] }, totals: { tickets: 1 } } });
+        });
+        const onOpenTicket = vi.fn();
+        render(<Harness withSimilar onOpenTicket={onOpenTicket} />);
+        const box = screen.getByRole('combobox', { name: 'Search tickets' });
+        fireEvent.change(box, { target: { value: '#300900' } });
+        await screen.findAllByText(/Dock flickers/, {}, { timeout: SEARCH_IDLE_MS + 2000 });
+        await waitFor(() => expect(release).toBeDefined());
+        release();
+        await screen.findByText('Notebook dead after the weekend');
+        const panel = screen.getByRole('listbox', { name: 'Search results' });
+        expect(resultOptions(panel)[0]).toHaveTextContent(/Open #300900/);
+        fireEvent.keyDown(box, { key: 'Enter' });
+        expect(onOpenTicket).toHaveBeenCalledWith(900, { newTab: false });
+      });
+
+      test('a new query forgets that the highlight was moved', async () => {
+        const { box, release } = await typeAndWait();
+        fireEvent.keyDown(box, { key: 'ArrowDown' });
+        release();
+        await screen.findByText('Notebook dead after the weekend');
+        fireEvent.change(box, { target: { value: 'laptop dead again' } });
+        await waitFor(() => expect(selected()).toEqual([]), { timeout: SEARCH_IDLE_MS + 2000 });
+      });
+    });
+
+    describe('"Looking for similar tickets…"', () => {
+      test('shows (quiet, not an option, polite live region) once the keyword rows are in, then the section replaces it in place', async () => {
+        let release;
+        apiMock.searchAPI.global.mockImplementation(byType(() => new Promise((r) => { release = () => r({ data: { sections: { similar: similarRows } } }); })));
+        render(<Harness withSimilar />);
+        fireEvent.change(screen.getByRole('combobox', { name: 'Search tickets' }), { target: { value: 'laptop dead' } });
+        const line = await screen.findByTestId('similar-loading', {}, { timeout: SEARCH_IDLE_MS + 2000 });
+        expect(line).toHaveTextContent('Looking for similar tickets…');
+        expect(line).toHaveAttribute('aria-live', 'polite');
+        expect(line).toHaveAttribute('role', 'status');
+        expect(line.closest('[role="option"]')).toBeNull();
+        expect(line.querySelector('button, a, [tabindex]')).toBeNull();
+        // At the bottom of the results, after the keyword rows.
+        expect(screen.getByText('3 tickets →').compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        release();
+        expect(await screen.findByText('Similar meaning')).toBeInTheDocument();
+        expect(screen.queryByTestId('similar-loading')).not.toBeInTheDocument();
+      });
+
+      test('not while the keyword results are still loading', async () => {
+        apiMock.searchAPI.global.mockImplementation((q, types) => (types === 'similar' || types === undefined ? new Promise(() => {}) : Promise.resolve({ data: { sections: {} } })));
+        render(<Harness withSimilar />);
+        fireEvent.change(screen.getByRole('combobox', { name: 'Search tickets' }), { target: { value: 'laptop dead' } });
+        await waitFor(() => expect(apiMock.searchAPI.global).toHaveBeenCalledWith('laptop dead', 'similar', expect.anything()), { timeout: SEARCH_IDLE_MS + 2000 });
+        expect(screen.queryByTestId('similar-loading')).not.toBeInTheDocument();
+      });
+
+      test('removed when nothing comes back, when unavailable, or when the request fails', async () => {
+        for (const outcome of [
+          () => Promise.resolve({ data: { sections: { similar: [] } } }),
+          () => Promise.resolve({ data: { sections: { similar: [] }, unavailable: { similar: true } } }),
+          () => Promise.reject(new Error('boom')),
+        ]) {
+          let release;
+          apiMock.searchAPI.global.mockImplementation(byType(() => new Promise((r) => { release = () => r(outcome()); })));
+          render(<Harness withSimilar />);
+          fireEvent.change(screen.getByRole('combobox', { name: 'Search tickets' }), { target: { value: 'laptop dead' } });
+          await screen.findByTestId('similar-loading', {}, { timeout: SEARCH_IDLE_MS + 2000 });
+          release();
+          await waitFor(() => expect(screen.queryByTestId('similar-loading')).not.toBeInTheDocument());
+          expect(screen.queryByText('Similar meaning')).not.toBeInTheDocument();
+          cleanup();
+        }
+      });
+    });
+
+    test('unavailable (or a failed request) shows nothing — no heading, no error', async () => {
+      apiMock.searchAPI.global.mockImplementation(byType({ data: { sections: { similar: [] }, unavailable: { similar: true } } }));
+      render(<Harness withSimilar />);
+      fireEvent.change(screen.getByRole('combobox', { name: 'Search tickets' }), { target: { value: 'laptop dead' } });
+      const panel = await screen.findByRole('listbox', { name: 'Search results' }, { timeout: SEARCH_IDLE_MS + 2000 });
+      await within(panel).findByText('Laptop will not power on', {}, { timeout: 2000 });
+      await waitFor(() => expect(apiMock.searchAPI.global).toHaveBeenCalledWith('laptop dead', 'similar', expect.anything()));
+      expect(within(panel).queryByText('Similar meaning')).not.toBeInTheDocument();
+      expect(screen.queryByText(/Search is unavailable/)).not.toBeInTheDocument();
+      cleanup();
+
+      apiMock.searchAPI.global.mockImplementation(byType(() => Promise.reject(new Error('boom'))));
+      render(<Harness withSimilar />);
+      fireEvent.change(screen.getByRole('combobox', { name: 'Search tickets' }), { target: { value: 'laptop dead' } });
+      const panel2 = await screen.findByRole('listbox', { name: 'Search results' }, { timeout: SEARCH_IDLE_MS + 2000 });
+      await within(panel2).findByText('Laptop will not power on', {}, { timeout: 2000 });
+      expect(within(panel2).queryByText('Similar meaning')).not.toBeInTheDocument();
+      expect(screen.queryByText(/Search is unavailable/)).not.toBeInTheDocument();
+    });
+
+    test('keyboard: the arrows reach the meaning rows and Enter opens one', async () => {
+      apiMock.searchAPI.global.mockImplementation(byType({ data: { sections: { similar: similarRows } } }));
+      const onOpenTicket = vi.fn();
+      render(<Harness withSimilar onOpenTicket={onOpenTicket} />);
+      const box = screen.getByRole('combobox', { name: 'Search tickets' });
+      fireEvent.change(box, { target: { value: 'laptop dead' } });
+      await screen.findByText('Notebook dead after the weekend', {}, { timeout: SEARCH_IDLE_MS + 2000 });
+      // rows: ticket TP-501, view-all, requester, similar TP-777, similar #300778
+      fireEvent.keyDown(box, { key: 'ArrowDown' });
+      fireEvent.keyDown(box, { key: 'ArrowDown' });
+      fireEvent.keyDown(box, { key: 'ArrowDown' });
+      fireEvent.keyDown(box, { key: 'ArrowDown' });
+      const row = screen.getByText('Notebook dead after the weekend').closest('[role="option"]');
+      expect(row).toHaveAttribute('aria-selected', 'true');
+      fireEvent.keyDown(box, { key: 'Enter' });
+      expect(onOpenTicket).toHaveBeenCalledWith(777, { newTab: false });
+    });
+
+    test('follows the scope: "Search all history" asks again with history=all; under 3 letters it is not asked', async () => {
+      apiMock.searchAPI.global.mockImplementation(byType({ data: { sections: { similar: similarRows } } }));
+      render(<Harness withSimilar />);
+      const box = screen.getByRole('combobox', { name: 'Search tickets' });
+      fireEvent.change(box, { target: { value: 'la' } });
+      await waitFor(() => expect(apiMock.searchAPI.global).toHaveBeenCalledWith('la', undefined, expect.anything()), { timeout: SEARCH_IDLE_MS + 1500 });
+      expect(apiMock.searchAPI.global.mock.calls.some((c) => c[1] === 'similar')).toBe(false);
+      fireEvent.change(box, { target: { value: 'laptop dead' } });
+      fireEvent.click(await screen.findByRole('option', { name: 'Search all history' }, { timeout: SEARCH_IDLE_MS + 2000 }));
+      await waitFor(() => expect(apiMock.searchAPI.global).toHaveBeenCalledWith('laptop dead', 'similar', expect.objectContaining({ history: 'all' })), { timeout: SEARCH_IDLE_MS + 2000 });
+    });
+
+    test('a box without withSimilar (the Tickets page) never asks', async () => {
+      apiMock.searchAPI.global.mockImplementation(byType({ data: { sections: { similar: similarRows } } }));
+      render(<Harness />);
+      fireEvent.change(screen.getByRole('combobox', { name: 'Search tickets' }), { target: { value: 'laptop dead' } });
+      await screen.findByText('Laptop will not power on', {}, { timeout: SEARCH_IDLE_MS + 2000 });
+      expect(apiMock.searchAPI.global.mock.calls.some((c) => c[1] === 'similar')).toBe(false);
+      expect(screen.queryByText('Similar meaning')).not.toBeInTheDocument();
+    });
   });
 
   test('listSearchText: the list searches text from 3 characters, a ticket number at any length', () => {

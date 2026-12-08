@@ -764,18 +764,27 @@ model TicketTagLink {
 
 // Content embedding for similar-ticket suggestions (gap plan 2 P5.2). One row
 // per ticket; embedding is a float[] (cosine computed app-side over a bounded
-// candidate set) — upgradable to pgvector once azure.extensions allows it.
+// candidate set for the related-tickets card).
 // contentHash short-circuits regeneration when subject/description are unchanged.
+// Semantic search (8 Dec 2026, migration 20261208130000_ticket_embeddings_vec):
+// `vec` is the same vector as pgvector, set by a BEFORE INSERT/UPDATE trigger
+// from `embedding` (Prisma never writes it; optional so create/upsert work).
+// Its HNSW index (ticket_embeddings_vec_hnsw_idx, vector_cosine_ops) is built
+// CONCURRENTLY by scripts/embed-all-tickets.mjs --build-index and recorded by
+// 20261208130100_ticket_embeddings_vec_hnsw_index. Prisma cannot express an
+// HNSW index, so it lives in SQL only. WARNING: `prisma migrate dev` / `migrate
+// diff` will propose dropping it — NEVER accept that DROP INDEX.
 model TicketEmbedding {
-  id          Int       @id @default(autoincrement())
-  workspaceId Int       @map("workspace_id")
-  workspace   Workspace @relation(fields: [workspaceId], references: [id])
-  ticketId    Int       @unique @map("ticket_id")
-  ticket      Ticket    @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  id          Int                     @id @default(autoincrement())
+  workspaceId Int                     @map("workspace_id")
+  workspace   Workspace               @relation(fields: [workspaceId], references: [id])
+  ticketId    Int                     @unique @map("ticket_id")
+  ticket      Ticket                  @relation(fields: [ticketId], references: [id], onDelete: Cascade)
   embedding   Float[]
-  model       String    @db.VarChar(80)
-  contentHash String    @map("content_hash") @db.VarChar(64)
-  updatedAt   DateTime  @updatedAt @map("updated_at")
+  vec         Unsupported("vector(256)")?
+  model       String                  @db.VarChar(80)
+  contentHash String                  @map("content_hash") @db.VarChar(64)
+  updatedAt   DateTime                @updatedAt @map("updated_at")
 
   @@index([workspaceId, updatedAt])
   @@map("ticket_embeddings")

@@ -43,6 +43,9 @@ export default function HeaderSearch({ className = '', inputRef = null }) {
       className={className}
       inputRef={inputRef}
       size="sm"
+      // Semantic search (8 Dec 2026, owner decision): the header always shows
+      // "Similar meaning" under the keyword sections.
+      withSimilar
       value={value}
       onChange={setValue}
       onApply={applyQuery}
