@@ -144,6 +144,7 @@ describe('overlapping restarts never orphan a job (data-safety review)', () => {
       scheduledSyncService.cronJobs.get(5)?.job,
       scheduledSyncService.assignmentFastSyncCronJobs.get(5)?.job,
       scheduledSyncService.embeddingBackfillCronJobs.get(5)?.job,
+      scheduledSyncService.embeddingBackfillCronJobs.get(5)?.recentJob,
     ].filter(Boolean);
     expect(scheduledSyncService.dailyReviewCronJobs.has(5)).toBe(false);
     const perWorkspaceLive = live((j) => !['0 4 1 1 *', '*/30 * * * *', '0 8 * * *', '5 8 * * 1,2,3,4,5', '10 8 * * 1', '0 9 * * *', '40 3 * * *', '55 3 * * *'].includes(j.expr));

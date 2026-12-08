@@ -16,7 +16,9 @@ vi.mock('../../services/api', () => apiMock);
 const wsMock = vi.hoisted(() => ({ switchWorkspace: vi.fn() }));
 vi.mock('../../contexts/WorkspaceContext', () => ({ useWorkspace: () => ({ currentWorkspace: { id: 1, name: 'IT' }, availableWorkspaces: [{ id: 1, name: 'IT' }, { id: 2, name: 'Accounting' }], switchWorkspace: wsMock.switchWorkspace }) }));
 
-import TicketSearchBox, { SEARCH_IDLE_MS, directRef, listSearchText, viewAllSearch } from './TicketSearchBox';
+import TicketSearchBox, {
+  SEARCH_IDLE_MS, dedupeSimilar, directRef, listSearchText, viewAllSearch,
+} from './TicketSearchBox';
 import { RECENT_SEARCHES_KEY, RECENT_TICKETS_KEY } from '../../utils/recentSearches';
 
 const sections = {
@@ -352,6 +354,115 @@ describe('TicketSearchBox', () => {
     fireEvent.keyDown(box, { key: 'Enter' });
     await waitFor(() => expect(apiMock.searchAPI.global).toHaveBeenCalledWith('sabina', undefined, expect.objectContaining({ history: 'all' })), { timeout: SEARCH_IDLE_MS + 2000 });
     expect(screen.getByTestId('search-scope')).toHaveTextContent('All history');
+  });
+
+  // Semantic search (8 Dec 2026): "Similar meaning" — invented tickets only.
+  describe('Similar meaning', () => {
+    const keyword = { data: { sections: { tickets: [
+      { id: 501, displayRef: 'TP-501', subject: 'Laptop will not power on', status: 'Open', requesterName: 'Avery Quill' },
+    ] }, totals: { tickets: 1 } } };
+    const similarRows = [
+      { id: 501, displayRef: 'TP-501', subject: 'Laptop will not power on', status: 'Open', score: 0.71 }, // already a keyword hit
+      { id: 777, displayRef: 'TP-777', subject: 'Notebook dead after the weekend', status: 'Closed', requesterName: 'Rowan Pike', score: 0.62 },
+      { id: 778, displayRef: '#300778', subject: 'Computer does not start', status: 'Open', assigneeName: 'Jules Hart', score: 0.55 },
+    ];
+    const byType = (similar) => (q, types) => {
+      if (types === 'similar') return typeof similar === 'function' ? similar(q) : Promise.resolve(similar);
+      if (types === 'conversations') return Promise.resolve({ data: { sections: { conversations: [] }, totals: { conversations: 0 } } });
+      return Promise.resolve(keyword);
+    };
+
+    test('dedupeSimilar drops tickets the keyword section shows (same workspace + id) and caps the rows', () => {
+      const out = dedupeSimilar(
+        [{ id: 1 }, { id: 2 }, { id: 2, workspaceId: 3 }, { id: 4 }, { id: 5 }, { id: 6 }, { id: 7 }],
+        [{ id: 1 }, { id: 2 }],
+        3,
+      );
+      expect(out.map((t) => `${t.workspaceId || '-'}:${t.id}`)).toEqual(['3:2', '-:4', '-:5']);
+    });
+
+    test('loads in its own request after the keyword rows, under them, without the keyword hits, with the quiet hint', async () => {
+      let release;
+      apiMock.searchAPI.global.mockImplementation(byType(() => new Promise((r) => { release = () => r({ data: { sections: { similar: similarRows } } }); })));
+      render(<Harness withSimilar />);
+      fireEvent.change(screen.getByRole('combobox', { name: 'Search tickets' }), { target: { value: 'laptop dead' } });
+      const panel = await screen.findByRole('listbox', { name: 'Search results' }, { timeout: SEARCH_IDLE_MS + 2000 });
+      await within(panel).findByText('Laptop will not power on', {}, { timeout: 2000 });
+      expect(apiMock.searchAPI.global).toHaveBeenCalledWith('laptop dead', 'similar', expect.objectContaining({ scope: undefined, history: undefined, signal: expect.any(AbortSignal) }));
+      // Keyword rows are on screen while the meaning request is still out.
+      expect(within(panel).queryByText('Similar meaning')).not.toBeInTheDocument();
+      release();
+      expect(await within(panel).findByText('Similar meaning')).toBeInTheDocument();
+      const rows = within(panel).getAllByTestId('similar-row');
+      expect(rows).toHaveLength(2); // TP-501 is already in Tickets
+      expect(rows[0]).toHaveTextContent('Notebook dead after the weekend');
+      expect(rows[0]).toHaveTextContent('matched by meaning');
+      expect(rows[1]).toHaveTextContent('Computer does not start');
+      // Under the keyword ticket sections: after "View all", before nothing else here.
+      const options = resultOptions(panel).map((o) => o.textContent);
+      const viewAll = options.findIndex((t) => /View all/.test(t));
+      const firstSimilar = options.findIndex((t) => /Notebook dead/.test(t));
+      expect(viewAll).toBeGreaterThan(-1);
+      expect(firstSimilar).toBeGreaterThan(viewAll);
+    });
+
+    test('unavailable (or a failed request) shows nothing — no heading, no error', async () => {
+      apiMock.searchAPI.global.mockImplementation(byType({ data: { sections: { similar: [] }, unavailable: { similar: true } } }));
+      render(<Harness withSimilar />);
+      fireEvent.change(screen.getByRole('combobox', { name: 'Search tickets' }), { target: { value: 'laptop dead' } });
+      const panel = await screen.findByRole('listbox', { name: 'Search results' }, { timeout: SEARCH_IDLE_MS + 2000 });
+      await within(panel).findByText('Laptop will not power on', {}, { timeout: 2000 });
+      await waitFor(() => expect(apiMock.searchAPI.global).toHaveBeenCalledWith('laptop dead', 'similar', expect.anything()));
+      expect(within(panel).queryByText('Similar meaning')).not.toBeInTheDocument();
+      expect(screen.queryByText(/Search is unavailable/)).not.toBeInTheDocument();
+      cleanup();
+
+      apiMock.searchAPI.global.mockImplementation(byType(() => Promise.reject(new Error('boom'))));
+      render(<Harness withSimilar />);
+      fireEvent.change(screen.getByRole('combobox', { name: 'Search tickets' }), { target: { value: 'laptop dead' } });
+      const panel2 = await screen.findByRole('listbox', { name: 'Search results' }, { timeout: SEARCH_IDLE_MS + 2000 });
+      await within(panel2).findByText('Laptop will not power on', {}, { timeout: 2000 });
+      expect(within(panel2).queryByText('Similar meaning')).not.toBeInTheDocument();
+      expect(screen.queryByText(/Search is unavailable/)).not.toBeInTheDocument();
+    });
+
+    test('keyboard: the arrows reach the meaning rows and Enter opens one', async () => {
+      apiMock.searchAPI.global.mockImplementation(byType({ data: { sections: { similar: similarRows } } }));
+      const onOpenTicket = vi.fn();
+      render(<Harness withSimilar onOpenTicket={onOpenTicket} />);
+      const box = screen.getByRole('combobox', { name: 'Search tickets' });
+      fireEvent.change(box, { target: { value: 'laptop dead' } });
+      await screen.findByText('Notebook dead after the weekend', {}, { timeout: SEARCH_IDLE_MS + 2000 });
+      // rows: ticket TP-501, view-all, similar TP-777, similar #300778
+      fireEvent.keyDown(box, { key: 'ArrowDown' });
+      fireEvent.keyDown(box, { key: 'ArrowDown' });
+      fireEvent.keyDown(box, { key: 'ArrowDown' });
+      const row = screen.getByText('Notebook dead after the weekend').closest('[role="option"]');
+      expect(row).toHaveAttribute('aria-selected', 'true');
+      fireEvent.keyDown(box, { key: 'Enter' });
+      expect(onOpenTicket).toHaveBeenCalledWith(777, { newTab: false });
+    });
+
+    test('follows the scope: "Search all history" asks again with history=all; under 3 letters it is not asked', async () => {
+      apiMock.searchAPI.global.mockImplementation(byType({ data: { sections: { similar: similarRows } } }));
+      render(<Harness withSimilar />);
+      const box = screen.getByRole('combobox', { name: 'Search tickets' });
+      fireEvent.change(box, { target: { value: 'la' } });
+      await waitFor(() => expect(apiMock.searchAPI.global).toHaveBeenCalledWith('la', undefined, expect.anything()), { timeout: SEARCH_IDLE_MS + 1500 });
+      expect(apiMock.searchAPI.global.mock.calls.some((c) => c[1] === 'similar')).toBe(false);
+      fireEvent.change(box, { target: { value: 'laptop dead' } });
+      fireEvent.click(await screen.findByRole('option', { name: 'Search all history' }, { timeout: SEARCH_IDLE_MS + 2000 }));
+      await waitFor(() => expect(apiMock.searchAPI.global).toHaveBeenCalledWith('laptop dead', 'similar', expect.objectContaining({ history: 'all' })), { timeout: SEARCH_IDLE_MS + 2000 });
+    });
+
+    test('a box without withSimilar (the Tickets page) never asks', async () => {
+      apiMock.searchAPI.global.mockImplementation(byType({ data: { sections: { similar: similarRows } } }));
+      render(<Harness />);
+      fireEvent.change(screen.getByRole('combobox', { name: 'Search tickets' }), { target: { value: 'laptop dead' } });
+      await screen.findByText('Laptop will not power on', {}, { timeout: SEARCH_IDLE_MS + 2000 });
+      expect(apiMock.searchAPI.global.mock.calls.some((c) => c[1] === 'similar')).toBe(false);
+      expect(screen.queryByText('Similar meaning')).not.toBeInTheDocument();
+    });
   });
 
   test('listSearchText: the list searches text from 3 characters, a ticket number at any length', () => {

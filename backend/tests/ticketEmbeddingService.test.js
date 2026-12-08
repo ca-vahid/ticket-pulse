@@ -16,7 +16,10 @@ jest.unstable_mockModule('../src/utils/logger.js', () => ({
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
 
-const { default: ticketEmbeddingService, cosineSimilarity, EMBEDDING_MODEL } = await import('../src/services/ticketEmbeddingService.js');
+const {
+  default: ticketEmbeddingService, cosineSimilarity, EMBEDDING_MODEL, embedTicketBatch, embeddingContentOf, embeddingHashOf, embeddingIsCurrent,
+  embedQueryTexts, isEmbeddingSandbox,
+} = await import('../src/services/ticketEmbeddingService.js');
 
 const embedMock = jest.fn();
 ticketEmbeddingService._setClient({ embeddings: { create: embedMock } });
@@ -153,5 +156,95 @@ describe('backfillWorkspace', () => {
     expect(prismaMock.ticketEmbedding.upsert).toHaveBeenCalledTimes(2);
     // only tickets without an embedding row are scanned
     expect(prismaMock.ticket.findMany.mock.calls[0][0].where.embedding).toBeNull();
+  });
+
+  // Semantic search (8 Dec 2026): all history, newest first, never a sandbox.
+  test('any age by default, newest first, no Deleted/Spam, no text-less tickets; sandboxes skipped', async () => {
+    prismaMock.ticket.findMany.mockResolvedValue([]);
+    await ticketEmbeddingService.backfillWorkspace(2);
+    const args = prismaMock.ticket.findMany.mock.calls[0][0];
+    expect(args.where.createdAt).toBeUndefined();
+    expect(args.where.status).toEqual({ notIn: ['Deleted', 'Spam'] });
+    expect(args.where.NOT).toEqual({ AND: [{ OR: [{ subject: null }, { subject: '' }] }, { OR: [{ descriptionText: null }, { descriptionText: '' }] }] });
+    expect(args.orderBy).toEqual({ createdAt: 'desc' });
+    expect(args.take).toBe(2000);
+
+    jest.clearAllMocks();
+    expect(await ticketEmbeddingService.backfillWorkspace(6)).toEqual({ embedded: 0, skipped: 'sandbox' });
+    expect(prismaMock.ticket.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('semantic search helpers (8 Dec 2026)', () => {
+  test('content/hash/current: same model + same text = current; edited text or another model = not', () => {
+    const content = embeddingContentOf({ subject: 'Printer jam', descriptionText: 'Tray 2' });
+    expect(content).toBe('Printer jam\nTray 2');
+    expect(embeddingIsCurrent({ model: EMBEDDING_MODEL, contentHash: embeddingHashOf(content) }, content)).toBe(true);
+    expect(embeddingIsCurrent({ model: EMBEDDING_MODEL, contentHash: embeddingHashOf(content) }, 'Printer jam\nTray 3')).toBe(false);
+    expect(embeddingIsCurrent({ model: 'text-embedding-ada-002', contentHash: embeddingHashOf(content) }, content)).toBe(false);
+    expect(embeddingIsCurrent(null, content)).toBe(false);
+    expect(isEmbeddingSandbox(7)).toBe(true);
+    expect(isEmbeddingSandbox(1)).toBe(false);
+  });
+
+  test('embedTicketBatch: ONE request for the batch, a row per ticket (hash + model), text-less skipped, usage tokens returned', async () => {
+    embedMock.mockResolvedValue({ ...embedResponse(vec(1, 0), vec(0, 1)), usage: { prompt_tokens: 42, total_tokens: 42 } });
+    const out = await embedTicketBatch([
+      { id: 31, workspaceId: 2, subject: 'Invoice stuck', descriptionText: 'Approval pending' },
+      { id: 32, workspaceId: 2, subject: '', descriptionText: null },
+      { id: 33, workspaceId: 2, subject: 'Vendor setup', descriptionText: null },
+    ]);
+    expect(out).toEqual({ embedded: 2, skippedEmpty: 1, tokens: 42 });
+    expect(embedMock).toHaveBeenCalledTimes(1);
+    expect(embedMock.mock.calls[0][0].input).toEqual(['Invoice stuck\nApproval pending', 'Vendor setup']);
+    expect(embedMock.mock.calls[0]).toHaveLength(1); // no request options unless asked
+    const first = prismaMock.ticketEmbedding.upsert.mock.calls[0][0];
+    expect(first.where).toEqual({ ticketId: 31 });
+    expect(first.create).toMatchObject({ ticketId: 31, workspaceId: 2, embedding: [1, 0], model: EMBEDDING_MODEL, contentHash: embeddingHashOf('Invoice stuck\nApproval pending') });
+  });
+
+  test('embedTicketBatch throws on an API error (the script retries or stops with a resume point)', async () => {
+    embedMock.mockRejectedValue(Object.assign(new Error('Rate limit'), { status: 429 }));
+    await expect(embedTicketBatch([{ id: 1, workspaceId: 1, subject: 'A', descriptionText: 'b' }])).rejects.toThrow('Rate limit');
+    expect(prismaMock.ticketEmbedding.upsert).not.toHaveBeenCalled();
+  });
+
+  test('embedQueryTexts passes per-request options (timeout, no retries) only when given', async () => {
+    embedMock.mockResolvedValue(embedResponse(vec(1, 0)));
+    await embedQueryTexts(['vpn'], { timeout: 2500, maxRetries: 0 });
+    expect(embedMock.mock.calls[0][1]).toEqual({ timeout: 2500, maxRetries: 0 });
+  });
+
+  test('sandbox tickets are never embedded or queued', async () => {
+    expect(await ticketEmbeddingService.upsertForTicket(9, 6)).toBeNull();
+    expect(ticketEmbeddingService.queueEmbedding(9, 7)).toBe(false);
+    expect(prismaMock.ticket.findFirst).not.toHaveBeenCalled();
+    expect(embedMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('refreshRecent (every 10 minutes)', () => {
+  const now = new Date('2026-12-08T20:00:00Z');
+  test('embeds tickets of the last 6 hours that are missing or edited; current ones are left alone', async () => {
+    const current = embeddingContentOf({ subject: 'Monitor', descriptionText: 'flickers' });
+    prismaMock.ticket.findMany.mockResolvedValue([
+      { id: 41, subject: 'New laptop', descriptionText: 'for a new starter', embedding: null },
+      { id: 42, subject: 'Monitor', descriptionText: 'flickers', embedding: { model: EMBEDDING_MODEL, contentHash: embeddingHashOf(current) } },
+      { id: 43, subject: 'VPN', descriptionText: 'drops hourly (edited)', embedding: { model: EMBEDDING_MODEL, contentHash: embeddingHashOf('VPN\ndrops') } },
+      { id: 44, subject: null, descriptionText: '', embedding: null },
+    ]);
+    embedMock.mockResolvedValue(embedResponse(vec(1, 0), vec(0, 1)));
+    const out = await ticketEmbeddingService.refreshRecent(1, { now });
+    expect(out).toEqual({ embedded: 2, scanned: 4 });
+    const where = prismaMock.ticket.findMany.mock.calls[0][0].where;
+    expect(where).toEqual({ workspaceId: 1, createdAt: { gte: new Date('2026-12-08T14:00:00Z') }, status: { notIn: ['Deleted', 'Spam'] } });
+    expect(embedMock).toHaveBeenCalledTimes(1);
+    expect(prismaMock.ticketEmbedding.upsert.mock.calls.map((c) => c[0].where.ticketId)).toEqual([41, 43]);
+  });
+
+  test('never throws; a sandbox is skipped', async () => {
+    prismaMock.ticket.findMany.mockRejectedValue(new Error('db down'));
+    expect(await ticketEmbeddingService.refreshRecent(1, { now })).toEqual({ embedded: 0, error: 'db down' });
+    expect(await ticketEmbeddingService.refreshRecent(8, { now })).toEqual({ embedded: 0, skipped: 'sandbox' });
   });
 });

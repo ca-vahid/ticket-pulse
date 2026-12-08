@@ -9,9 +9,20 @@ import logger from '../utils/logger.js';
  *
  * Embeddings are 256-dim OpenAI text-embedding-3-small vectors stored as
  * float[]; similarity is cosine computed app-side over a bounded candidate
- * set (the workspace's most recently embedded tickets). pgvector is available
- * on the prod server (0.8.2) but not allow-listed in azure.extensions yet —
- * this design upgrades to an indexed pgvector column without an API change.
+ * set (the workspace's most recently embedded tickets).
+ *
+ * Semantic search (8 Dec 2026): pgvector is enabled. Migration
+ * 20261208130000_ticket_embeddings_vec adds `vec vector(256)`, kept equal to
+ * `embedding` by a BEFORE INSERT/UPDATE trigger, so every writer here (and
+ * any other) stays correct without knowing the column exists; the HNSW index
+ * on it serves the header search's "Similar meaning" section
+ * (semanticSearchService). The float[] stays the source of truth.
+ *
+ * Coverage (owner decision 8 Dec 2026: embed ALL history, every non-sandbox
+ * workspace): scripts/embed-all-tickets.mjs fills history once; afterwards
+ * native create/edit embed at once, refreshRecent (every 10 minutes) picks up
+ * FreshService-born, mailbox and API tickets and edited text, and the nightly
+ * backfillWorkspace sweeps anything still missing, whatever its age.
  *
  * Everything here is best-effort: no OpenAI key → feature quietly off.
  */
@@ -22,6 +33,16 @@ const MAX_CONTENT_CHARS = 6000;
 const CANDIDATE_POOL = 800; // newest embeddings scanned per similarity query
 const BACKFILL_BATCH = 64;
 const BACKFILL_PAUSE_MS = 500;
+// Nightly sweep: anything still missing, newest first, any age.
+const BACKFILL_NIGHTLY_MAX = 2000;
+// refreshRecent: tickets created in the last 6 hours, missing or edited.
+const RECENT_WINDOW_HOURS = 6;
+const RECENT_SCAN_MAX = 400;
+// Integration sandboxes (the repo-wide convention, workspaceContactService):
+// never embedded, never searched by meaning.
+export const EMBEDDING_SANDBOX_WORKSPACES = Object.freeze([6, 7, 8, 9]);
+export const isEmbeddingSandbox = (workspaceId) => EMBEDDING_SANDBOX_WORKSPACES.includes(Number(workspaceId));
+const NO_EMBED_STATUSES = ['Deleted', 'Spam'];
 
 let client = null;
 
@@ -50,6 +71,16 @@ function hashOf(text) {
   return crypto.createHash('sha256').update(`${EMBEDDING_MODEL}:${EMBEDDING_DIMENSIONS}:${text}`).digest('hex');
 }
 
+/** What a ticket is embedded from (subject + description, cut at 6,000 characters). '' = nothing to embed. */
+export const embeddingContentOf = contentOf;
+/** The content hash stored beside an embedding (model + dims + text). */
+export const embeddingHashOf = hashOf;
+
+/** Does a stored embedding row still match this content (same model, same hash)? */
+export function embeddingIsCurrent(row, content) {
+  return Boolean(row && row.model === EMBEDDING_MODEL && row.contentHash === hashOf(content));
+}
+
 export function cosineSimilarity(a, b) {
   if (!a?.length || !b?.length || a.length !== b.length) return 0;
   let dot = 0;
@@ -64,25 +95,70 @@ export function cosineSimilarity(a, b) {
   return denom === 0 ? 0 : dot / denom;
 }
 
-async function embedTexts(texts) {
+/**
+ * One embeddings request. `requestOptions` (OpenAI SDK per-request options,
+ * e.g. { timeout, maxRetries, signal }) is passed only when given.
+ * → { vectors, tokens } (tokens = the API's usage count, null if absent), or null without a key.
+ */
+async function embedTextsWithUsage(texts, requestOptions = null) {
   const api = getClient();
   if (!api) return null;
-  const res = await api.embeddings.create({
+  const body = {
     model: EMBEDDING_MODEL,
     input: texts,
     dimensions: EMBEDDING_DIMENSIONS,
-  });
-  return res.data
+  };
+  const res = requestOptions ? await api.embeddings.create(body, requestOptions) : await api.embeddings.create(body);
+  const vectors = res.data
     .sort((x, y) => x.index - y.index)
     .map((d) => d.embedding);
+  const tokens = Number(res?.usage?.total_tokens ?? res?.usage?.prompt_tokens);
+  return { vectors, tokens: Number.isFinite(tokens) ? tokens : null };
+}
+
+async function embedTexts(texts, requestOptions = null) {
+  const out = await embedTextsWithUsage(texts, requestOptions);
+  return out ? out.vectors : null;
 }
 
 /**
  * Embed free text the same way ticket content is embedded (model + dims), for
- * query-side similarity (ticketSimilaritySearchService). null when no key.
+ * query-side similarity (ticketSimilaritySearchService, semanticSearchService).
+ * null when no key. `requestOptions` as in embedTextsWithUsage (the header
+ * search passes a short timeout and no retries).
  */
-export async function embedQueryTexts(texts) {
-  return embedTexts(texts);
+export async function embedQueryTexts(texts, requestOptions = null) {
+  return embedTexts(texts, requestOptions);
+}
+
+/**
+ * Embed many tickets in ONE API request and store them (the all-history
+ * script and the sweeps). `tickets`: [{ id, workspaceId, subject,
+ * descriptionText }]. Tickets with no text are skipped. Unlike
+ * upsertForTicket this THROWS on an API or database error, so the caller can
+ * retry or stop with a resume point. The `vec` column follows through the
+ * migration's trigger.
+ * → { embedded, skippedEmpty, tokens }
+ */
+export async function embedTicketBatch(tickets) {
+  const work = (tickets || [])
+    .map((t) => ({ id: Number(t.id), workspaceId: Number(t.workspaceId), content: contentOf(t) }))
+    .filter((t) => t.id && t.workspaceId && t.content);
+  const skippedEmpty = (tickets || []).length - work.length;
+  if (!work.length) return { embedded: 0, skippedEmpty, tokens: 0 };
+  const out = await embedTextsWithUsage(work.map((t) => t.content));
+  if (!out) throw new Error('OpenAI is not configured (OPENAI_API_KEY is not set)');
+  if (out.vectors.length !== work.length) throw new Error(`embeddings API returned ${out.vectors.length} vectors for ${work.length} inputs`);
+  for (let i = 0; i < work.length; i += 1) {
+    const t = work[i];
+    const contentHash = hashOf(t.content);
+    await prisma.ticketEmbedding.upsert({
+      where: { ticketId: t.id },
+      create: { ticketId: t.id, workspaceId: t.workspaceId, embedding: out.vectors[i], model: EMBEDDING_MODEL, contentHash },
+      update: { workspaceId: t.workspaceId, embedding: out.vectors[i], model: EMBEDDING_MODEL, contentHash },
+    });
+  }
+  return { embedded: work.length, skippedEmpty, tokens: out.tokens };
 }
 
 // ---------- verified-solution vectors (Auto-help P1) ----------
@@ -161,7 +237,7 @@ class TicketEmbeddingService {
    */
   async upsertForTicket(ticketId, workspaceId) {
     try {
-      if (!isEmbeddingConfigured()) return null;
+      if (!isEmbeddingConfigured() || isEmbeddingSandbox(workspaceId)) return null;
       const ticket = await prisma.ticket.findFirst({
         where: { id: ticketId, workspaceId },
         select: { id: true, subject: true, descriptionText: true },
@@ -199,7 +275,7 @@ class TicketEmbeddingService {
    */
   queueEmbedding(ticketId, workspaceId) {
     const id = Number(ticketId);
-    if (!id || !isEmbeddingConfigured() || embedQueued.has(id)) return false;
+    if (!id || !isEmbeddingConfigured() || isEmbeddingSandbox(workspaceId) || embedQueued.has(id)) return false;
     if (embedQueued.size >= EMBED_QUEUE_MAX) return false;
     embedQueued.set(id, workspaceId);
     if (!embedDraining) {
@@ -268,20 +344,28 @@ class TicketEmbeddingService {
   }
 
   /**
-   * Backfill sweep: embed recent tickets that have no embedding row yet.
-   * Rate-limited (batched + paused); safe to run nightly.
+   * Backfill sweep: embed tickets that have no embedding row yet, newest
+   * first. Rate-limited (batched + paused); safe to run nightly.
+   *
+   * Semantic search (8 Dec 2026, embed ALL history): any age by default
+   * (`sinceDays` null), up to BACKFILL_NIGHTLY_MAX a night — after the
+   * one-off scripts/embed-all-tickets.mjs run this only meets the few the
+   * 10-minute refreshRecent missed. Deleted/Spam and text-less tickets are
+   * left out (they would otherwise come back first every night), and
+   * sandboxes are never embedded.
    */
-  async backfillWorkspace(workspaceId, { max = 500, sinceDays = 90 } = {}) {
+  async backfillWorkspace(workspaceId, { max = BACKFILL_NIGHTLY_MAX, sinceDays = null } = {}) {
     if (!isEmbeddingConfigured()) return { embedded: 0, skipped: 'unconfigured' };
-    const since = new Date(Date.now() - sinceDays * 24 * 3600 * 1000);
-    // Recent tickets AND every ticket still in play, whatever its age — the
-    // similarity search (ContinuIT, 23 Sep 2026) looks at open work first,
-    // and 2/3 of open FreshService-born IT tickets were older than 90 days.
+    if (isEmbeddingSandbox(workspaceId)) return { embedded: 0, skipped: 'sandbox' };
+    const since = Number(sinceDays) > 0 ? new Date(Date.now() - Number(sinceDays) * 24 * 3600 * 1000) : null;
     const missing = await prisma.ticket.findMany({
       where: {
         workspaceId,
         embedding: null,
-        OR: [{ createdAt: { gte: since } }, { status: { notIn: ['Resolved', 'Closed', 'Deleted', 'Spam'] } }],
+        status: { notIn: NO_EMBED_STATUSES },
+        ...(since ? { createdAt: { gte: since } } : {}),
+        // Something to embed: a subject or a description.
+        NOT: { AND: [{ OR: [{ subject: null }, { subject: '' }] }, { OR: [{ descriptionText: null }, { descriptionText: '' }] }] },
       },
       orderBy: { createdAt: 'desc' },
       take: max,
@@ -325,6 +409,47 @@ class TicketEmbeddingService {
     }
     if (embedded > 0) logger.info(`Embedding backfill: ${embedded} tickets embedded in workspace ${workspaceId}`);
     return { embedded, scanned: missing.length };
+  }
+
+  /**
+   * Every 10 minutes (scheduledSyncService): tickets created in the last
+   * RECENT_WINDOW_HOURS with no embedding yet, or whose subject/description
+   * changed since it was made (stale content hash, another model). This is
+   * what keeps every intake path covered without hooking each one: the
+   * FreshService sync and fast lane, the webhook, mailbox intake, the public
+   * API, and a FreshService-born ticket whose description arrives after its
+   * first sync. Native create/edit still embed at once (_refreshEmbedding).
+   * One API request per BACKFILL_BATCH tickets; stops on the first failure
+   * (the next run picks the rest up). Never throws.
+   */
+  async refreshRecent(workspaceId, { hours = RECENT_WINDOW_HOURS, max = RECENT_SCAN_MAX, now = new Date() } = {}) {
+    if (!isEmbeddingConfigured()) return { embedded: 0, skipped: 'unconfigured' };
+    if (isEmbeddingSandbox(workspaceId)) return { embedded: 0, skipped: 'sandbox' };
+    let embedded = 0;
+    try {
+      const since = new Date(now.getTime() - hours * 3600 * 1000);
+      const recent = await prisma.ticket.findMany({
+        where: { workspaceId, createdAt: { gte: since }, status: { notIn: NO_EMBED_STATUSES } },
+        orderBy: { createdAt: 'desc' },
+        take: max,
+        select: {
+          id: true, subject: true, descriptionText: true,
+          embedding: { select: { model: true, contentHash: true } },
+        },
+      });
+      const due = recent
+        .map((t) => ({ ...t, workspaceId, content: contentOf(t) }))
+        .filter((t) => t.content && !embeddingIsCurrent(t.embedding, t.content));
+      for (let i = 0; i < due.length; i += BACKFILL_BATCH) {
+        const result = await embedTicketBatch(due.slice(i, i + BACKFILL_BATCH));
+        embedded += result.embedded;
+      }
+      if (embedded > 0) logger.info(`Embedding refresh: ${embedded} new or edited ticket(s) embedded in workspace ${workspaceId}`);
+      return { embedded, scanned: recent.length };
+    } catch (err) {
+      logger.warn(`Embedding refresh failed for workspace ${workspaceId} (next run retries): ${err.message}`);
+      return { embedded, error: err.message };
+    }
   }
 
   /** Test hook. */

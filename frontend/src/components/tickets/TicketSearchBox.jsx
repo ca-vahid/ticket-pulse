@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Building2, CheckSquare, Clock, CornerDownLeft, Globe, History, Loader2, MessageSquareText, Search, Ticket as TicketIcon, UserRound, Users, X,
+  Building2, CheckSquare, Clock, CornerDownLeft, Globe, History, Loader2, MessageSquareText, Search, Sparkles, Ticket as TicketIcon, UserRound, Users, X,
 } from 'lucide-react';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import { searchAPI } from '../../services/api';
@@ -49,7 +49,23 @@ const MIN_QUERY = 2;
 // request beside the ticket sections, so the slower full-text query never
 // holds up the ticket rows.
 export const CONVERSATION_MIN_QUERY = 3;
+// Semantic search (8 Dec 2026): "Similar meaning" — tickets near the query by
+// embedding, in their own request (the embeddings call must never hold up the
+// keyword rows), from 3 characters, without the tickets the keyword section
+// already shows. Only where the box asks for it (`withSimilar`: the header).
+export const SIMILAR_MIN_QUERY = 3;
+const SIMILAR_ROWS = 5;
 const TICKET_ROWS = 5;
+const ticketKey = (t) => `${t.workspaceId || 'w'}-${t.id}`;
+
+/**
+ * The "Similar meaning" rows to show: the server's order, minus the tickets
+ * the keyword Tickets section shows (same workspace + id), at most `limit`.
+ */
+export function dedupeSimilar(similarRows, shownTickets, limit = SIMILAR_ROWS) {
+  const shown = new Set((shownTickets || []).map(ticketKey));
+  return (similarRows || []).filter((t) => !shown.has(ticketKey(t))).slice(0, limit);
+}
 /** A capped count from the server ("200+"). */
 export function countLabel(n, capped) {
   if (!Number.isFinite(n)) return '';
@@ -98,6 +114,7 @@ function Snippet({ text }) {
 const SECTION_META = {
   tickets: { label: 'Tickets', Icon: TicketIcon },
   conversations: { label: 'In conversations', Icon: MessageSquareText },
+  similar: { label: 'Similar meaning', Icon: Sparkles },
   requesters: { label: 'Requesters', Icon: UserRound },
   agents: { label: 'Agents', Icon: Users },
   departments: { label: 'Departments', Icon: Building2 },
@@ -137,6 +154,7 @@ export default function TicketSearchBox({
   className = '',
   size = 'md',        // 'md' (44px toolbar) | 'sm' (36px, the app header)
   shortcut = true,    // "/" focuses this box — off for a second, phone-only copy
+  withSimilar = false, // the "Similar meaning" section (the app header asks for it)
 }) {
   const localRef = useRef(null);
   const inputRef = externalRef || localRef;
@@ -147,6 +165,9 @@ export default function TicketSearchBox({
   const [results, setResults] = useState(null); // { sections, totals, totalsCapped, query }
   // Conversations arrive in their own request (D3): { query, rows, total, capped } | null.
   const [conversations, setConversations] = useState(null);
+  // "Similar meaning" arrives in its own request too: { query, rows } | null.
+  // Unavailable (no embeddings right now) or failed = no rows, no message.
+  const [similar, setSimilar] = useState(null);
   const [searching, setSearching] = useState(false);
   // Perf D1: tickets default to open work + the last 12 months; this widens
   // one search to every date. Back to the default when the box is cleared.
@@ -202,7 +223,7 @@ export default function TicketSearchBox({
   useEffect(() => {
     if (timerRef.current) clearTimeout(timerRef.current);
     const seq = ++seqRef.current;
-    if (q.length < MIN_QUERY) { setResults(null); setConversations(null); setSearching(false); return undefined; }
+    if (q.length < MIN_QUERY) { setResults(null); setConversations(null); setSimilar(null); setSearching(false); return undefined; }
     setSearching(true);
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     abortRef.current = controller;
@@ -237,12 +258,25 @@ export default function TicketSearchBox({
       } else {
         setConversations(null);
       }
+      // Same scope (workspaces, history) as the keyword sections; fills in
+      // whenever it lands, after or before them.
+      if (withSimilar && q.length >= SIMILAR_MIN_QUERY) {
+        searchAPI.global(q, 'similar', opts)
+          .then((res) => {
+            if (seqRef.current !== seq) return;
+            const data = res?.data || res || {};
+            setSimilar({ query: q, rows: data.unavailable?.similar ? [] : (data.sections?.similar || []) });
+          })
+          .catch(() => { if (seqRef.current === seq) setSimilar({ query: q, rows: [] }); });
+      } else {
+        setSimilar(null);
+      }
     }, SEARCH_IDLE_MS);
     return () => {
       clearTimeout(timerRef.current);
       controller?.abort();
     };
-  }, [q, withConversations, allWorkspaces, canSwitchScope, allHistory]);
+  }, [q, withConversations, withSimilar, allWorkspaces, canSwitchScope, allHistory]);
 
   // A hit in another workspace: switch there, then open. switchWorkspace()
   // reloads the app, so the destination rides along as the path to land on.
@@ -306,6 +340,10 @@ export default function TicketSearchBox({
         setOpen(false);
       } });
     }
+    // Under the keyword ticket sections: meaning matches the keywords missed.
+    for (const t of dedupeSimilar(similar?.rows, (s.tickets || []).slice(0, TICKET_ROWS))) {
+      out.push({ key: `m-${ticketKey(t)}`, kind: 'similar', ticket: t, run: (e) => { setRecent(rememberSearch(q)); openInWorkspace(t, () => onOpenTicket?.(t.id, { newTab: Boolean(e?.metaKey || e?.ctrlKey) })); setOpen(false); } });
+    }
     for (const r of (s.requesters || [])) out.push({ key: `r-${r.id}`, kind: 'requester', requester: r, run: () => { setRecent(rememberSearch(q)); onOpenRequester?.(r); setOpen(false); } });
     for (const a of (s.agents || [])) out.push({ key: `a-${a.id}`, kind: 'agent', agent: a, run: () => { onOpenAgent?.(a); setOpen(false); } });
     for (const d of (s.departments || [])) out.push({ key: `d-${d.name}`, kind: 'department', department: d, run: () => { onFilterDepartment?.(d.name); setOpen(false); } });
@@ -314,7 +352,7 @@ export default function TicketSearchBox({
     // arrow keys, so ↑ from the first result reaches it; Enter switches scope.
     out.push({ key: 'scope', kind: 'scope', run: () => setAllHistory((v) => !v) });
     return out;
-  }, [q, recent, recentTickets, results, conversations, allHistory, apply, onViewAll, onOpenTicket, onOpenRequester, onOpenAgent, onFilterDepartment, onOpenTask, openInWorkspace]);
+  }, [q, recent, recentTickets, results, conversations, similar, allHistory, apply, onViewAll, onOpenTicket, onOpenRequester, onOpenAgent, onFilterDepartment, onOpenTask, openInWorkspace]);
 
   const onKeyDown = (e) => {
     if (e.key === 'Escape') { setOpen(false); inputRef.current?.blur(); return; }
@@ -337,7 +375,7 @@ export default function TicketSearchBox({
   let idx = -1;
   const rowClass = (i) => `tp-focus-ring flex w-full items-center gap-2.5 rounded-lg px-3 py-1.5 text-left text-sm ${i === active ? 'bg-blue-50 dark:bg-blue-500/15' : 'hover:bg-muted/60'}`;
   const noResults = !empty && results && !searching && !results.error && Object.values(results.sections || {}).every((list) => !list || list.length === 0)
-    && !(conversations?.rows || []).length && !directRef(q);
+    && !(conversations?.rows || []).length && !rows.some((r) => r.kind === 'similar') && !directRef(q);
 
   return (
     <div ref={rootRef} className={`relative ${className}`} data-testid="ticket-search">
@@ -444,7 +482,7 @@ export default function TicketSearchBox({
                   );
                 }
                 const first = rows.findIndex((r) => r.kind === row.kind) === i;
-                const meta = SECTION_META[row.kind === 'view-all' ? 'tickets' : row.kind === 'requester' ? 'requesters' : row.kind === 'agent' ? 'agents' : row.kind === 'department' ? 'departments' : row.kind === 'task' ? 'tasks' : row.kind === 'conversation' ? 'conversations' : 'tickets'];
+                const meta = SECTION_META[row.kind === 'view-all' ? 'tickets' : row.kind === 'requester' ? 'requesters' : row.kind === 'agent' ? 'agents' : row.kind === 'department' ? 'departments' : row.kind === 'task' ? 'tasks' : row.kind === 'conversation' ? 'conversations' : row.kind === 'similar' ? 'similar' : 'tickets'];
                 return (
                   <div key={row.key}>
                     {first && row.kind !== 'view-all' && (
@@ -474,6 +512,22 @@ export default function TicketSearchBox({
                           </span>
                         </button>
                         {/* QA 11-09 #5: a ticket closed into another says where it went. */}
+                        {!row.ticket.workspaceName && <CombinedIntoMark into={row.ticket.combinedInto} onOpen={openSurvivor} className="pr-3" />}
+                      </div>
+                    )}
+                    {row.kind === 'similar' && (
+                      <div className="flex items-center" data-testid="similar-row">
+                        <button type="button" role="option" aria-selected={i === active} onMouseEnter={() => setActive(i)} onClick={(e) => row.run(e)} className={`${rowClass(i)} min-w-0 flex-1`} title="Matched by meaning, not by the words typed · Ctrl-click for a new tab">
+                          <span className="shrink-0 font-mono text-[11px] font-bold text-muted-foreground">{row.ticket.displayRef}</span>
+                          {row.ticket.workspaceName && <span className="shrink-0 rounded border border-border bg-muted/60 px-1 py-px text-[10px] font-semibold text-muted-foreground">{row.ticket.workspaceName}</span>}
+                          <span className="min-w-0 flex-1 truncate text-foreground">{row.ticket.subject || '(no subject)'}</span>
+                          <span className="hidden shrink-0 items-center gap-2 text-[11px] text-muted-foreground sm:inline-flex">
+                            {row.ticket.requesterName && <span className="max-w-[140px] truncate">{row.ticket.requesterName}</span>}
+                            {row.ticket.assigneeName && <span className="max-w-[120px] truncate">→ {row.ticket.assigneeName}</span>}
+                            {row.ticket.status && <StatusPill status={row.ticket.status} size="sm" />}
+                          </span>
+                          <span className="shrink-0 text-[11px] italic text-muted-foreground/75">matched by meaning</span>
+                        </button>
                         {!row.ticket.workspaceName && <CombinedIntoMark into={row.ticket.combinedInto} onOpen={openSurvivor} className="pr-3" />}
                       </div>
                     )}

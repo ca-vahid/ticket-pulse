@@ -38,8 +38,9 @@ import logger from '../utils/logger.js';
  *   per workspace for 5 minutes and filtered in memory (perf Phase 1).
  */
 
-export const SEARCH_SECTIONS = ['tickets', 'tasks', 'agents', 'requesters', 'departments', 'conversations'];
-// 'conversations' is opt-in: it is not part of the default section set.
+export const SEARCH_SECTIONS = ['tickets', 'tasks', 'agents', 'requesters', 'departments', 'conversations', 'similar'];
+// 'conversations' and 'similar' (semantic search, 8 Dec 2026 —
+// semanticSearchService) are opt-in: not part of the default section set.
 export const DEFAULT_SECTIONS = ['tickets', 'tasks', 'agents', 'requesters', 'departments'];
 // Search v3: fuzzy people matching (pg_trgm). Below this similarity a name is noise.
 const FUZZY_MIN_SIMILARITY = 0.3;
@@ -390,10 +391,12 @@ class GlobalSearchService {
         const opts = { allHistory };
         return across ? this._acrossWorkspaces(scopes, (ws) => this._conversations(ws, query, opts)) : this._conversations(workspaceId, query, opts);
       },
+      similar: () => this._similar(workspaceId, query, { allHistory, workspaceIds: across ? scopes : null }),
     };
     const results = await Promise.all(wanted.map((section) => runners[section]()));
     const totals = {};
     const totalsCapped = {};
+    const unavailable = {};
     wanted.forEach((section, i) => {
       const r = results[i];
       // Sections may return { rows, total } (tickets) or a bare array.
@@ -402,9 +405,10 @@ class GlobalSearchService {
         totals[section] = r.total;
         // The count stopped at COUNT_CAP: the UI reads it as "200+".
         if (r.totalCapped) totalsCapped[section] = true;
+        if (r.unavailable) unavailable[section] = true;
       } else sections[section] = r;
     });
-    return { query, sections, totals, totalsCapped, ...scopeInfo };
+    return { query, sections, totals, totalsCapped, ...(Object.keys(unavailable).length ? { unavailable } : {}), ...scopeInfo };
   }
 
   /**
@@ -504,6 +508,22 @@ class GlobalSearchService {
       // Index/extension not there yet, or a query the parser rejects — the
       // section is empty rather than the whole search failing.
       return { rows: [], total: 0, unavailable: true, reason: String(err?.message || err).slice(0, 120) };
+    }
+  }
+
+  /**
+   * Semantic search (8 Dec 2026): "Similar meaning" — tickets near the query
+   * by embedding (pgvector HNSW), same workspace scope and D1 window as the
+   * ticket section. All logic lives in semanticSearchService; this only wires
+   * it in. Never throws; { rows: [], unavailable: true } when the embeddings
+   * call is down. Rows carry `score` and no `total` (no count is shown).
+   */
+  async _similar(workspaceId, q, { allHistory = false, workspaceIds = null } = {}) {
+    try {
+      const { similarTickets } = await import('./semanticSearchService.js');
+      return await similarTickets(workspaceId, q, { allHistory, workspaceIds });
+    } catch {
+      return { rows: [], unavailable: true };
     }
   }
 
