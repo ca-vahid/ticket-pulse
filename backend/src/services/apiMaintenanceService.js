@@ -50,13 +50,35 @@ async function sweep() {
       logger.debug(`Mail triage prune failed (non-fatal): ${err.message}`);
     }
   }
+  // Operational logs (pipeline + workflow runs and steps, deliveries, AI attempts and
+  // health events): 1 year (product decision, 7 Dec 2026). One pass a night between
+  // 01:00 and 05:00 Vancouver, on the scheduler instance only; the service keeps the
+  // once-a-night and window rules. Not awaited, so the sweep above is never delayed.
+  if (logRetentionEnabled) {
+    try {
+      const { default: logRetentionService } = await import('./logRetentionService.js');
+      logRetentionService.maybeRunNightly(now).catch((err) => {
+        logger.warn(`Log retention pass failed (non-fatal): ${err.message}`);
+      });
+    } catch (err) {
+      logger.warn(`Log retention failed to load (non-fatal): ${err.message}`);
+    }
+  }
 }
 
 const ASSISTANT_PRUNE_EVERY_MS = 24 * 60 * 60 * 1000;
 let lastAssistantPruneAt = 0;
+let logRetentionEnabled = false;
 
 let timer = null;
-function start() {
+/**
+ * @param {{ logRetention?: boolean }} [options] logRetention: run the nightly
+ *   log-retention pass from this sweep. app.js turns it on only on the instance
+ *   that runs the schedulers (config.sync.enableScheduledSync); the service
+ *   reads its own kill switch LOG_RETENTION_ENABLED (false/0/off/no).
+ */
+function start({ logRetention = false } = {}) {
+  logRetentionEnabled = Boolean(logRetention);
   if (timer) return;
   timer = setInterval(() => { sweep().catch(() => {}); }, SWEEP_MS);
   timer.unref?.();

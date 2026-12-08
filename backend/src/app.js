@@ -641,11 +641,14 @@ async function initialize() {
     }
 
     // Public API: durable outbound-webhook delivery worker + housekeeping sweep.
+    // The sweep also carries the nightly 1-year log retention (logRetentionService),
+    // only on the instance that runs the schedulers. Its kill switch
+    // LOG_RETENTION_ENABLED (false/0/off/no) is read by the service itself.
     try {
       const { start: startWebhookWorker } = await import('./services/webhookDispatchService.js');
       startWebhookWorker();
       const { default: apiMaintenanceService } = await import('./services/apiMaintenanceService.js');
-      apiMaintenanceService.start();
+      apiMaintenanceService.start({ logRetention: config.sync.enableScheduledSync });
     } catch (e) {
       logger.warn('Public-API workers failed to start (non-fatal):', e.message);
     }
