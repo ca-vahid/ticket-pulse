@@ -1348,7 +1348,9 @@ export function StatusBadge({ status, tone = null, className = '' }) {
 }
 
 /** Header type badge: the ticket type spelled out, with its generated art — the one chip that matters. */
-export function TypeBadge({ type, className = '' }) {
+// `compact` (QA 12-07 #2): the ticket header's action row — the same height
+// as the Ticket Pulse / Mirrored chips beside it.
+export function TypeBadge({ type, className = '', compact = false }) {
   const { typeByName } = useTicketTypes();
   if (!type) return null;
   const def = typeByName(type);
@@ -1358,9 +1360,12 @@ export function TypeBadge({ type, className = '' }) {
     <span
       title={def?.description || type}
       data-testid="type-badge"
-      className={`inline-flex items-center gap-2 rounded-xl px-2.5 py-1 text-sm font-semibold ${tone.tile}`}
+      data-compact={compact ? 'true' : undefined}
+      className={compact
+        ? `inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold ${tone.tile}`
+        : `inline-flex items-center gap-2 rounded-xl px-2.5 py-1 text-sm font-semibold ${tone.tile}`}
     >
-      <BrandArt name={isIncident ? 'type-incident' : 'type-request'} className="h-6 w-6" />
+      <BrandArt name={isIncident ? 'type-incident' : 'type-request'} className={compact ? 'h-4 w-4' : 'h-6 w-6'} />
       <span className={className}>{type}</span>
     </span>
   );

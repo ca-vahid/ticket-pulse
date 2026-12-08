@@ -130,9 +130,10 @@ describe('ticketService.getTicket pinnedCards serialization', () => {
     expect(result.pinnedCards).toEqual([
       { id: 41, kind: 'field_card', payload: CARD.payload, createdAt: CARD.createdAt },
     ]);
-    // Active-only + select shape enforced at the query.
+    // Active-only + select shape enforced at the query. Pinned internal notes
+    // (kind 'note', QA 12-07 #1) never ride here: API v1 reads this shape.
     expect(prismaMock.ticketPinnedCard.findMany).toHaveBeenCalledWith({
-      where: { ticketId: 100, dismissedAt: null },
+      where: { ticketId: 100, dismissedAt: null, kind: { not: 'note' } },
       orderBy: { id: 'asc' },
       select: { id: true, kind: true, payload: true, createdAt: true },
     });
@@ -167,6 +168,12 @@ describe('ticketService.dismissPinnedCard', () => {
     expect(result).toEqual({ dismissed: true, alreadyDismissed: true, cardId: 41 });
     expect(prismaMock.ticketPinnedCard.update).not.toHaveBeenCalled();
     expect(ticketActivityRepositoryMock.create).not.toHaveBeenCalled();
+  });
+
+  test('a pinned internal note (kind note) is never dismissed here → NotFoundError', async () => {
+    prismaMock.ticketPinnedCard.findFirst.mockResolvedValue({ ...CARD, kind: 'note', workflowId: null, payload: { entryId: 900 } });
+    await expect(ticketService.dismissPinnedCard(100, 1, 41, actor)).rejects.toThrow(/pinned card not found/i);
+    expect(prismaMock.ticketPinnedCard.update).not.toHaveBeenCalled();
   });
 
   test('unknown card or wrong ticket → NotFoundError', async () => {

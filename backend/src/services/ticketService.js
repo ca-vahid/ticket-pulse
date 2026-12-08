@@ -3581,9 +3581,12 @@ class TicketService {
         // 4.4.08: displayName / originalName / nameSource / nameDetails.
         .then((rows) => (Array.isArray(rows) ? rows.map(withAttachmentNameFields) : rows)),
       // Active pinned workflow cards (field cards) — dismissed ones stay in the
-      // table for re-run bookkeeping but never ship to the client.
+      // table for re-run bookkeeping but never ship to the client. Pinned
+      // internal notes (kind 'note', QA 12-07 #1) never ride here: this shape
+      // also feeds API v1. The internal ticket route (page and agent-only peek)
+      // adds them as `pinnedNotes` (ticketPinnedNoteService.listForTicket).
       prisma.ticketPinnedCard.findMany({
-        where: { ticketId: ticket.id, dismissedAt: null },
+        where: { ticketId: ticket.id, dismissedAt: null, kind: { not: 'note' } },
         orderBy: { id: 'asc' },
         select: { id: true, kind: true, payload: true, createdAt: true },
       }),
@@ -3750,7 +3753,9 @@ class TicketService {
     const id = Number(cardId);
     if (!Number.isInteger(id) || id <= 0) throw new ValidationError('Invalid pinned card id');
     const card = await prisma.ticketPinnedCard.findFirst({ where: { id, ticketId: ticket.id } });
-    if (!card) throw new NotFoundError('Pinned card not found on this ticket');
+    // A pinned internal note (QA 12-07 #1) is unpinned through its own route,
+    // never dismissed here.
+    if (!card || card.kind === 'note') throw new NotFoundError('Pinned card not found on this ticket');
     if (card.dismissedAt) {
       return { dismissed: true, alreadyDismissed: true, cardId: card.id };
     }

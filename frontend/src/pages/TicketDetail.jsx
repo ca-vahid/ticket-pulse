@@ -6,7 +6,7 @@ import { personalKeyNameOf } from '../components/apiKeys/personalKeyText';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ticketShortLink } from '../utils/ticketShortLink';
 import {
-  Image as ImageIcon, Reply, Activity, SlidersHorizontal, GitBranch, AlertCircle, AlertTriangle, ArrowLeft, ArrowRightLeft, Bell, BellRing, BadgeCheck, CheckCheck, CheckCircle2, Lightbulb, CheckSquare, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleMinus, Copy, CopyPlus, Download, ExternalLink, Eye, FileText, Flame, Forward, GitMerge, Hand, History, Inbox, Info, Loader2, Lock, Mail, MapPin, MessageCircleQuestion, MessageSquare, MoreHorizontal, Paperclip, Pencil, Phone, Plus, RefreshCw, Scissors, Send, ShieldCheck, Smartphone, Smile, Sparkles, Stamp, StickyNote, Trash2, VolumeX, X, XCircle, PauseCircle, Play, Keyboard, UsersRound,
+  Image as ImageIcon, Reply, Activity, SlidersHorizontal, GitBranch, AlertCircle, AlertTriangle, ArrowLeft, ArrowRightLeft, Bell, BellRing, BadgeCheck, CheckCheck, CheckCircle2, Lightbulb, CheckSquare, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleMinus, Copy, CopyPlus, Download, ExternalLink, Eye, FileText, Flame, Forward, GitMerge, Hand, History, Inbox, Info, Loader2, Lock, Mail, MessageCircleQuestion, MessageSquare, MoreHorizontal, Paperclip, Pencil, Phone, Pin, Plus, RefreshCw, Scissors, Send, ShieldCheck, Smartphone, Smile, Sparkles, Stamp, StickyNote, Trash2, VolumeX, X, XCircle, PauseCircle, Play, Keyboard, UsersRound,
 } from 'lucide-react';
 import ComposerShortcuts, { Keys, MOD } from '../components/tickets/composer/ComposerShortcuts';
 import EmojiPicker from '../components/tickets/composer/EmojiPicker';
@@ -30,6 +30,7 @@ import { fillGreetingPlaceholders, wrapWithGreeting } from '../utils/replyGreeti
 import { canDeleteNoteEntry } from '../utils/noteDeleteRules';
 import FieldCardNote from '../components/tickets/FieldCardNote';
 import PinnedIntakeCard from '../components/tickets/PinnedIntakeCard';
+import PinnedNotesCard from '../components/tickets/PinnedNotesCard';
 import ThreadSummaryCard from '../components/tickets/ThreadSummaryCard';
 import RequestApprovalModal from '../components/tickets/RequestApprovalModal';
 import ResolveReasonModal from '../components/tickets/ResolveReasonModal';
@@ -422,7 +423,31 @@ export function forwardedMetaOf(entry) {
   return null;
 }
 
-export function ThreadEntry({ entry, attachments = [], ticketId = null, onPreview, onImageRef, photoFor, nameForEmail = null, onCopy, canDelete = false, onDelete, deleting = false, canEdit = false, onEdit, customFields = null, onEditField = null, onCopied = null, onFilterNavigate = undefined, onSplitFrom = null, openingHtml = null, openingImages = null, authorRole = null, onReplyToSender = null }) {
+/**
+ * QA 12-07 #1: what can be pinned — an internal note (written here, or synced
+ * from FreshService as 'private_note'). The server applies the same rule.
+ */
+export function isPinnableNoteEntry(entry) {
+  if (!entry || (entry.eventType !== 'note' && entry.eventType !== 'private_note')) return false;
+  if (entry.isPrivate === true) return true;
+  return (entry.isPrivate === null || entry.isPrivate === undefined) && entry.eventType === 'private_note';
+}
+
+/**
+ * QA 12-07 #2: the agent who wrote the ticket for someone else, or null. The
+ * header's created line says "by <name>" only then: when the requester wrote
+ * it (mail, portal) the requester card already says who.
+ */
+export function ticketCreatedByOther(ticket) {
+  const agent = ticket?.createdByAgent;
+  if (!agent?.name) return null;
+  const a = String(agent.email || '').trim().toLowerCase();
+  const r = String(ticket?.requester?.email || '').trim().toLowerCase();
+  if (a && r && a === r) return null;
+  return agent.name;
+}
+
+export function ThreadEntry({ entry, attachments = [], ticketId = null, onPreview, onImageRef, photoFor, nameForEmail = null, onCopy, canDelete = false, onDelete, deleting = false, canEdit = false, onEdit, customFields = null, onEditField = null, onCopied = null, onFilterNavigate = undefined, onSplitFrom = null, openingHtml = null, openingImages = null, authorRole = null, onReplyToSender = null, pinned = false, onTogglePin = null }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   // QA 10-13 #3: the opening e-mail's entry held only a 255-character plain-text preview;
   // `openingHtml` is the description's formatted body for those older entries (display only).
@@ -780,8 +805,19 @@ export function ThreadEntry({ entry, attachments = [], ticketId = null, onPrevie
             >
               <Copy className="w-3 h-3" aria-hidden="true" />
             </button>
+            {pinned && isNote && (
+              <span role="img" aria-label="Pinned to the top" className="inline-flex text-amber-600 dark:text-amber-300" title="Pinned to the top of the ticket" data-testid="entry-pinned-mark">
+                <Pin className="w-3 h-3" aria-hidden="true" />
+              </span>
+            )}
             <EntryMenu
-              items={hasOriginal ? [{ key: 'original', label: 'View the original e-mail', onSelect: () => setOriginalOpen(true) }] : []}
+              items={[
+                ...(hasOriginal ? [{ key: 'original', label: 'View the original e-mail', onSelect: () => setOriginalOpen(true) }] : []),
+                // QA 12-07 #1: internal notes only, when the workspace allows pins.
+                ...(typeof onTogglePin === 'function' && isNote && isPinnableNoteEntry(entry)
+                  ? [{ key: 'pin', label: pinned ? 'Unpin' : 'Pin to top', onSelect: () => onTogglePin(entry.id, !pinned) }]
+                  : []),
+              ]}
             />
             {entry.editedAt && (
               <span
@@ -1152,6 +1188,8 @@ export default function TicketDetail() {
   }, [threadEmailsKey]);  
 
   const [composerMode, setComposerMode] = useState('note'); // default to internal note
+  // QA 12-07 #1: pin the note being written once it is added (internal notes only).
+  const [pinNextNote, setPinNextNote] = useState(false);
   // QA 11-24 #8: a reply to someone who is not the requester (the person the
   // ticket was forwarded to): { entryId, email, name, firstName, wasForwardedTo }.
   // Null = a reply goes to the requester, as always.
@@ -2084,7 +2122,7 @@ export default function TicketDetail() {
   }, [ticketId]);
   useEffect(() => { setShowFolded(false); }, [ticketId, conversationTab]);
   // @mentions: the server hands unseen ones over once (and marks them seen).
-  useEffect(() => { setMentionNotice(null); setComposerMentions([]); }, [ticketId]);
+  useEffect(() => { setMentionNotice(null); setComposerMentions([]); setPinNextNote(false); }, [ticketId]);
   useEffect(() => {
     if (Array.isArray(ticket?.mentionsForMe) && ticket.mentionsForMe.length) setMentionNotice(ticket.mentionsForMe);
   }, [ticket?.mentionsForMe]);
@@ -2515,6 +2553,28 @@ export default function TicketDetail() {
       showToast('red', err.response?.data?.message || 'Could not delete note');
     } finally {
       setDeletingNoteId(null);
+    }
+  }, [ticketId, fetchTicket, showToast]);
+
+  // Pinned notes (QA 12-07 #1): the workspace switch (meta), the people who can
+  // add notes here (not read-only), and the notes pinned now (from the server).
+  const pinnedNotesOn = meta?.pinnedNotesEnabled === true;
+  const canPin = pinnedNotesOn && canConverse && !actorReadOnly;
+  const pinnedNotes = useMemo(() => (pinnedNotesOn && Array.isArray(ticket?.pinnedNotes) ? ticket.pinnedNotes : []), [pinnedNotesOn, ticket?.pinnedNotes]);
+  const pinnedEntryIds = useMemo(() => new Set(pinnedNotes.map((n) => n.entryId)), [pinnedNotes]);
+  const [pinBusyId, setPinBusyId] = useState(null);
+  const togglePin = useCallback(async (entryId, pin) => {
+    setPinBusyId(entryId);
+    try {
+      if (pin) await ticketsAPI.pinNote(ticketId, entryId);
+      else await ticketsAPI.unpinNote(ticketId, entryId);
+      lastLocalMutationRef.current = Date.now();
+      await fetchTicket({ silent: true });
+      showToast('emerald', pin ? 'Note pinned to the top' : 'Note unpinned');
+    } catch (err) {
+      showToast('red', err.response?.data?.message || (pin ? 'Could not pin the note' : 'Could not unpin the note'));
+    } finally {
+      setPinBusyId(null);
     }
   }, [ticketId, fetchTicket, showToast]);
 
@@ -3150,6 +3210,7 @@ export default function TicketDetail() {
     setIsSending(true);
     lastLocalMutationRef.current = Date.now();
     let sendResult = null;
+    let pinOutcome = null; // 'pinned', or why pinning the new note failed
     try {
       const payload = {
         bodyText: body,
@@ -3195,6 +3256,19 @@ export default function TicketDetail() {
           .map((p) => p.id);
         sendResult = await ticketsAPI.note(ticketId, { ...payload, ...(mentions.length ? { mentions } : {}) });
         setComposerMentions([]);
+        // QA 12-07 #1: the pin toggle was on. The note is posted either way;
+        // a failed pin only says so.
+        if (pinNextNote && canPin) {
+          const newEntryId = sendResult?.data?.entry?.id;
+          try {
+            if (!newEntryId) throw new Error('The note has no id to pin');
+            await ticketsAPI.pinNote(ticketId, newEntryId);
+            pinOutcome = 'pinned';
+          } catch (err) {
+            pinOutcome = err?.response?.data?.message || err?.message || 'Pinning failed';
+          }
+        }
+        setPinNextNote(false);
       }
       idemKeyRef.current = newIdempotencyKey();
       // "Complete as I type" learns from what this person sends (kept in this browser only).
@@ -3225,7 +3299,8 @@ export default function TicketDetail() {
       if (sentTo) setReplyTarget(null);
       if (failedNote) showToast('red', `${composerMode === 'reply' ? 'Reply posted' : 'Note added'}. ${failedNote}`, { duration: 8000 });
       else if (sentTo) showToast('emerald', `Reply sent to ${sentTo}${ccNote}${fileNote}. The requester was not included.`);
-      else showToast('emerald', composerMode === 'reply' ? `Reply posted — requester emailed${ccNote}${fileNote}` : `Internal note added${fileNote}`);
+      else if (pinOutcome && pinOutcome !== 'pinned') showToast('amber', `Internal note added${fileNote}. Pinning it failed: ${pinOutcome}`, { duration: 6000 });
+      else showToast('emerald', composerMode === 'reply' ? `Reply posted — requester emailed${ccNote}${fileNote}` : `Internal note added${pinOutcome === 'pinned' ? ' and pinned to the top' : ''}${fileNote}`);
     } catch (err) {
       showToast('red', err.response?.data?.message || err.message || 'Send failed');
     } finally {
@@ -3287,57 +3362,77 @@ export default function TicketDetail() {
     : pipelineRuns.some((r) => r.status === 'running') ? { state: 'analyzing' }
       : pipelineRuns.some((r) => r.status === 'queued') ? { state: 'queued' } : null;
 
+  // QA 12-07 #2: Back is an icon button leading the title row (it was a page
+  // row of its own above the header). Same return address as before.
+  const backGoesToHistory = Boolean(backTo || window.history.state?.idx > 0);
+  const backLabel = backGoesToHistory ? 'Back' : 'Back to the queue';
+  const backButton = (
+    <button
+      type="button"
+      onClick={() => {
+        // Priority: explicit return address (state.from) → real browser
+        // back when there IS in-app history (covers every surface that
+        // links here without wiring state) → /tickets for direct opens.
+        // QA 11-05 #4: a direct open with no history still finds the
+        // tab's last filtered list before the bare queue.
+        if (backTo) navigate(backTo);
+        else if (window.history.state?.idx > 0) navigate(-1);
+        else navigate(readTicketList(workspaceId) || '/tickets');
+      }}
+      aria-label={backLabel}
+      title={backLabel}
+      data-testid="ticket-back"
+      className="tp-focus-ring print-hide inline-flex h-8 w-8 flex-none items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-primary"
+    >
+      <ArrowLeft className="h-[18px] w-[18px]" aria-hidden="true" />
+    </button>
+  );
+  // The queue's ‹ n / m ›, at the end of the action row.
+  const queueNav = navIndex >= 0 ? (
+    <span className="inline-flex items-center gap-0.5" data-testid="queue-nav">
+      <button
+        type="button"
+        onClick={() => prevId && goToTicket(prevId)}
+        disabled={!prevId}
+        aria-label="Previous ticket"
+        title="Previous ticket in the queue"
+        className="tp-focus-ring inline-flex h-8 w-7 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-primary disabled:opacity-40 disabled:hover:bg-transparent"
+      >
+        <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+      </button>
+      <span className="px-0.5 text-xs tabular-nums text-muted-foreground/75">{navIndex + 1} / {navIds.length}</span>
+      <button
+        type="button"
+        onClick={() => nextId && goToTicket(nextId)}
+        disabled={!nextId}
+        aria-label="Next ticket"
+        title="Next ticket in the queue"
+        className="tp-focus-ring inline-flex h-8 w-7 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-primary disabled:opacity-40 disabled:hover:bg-transparent"
+      >
+        <ChevronRight className="h-4 w-4" aria-hidden="true" />
+      </button>
+    </span>
+  ) : null;
+  // "Created … by <name>" only when an agent wrote it for someone else.
+  const createdByOther = ticketCreatedByOther(ticket);
+
   return (
     <div className="tp-tickets-backdrop tp-dock-shift min-h-screen md:pl-[var(--tp-rail-w,58px)] print:pl-0">
       <div className="print-hide"><AppHeader activePage="tickets" /></div>
 
       {/* pb clears the mobile bottom tab bar (QA 07-06 #11) */}
       <main className={applyWidth('max-w-7xl mx-auto px-4 sm:px-6 py-6 pb-36 md:pb-6 animate-fadeIn', layoutWidth)}>
-        <div className="flex items-center justify-between mb-4 print-hide">
-          <button
-            onClick={() => {
-              // Priority: explicit return address (state.from) → real browser
-              // back when there IS in-app history (covers every surface that
-              // links here without wiring state) → /tickets for direct opens.
-              // QA 11-05 #4: a direct open with no history still finds the
-              // tab's last filtered list before the bare queue.
-              if (backTo) navigate(backTo);
-              else if (window.history.state?.idx > 0) navigate(-1);
-              else navigate(readTicketList(workspaceId) || '/tickets');
-            }}
-            className="tp-focus-ring inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-blue-700 dark:hover:text-blue-200 rounded"
-          >
-            <ArrowLeft className="w-4 h-4" aria-hidden="true" /> {(backTo || window.history.state?.idx > 0) ? 'Back' : 'Back to tickets'}
-          </button>
-          {navIndex >= 0 && (
-            <div className="flex items-center gap-1">
-              <button
-                onClick={() => prevId && goToTicket(prevId)}
-                disabled={!prevId}
-                aria-label="Previous ticket in queue"
-                className="tp-focus-ring p-1.5 rounded-lg border border-border bg-card text-muted-foreground disabled:opacity-40 hover:border-blue-300 dark:hover:border-blue-500/40 hover:text-blue-700 dark:hover:text-blue-200"
-              >
-                <ChevronLeft className="w-4 h-4" aria-hidden="true" />
-              </button>
-              <span className="text-xs text-muted-foreground/75 px-1">{navIndex + 1} / {navIds.length}</span>
-              <button
-                onClick={() => nextId && goToTicket(nextId)}
-                disabled={!nextId}
-                aria-label="Next ticket in queue"
-                className="tp-focus-ring p-1.5 rounded-lg border border-border bg-card text-muted-foreground disabled:opacity-40 hover:border-blue-300 dark:hover:border-blue-500/40 hover:text-blue-700 dark:hover:text-blue-200"
-              >
-                <ChevronRight className="w-4 h-4" aria-hidden="true" />
-              </button>
-            </div>
-          )}
-        </div>
-
+        {/* QA 12-07 #2: no page row above the header any more. Back leads the
+            title row inside the card; the queue arrows end the action row. */}
         {isLoading ? (
-          <div className="tp-card rounded-xl p-16 flex items-center justify-center">
+          <div className="tp-card rounded-xl p-16 flex items-center justify-center relative">
+            {/* Back is there while the ticket loads, as the old page row was. */}
+            <span className="absolute left-3 top-3">{backButton}</span>
             <Activity className="w-8 h-8 animate-spin text-blue-600 dark:text-blue-300" aria-label="Loading ticket" />
           </div>
         ) : loadError ? (
-          <div className="tp-card rounded-xl p-8 text-center">
+          <div className="tp-card rounded-xl p-8 text-center relative">
+            <span className="absolute left-3 top-3">{backButton}</span>
             <AlertCircle className="w-8 h-8 text-red-400 mx-auto mb-2" aria-hidden="true" />
             <p className="text-foreground/85">{loadError}</p>
           </div>
@@ -3352,65 +3447,106 @@ export default function TicketDetail() {
                       under them when nobody has the ticket yet. */}
                   {/* Phone (12 Oct 2026): badges on their own line above the subject, so
                       the subject has the full width instead of one word a line. */}
-                  <div className="flex flex-col-reverse gap-2.5 sm:flex-row sm:flex-wrap sm:items-start sm:gap-3">
-                    <div className="min-w-0 sm:flex-1">
-                      {editingSubject ? (
-                        <input
-                          autoFocus
-                          value={subjectDraft}
-                          onChange={(e) => setSubjectDraft(e.target.value)}
-                          onBlur={commitSubject}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') commitSubject();
-                            if (e.key === 'Escape') setEditingSubject(false);
-                          }}
-                          aria-label="Edit subject"
-                          className="tp-focus-ring w-full text-lg sm:text-xl font-bold text-foreground bg-card border border-blue-300 dark:border-blue-500/40 rounded-lg px-2 py-1"
-                        />
-                      ) : (
-                        <h1
-                          onMouseEnter={liveChanges.subject ? () => ackChange('subject') : undefined}
-                          onClick={isPhone ? () => setSubjectFull((v) => !v) : undefined}
-                          // Phone: clamped to two lines; a tap expands it and the full subject is in the tooltip.
-                          title={isPhone && !subjectFull ? ticket.subject || undefined : undefined}
-                          className={`text-lg sm:text-xl font-bold text-foreground leading-snug group rounded-lg transition-all ${subjectFull ? '' : 'max-sm:line-clamp-2'} ${
-                            liveChanges.subject ? 'ring-2 ring-amber-300 dark:ring-amber-500/50 bg-amber-50 dark:bg-amber-500/15 px-1.5' : ''
-                          }`}
-                        >
-                          {/* QA 10-09 #8: the number leads the title. QA 11-05 #7:
+                  {/* QA 12-07 #2: Back leads the title row (on a phone it leads the
+                      badge line on top), and the created line sits beside the
+                      title, wrapping under it when the title is long. */}
+                  <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-1 gap-y-2.5 sm:flex sm:flex-wrap sm:items-start sm:gap-y-3">
+                    <span className="order-1 -ml-1.5 inline-flex sm:-mt-px">{backButton}</span>
+                    <div className="order-3 col-span-2 min-w-0 sm:order-2 sm:flex-1">
+                      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5" data-testid="ticket-title-row">
+                        {editingSubject ? (
+                          <input
+                            autoFocus
+                            value={subjectDraft}
+                            onChange={(e) => setSubjectDraft(e.target.value)}
+                            onBlur={commitSubject}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') commitSubject();
+                              if (e.key === 'Escape') setEditingSubject(false);
+                            }}
+                            aria-label="Edit subject"
+                            className="tp-focus-ring w-full text-lg sm:text-xl font-bold text-foreground bg-card border border-blue-300 dark:border-blue-500/40 rounded-lg px-2 py-1"
+                          />
+                        ) : (
+                          <h1
+                            onMouseEnter={liveChanges.subject ? () => ackChange('subject') : undefined}
+                            onClick={isPhone ? () => setSubjectFull((v) => !v) : undefined}
+                            // Phone: clamped to two lines; a tap expands it and the full subject is in the tooltip.
+                            title={isPhone && !subjectFull ? ticket.subject || undefined : undefined}
+                            className={`min-w-0 max-w-full text-lg sm:text-xl font-bold text-foreground leading-snug group rounded-lg transition-all ${subjectFull ? '' : 'max-sm:line-clamp-2'} ${
+                              liveChanges.subject ? 'ring-2 ring-amber-300 dark:ring-amber-500/50 bg-amber-50 dark:bg-amber-500/15 px-1.5' : ''
+                            }`}
+                          >
+                            {/* QA 10-09 #8: the number leads the title. QA 11-05 #7:
                               quieter (nobody remembers numbers; the subject is the
                               headline) but still selectable, and a click copies it —
                               agents read it out on calls. */}
-                          {ticket.displayRef && (
-                            <span
-                              role="button"
-                              tabIndex={0}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                // A drag-select keeps the selection instead of copying.
-                                if (window.getSelection?.()?.toString()) return;
-                                copyText(ticket.displayRef);
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); copyText(ticket.displayRef); }
-                              }}
-                              title={`${ticket.displayRef} — click to copy`}
-                              className="tp-focus-ring mr-2 inline-block cursor-copy select-text rounded align-baseline text-sm sm:text-base font-medium tabular-nums text-muted-foreground hover:text-primary"
-                              data-testid="ticket-ref"
-                            >{ticket.displayRef}</span>
-                          )}
-                          {ticket.subject || '(no subject)'}
-                          {canConverse && ticket.status !== 'Deleted' && (
-                            <button
-                              onClick={startSubjectEdit}
-                              aria-label="Edit subject"
-                              className="tp-focus-ring ml-2 p-1 rounded text-muted-foreground/50 hover:text-blue-600 dark:hover:text-blue-300 align-middle"
-                            >
-                              <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
-                            </button>
-                          )}
-                        </h1>
-                      )}
+                            {ticket.displayRef && (
+                              <span
+                                role="button"
+                                tabIndex={0}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  // A drag-select keeps the selection instead of copying.
+                                  if (window.getSelection?.()?.toString()) return;
+                                  copyText(ticket.displayRef);
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); copyText(ticket.displayRef); }
+                                }}
+                                title={`${ticket.displayRef} — click to copy`}
+                                className="tp-focus-ring mr-2 inline-block cursor-copy select-text rounded align-baseline text-sm sm:text-base font-medium tabular-nums text-muted-foreground hover:text-primary"
+                                data-testid="ticket-ref"
+                              >{ticket.displayRef}</span>
+                            )}
+                            {ticket.subject || '(no subject)'}
+                            {canConverse && ticket.status !== 'Deleted' && (
+                              <button
+                                onClick={startSubjectEdit}
+                                aria-label="Edit subject"
+                                className="tp-focus-ring ml-2 p-1 rounded text-muted-foreground/50 hover:text-blue-600 dark:hover:text-blue-300 align-middle"
+                              >
+                                <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            )}
+                          </h1>
+                        )}
+                        {/* QA 11-05 #7: the opened date leads, in Pacific time with its
+                          age; last activity / resolved read once each. QA 12-07 #2:
+                          small and muted beside the title (under it when the title is
+                          long); "by <name>" only when an agent wrote it for someone
+                          else. Exact times in the tooltips. */}
+                        {!editingSubject && (
+                          <p className="text-xs leading-relaxed text-muted-foreground" data-testid="ticket-dates">
+                            <span className="whitespace-nowrap">
+                            Created{' '}
+                              <time dateTime={ticket.createdAt} title={formatPacificFull(ticket.createdAt)} className="text-foreground/80" data-testid="ticket-created">
+                                {formatPacificWhen(ticket.createdAt)}
+                              </time>
+                              {' · '}{agoWords(ticket.createdAt)}
+                            </span>
+                            {createdByOther ? <> <span className="whitespace-nowrap" data-testid="ticket-created-by">by <span className="text-foreground/80">{createdByOther}</span></span></> : null}
+                            {ticket.resolvedAt ? (
+                              <>
+                                {' · '}
+                                <span className="whitespace-nowrap">
+                                resolved{' '}
+                                  <time dateTime={ticket.resolvedAt} title={formatPacificFull(ticket.resolvedAt)}>{whenOnce(ticket.resolvedAt)}</time>
+                                </span>
+                              </>
+                            ) : null}
+                            {ticket.lastActivityAt ? (
+                              <>
+                                {' · '}
+                                <span className="whitespace-nowrap">
+                                last activity{' '}
+                                  <time dateTime={ticket.lastActivityAt} title={formatPacificFull(ticket.lastActivityAt)} data-testid="ticket-last-activity">{whenOnce(ticket.lastActivityAt)}</time>
+                                </span>
+                              </>
+                            ) : null}
+                          </p>
+                        )}
+                      </div>
                       {/* FreshService switch: "Imported from FreshService" (Off) or
                           "Adopted from FreshService #n on <date>" — one quiet line. */}
                       {(metaLoaded || isAdoptedTicket(ticket)) && <FsProvenanceLine
@@ -3440,7 +3576,8 @@ export default function TicketDetail() {
                         />
                       ))}
                     </div>
-                    <div className="flex flex-shrink-0 flex-row flex-wrap items-center gap-2 sm:flex-col sm:flex-nowrap sm:items-end">
+                    {/* Phone: the badges share the top line with Back. */}
+                    <div className="order-2 flex flex-shrink-0 flex-row flex-wrap items-center gap-2 sm:order-3 sm:ml-2 sm:flex-col sm:flex-nowrap sm:items-end">
                       <div
                         onMouseEnter={() => { ackChange('status'); ackChange('priority'); }}
                         className={`flex items-center gap-2 rounded-xl transition-all ${
@@ -3469,394 +3606,371 @@ export default function TicketDetail() {
                     </div>
                   </div>
 
-                  {/* QA 11-05 #7: the opened date is the line's lead, in Pacific
-                      time with its age; last activity / resolved read once each
-                      (a date, or "2 h ago" while recent). Wraps, never truncates. */}
-                  <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground" data-testid="ticket-dates">
-                    <span className="whitespace-nowrap">
-                      Created{' '}
-                      <time dateTime={ticket.createdAt} title={formatPacificFull(ticket.createdAt)} className="font-medium text-foreground" data-testid="ticket-created">
-                        {formatPacificWhen(ticket.createdAt)}
-                      </time>
-                      {' · '}{agoWords(ticket.createdAt)}
-                    </span>
-                    {ticket.requester?.name ? <> <span className="whitespace-nowrap">by <span className="font-medium text-foreground/85">{ticket.requester.name}</span></span></> : null}
-                    {ticket.resolvedAt ? (
-                      <>
-                        {' · '}
-                        <span className="whitespace-nowrap">
-                          resolved{' '}
-                          <time dateTime={ticket.resolvedAt} title={formatPacificFull(ticket.resolvedAt)}>{whenOnce(ticket.resolvedAt)}</time>
-                        </span>
-                      </>
-                    ) : null}
-                    {ticket.lastActivityAt ? (
-                      <>
-                        {' · '}
-                        <span className="whitespace-nowrap">
-                          last activity{' '}
-                          <time dateTime={ticket.lastActivityAt} title={formatPacificFull(ticket.lastActivityAt)} data-testid="ticket-last-activity">{whenOnce(ticket.lastActivityAt)}</time>
-                        </span>
-                      </>
-                    ) : null}
-                  </p>
-
-
-                  {/* Row 2: what kind of ticket, then its identity — type first and
-                      large, the rest as quiet chips (the mirror is one chip now).
-                      The number sits in the title line since QA 10-09 #8. */}
-                  <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                    <TypeBadge type={ticket.ticketType} />
-                    <OriginChip origin={ticket.origin} />
-                    {ticket.isExternal && <ExternalChip />}
-                    <MirrorBadge
-                      ticket={ticket}
-                      fsUrl={isNative && ticket.freshserviceTicketId ? fsUrl : null}
-                      onRetry={isNative && isAdmin && ['pending', 'error'].includes(ticket.mirrorState) ? retryMirror : null}
-                      busy={savingField === 'mirror'}
-                      fsEnabled={fsOn}
-                    />
-                    <ProvenanceChip ticket={ticket} iconOnly />
-                    <StateChip state={ticket.stateChip} />
-                    {approvalSummary && (
-                      <button
-                        type="button"
-                        onClick={() => setPageTab('approvals')}
-                        title="View approvals"
-                        className={`tp-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${approvalSummary.cls}`}
-                      >
-                        <Stamp className="w-3 h-3" aria-hidden="true" /> {approvalSummary.label}
-                      </button>
-                    )}
-                    {ticket.isNoise && (
-                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-muted text-muted-foreground border border-border">{isGroupedCopy ? 'Grouped' : 'Noise'}</span>
-                    )}
-                    {/* Requester sentiment (AI, team-safe: requester state only).
-                        Neutral is the default state — only the actionable ends
-                        get a chip, so it means something when one appears. */}
-                    {ticket.sentiment === 'frustrated' && (
-                      <span
-                        title={`Requester sounds frustrated in their recent messages (AI classification${ticket.sentimentComputedAt ? `, ${timeAgo(ticket.sentimentComputedAt)}` : ''}). Describes the requester, never the agent.`}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-red-50 dark:bg-red-500/15 text-red-700 dark:text-red-200 border border-red-200 dark:border-red-500/30"
-                      >
-                        <Flame className="w-3 h-3" aria-hidden="true" /> Requester frustrated
-                      </span>
-                    )}
-                    {ticket.sentiment === 'positive' && (
-                      <span
-                        title={`Requester sounds positive in their recent messages (AI classification${ticket.sentimentComputedAt ? `, ${timeAgo(ticket.sentimentComputedAt)}` : ''}).`}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/30"
-                      >
-                        <Smile className="w-3 h-3" aria-hidden="true" /> Requester positive
-                      </span>
-                    )}
-                  </div>
-
                   {/* Quick actions (16 Sep 2026, v2): the everyday ones stay in the
                       row — Edit, Delete, Mark as noise, Macros, Close ticket — and
                       the utilities (Print, Copy link, Clone, Merge, Split) live
-                      behind More. Pick up sits under the status badges, not here. */}
-                  <div className="mt-3 flex flex-wrap items-center gap-1.5 print-hide" data-testid="ticket-actions">
-                    {canConverse && ticket.status !== 'Deleted' && (
-                      <button
-                        onClick={() => setEditOpen(true)}
-                        title={isNative ? 'Edit requester, subject and description' : 'Edit requester, subject and description — written to FreshService first'}
-                        className="tp-focus-ring inline-flex h-8 items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 text-xs font-semibold text-blue-700 hover:bg-blue-100 dark:border-blue-500/30 dark:bg-blue-500/15 dark:text-blue-200 dark:hover:bg-blue-500/20"
-                      >
-                        <ActionIcon name="edit" />
+                      behind More. Pick up sits under the status badges, not here.
+                      QA 12-07 #2: the type / mirror / AI chips and the queue's
+                      ‹ n / m › end the same row. The buttons never shrink for
+                      them: when there is no room, the chips drop below. */}
+                  <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2" data-testid="ticket-action-row">
+                    <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5 print-hide" data-testid="ticket-actions">
+                      {canConverse && ticket.status !== 'Deleted' && (
+                        <button
+                          onClick={() => setEditOpen(true)}
+                          title={isNative ? 'Edit requester, subject and description' : 'Edit requester, subject and description — written to FreshService first'}
+                          className="tp-focus-ring inline-flex h-8 items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 text-xs font-semibold text-blue-700 hover:bg-blue-100 dark:border-blue-500/30 dark:bg-blue-500/15 dark:text-blue-200 dark:hover:bg-blue-500/20"
+                        >
+                          <ActionIcon name="edit" />
                         Edit
-                      </button>
-                    )}
-                    {isNative && canReview && (
+                        </button>
+                      )}
+                      {isNative && canReview && (
+                        <button
+                          onClick={deleteTicket}
+                          onBlur={() => setConfirmDelete(false)}
+                          disabled={savingField === 'delete'}
+                          title="Delete this Ticket Pulse ticket"
+                          className={`tp-focus-ring hidden sm:inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors ${
+                            confirmDelete
+                              ? 'border-red-600 bg-red-600 text-white hover:bg-red-700'
+                              : 'border-border bg-card text-muted-foreground hover:border-red-300 hover:text-red-700 dark:hover:border-red-500/40 dark:hover:text-red-200'
+                          }`}
+                        >
+                          {savingField === 'delete' ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <ActionIcon name="delete" className={`h-[18px] w-[18px] ${confirmDelete ? 'brightness-0 invert' : ''}`} />}
+                          {confirmDelete ? 'Confirm delete' : 'Delete'}
+                        </button>
+                      )}
                       <button
-                        onClick={deleteTicket}
-                        onBlur={() => setConfirmDelete(false)}
-                        disabled={savingField === 'delete'}
-                        title="Delete this Ticket Pulse ticket"
+                        onClick={() => setNoiseFlag(!ticket.isNoise)}
+                        disabled={savingField === 'noise'}
+                        title={ticket.isNoise ? 'Put this ticket back in the default queue' : 'Flag as noise — leaves the default queue (Views → Noise & spam)'}
                         className={`tp-focus-ring hidden sm:inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors ${
-                          confirmDelete
-                            ? 'border-red-600 bg-red-600 text-white hover:bg-red-700'
-                            : 'border-border bg-card text-muted-foreground hover:border-red-300 hover:text-red-700 dark:hover:border-red-500/40 dark:hover:text-red-200'
+                          ticket.isNoise
+                            ? 'border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100 dark:border-violet-500/30 dark:bg-violet-500/15 dark:text-violet-200 dark:hover:bg-violet-500/20'
+                            : 'border-border bg-card text-muted-foreground hover:border-violet-300 hover:text-violet-700 dark:hover:border-violet-500/40 dark:hover:text-violet-200'
                         }`}
                       >
-                        {savingField === 'delete' ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <ActionIcon name="delete" className={`h-[18px] w-[18px] ${confirmDelete ? 'brightness-0 invert' : ''}`} />}
-                        {confirmDelete ? 'Confirm delete' : 'Delete'}
+                        {savingField === 'noise' ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <ActionIcon name="noise" />}
+                        {ticket.isNoise ? 'Unmark noise' : 'Mark as noise'}
                       </button>
-                    )}
-                    <button
-                      onClick={() => setNoiseFlag(!ticket.isNoise)}
-                      disabled={savingField === 'noise'}
-                      title={ticket.isNoise ? 'Put this ticket back in the default queue' : 'Flag as noise — leaves the default queue (Views → Noise & spam)'}
-                      className={`tp-focus-ring hidden sm:inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors ${
-                        ticket.isNoise
-                          ? 'border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100 dark:border-violet-500/30 dark:bg-violet-500/15 dark:text-violet-200 dark:hover:bg-violet-500/20'
-                          : 'border-border bg-card text-muted-foreground hover:border-violet-300 hover:text-violet-700 dark:hover:border-violet-500/40 dark:hover:text-violet-200'
-                      }`}
-                    >
-                      {savingField === 'noise' ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <ActionIcon name="noise" />}
-                      {ticket.isNoise ? 'Unmark noise' : 'Mark as noise'}
-                    </button>
-                    <button
-                      onClick={() => (ticket.solutionVerifiedAt
-                        ? setSolutionFlag(false)
-                        : setSolutionPrompt({ note: ticket.solutionNote || ticket.resolutionNote || '' }))}
-                      disabled={savingField === 'solution'}
-                      title={ticket.solutionVerifiedAt
-                        ? 'Remove the verified-solution mark'
-                        : 'Mark this ticket as a verified solution — it shows up for tickets in the same category'}
-                      className={`tp-focus-ring hidden xl:inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors ${
-                        ticket.solutionVerifiedAt
-                          ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-200'
-                          : 'border-border bg-card text-muted-foreground hover:border-emerald-300 hover:text-emerald-700 dark:hover:border-emerald-500/40 dark:hover:text-emerald-200'
-                      }`}
-                    >
-                      {savingField === 'solution' ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <BadgeCheck className="w-3.5 h-3.5" aria-hidden="true" />}
-                      {ticket.solutionVerifiedAt ? 'Verified solution' : 'Mark as solution'}
-                    </button>
-                    {ticket.solutionVerifiedAt && <TurnIntoArticleButton ticketId={ticketId} />}
-                    {teamForward && (
-                      <TeamForwardDialog
-                        ticketId={ticketId}
-                        ticketRef={ticket.displayRef || null}
-                        team={teamForward}
-                        canResolve={canWrite && !ticketTerminal}
-                        onResolve={resolveTicketConfirmed}
-                        suspended={Boolean(resolvePrompt)}
-                        onSent={() => fetchTicket({ silent: true })}
-                        onClose={() => setTeamForward(null)}
-                      />
-                    )}
-                    {handOverTeam && (
-                      <HandOverDialog
-                        ticketId={ticketId}
-                        ticket={ticket}
-                        team={handOverTeam}
-                        onClose={() => setHandOverTeam(null)}
-                        onDone={(result) => {
-                          setHandOverTeam(null);
-                          lastLocalMutationRef.current = Date.now();
-                          fetchTicket({ silent: true });
-                          showToast(result?.partial ? 'amber' : 'emerald', result?.partial
-                            ? (result.message || `Forwarded to ${handOverTeam.label}; check the ticket`)
-                            : `Handed over to ${handOverTeam.label} and closed`);
-                        }}
-                      />
-                    )}
-                    {parkDialog && (
-                      <ParkDialog
-                        ticketRef={ticket.displayRef || `TP-${ticket.nativeNumber || ticket.id}`}
-                        initial={parkDialog.initial}
-                        wakeZone={ticket.parkZone || null}
-                        busy={parkBusy}
-                        error={parkError}
-                        onClose={() => setParkDialog(null)}
-                        onSubmit={parkTicket}
-                        onUsePendingResponse={ticket.origin === 'ticketpulse' ? () => { setParkDialog(null); changeStatusGated('Pending Response', ticket.status); } : null}
-                      />
-                    )}
-                    {solutionPrompt && (
-                      <SolutionNoteModal
-                        ticketRef={ticket.displayRef || `TP-${ticket.nativeNumber || ticket.id}`}
-                        initialNote={solutionPrompt.note}
-                        busy={savingField === 'solution'}
-                        onConfirm={(note) => setSolutionFlag(true, note)}
-                        onClose={() => setSolutionPrompt(null)}
-                      />
-                    )}
-                    {canConverse && (
-                      <MacroMenu
-                        ticketId={ticketId}
-                        onApplied={(result) => {
-                          lastLocalMutationRef.current = Date.now();
-                          fetchTicket({ silent: true });
-                          const failed = (result?.steps || []).filter((s) => !s.ok);
-                          // 6 Nov 2026: a skipped step (e.g. a close a Security ticket can't take
-                          // without a reason) is said too, so nobody reads "applied" as "closed".
-                          const skipped = (result?.steps || []).filter((s) => s.ok && s.skipped);
-                          showToast(failed.length || skipped.length ? 'amber' : 'emerald', failed.length
-                            ? `Macro applied with ${failed.length} failed step${failed.length === 1 ? '' : 's'}`
-                            : skipped.length
-                              ? `Macro applied; skipped: ${skipped.map((s) => s.summary || s.type).join(', ')}${skipped.length === 1 && skipped[0].reason ? ` (${skipped[0].reason})` : ''}`
-                              : `Macro "${result?.macro?.name || ''}" applied`);
-                        }}
-                      />
-                    )}
-                    {/* QA 10-09 #8: last in the row, and an action like its
-                        neighbours — the filled green read as a status. */}
-                    {canCloseFromHeader && (
                       <button
-                        onClick={closeFromHeader}
-                        disabled={savingField === 'resolve' || Boolean(fsConfirm)}
-                        data-testid="header-close"
-                        title={isNative ? 'Close this ticket' : 'Close this ticket — written to FreshService first'}
-                        className="tp-focus-ring inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-xs font-medium text-muted-foreground hover:border-emerald-300 hover:text-emerald-700 disabled:opacity-60 dark:hover:border-emerald-500/40 dark:hover:text-emerald-200"
+                        onClick={() => (ticket.solutionVerifiedAt
+                          ? setSolutionFlag(false)
+                          : setSolutionPrompt({ note: ticket.solutionNote || ticket.resolutionNote || '' }))}
+                        disabled={savingField === 'solution'}
+                        title={ticket.solutionVerifiedAt
+                          ? 'Remove the verified-solution mark'
+                          : 'Mark this ticket as a verified solution — it shows up for tickets in the same category'}
+                        className={`tp-focus-ring hidden xl:inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors ${
+                          ticket.solutionVerifiedAt
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-200'
+                            : 'border-border bg-card text-muted-foreground hover:border-emerald-300 hover:text-emerald-700 dark:hover:border-emerald-500/40 dark:hover:text-emerald-200'
+                        }`}
                       >
-                        {savingField === 'resolve' ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />}
-                        Close<span className="max-sm:sr-only"> ticket</span>
+                        {savingField === 'solution' ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <BadgeCheck className="w-3.5 h-3.5" aria-hidden="true" />}
+                        {ticket.solutionVerifiedAt ? 'Verified solution' : 'Mark as solution'}
                       </button>
-                    )}
-                    {/* QA 11-05: the divider and More wrap together — never a lone
-                        divider at a row's end, or More alone with nothing before it. */}
-                    <span className="inline-flex items-center gap-1.5">
-                      <span aria-hidden="true" className="mx-0.5 hidden h-5 w-px bg-border/80 sm:block" />
-                      <span ref={noiseMenuRef} className="relative">
-                        <button
-                          onClick={(e) => {
-                            setConfirmDelete(false);
-                            // 16 Nov 2026: on a phone More wraps to the start of its own
-                            // row, so a menu pinned to its right edge opened off the left
-                            // of the screen. Open toward whichever side has the room.
-                            const box = e.currentTarget.getBoundingClientRect();
-                            const menuW = Math.min(256, window.innerWidth - 32);
-                            setMoreMenuAlign(box.left + menuW <= window.innerWidth - 16 ? 'left' : 'right');
-                            setNoiseMenuOpen((v) => !v);
+                      {ticket.solutionVerifiedAt && <TurnIntoArticleButton ticketId={ticketId} />}
+                      {teamForward && (
+                        <TeamForwardDialog
+                          ticketId={ticketId}
+                          ticketRef={ticket.displayRef || null}
+                          team={teamForward}
+                          canResolve={canWrite && !ticketTerminal}
+                          onResolve={resolveTicketConfirmed}
+                          suspended={Boolean(resolvePrompt)}
+                          onSent={() => fetchTicket({ silent: true })}
+                          onClose={() => setTeamForward(null)}
+                        />
+                      )}
+                      {handOverTeam && (
+                        <HandOverDialog
+                          ticketId={ticketId}
+                          ticket={ticket}
+                          team={handOverTeam}
+                          onClose={() => setHandOverTeam(null)}
+                          onDone={(result) => {
+                            setHandOverTeam(null);
+                            lastLocalMutationRef.current = Date.now();
+                            fetchTicket({ silent: true });
+                            showToast(result?.partial ? 'amber' : 'emerald', result?.partial
+                              ? (result.message || `Forwarded to ${handOverTeam.label}; check the ticket`)
+                              : `Handed over to ${handOverTeam.label} and closed`);
                           }}
-                          aria-expanded={noiseMenuOpen}
-                          aria-haspopup="menu"
-                          aria-label="More actions"
-                          title="More: print, copy link, clone, merge, split"
-                          data-testid="more-actions"
-                          className={`${secondaryActionClass} ${noiseMenuOpen ? 'border-blue-300 text-blue-700 dark:border-blue-500/40 dark:text-blue-200' : ''}`}
+                        />
+                      )}
+                      {parkDialog && (
+                        <ParkDialog
+                          ticketRef={ticket.displayRef || `TP-${ticket.nativeNumber || ticket.id}`}
+                          initial={parkDialog.initial}
+                          wakeZone={ticket.parkZone || null}
+                          busy={parkBusy}
+                          error={parkError}
+                          onClose={() => setParkDialog(null)}
+                          onSubmit={parkTicket}
+                          onUsePendingResponse={ticket.origin === 'ticketpulse' ? () => { setParkDialog(null); changeStatusGated('Pending Response', ticket.status); } : null}
+                        />
+                      )}
+                      {solutionPrompt && (
+                        <SolutionNoteModal
+                          ticketRef={ticket.displayRef || `TP-${ticket.nativeNumber || ticket.id}`}
+                          initialNote={solutionPrompt.note}
+                          busy={savingField === 'solution'}
+                          onConfirm={(note) => setSolutionFlag(true, note)}
+                          onClose={() => setSolutionPrompt(null)}
+                        />
+                      )}
+                      {canConverse && (
+                        <MacroMenu
+                          ticketId={ticketId}
+                          onApplied={(result) => {
+                            lastLocalMutationRef.current = Date.now();
+                            fetchTicket({ silent: true });
+                            const failed = (result?.steps || []).filter((s) => !s.ok);
+                            // 6 Nov 2026: a skipped step (e.g. a close a Security ticket can't take
+                            // without a reason) is said too, so nobody reads "applied" as "closed".
+                            const skipped = (result?.steps || []).filter((s) => s.ok && s.skipped);
+                            showToast(failed.length || skipped.length ? 'amber' : 'emerald', failed.length
+                              ? `Macro applied with ${failed.length} failed step${failed.length === 1 ? '' : 's'}`
+                              : skipped.length
+                                ? `Macro applied; skipped: ${skipped.map((s) => s.summary || s.type).join(', ')}${skipped.length === 1 && skipped[0].reason ? ` (${skipped[0].reason})` : ''}`
+                                : `Macro "${result?.macro?.name || ''}" applied`);
+                          }}
+                        />
+                      )}
+                      {/* QA 10-09 #8: last in the row, and an action like its
+                        neighbours — the filled green read as a status. */}
+                      {canCloseFromHeader && (
+                        <button
+                          onClick={closeFromHeader}
+                          disabled={savingField === 'resolve' || Boolean(fsConfirm)}
+                          data-testid="header-close"
+                          title={isNative ? 'Close this ticket' : 'Close this ticket — written to FreshService first'}
+                          className="tp-focus-ring inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-xs font-medium text-muted-foreground hover:border-emerald-300 hover:text-emerald-700 disabled:opacity-60 dark:hover:border-emerald-500/40 dark:hover:text-emerald-200"
                         >
-                          {savingField === 'clone' ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <MoreHorizontal className="w-4 h-4" aria-hidden="true" />}
-                          <span className="max-sm:sr-only">More</span>
+                          {savingField === 'resolve' ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />}
+                        Close<span className="max-sm:sr-only"> ticket</span>
                         </button>
-                        {noiseMenuOpen && (
-                          <span className={`absolute ${moreMenuAlign === 'right' ? 'right-0' : 'left-0'} top-full mt-1 z-30 w-64 max-w-[calc(100vw-2rem)] tp-card rounded-xl shadow-soft p-1.5 flex flex-col animate-popIn`} role="menu" data-testid="more-actions-menu" data-align={moreMenuAlign}>
-                            {/* Phone: the three actions that leave the row live here. */}
-                            {/* Below xl, Mark as solution lives here too (QA 11-05: the
+                      )}
+                      {/* QA 11-05: the divider and More wrap together — never a lone
+                        divider at a row's end, or More alone with nothing before it. */}
+                      <span className="inline-flex items-center gap-1.5">
+                        <span aria-hidden="true" className="mx-0.5 hidden h-5 w-px bg-border/80 sm:block" />
+                        <span ref={noiseMenuRef} className="relative">
+                          <button
+                            onClick={(e) => {
+                              setConfirmDelete(false);
+                              // 16 Nov 2026: on a phone More wraps to the start of its own
+                              // row, so a menu pinned to its right edge opened off the left
+                              // of the screen. Open toward whichever side has the room.
+                              const box = e.currentTarget.getBoundingClientRect();
+                              const menuW = Math.min(256, window.innerWidth - 32);
+                              setMoreMenuAlign(box.left + menuW <= window.innerWidth - 16 ? 'left' : 'right');
+                              setNoiseMenuOpen((v) => !v);
+                            }}
+                            aria-expanded={noiseMenuOpen}
+                            aria-haspopup="menu"
+                            aria-label="More actions"
+                            title="More: print, copy link, clone, merge, split"
+                            data-testid="more-actions"
+                            className={`${secondaryActionClass} ${noiseMenuOpen ? 'border-blue-300 text-blue-700 dark:border-blue-500/40 dark:text-blue-200' : ''}`}
+                          >
+                            {savingField === 'clone' ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <MoreHorizontal className="w-4 h-4" aria-hidden="true" />}
+                            <span className="max-sm:sr-only">More</span>
+                          </button>
+                          {noiseMenuOpen && (
+                            <span className={`absolute ${moreMenuAlign === 'right' ? 'right-0' : 'left-0'} top-full mt-1 z-30 w-64 max-w-[calc(100vw-2rem)] tp-card rounded-xl shadow-soft p-1.5 flex flex-col animate-popIn`} role="menu" data-testid="more-actions-menu" data-align={moreMenuAlign}>
+                              {/* Phone: the three actions that leave the row live here. */}
+                              {/* Below xl, Mark as solution lives here too (QA 11-05: the
                               row then fits at 1024 px without More wrapping alone). */}
-                            <span className="flex flex-col xl:hidden" data-testid="more-actions-phone">
-                              <button onClick={() => { setNoiseFlag(!ticket.isNoise); setNoiseMenuOpen(false); }} disabled={savingField === 'noise'} role="menuitem" className={`sm:hidden ${moreItemClass}`}>
-                                <ActionIcon name="noise" className="h-5 w-5" /> {ticket.isNoise ? 'Unmark noise' : 'Mark as noise'}
+                              <span className="flex flex-col xl:hidden" data-testid="more-actions-phone">
+                                <button onClick={() => { setNoiseFlag(!ticket.isNoise); setNoiseMenuOpen(false); }} disabled={savingField === 'noise'} role="menuitem" className={`sm:hidden ${moreItemClass}`}>
+                                  <ActionIcon name="noise" className="h-5 w-5" /> {ticket.isNoise ? 'Unmark noise' : 'Mark as noise'}
+                                </button>
+                                <button
+                                  onClick={() => { if (ticket.solutionVerifiedAt) setSolutionFlag(false); else setSolutionPrompt({ note: ticket.solutionNote || ticket.resolutionNote || '' }); setNoiseMenuOpen(false); }}
+                                  disabled={savingField === 'solution'} role="menuitem" className={moreItemClass}
+                                >
+                                  <BadgeCheck className="h-5 w-5 text-muted-foreground" aria-hidden="true" /> {ticket.solutionVerifiedAt ? 'Remove solution mark' : 'Mark as solution'}
+                                </button>
+                                {isNative && canReview && (
+                                  <button onClick={deleteTicket} disabled={savingField === 'delete'} role="menuitem" className={`sm:hidden ${moreItemClass} ${confirmDelete ? '!text-red-700 dark:!text-red-200' : ''}`}>
+                                    <ActionIcon name="delete" className="h-5 w-5" /> {confirmDelete ? 'Tap again to delete' : 'Delete'}
+                                  </button>
+                                )}
+                                <span aria-hidden="true" className="my-1 h-px bg-border/60" />
+                              </span>
+                              <button onClick={() => { window.print(); setNoiseMenuOpen(false); }} role="menuitem" className={moreItemClass}>
+                                <ActionIcon name="print" className="h-5 w-5" /> Print
                               </button>
-                              <button
-                                onClick={() => { if (ticket.solutionVerifiedAt) setSolutionFlag(false); else setSolutionPrompt({ note: ticket.solutionNote || ticket.resolutionNote || '' }); setNoiseMenuOpen(false); }}
-                                disabled={savingField === 'solution'} role="menuitem" className={moreItemClass}
-                              >
-                                <BadgeCheck className="h-5 w-5 text-muted-foreground" aria-hidden="true" /> {ticket.solutionVerifiedAt ? 'Remove solution mark' : 'Mark as solution'}
+                              <button onClick={() => { copyLink(); setNoiseMenuOpen(false); }} role="menuitem" className={moreItemClass}>
+                                <ActionIcon name="copylink" className="h-5 w-5" /> Copy link
                               </button>
-                              {isNative && canReview && (
-                                <button onClick={deleteTicket} disabled={savingField === 'delete'} role="menuitem" className={`sm:hidden ${moreItemClass} ${confirmDelete ? '!text-red-700 dark:!text-red-200' : ''}`}>
-                                  <ActionIcon name="delete" className="h-5 w-5" /> {confirmDelete ? 'Tap again to delete' : 'Delete'}
+                              {canPark && !['Deleted', 'Spam'].includes(ticket.status) && (
+                                <button
+                                  onClick={() => { setParkError(null); setParkDialog({ initial: ticket.park || (ticket.parkedUntil ? { until: ticket.parkedUntil } : null) }); setNoiseMenuOpen(false); }}
+                                  role="menuitem"
+                                  data-testid="park-button"
+                                  title="Park until a date — it waits on purpose and comes back to its assignee then"
+                                  className={moreItemClass}
+                                >
+                                  <PauseCircle className="h-5 w-5 text-muted-foreground" aria-hidden="true" /> {ticket.parkedUntil ? 'Change park date…' : 'Park…'}
                                 </button>
                               )}
-                              <span aria-hidden="true" className="my-1 h-px bg-border/60" />
-                            </span>
-                            <button onClick={() => { window.print(); setNoiseMenuOpen(false); }} role="menuitem" className={moreItemClass}>
-                              <ActionIcon name="print" className="h-5 w-5" /> Print
-                            </button>
-                            <button onClick={() => { copyLink(); setNoiseMenuOpen(false); }} role="menuitem" className={moreItemClass}>
-                              <ActionIcon name="copylink" className="h-5 w-5" /> Copy link
-                            </button>
-                            {canPark && !['Deleted', 'Spam'].includes(ticket.status) && (
-                              <button
-                                onClick={() => { setParkError(null); setParkDialog({ initial: ticket.park || (ticket.parkedUntil ? { until: ticket.parkedUntil } : null) }); setNoiseMenuOpen(false); }}
-                                role="menuitem"
-                                data-testid="park-button"
-                                title="Park until a date — it waits on purpose and comes back to its assignee then"
-                                className={moreItemClass}
-                              >
-                                <PauseCircle className="h-5 w-5 text-muted-foreground" aria-hidden="true" /> {ticket.parkedUntil ? 'Change park date…' : 'Park…'}
-                              </button>
-                            )}
-                            {canPark && ticket.parkedUntil && (
-                              <button onClick={() => { unparkTicket(); setNoiseMenuOpen(false); }} role="menuitem" className={moreItemClass}>
-                                <Play className="h-5 w-5 text-muted-foreground" aria-hidden="true" /> Unpark
-                              </button>
-                            )}
-                            {(() => {
+                              {canPark && ticket.parkedUntil && (
+                                <button onClick={() => { unparkTicket(); setNoiseMenuOpen(false); }} role="menuitem" className={moreItemClass}>
+                                  <Play className="h-5 w-5 text-muted-foreground" aria-hidden="true" /> Unpark
+                                </button>
+                              )}
+                              {(() => {
                               // Hand-over rows (DS hand-over, Nov 2026) read "Hand over to …";
                               // every other row keeps "Forward to …".
-                              const items = forwardAvailable && !['Deleted', 'Spam'].includes(ticket.status)
-                                ? teamForwards.filter((tf) => (tf.handover === true ? canHandOver : canConverse))
-                                : [];
-                              if (items.length === 0) return null;
-                              return (
+                                const items = forwardAvailable && !['Deleted', 'Spam'].includes(ticket.status)
+                                  ? teamForwards.filter((tf) => (tf.handover === true ? canHandOver : canConverse))
+                                  : [];
+                                if (items.length === 0) return null;
+                                return (
+                                  <>
+                                    <span aria-hidden="true" className="my-1 h-px bg-border/60" />
+                                    {items.map((tf) => (tf.handover === true ? (
+                                      <button
+                                        key={tf.id}
+                                        onClick={() => { setHandOverTeam(tf); setNoiseMenuOpen(false); }}
+                                        role="menuitem"
+                                        data-testid="hand-over-item"
+                                        title={`Forward the request to ${tf.email}${tf.notifiesRequester === false || tf.notifyRequester === false ? '' : ', tell the requester'} and close the ticket here`}
+                                        className={moreItemClass}
+                                      >
+                                        <ArrowRightLeft className="h-5 w-5 text-muted-foreground" aria-hidden="true" /> Hand over to {tf.label}
+                                      </button>
+                                    ) : (
+                                      <button
+                                        key={tf.id}
+                                        onClick={() => { setTeamForward(tf); setNoiseMenuOpen(false); }}
+                                        role="menuitem"
+                                        data-testid="team-forward-item"
+                                        title={`Forward the ticket to ${tf.email}`}
+                                        className={moreItemClass}
+                                      >
+                                        <Forward className="h-5 w-5 text-muted-foreground" aria-hidden="true" /> Forward to {tf.label}
+                                      </button>
+                                    )))}
+                                  </>
+                                );
+                              })()}
+                              {ticketingOn && (
                                 <>
                                   <span aria-hidden="true" className="my-1 h-px bg-border/60" />
-                                  {items.map((tf) => (tf.handover === true ? (
-                                    <button
-                                      key={tf.id}
-                                      onClick={() => { setHandOverTeam(tf); setNoiseMenuOpen(false); }}
-                                      role="menuitem"
-                                      data-testid="hand-over-item"
-                                      title={`Forward the request to ${tf.email}${tf.notifiesRequester === false || tf.notifyRequester === false ? '' : ', tell the requester'} and close the ticket here`}
-                                      className={moreItemClass}
-                                    >
-                                      <ArrowRightLeft className="h-5 w-5 text-muted-foreground" aria-hidden="true" /> Hand over to {tf.label}
-                                    </button>
-                                  ) : (
-                                    <button
-                                      key={tf.id}
-                                      onClick={() => { setTeamForward(tf); setNoiseMenuOpen(false); }}
-                                      role="menuitem"
-                                      data-testid="team-forward-item"
-                                      title={`Forward the ticket to ${tf.email}`}
-                                      className={moreItemClass}
-                                    >
-                                      <Forward className="h-5 w-5 text-muted-foreground" aria-hidden="true" /> Forward to {tf.label}
-                                    </button>
-                                  )))}
+                                  <button
+                                    onClick={() => { setCloneConfirm(true); setNoiseMenuOpen(false); }}
+                                    disabled={savingField === 'clone'}
+                                    role="menuitem"
+                                    title="Create a new draft ticket pre-filled from this one"
+                                    className={moreItemClass}
+                                  >
+                                    <ActionIcon name="clone" className="h-5 w-5" /> Clone
+                                  </button>
+                                  <button
+                                    onClick={mergeBlockedReason ? undefined : () => { setMergeOpen(true); setNoiseMenuOpen(false); }}
+                                    disabled={Boolean(mergeBlockedReason)}
+                                    aria-disabled={Boolean(mergeBlockedReason)}
+                                    title={mergeBlockedReason || 'Merge duplicate or related tickets into this one'}
+                                    role="menuitem"
+                                    data-testid="merge-button"
+                                    className={`${moreItemClass} disabled:opacity-50 disabled:cursor-not-allowed`}
+                                  >
+                                    <ActionIcon name="merge" className="h-5 w-5" /> Merge
+                                  </button>
+                                  <button
+                                    onClick={() => { setSplitFromId(null); setSplitOpen(true); setNoiseMenuOpen(false); }}
+                                    role="menuitem"
+                                    title="Carve a separate issue out of this conversation into its own ticket"
+                                    data-testid="split-button"
+                                    className={moreItemClass}
+                                  >
+                                    <ActionIcon name="split" className="h-5 w-5" /> Split
+                                  </button>
                                 </>
-                              );
-                            })()}
-                            {ticketingOn && (
-                              <>
-                                <span aria-hidden="true" className="my-1 h-px bg-border/60" />
-                                <button
-                                  onClick={() => { setCloneConfirm(true); setNoiseMenuOpen(false); }}
-                                  disabled={savingField === 'clone'}
-                                  role="menuitem"
-                                  title="Create a new draft ticket pre-filled from this one"
-                                  className={moreItemClass}
-                                >
-                                  <ActionIcon name="clone" className="h-5 w-5" /> Clone
-                                </button>
-                                <button
-                                  onClick={mergeBlockedReason ? undefined : () => { setMergeOpen(true); setNoiseMenuOpen(false); }}
-                                  disabled={Boolean(mergeBlockedReason)}
-                                  aria-disabled={Boolean(mergeBlockedReason)}
-                                  title={mergeBlockedReason || 'Merge duplicate or related tickets into this one'}
-                                  role="menuitem"
-                                  data-testid="merge-button"
-                                  className={`${moreItemClass} disabled:opacity-50 disabled:cursor-not-allowed`}
-                                >
-                                  <ActionIcon name="merge" className="h-5 w-5" /> Merge
-                                </button>
-                                <button
-                                  onClick={() => { setSplitFromId(null); setSplitOpen(true); setNoiseMenuOpen(false); }}
-                                  role="menuitem"
-                                  title="Carve a separate issue out of this conversation into its own ticket"
-                                  data-testid="split-button"
-                                  className={moreItemClass}
-                                >
-                                  <ActionIcon name="split" className="h-5 w-5" /> Split
-                                </button>
-                              </>
-                            )}
-                            {canDeleteInFs && (
-                              <>
-                                <span aria-hidden="true" className="my-1 h-px bg-border/60" />
-                                <button
-                                  onClick={() => { setFsDelete({ busy: false, error: null }); setNoiseMenuOpen(false); }}
-                                  role="menuitem"
-                                  data-testid="fs-delete-item"
-                                  title="Delete this ticket in FreshService (moves it to FreshService's trash)"
-                                  className="tp-focus-ring flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-red-700 hover:bg-red-50 dark:text-red-300 dark:hover:bg-red-500/15 dark:hover:text-red-200"
-                                >
-                                  <Trash2 className="h-5 w-5" aria-hidden="true" /> Delete in FreshService…
-                                </button>
-                              </>
-                            )}
-                          </span>
-                        )}
+                              )}
+                              {canDeleteInFs && (
+                                <>
+                                  <span aria-hidden="true" className="my-1 h-px bg-border/60" />
+                                  <button
+                                    onClick={() => { setFsDelete({ busy: false, error: null }); setNoiseMenuOpen(false); }}
+                                    role="menuitem"
+                                    data-testid="fs-delete-item"
+                                    title="Delete this ticket in FreshService (moves it to FreshService's trash)"
+                                    className="tp-focus-ring flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-red-700 hover:bg-red-50 dark:text-red-300 dark:hover:bg-red-500/15 dark:hover:text-red-200"
+                                  >
+                                    <Trash2 className="h-5 w-5" aria-hidden="true" /> Delete in FreshService…
+                                  </button>
+                                </>
+                              )}
+                            </span>
+                          )}
+                        </span>
                       </span>
-                    </span>
-                    {/* MEGA 11-14 Part K: who else is here — an eye with the count
-                        and the name, at the right end of the action row (wraps to
-                        its own line, still on the right, when the row is full). */}
-                    <TicketViewers key={ticketId} viewers={alsoViewing} className="ml-auto" />
+                      {/* MEGA 11-14 Part K: who else is here — an eye with the count
+                        and the name, after More. */}
+                      <TicketViewers key={ticketId} viewers={alsoViewing} />
+                    </div>
+                    {/* What kind of ticket and its identity (the row under the created
+                      line until QA 12-07 #2), then the queue arrows at the far end. */}
+                    {/* Phone: the whole width, every line flush right (the pager's last
+                      chevron pulled out to the same edge as the chips). */}
+                    <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 max-sm:basis-full" data-testid="ticket-chips">
+                      <TypeBadge type={ticket.ticketType} compact />
+                      <OriginChip origin={ticket.origin} />
+                      {ticket.isExternal && <ExternalChip />}
+                      <MirrorBadge
+                        ticket={ticket}
+                        fsUrl={isNative && ticket.freshserviceTicketId ? fsUrl : null}
+                        onRetry={isNative && isAdmin && ['pending', 'error'].includes(ticket.mirrorState) ? retryMirror : null}
+                        busy={savingField === 'mirror'}
+                        fsEnabled={fsOn}
+                      />
+                      <ProvenanceChip ticket={ticket} iconOnly />
+                      <StateChip state={ticket.stateChip} />
+                      {approvalSummary && (
+                        <button
+                          type="button"
+                          onClick={() => setPageTab('approvals')}
+                          title="View approvals"
+                          className={`tp-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${approvalSummary.cls}`}
+                        >
+                          <Stamp className="w-3 h-3" aria-hidden="true" /> {approvalSummary.label}
+                        </button>
+                      )}
+                      {ticket.isNoise && (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-muted text-muted-foreground border border-border">{isGroupedCopy ? 'Grouped' : 'Noise'}</span>
+                      )}
+                      {/* Requester sentiment (AI, team-safe: requester state only).
+                        Neutral is the default state — only the actionable ends
+                        get a chip, so it means something when one appears. */}
+                      {ticket.sentiment === 'frustrated' && (
+                        <span
+                          title={`Requester sounds frustrated in their recent messages (AI classification${ticket.sentimentComputedAt ? `, ${timeAgo(ticket.sentimentComputedAt)}` : ''}). Describes the requester, never the agent.`}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-red-50 dark:bg-red-500/15 text-red-700 dark:text-red-200 border border-red-200 dark:border-red-500/30"
+                        >
+                          <Flame className="w-3 h-3" aria-hidden="true" /> Requester frustrated
+                        </span>
+                      )}
+                      {ticket.sentiment === 'positive' && (
+                        <span
+                          title={`Requester sounds positive in their recent messages (AI classification${ticket.sentimentComputedAt ? `, ${timeAgo(ticket.sentimentComputedAt)}` : ''}).`}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/30"
+                        >
+                          <Smile className="w-3 h-3" aria-hidden="true" /> Requester positive
+                        </span>
+                      )}
+                      {queueNav && (
+                        <>
+                          <span aria-hidden="true" className="mx-0.5 hidden h-5 w-px bg-border/80 sm:block print-hide" />
+                          <span className="print-hide inline-flex -mr-1.5">{queueNav}</span>
+                        </>
+                      )}
+                    </div>
                   </div>
 
                   {/* QA 10-28 #4: a grouped copy is kept out of the totals the way
@@ -3939,30 +4053,41 @@ export default function TicketDetail() {
                           <PersonAvatar name={ticket.requester.name} size="h-9 w-9 sm:h-12 sm:w-12" textSize="text-sm sm:text-base" />
                         )}
                         <div className="min-w-0 flex-1">
-                          {/* QA 11-05: a long name truncates beside "Also for" — the full name is in the tooltip. */}
-                          <p className="text-sm font-bold text-foreground truncate" title={ticket.requester.name || undefined} data-testid="requester-name">
-                            {ticket.requesterId
-                              ? <Link to={`/requesters/${ticket.requesterId}`} state={{ from: `${location.pathname}${location.search}` }} className="tp-focus-ring rounded hover:text-primary hover:underline" title={`${ticket.requester.name} — open their requester page`}>{ticket.requester.name}</Link>
-                              : ticket.requester.name}
-                          </p>
+                          {/* QA 12-07 #2: name and "N other tickets" share the first
+                              line; job title · location the second. */}
+                          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                            {/* QA 11-05: a long name truncates beside "Also for" — the full name is in the tooltip. */}
+                            <p className="min-w-0 max-w-full text-sm font-bold text-foreground truncate" title={ticket.requester.name || undefined} data-testid="requester-name">
+                              {ticket.requesterId
+                                ? <Link to={`/requesters/${ticket.requesterId}`} state={{ from: `${location.pathname}${location.search}` }} className="tp-focus-ring rounded hover:text-primary hover:underline" title={`${ticket.requester.name} — open their requester page`}>{ticket.requester.name}</Link>
+                                : ticket.requester.name}
+                            </p>
+                            {ticket.requesterId && sameRequesterCount > 0 && (
+                              <Link
+                                to={`/tickets?requesterId=${ticket.requesterId}&requesterName=${encodeURIComponent(ticket.requester.name || '')}&status=any&created=all`}
+                                title={`View all tickets from ${ticket.requester.name || 'this requester'}`}
+                                data-testid="requester-other-tickets"
+                                className={`tp-focus-ring inline-flex flex-none items-center gap-1 whitespace-nowrap rounded text-[11px] font-semibold text-blue-700 hover:underline dark:text-blue-200 ${requesterOpen ? '' : 'max-sm:hidden'}`}
+                              >
+                                <History className="w-3 h-3 flex-shrink-0" aria-hidden="true" />
+                                {sameRequesterCount} other ticket{sameRequesterCount === 1 ? '' : 's'}
+                                <ChevronRight className="w-3 h-3 flex-shrink-0" aria-hidden="true" />
+                              </Link>
+                            )}
+                          </div>
                           {(() => {
-                            const role = [...new Set([
-                              ticket.requester.entraJobTitle || ticket.requester.jobTitle,
-                              departmentOf(ticketRequesterPlace(ticket), departmentMap),
-                            ].filter(Boolean))].join(' · ');
-                            return role ? <p className="text-xs text-muted-foreground truncate" title={role}>{role}</p> : null;
+                            const jobTitle = ticket.requester.entraJobTitle || ticket.requester.jobTitle || null;
+                            const department = departmentOf(ticketRequesterPlace(ticket), departmentMap);
+                            const place = [...new Set([ticket.requester.entraOfficeLocation, ticket.requester.entraCity, ticket.requester.entraState].filter(Boolean))].join(' · ');
+                            const line = [...new Set([jobTitle, place].filter(Boolean))].join(' · ');
+                            const full = [...new Set([jobTitle, department, place].filter(Boolean))].join(' · ');
+                            if (!line && !department) return null;
+                            return (
+                              <p className="mt-0.5 break-words text-xs leading-snug text-muted-foreground" title={full} data-testid="requester-role-line">
+                                {line || department}
+                              </p>
+                            );
                           })()}
-                          {ticket.requesterId && sameRequesterCount > 0 && (
-                            <Link
-                              to={`/tickets?requesterId=${ticket.requesterId}&requesterName=${encodeURIComponent(ticket.requester.name || '')}&status=any&created=all`}
-                              title={`View all tickets from ${ticket.requester.name || 'this requester'}`}
-                              className={`tp-focus-ring mt-1 inline-flex items-center gap-1 rounded text-[11px] font-semibold text-blue-700 hover:underline dark:text-blue-200 ${requesterOpen ? '' : 'max-sm:hidden'}`}
-                            >
-                              <History className="w-3 h-3 flex-shrink-0" aria-hidden="true" />
-                              {sameRequesterCount} other ticket{sameRequesterCount === 1 ? '' : 's'}
-                              <ChevronRight className="w-3 h-3 flex-shrink-0" aria-hidden="true" />
-                            </Link>
-                          )}
                         </div>
                         {/* "Also for" (16 Sep 2026: a popover; QA 11-05 #8: in the
                             name row, so the header loses a whole row). Picture +
@@ -4046,29 +4171,27 @@ export default function TicketDetail() {
                             <CopyValueButton value={ticket.requester.email} label="e-mail" onCopy={copyText} />
                           </li>
                         )}
-                        {(ticket.requester.entraOfficeLocation || ticket.requester.entraCity) && (
-                          <li className="flex items-center gap-2 min-w-0">
-                            <MapPin className="w-3.5 h-3.5 flex-shrink-0 text-muted-foreground/60" aria-hidden="true" />
-                            <span className="truncate text-foreground/80">
-                              {[...new Set([ticket.requester.entraOfficeLocation, ticket.requester.entraCity, ticket.requester.entraState].filter(Boolean))].join(' · ')}
-                            </span>
-                          </li>
-                        )}
-                        {ticket.requester.phone && (
-                          <li className="flex items-center gap-2 min-w-0">
-                            <Phone className="w-3.5 h-3.5 flex-shrink-0 text-muted-foreground/60" aria-hidden="true" />
-                            {/* QA 10-09 #7: plain text, not a tel: link; copy gives the bare digits. */}
-                            <span className="tabular-nums text-foreground/80">{formatPhone(ticket.requester.phone)}</span>
-                            <span className="text-[10px] uppercase tracking-wide text-muted-foreground/50">work</span>
-                            <CopyValueButton value={phoneCopyValue(ticket.requester.phone)} label="work phone" onCopy={copyText} />
-                          </li>
-                        )}
-                        {ticket.requester.mobile && ticket.requester.mobile !== ticket.requester.phone && (
-                          <li className="flex items-center gap-2 min-w-0">
-                            <Smartphone className="w-3.5 h-3.5 flex-shrink-0 text-muted-foreground/60" aria-hidden="true" />
-                            <span className="tabular-nums text-foreground/80">{formatPhone(ticket.requester.mobile)}</span>
-                            <span className="text-[10px] uppercase tracking-wide text-muted-foreground/50">mobile</span>
-                            <CopyValueButton value={phoneCopyValue(ticket.requester.mobile)} label="mobile" onCopy={copyText} />
+                        {/* QA 12-07 #2: work and mobile share one line (the place
+                            moved up beside the job title); each keeps its copy. */}
+                        {(ticket.requester.phone || (ticket.requester.mobile && ticket.requester.mobile !== ticket.requester.phone)) && (
+                          <li className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1" data-testid="requester-phones">
+                            {ticket.requester.phone && (
+                              <span className="inline-flex items-center gap-2">
+                                <Phone className="w-3.5 h-3.5 flex-shrink-0 text-muted-foreground/60" aria-hidden="true" />
+                                {/* QA 10-09 #7: plain text, not a tel: link; copy gives the bare digits. */}
+                                <span className="tabular-nums text-foreground/80">{formatPhone(ticket.requester.phone)}</span>
+                                <span className="text-[10px] uppercase tracking-wide text-muted-foreground/50">work</span>
+                                <CopyValueButton value={phoneCopyValue(ticket.requester.phone)} label="work phone" onCopy={copyText} />
+                              </span>
+                            )}
+                            {ticket.requester.mobile && ticket.requester.mobile !== ticket.requester.phone && (
+                              <span className="inline-flex items-center gap-2">
+                                <Smartphone className="w-3.5 h-3.5 flex-shrink-0 text-muted-foreground/60" aria-hidden="true" />
+                                <span className="tabular-nums text-foreground/80">{formatPhone(ticket.requester.mobile)}</span>
+                                <span className="text-[10px] uppercase tracking-wide text-muted-foreground/50">mobile</span>
+                                <CopyValueButton value={phoneCopyValue(ticket.requester.mobile)} label="mobile" onCopy={copyText} />
+                              </span>
+                            )}
                           </li>
                         )}
                         {forwardedIntake && (
@@ -4288,6 +4411,14 @@ export default function TicketDetail() {
                     )}
 
                     <section aria-label="Conversation">
+                      {/* QA 12-07 #1: internal notes an agent pinned to the top. */}
+                      <PinnedNotesCard
+                        notes={pinnedNotes}
+                        canUnpin={canPin}
+                        onUnpin={(entryId) => togglePin(entryId, false)}
+                        onJump={jumpToEntry}
+                        busyEntryId={pinBusyId}
+                      />
                       {/* Pinned workflow field cards — intake context that stays
                           visible above the thread even after older notes fold. */}
                       <PinnedIntakeCard
@@ -4410,6 +4541,8 @@ export default function TicketDetail() {
                                       onCopied={notifyCopied}
                                       onFilterNavigate={navigate}
                                       onSplitFrom={canConverse && meta?.actor?.kind !== 'agent' ? (id) => { setSplitFromId(id); setSplitOpen(true); } : null}
+                                      pinned={pinnedEntryIds.has(item.e.id)}
+                                      onTogglePin={canPin ? togglePin : null}
                                     />
                                   </ul>
                                 )}
@@ -4990,6 +5123,25 @@ export default function TicketDetail() {
                             >
                               <Keyboard className="w-3.5 h-3.5" aria-hidden="true" />
                             </button>
+                            {/* QA 12-07 #1: pin this note to the top once it is added. */}
+                            {composerMode === 'note' && canPin && (
+                              <button
+                                type="button"
+                                onClick={() => setPinNextNote((v) => !v)}
+                                aria-pressed={pinNextNote}
+                                aria-label="Pin to the top of the ticket"
+                                title={pinNextNote ? 'Pinned to the top once added (click to undo)' : 'Pin to the top of the ticket'}
+                                data-testid="composer-pin-toggle"
+                                className={`tp-focus-ring inline-flex items-center gap-1 rounded-lg p-1.5 text-xs font-semibold transition-colors ${
+                                  pinNextNote
+                                    ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-200'
+                                    : 'text-muted-foreground/75 hover:bg-muted hover:text-foreground'
+                                }`}
+                              >
+                                <Pin className={`w-3.5 h-3.5 ${pinNextNote ? 'fill-current' : ''}`} aria-hidden="true" />
+                                {pinNextNote && <span>Pin</span>}
+                              </button>
+                            )}
                             {composerText.trim() && !pendingSend && (
                               <span className="text-[10px] text-muted-foreground/50 truncate" title="Drafts are kept per ticket until sent">draft saved</span>
                             )}

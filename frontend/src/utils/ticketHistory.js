@@ -241,6 +241,9 @@ export function buildHistoryItems({ activities = [], assignmentEpisodes = [], pi
     } else if (t === 'replied_to_participant') {
       // QA 11-24 #8: "Reply to <name>" — someone who is not the requester.
       item = baseItem({ event: 'forward', verb: `replied to ${d.to || 'someone'} (not the requester)`, detail: d.note || null });
+    } else if (t === 'note_pinned' || t === 'note_unpinned') {
+      // QA 12-07 #1: an internal note pinned to (or taken off) the top of the ticket.
+      item = baseItem({ event: 'note', verb: t === 'note_pinned' ? 'pinned a note to the top' : 'unpinned a note', machine: false });
     } else if (t === 'ai_triage') {
       item = baseItem({ event: 'ai', verb: 'AI triage', detail: d.note || null, machine: true });
     } else if (t === 'workflow_updated_ticket') {
