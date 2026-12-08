@@ -4241,11 +4241,11 @@ export default function TicketDetail() {
                     <div>
                       <div className="flex items-start gap-3">
                         {requesterIntegrationIdentity(ticket.requester) ? (
-                          <IntegrationAvatar identity={requesterIntegrationIdentity(ticket.requester)} size="h-9 w-9 sm:h-12 sm:w-12" className="ring-2" />
+                          <IntegrationAvatar identity={requesterIntegrationIdentity(ticket.requester)} size="h-9 w-9 sm:h-10 sm:w-10" className="ring-2" />
                         ) : requesterPhoto ? (
-                          <img src={requesterPhoto} alt="" className="h-9 w-9 sm:h-12 sm:w-12 rounded-full object-cover ring-2 ring-card shadow-subtle flex-shrink-0" />
+                          <img src={requesterPhoto} alt="" className="h-9 w-9 sm:h-10 sm:w-10 rounded-full object-cover ring-2 ring-card shadow-subtle flex-shrink-0" />
                         ) : (
-                          <PersonAvatar name={ticket.requester.name} size="h-9 w-9 sm:h-12 sm:w-12" textSize="text-sm sm:text-base" />
+                          <PersonAvatar name={ticket.requester.name} size="h-9 w-9 sm:h-10 sm:w-10" textSize="text-sm" />
                         )}
                         <div className="min-w-0 flex-1">
                           {/* QA 12-07 #2: name and "N other tickets" share the first
@@ -4278,8 +4278,17 @@ export default function TicketDetail() {
                             const full = [...new Set([jobTitle, department, place].filter(Boolean))].join(' · ');
                             if (!line && !department) return null;
                             return (
-                              <p className="mt-0.5 break-words text-xs leading-snug text-muted-foreground" title={full} data-testid="requester-role-line">
-                                {line || department}
+                              // 8 Dec 2026: one line. A long job title shortens with "…"; the place
+                              // never does (QA 12-07). The full text, department too, is the tooltip.
+                              <p className="mt-0.5 flex min-w-0 text-xs leading-snug text-muted-foreground max-sm:flex-wrap" title={full} data-testid="requester-role-line">
+                                {jobTitle && place && jobTitle !== place ? (
+                                  <>
+                                    <span className="min-w-0 sm:truncate">{jobTitle}</span>
+                                    <span className="flex-none whitespace-nowrap">&nbsp;· {place}</span>
+                                  </>
+                                ) : (
+                                  <span className="min-w-0 truncate">{line || department}</span>
+                                )}
                               </p>
                             );
                           })()}
@@ -4352,43 +4361,63 @@ export default function TicketDetail() {
                         </button>
                       </div>
 
-                      <ul className={`mt-2.5 space-y-1 text-xs ${requesterOpen ? '' : 'max-sm:hidden'}`} aria-label="Requester contact">
-                        {ticket.requester.email && (
-                          <li className="flex items-center gap-2 min-w-0">
-                            <Mail className="w-3.5 h-3.5 flex-shrink-0 text-muted-foreground/60" aria-hidden="true" />
-                            <button
-                              onClick={() => copyText(ticket.requester.email)}
-                              title={`Copy ${ticket.requester.email}`}
-                              className="tp-focus-ring min-w-0 truncate rounded text-left text-foreground/80 hover:text-blue-700 hover:underline dark:hover:text-blue-200"
-                            >
-                              {ticket.requester.email}
-                            </button>
-                            <CopyValueButton value={ticket.requester.email} label="e-mail" onCopy={copyText} />
-                          </li>
-                        )}
-                        {/* QA 12-07 #2: work and mobile share one line (the place
+                      {/* 8 Dec 2026 (Vahid): the card matches the shorter header — four
+                          short lines. Contact sits under the name column; the copy
+                          buttons show on hover or focus (the text itself copies), and
+                          "work" / "mobile" live in the icons' tooltips. */}
+                      <ul className={`mt-1.5 space-y-0.5 pl-12 text-xs sm:pl-[3.25rem] ${requesterOpen ? '' : 'max-sm:hidden'}`} aria-label="Requester contact">
+                        <li className="flex min-w-0 flex-wrap items-center gap-x-6 gap-y-0.5" data-testid="requester-contact-line">
+                          {ticket.requester.email && (
+                            <span className="group relative inline-flex min-w-0 max-w-[calc(100%-1.25rem)] items-center gap-1.5">
+                              <Mail className="w-3.5 h-3.5 flex-shrink-0 text-muted-foreground/60" aria-hidden="true" />
+                              <button
+                                onClick={() => copyText(ticket.requester.email)}
+                                title={`Copy ${ticket.requester.email}`}
+                                className="tp-focus-ring min-w-0 truncate rounded text-left text-foreground/80 hover:text-blue-700 hover:underline dark:hover:text-blue-200"
+                              >
+                                {ticket.requester.email}
+                              </button>
+                              <span className="tp-hover-reveal tp-hover-reveal-float flex"><CopyValueButton value={ticket.requester.email} label="e-mail" onCopy={copyText} /></span>
+                            </span>
+                          )}
+                          {/* QA 12-07 #2: work and mobile share one line (the place
                             moved up beside the job title); each keeps its copy. */}
-                        {(ticket.requester.phone || (ticket.requester.mobile && ticket.requester.mobile !== ticket.requester.phone)) && (
-                          <li className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1" data-testid="requester-phones">
-                            {ticket.requester.phone && (
-                              <span className="inline-flex items-center gap-2">
-                                <Phone className="w-3.5 h-3.5 flex-shrink-0 text-muted-foreground/60" aria-hidden="true" />
-                                {/* QA 10-09 #7: plain text, not a tel: link; copy gives the bare digits. */}
-                                <span className="tabular-nums text-foreground/80">{formatPhone(ticket.requester.phone)}</span>
-                                <span className="text-[10px] uppercase tracking-wide text-muted-foreground/50">work</span>
-                                <CopyValueButton value={phoneCopyValue(ticket.requester.phone)} label="work phone" onCopy={copyText} />
-                              </span>
-                            )}
-                            {ticket.requester.mobile && ticket.requester.mobile !== ticket.requester.phone && (
-                              <span className="inline-flex items-center gap-2">
-                                <Smartphone className="w-3.5 h-3.5 flex-shrink-0 text-muted-foreground/60" aria-hidden="true" />
-                                <span className="tabular-nums text-foreground/80">{formatPhone(ticket.requester.mobile)}</span>
-                                <span className="text-[10px] uppercase tracking-wide text-muted-foreground/50">mobile</span>
-                                <CopyValueButton value={phoneCopyValue(ticket.requester.mobile)} label="mobile" onCopy={copyText} />
-                              </span>
-                            )}
-                          </li>
-                        )}
+                          {(ticket.requester.phone || (ticket.requester.mobile && ticket.requester.mobile !== ticket.requester.phone)) && (
+                            <span className="inline-flex min-w-0 flex-wrap items-center gap-x-6 gap-y-0.5" data-testid="requester-phones">
+                              {ticket.requester.phone && (
+                                <span className="group relative inline-flex items-center gap-1.5" title="Work phone">
+                                  <Phone className="w-3.5 h-3.5 flex-shrink-0 text-muted-foreground/60" aria-hidden="true" />
+                                  {/* QA 10-09 #7: plain text, not a tel: link; copy gives the bare digits. */}
+                                  <button
+                                    type="button"
+                                    onClick={() => copyText(phoneCopyValue(ticket.requester.phone))}
+                                    title={`Work phone · copy ${formatPhone(ticket.requester.phone)}`}
+                                    className="tp-focus-ring rounded tabular-nums text-foreground/80 hover:text-blue-700 hover:underline dark:hover:text-blue-200"
+                                  >
+                                    {formatPhone(ticket.requester.phone)}
+                                  </button>
+                                  <span className="sr-only">work</span>
+                                  <span className="tp-hover-reveal tp-hover-reveal-float flex"><CopyValueButton value={phoneCopyValue(ticket.requester.phone)} label="work phone" onCopy={copyText} /></span>
+                                </span>
+                              )}
+                              {ticket.requester.mobile && ticket.requester.mobile !== ticket.requester.phone && (
+                                <span className="group relative inline-flex items-center gap-1.5" title="Mobile">
+                                  <Smartphone className="w-3.5 h-3.5 flex-shrink-0 text-muted-foreground/60" aria-hidden="true" />
+                                  <button
+                                    type="button"
+                                    onClick={() => copyText(phoneCopyValue(ticket.requester.mobile))}
+                                    title={`Mobile · copy ${formatPhone(ticket.requester.mobile)}`}
+                                    className="tp-focus-ring rounded tabular-nums text-foreground/80 hover:text-blue-700 hover:underline dark:hover:text-blue-200"
+                                  >
+                                    {formatPhone(ticket.requester.mobile)}
+                                  </button>
+                                  <span className="sr-only">mobile</span>
+                                  <span className="tp-hover-reveal tp-hover-reveal-float flex"><CopyValueButton value={phoneCopyValue(ticket.requester.mobile)} label="mobile" onCopy={copyText} /></span>
+                                </span>
+                              )}
+                            </span>
+                          )}
+                        </li>
                         {forwardedIntake && (
                           <li
                             data-testid="requester-forwarded-chip"

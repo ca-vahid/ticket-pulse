@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.4.61-preview';
+export const APP_VERSION = '4.4.62-preview';
 
 export const changelog = [
+  {
+    version: '4.4.62-preview',
+    date: 'December 8, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>A slimmer requester card</strong> &mdash; the card beside the ticket header now matches the shorter header: a smaller picture, job title and place on one line (a long title shortens with &ldquo;&hellip;&rdquo;, the place never does; the full text is in the tooltip), and the e-mail and phones share a line when they fit. Work and mobile are told apart by their icons (hover for the word); the copy buttons appear on hover, and clicking the e-mail or a number copies it too.' },
+    ],
+  },
   {
     version: '4.4.61-preview',
     date: 'December 7, 2026',
