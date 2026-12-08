@@ -41,7 +41,7 @@ jest.unstable_mockModule('../src/integrations/freshservice.js', () => ({ createF
 jest.unstable_mockModule('../src/services/attachmentService.js', () => ({ default: attachmentService }));
 jest.unstable_mockModule('axios', () => ({ default: { get: axiosGet } }));
 
-const { FsRawArchiveService, blobNameFor, accountBlobName, INCLUDED_CONVERSATIONS, TICKETS_PER_TICK, TICKET_INCLUDE, ACCOUNT_LISTS } = await import('../src/services/fsRawArchiveService.js');
+const { FsRawArchiveService, blobNameFor, accountBlobName, startTokenFrom, INCLUDED_CONVERSATIONS, TICKETS_PER_TICK, TICKET_INCLUDE, ACCOUNT_LISTS, MAX_ACTIVITY_PAGES } = await import('../src/services/fsRawArchiveService.js');
 
 const NIGHT = new Date('2026-12-09T05:00:00Z'); // Tue 22:00 PT
 const NOON = new Date('2026-12-08T20:00:00Z'); // Tue 13:00 PT
@@ -60,8 +60,10 @@ function fakeFreshService({ conversations = 2, activityPages = 1, timeEntries = 
       if (fail.includes(id)) throw Object.assign(new Error('boom'), { response: { status: 500 } });
       if (!m[3]) return { data: { ticket: { id, subject: `T${id}`, custom_fields: { cost_centre: 'X1' }, conversations: Array.from({ length: conversations }, (_, i) => ({ id: i + 1 })) } } };
       if (m[3] === 'activities') {
-        const page = params.page || 1;
-        return { data: { activities: [{ content: `a${page}` }], next_page_url: page < activityPages ? `https://x/tickets/${id}/activities?page=${page + 1}` : null } };
+        // FreshService: start_token in next_page_url; a page parameter is ignored.
+        const page = params.start_token ? Number(String(params.start_token).replace('tok', '')) : 1;
+        const next = page < activityPages ? `https://example.freshservice.com/api/v2/tickets/${id}/activities?start_token=tok${page + 1}` : null;
+        return { data: { activities: [{ content: `a${page}` }], next_page_url: next } };
       }
       if (m[3] === 'time_entries') return { data: { time_entries: Array.from({ length: timeEntries }, (_, i) => ({ id: i + 1, time_spent: '01:00' })) } };
       if (m[3] === 'csat_response') return { data: { csat_response: { id: 9, overall_rating: 1 } } };
@@ -126,6 +128,9 @@ describe('one ticket', () => {
     expect(doc.ticket.conversations).toBeUndefined();
     expect(doc.conversations).toHaveLength(25);
     expect(doc.activities.map((a) => a.content)).toEqual(['a1', 'a2', 'a3']);
+    expect(doc.activitiesTruncated).toBe(false);
+    expect(fsRead).toHaveBeenCalledWith('/tickets/707/activities', { params: { start_token: 'tok2' } });
+    expect(fsRead.mock.calls.filter(([p]) => p === '/tickets/707/activities')).toHaveLength(3);
     expect(doc.timeEntries).toHaveLength(2);
     expect(doc.csatResponse).toEqual({ csat_response: { id: 9, overall_rating: 1 } });
     expect(r.totals).toMatchObject({ tickets: 1, conversations: 25, activities: 3, timeEntries: 2, ticketsWithTime: 1, csat: 1, gone: 0, failed: 0 });
@@ -163,6 +168,39 @@ describe('one ticket', () => {
     const again = await svc.tick(NIGHT);
     expect(again.cursor).toBe(8);
     expect(blobs.has(blobNameFor(1, '808'))).toBe(true);
+  });
+});
+
+describe('activity pages (8 Dec 2026: FreshService pages them by start_token)', () => {
+  test('reads the token from next_page_url', () => {
+    expect(startTokenFrom('https://example.freshservice.com/api/v2/tickets/1/activities?start_token=1808821196530178192')).toBe('1808821196530178192');
+    expect(startTokenFrom('/api/v2/tickets/1/activities?start_token=abc')).toBe('abc');
+    expect(startTokenFrom(null)).toBeNull();
+    expect(startTokenFrom('https://example.freshservice.com/api/v2/tickets/1/activities?page=2')).toBeNull();
+  });
+
+  test('a token that does not move, or an empty page, ends the read: one call, no repeats', async () => {
+    await svc.arm([1], { account: false });
+    tickets.push({ id: 6, workspaceId: 1, fsId: '606' });
+    fakeFreshService();
+    fsRead.mockImplementation(async (path) => {
+      if (path === '/tickets/606') return { data: { ticket: { id: 606, conversations: [] } } };
+      if (path === '/tickets/606/activities') return { data: { activities: [{ content: 'only' }], next_page_url: null } };
+      return { data: { time_entries: [] } };
+    });
+    await svc.tick(NIGHT);
+    expect(unzip(blobNameFor(1, '606')).activities).toEqual([{ content: 'only' }]);
+    expect(fsRead.mock.calls.filter(([p]) => p === '/tickets/606/activities')).toHaveLength(1);
+  });
+
+  test(`a very long log stops at ${MAX_ACTIVITY_PAGES} pages and says so`, async () => {
+    await svc.arm([1], { account: false });
+    tickets.push({ id: 5, workspaceId: 1, fsId: '505' });
+    fakeFreshService({ activityPages: MAX_ACTIVITY_PAGES + 10 });
+    await svc.tick(NIGHT);
+    const doc = unzip(blobNameFor(1, '505'));
+    expect(doc.activities).toHaveLength(MAX_ACTIVITY_PAGES);
+    expect(doc.activitiesTruncated).toBe(true);
   });
 });
 

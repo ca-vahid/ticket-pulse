@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.4.64-preview';
+export const APP_VERSION = '4.4.65-preview';
 
 export const changelog = [
+  {
+    version: '4.4.65-preview',
+    date: 'December 8, 2026',
+    entries: [
+      { type: 'fixed', html: '<strong>FreshService archive: each ticket&rsquo;s full history, read once</strong> &mdash; the archive asked FreshService for a ticket&rsquo;s activity history page by page, but FreshService moves through it with a token, so the first page was read again and again (up to 30 times) and longer histories stopped after the first page. It now follows FreshService&rsquo;s token, reads each page once, and keeps the whole history (up to 1,000 entries, marked when longer). The tickets archived on the first night are archived again.' },
+    ],
+  },
   {
     version: '4.4.64-preview',
     date: 'December 8, 2026',
