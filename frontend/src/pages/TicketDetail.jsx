@@ -61,7 +61,7 @@ import RecipientsLine, { seedReplyCc, ccSourceForReply } from '../components/tic
 import FsSyncConfirm from '../components/tickets/FsSyncConfirm';
 import RichTextEditor, { htmlToPlainText, isRichContent } from '../components/tickets/RichTextEditor';
 import SolutionNoteModal from '../components/tickets/SolutionNoteModal';
-import TurnIntoArticleButton from '../components/knowledge/TurnIntoArticleButton';
+import TurnIntoArticleButton, { TurnIntoArticleMenuItem } from '../components/knowledge/TurnIntoArticleButton';
 import ComposerSignatureStrip from '../components/tickets/ComposerSignatureStrip';
 import StagedFileChip from '../components/tickets/StagedFileChip';
 import ImageMarkupModal from '../components/tickets/ImageMarkupModal';
@@ -122,6 +122,7 @@ import { handOverHidesOtherTeams, handedOverByName, handedOverLabel, pickerHandO
 import { mayAssignToMe } from '../utils/assignToMe';
 import { FOLD_ORDER, FOLD_ORDER_CLOSED, useActionFold } from '../hooks/useActionFold';
 import HeaderChipsText from '../components/tickets/HeaderChipsText';
+import MeasureCopy from '../components/tickets/MeasureCopy';
 import { MacroPreviewDialog, MacroSubmenu } from '../components/tickets/MacroMenu';
 import HandedOverAssignee from '../components/tickets/HandedOverAssignee';
 import { baseStatusOf, fsBornStatusNames, isTerminalStatus, statusDefsFromMeta, statusDotClass, statusToneFromDefs } from '../components/tickets/statusDefs';
@@ -2741,6 +2742,8 @@ export default function TicketDetail() {
     document.addEventListener('keydown', onKey);
     return () => { document.removeEventListener('mousedown', onDoc); document.removeEventListener('keydown', onKey); };
   }, [alsoForOpen]);
+  // A Delete armed inside More disarms when More closes (Dec 2026 fold).
+  useEffect(() => { if (!noiseMenuOpen) setConfirmDelete(false); }, [noiseMenuOpen]);
   useEffect(() => {
     if (!noiseMenuOpen) return undefined;
     const onDoc = (e) => { if (noiseMenuRef.current && !noiseMenuRef.current.contains(e.target)) setNoiseMenuOpen(false); };
@@ -3103,10 +3106,15 @@ export default function TicketDetail() {
   // in the sidebar Status picker does — TP-born through changeStatusGated (Undo
   // toast, same audit), FS-born through the FreshService write-back confirm.
   // The server clears a hand-over marker on reopen, as it does for the picker.
-  const reopenStatusName = useMemo(
-    () => statusOptions.find((st) => baseStatusOf(statusDefs, st) === 'Open') || 'Open',
-    [statusOptions, statusDefs],
-  );
+  // The system "Open" first (isSystem with base Open, or the name Open), then
+  // any other Open-base status the ticket may take.
+  const reopenStatusName = useMemo(() => {
+    const allowed = (st) => statusOptions.includes(st);
+    const sys = (statusDefs || []).find((d) => d.baseStatus === 'Open' && d.isSystem && allowed(d.name));
+    if (sys) return sys.name;
+    if (allowed('Open')) return 'Open';
+    return statusOptions.find((st) => baseStatusOf(statusDefs, st) === 'Open') || 'Open';
+  }, [statusOptions, statusDefs]);
   const reopenFromHeader = () => {
     const prev = ticket.status;
     if (canWrite) changeStatusGated(reopenStatusName, prev, 'status');
@@ -3383,28 +3391,35 @@ export default function TicketDetail() {
 
   // ---- Header action row fold (Dec 2026): buttons fold into More instead of
   // wrapping; the chips move to the created line first (hooks/useActionFold).
-  const actionRowRef = useRef(null);
-  const actionButtonsRef = useRef(null);
-  const chipsMeasureRef = useRef(null);
-  const pagerRef = useRef(null);
+  // Close folds only beside Reopen (a resolved ticket) — and first there.
+  const closeFoldable = canCloseFromHeader && canReopenFromHeader;
   const foldAvailable = [
+    ...(closeFoldable ? ['close'] : []),
     ...(isNative && canReview ? ['delete'] : []),
     'noise',
     ...(canConverse ? ['macros'] : []),
+    ...(ticket?.solutionVerifiedAt ? ['article'] : []),
     'solution',
   ];
-  const { folded: foldedKeys, chipsOnRow, measuring: foldMeasuring } = useActionFold({
-    rowRef: actionRowRef,
-    actionsRef: actionButtonsRef,
-    chipsRef: chipsMeasureRef,
-    pagerRef,
+  const {
+    rowRef: actionRowRef, actionsRef: actionButtonsRef, chipsRef: chipsMeasureRef, pagerRef,
+    folded: foldedKeys, chipsOnRow, measuring: foldMeasuring, narrow: actionRowNarrow, overflowing: actionRowOverflowing,
+  } = useActionFold({
     available: foldAvailable,
     resetKey: ticketId,
-    watchKey: `${ticket ? 1 : 0}-${navIndex >= 0 ? 1 : 0}`,
-    // Resolved / closed: Mark as noise and Mark as solution fold first.
+    // A label that changes width (Unmark noise, Verified solution) re-measures.
+    remeasureKey: `${ticket?.isNoise ? 1 : 0}-${ticket?.solutionVerifiedAt ? 1 : 0}`,
+    // Resolved / closed: Close, Mark as noise and Mark as solution fold first.
     order: ticketTerminal ? FOLD_ORDER_CLOSED : FOLD_ORDER,
+    // Delete's "Confirm delete" is wider: hold the row still while it is armed,
+    // and never cache that width.
+    frozen: confirmDelete,
+    noMeasure: confirmDelete ? ['delete'] : [],
   });
   const isFolded = (key) => foldedKeys.includes(key);
+  // An armed Delete disarms when it leaves the row.
+  const deleteFolded = isFolded('delete');
+  useEffect(() => { setConfirmDelete(false); }, [deleteFolded]);
   const [foldMacro, setFoldMacro] = useState(null);
   // The row's Macros and the folded "Macros ›" in More report the same way.
   const onMacroApplied = (result) => {
@@ -3749,8 +3764,15 @@ export default function TicketDetail() {
                       Mark as noise, Macros and Mark as solution fold into More
                       (hooks/useActionFold measures the row). Edit, Close, More
                       and the pager always stay. */}
-                  <div ref={actionRowRef} className="relative mt-3 flex flex-nowrap items-center gap-x-3" data-testid="ticket-action-row">
-                    <div ref={actionButtonsRef} className="flex shrink-0 flex-nowrap items-center gap-1.5 print-hide" data-testid="ticket-actions">
+                  {/* Last resort (a 360 px phone with everything folded): the row
+                      may wrap, so More is always reachable. */}
+                  <div
+                    ref={actionRowRef}
+                    className={`relative mt-3 flex items-center gap-x-3 ${actionRowOverflowing ? 'flex-wrap gap-y-2' : 'flex-nowrap'}`}
+                    data-testid="ticket-action-row"
+                    data-overflowing={actionRowOverflowing ? 'true' : undefined}
+                  >
+                    <div ref={actionButtonsRef} className={`flex items-center gap-1.5 print-hide ${actionRowOverflowing ? 'min-w-0 flex-wrap gap-y-2' : 'shrink-0 flex-nowrap'}`} data-testid="ticket-actions">
                       {canConverse && ticket.status !== 'Deleted' && (
                         <button
                           onClick={() => setEditOpen(true)}
@@ -3777,12 +3799,14 @@ export default function TicketDetail() {
                       )}
                       {/* QA 10-09 #8: an action like its neighbours — the filled green
                         read as a status. Dec 2026: right after Edit, so Edit and
-                        Close / Reopen never fold apart. */}
-                      {canCloseFromHeader && (
+                        Close / Reopen never fold apart. Beside Reopen (a resolved
+                        ticket) Close is the first to fold, so Reopen always stays. */}
+                      {canCloseFromHeader && !(closeFoldable && isFolded('close')) && (
                         <button
                           onClick={closeFromHeader}
                           disabled={savingField === 'resolve' || Boolean(fsConfirm)}
                           data-testid="header-close"
+                          data-fold={closeFoldable ? 'close' : undefined}
                           title={isNative ? 'Close this ticket' : 'Close this ticket — written to FreshService first'}
                           className="tp-focus-ring inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-xs font-medium text-muted-foreground hover:border-emerald-300 hover:text-emerald-700 disabled:opacity-60 dark:hover:border-emerald-500/40 dark:hover:text-emerald-200"
                         >
@@ -3839,10 +3863,17 @@ export default function TicketDetail() {
                         {savingField === 'solution' ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <BadgeCheck className="w-3.5 h-3.5" aria-hidden="true" />}
                         {ticket.solutionVerifiedAt ? 'Verified solution' : 'Mark as solution'}
                       </button>}
-                      {ticket.solutionVerifiedAt && <TurnIntoArticleButton ticketId={ticketId} />}
+                      {/* empty:hidden — a wrapper whose button renders nothing (no
+                          Knowledge rights) takes no room and no gap. */}
+                      {ticket.solutionVerifiedAt && !isFolded('article') && (
+                        <span data-fold="article" className="inline-flex shrink-0 empty:hidden">
+                          <TurnIntoArticleButton ticketId={ticketId} />
+                        </span>
+                      )}
                       {canConverse && !isFolded('macros') && (
-                        <span data-fold="macros" className="inline-flex shrink-0">
-                          <MacroMenu ticketId={ticketId} onApplied={onMacroApplied} />
+                        <span data-fold="macros" className="inline-flex shrink-0 empty:hidden">
+                          {/* The confirm lives on the page, so it survives Macros folding mid-confirm. */}
+                          <MacroMenu ticketId={ticketId} onApplied={onMacroApplied} onPick={setFoldMacro} />
                         </span>
                       )}
                       {/* QA 11-05: the divider and More wrap together — never a lone
@@ -3874,8 +3905,10 @@ export default function TicketDetail() {
                           {noiseMenuOpen && (
                             <span className={`absolute ${moreMenuAlign === 'right' ? 'right-0' : 'left-0'} top-full mt-1 z-30 w-64 max-w-[calc(100vw-2rem)] tp-card rounded-xl shadow-soft p-1.5 flex flex-col animate-popIn`} role="menu" data-testid="more-actions-menu" data-align={moreMenuAlign}>
                               {/* Dec 2026 fold: the buttons the row had no room for,
-                                  first, in the order they folded (Delete, Mark as
-                                  noise, Macros, Mark as solution). */}
+                                  first, in the order they folded (open: Delete, Mark
+                                  as noise, Macros, Turn into an article, Mark as
+                                  solution; resolved / closed: Close, noise,
+                                  article, solution, Delete, Macros). */}
                               {(() => {
                                 const items = foldedKeys.filter((k) => foldAvailable.includes(k));
                                 if (!items.length) return null;
@@ -3883,6 +3916,16 @@ export default function TicketDetail() {
                                   <span className="flex flex-col" data-testid="more-actions-folded">
                                     <span className="px-2.5 pb-1 pt-0.5 text-[11px] font-medium text-muted-foreground/75" aria-hidden="true">Moved here at this width</span>
                                     {items.map((key) => {
+                                      if (key === 'close') {
+                                        return (
+                                          <button key={key} onClick={() => { setNoiseMenuOpen(false); closeFromHeader(); }} disabled={savingField === 'resolve' || Boolean(fsConfirm)} role="menuitem" data-fold-item="close" className={moreItemClass}>
+                                            <CheckCircle2 className="h-5 w-5 text-muted-foreground" aria-hidden="true" /> Close ticket
+                                          </button>
+                                        );
+                                      }
+                                      if (key === 'article') {
+                                        return <TurnIntoArticleMenuItem key={key} ticketId={ticketId} className={moreItemClass} />;
+                                      }
                                       if (key === 'delete') {
                                         return (
                                           <button key={key} onClick={deleteTicket} disabled={savingField === 'delete'} role="menuitem" data-fold-item="delete" title="Delete this Ticket Pulse ticket" className={`${moreItemClass} ${confirmDelete ? '!text-red-700 dark:!text-red-200' : ''}`}>
@@ -4035,7 +4078,9 @@ export default function TicketDetail() {
                       </span>
                       {/* MEGA 11-14 Part K: who else is here — an eye with the count
                         and the name, after More. */}
-                      <TicketViewers key={ticketId} viewers={alsoViewing} />
+                      {/* Dec 2026 fold: the name truncates sooner here, and on a
+                          narrow row only the eye and count show. */}
+                      <TicketViewers key={ticketId} viewers={alsoViewing} compact={actionRowNarrow} lineClassName="max-w-[10rem]" />
                     </div>
                     {/* What kind of ticket and its identity (the row under the created
                       line until QA 12-07 #2), then the queue arrows at the far end.
@@ -4056,13 +4101,7 @@ export default function TicketDetail() {
                     )}
                     {/* An invisible copy of the chips, so their width is known while
                         they sit on the created line. Only where the row is measured. */}
-                    {foldMeasuring && (
-                      <div aria-hidden="true" className="pointer-events-none invisible absolute left-0 top-0 h-0 w-0 overflow-hidden">
-                        <div ref={chipsMeasureRef} className="flex w-max flex-nowrap items-center gap-2 whitespace-nowrap" data-testid="ticket-chips-measure">
-                          {headerChips}
-                        </div>
-                      </div>
-                    )}
+                    {foldMeasuring && <MeasureCopy measureRef={chipsMeasureRef} className="gap-2">{headerChips}</MeasureCopy>}
                   </div>
 
                   {/* The header dialogs (overlays) — outside the action row, which is measured. */}

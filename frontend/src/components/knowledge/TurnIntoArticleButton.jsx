@@ -7,7 +7,8 @@ import { knowledgeAPI, knowledgeGrowthAPI } from '../../services/api';
 let capabilityPromise = null;
 function canManageKnowledge() {
   if (!capabilityPromise) {
-    capabilityPromise = knowledgeAPI.getSettings()
+    capabilityPromise = Promise.resolve()
+      .then(() => knowledgeAPI.getSettings())
       .then((res) => res?.data?.canManage === true)
       .catch(() => { capabilityPromise = null; return false; });
   }
@@ -15,14 +16,10 @@ function canManageKnowledge() {
 }
 
 /**
- * "Turn into an article" (Auto-help P1): on a ticket with a verified
- * solution, a Knowledge manager gets a draft article pre-filled from it —
- * the verified solution and the public replies, never internal notes, with
- * names, e-mail addresses and phone numbers removed — and lands in the
- * article editor. Clicking again reopens that draft instead of making
- * another. Renders nothing for people who cannot manage Knowledge.
+ * The "Turn into an article" flow, shared by the header button and its
+ * folded twin in the header's More menu (Dec 2026 header fold).
  */
-export default function TurnIntoArticleButton({ ticketId, className = '' }) {
+export function useTurnIntoArticle(ticketId) {
   const navigate = useNavigate();
   const [allowed, setAllowed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -33,8 +30,6 @@ export default function TurnIntoArticleButton({ ticketId, className = '' }) {
     canManageKnowledge().then((ok) => { if (!cancelled) setAllowed(ok); });
     return () => { cancelled = true; };
   }, []);
-
-  if (!allowed) return null;
 
   const run = async () => {
     setBusy(true);
@@ -49,6 +44,21 @@ export default function TurnIntoArticleButton({ ticketId, className = '' }) {
       setBusy(false);
     }
   };
+
+  return { allowed, busy, error, run };
+}
+
+/**
+ * "Turn into an article" (Auto-help P1): on a ticket with a verified
+ * solution, a Knowledge manager gets a draft article pre-filled from it —
+ * the verified solution and the public replies, never internal notes, with
+ * names, e-mail addresses and phone numbers removed — and lands in the
+ * article editor. Clicking again reopens that draft instead of making
+ * another. Renders nothing for people who cannot manage Knowledge.
+ */
+export default function TurnIntoArticleButton({ ticketId, className = '' }) {
+  const { allowed, busy, error, run } = useTurnIntoArticle(ticketId);
+  if (!allowed) return null;
 
   return (
     <span className="inline-flex items-center gap-2">
@@ -65,5 +75,28 @@ export default function TurnIntoArticleButton({ ticketId, className = '' }) {
       </button>
       {error && <span className="text-xs text-red-700 dark:text-red-300" role="alert">{error}</span>}
     </span>
+  );
+}
+
+/** The same action as a More-menu item, when the header row has no room for the button. */
+export function TurnIntoArticleMenuItem({ ticketId, className = '' }) {
+  const { allowed, busy, error, run } = useTurnIntoArticle(ticketId);
+  if (!allowed) return null;
+  return (
+    <>
+      <button
+        type="button"
+        role="menuitem"
+        onClick={run}
+        disabled={busy}
+        title="Draft a Knowledge article from this ticket's verified solution (you check it before it is published)"
+        className={className}
+        data-fold-item="article"
+      >
+        {busy ? <Activity className="h-5 w-5 animate-spin text-muted-foreground" aria-hidden="true" /> : <FilePlus2 className="h-5 w-5 text-muted-foreground" aria-hidden="true" />}
+        {busy ? 'Drafting…' : 'Turn into an article'}
+      </button>
+      {error && <span className="px-2.5 pb-1 text-xs text-red-700 dark:text-red-300" role="alert">{error}</span>}
+    </>
   );
 }

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 /**
  * The ticket header's action row folds instead of wrapping (Dec 2026).
@@ -9,22 +9,31 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
  *   1  the chips leave the row for the created line (as quiet text);
  *   2+ buttons fold into More, one per level, in FOLD_ORDER (FOLD_ORDER_CLOSED
  *      on a resolved or closed ticket).
- * Edit, Close / Reopen and More never fold; the pager never leaves the row.
+ * Edit, Reopen (and Close on an open ticket) and More never fold; the pager
+ * never leaves the row. When even the tightest level does not fit (a 360 px
+ * phone), `overflowing` says so and the row may wrap, so More stays reachable.
  *
  * The row is measured, not matched to breakpoints, so the full-width layout
  * setting and the requester column's clamp() width are handled for free.
- * Widths of folded buttons come from the last time they were on the row
- * (reset when the ticket changes). A level is only given back when the row
- * has HYSTERESIS px to spare, so a 1 px resize never flips an item.
+ * A level is only given back with HYSTERESIS px to spare, so a 1 px resize
+ * never flips an item, and nothing moves while a foldable button is pointed
+ * at or focused, or while the caller says `frozen` (Delete's "Confirm
+ * delete"), so a widening label never slides another button under the cursor.
  */
-export const FOLD_ORDER = ['delete', 'noise', 'macros', 'solution'];
-// A resolved or closed ticket: noise and solution are rarely touched any more,
-// so they go first.
-export const FOLD_ORDER_CLOSED = ['noise', 'solution', 'delete', 'macros'];
-export const MAX_FOLD_LEVEL = FOLD_ORDER.length + 1;
+export const FOLD_ORDER = ['delete', 'noise', 'macros', 'article', 'solution'];
+// A resolved or closed ticket: Close (beside Reopen on a resolved ticket) goes
+// first, then noise / article / solution, which are rarely touched any more.
+export const FOLD_ORDER_CLOSED = ['close', 'noise', 'article', 'solution', 'delete', 'macros'];
 export const FOLD_HYSTERESIS = 8;
+// Below this row width the viewers' line shows as the eye and count only.
+export const NARROW_ROW = 560;
 // Used for a button that has never been measured (folded before first paint).
 const FALLBACK_WIDTH = 110;
+
+/** The tightest level for a fold order. */
+export function maxFoldLevel(order = FOLD_ORDER) {
+  return order.length + 1;
+}
 
 /** The buttons folded into More at `level`, in fold order. */
 export function foldedAt(level, order = FOLD_ORDER) {
@@ -48,7 +57,8 @@ export function neededWidth(level, m) {
   let width = m.fixedWidth || 0;
   for (const key of order) {
     if (!(m.available || []).includes(key) || folded.has(key)) continue;
-    width += (m.foldWidths?.[key] || FALLBACK_WIDTH) + (m.gapA || 0);
+    const w = m.foldWidths?.[key] ?? FALLBACK_WIDTH;
+    if (w > 0) width += w + (m.gapA || 0);
   }
   const chips = chipsOnRowAt(level) ? (m.chipsWidth || 0) : 0;
   const pager = m.pagerWidth || 0;
@@ -59,11 +69,12 @@ export function neededWidth(level, m) {
 
 /** The roomiest level that fits `m.rowWidth`, with hysteresis against `current`. */
 export function computeFoldLevel(m, current = 0, hysteresis = FOLD_HYSTERESIS) {
-  for (let level = 0; level <= MAX_FOLD_LEVEL; level += 1) {
+  const max = maxFoldLevel(m.order || FOLD_ORDER);
+  for (let level = 0; level <= max; level += 1) {
     const slack = level < current ? hysteresis : 0;
     if (neededWidth(level, m) + slack <= m.rowWidth) return level;
   }
-  return MAX_FOLD_LEVEL;
+  return max;
 }
 
 const widthOf = (el) => (el ? el.getBoundingClientRect().width : 0);
@@ -72,65 +83,61 @@ const gapOf = (el, fallback) => {
   const v = parseFloat(window.getComputedStyle(el).columnGap);
   return Number.isFinite(v) ? v : fallback;
 };
+const NODES = ['row', 'actions', 'chips', 'pager'];
 
 /**
- * Measures the row after every render and on resize. Refs:
+ * Returns callback refs for
  *   rowRef     — the action row (its clientWidth is the room);
  *   actionsRef — the buttons group; foldable children carry data-fold="<key>";
- *   chipsRef   — an invisible copy of the chips, always rendered, for their width;
+ *   chipsRef   — an invisible copy of the chips, for their width;
  *   pagerRef   — the pager wrapper (absent when there is no queue).
- * `available` — the fold keys this ticket would show. `resetKey` — the ticket id.
- * `watchKey` — changes when an observed element may have come or gone (the pager).
- * Every observed box (row, buttons, chips copy, pager) re-measures on resize,
- * so a label that grows ("Confirm delete") is caught without measuring on
- * every render of the page.
- * No ResizeObserver (jsdom, old browsers): level 0, as the row was before.
+ * Callback refs, so a header that remounts (another ticket opened in place,
+ * with a loading state between) is observed again at once.
+ *
+ * Options: `available` — the fold keys this ticket shows; `resetKey` — the
+ * ticket id (forgets every cached width); `remeasureKey` — changes when a
+ * button's idle label may have changed width (noise / solution toggled);
+ * `order` — the fold order; `frozen` — hold the level (Delete armed);
+ * `noMeasure` — keys whose current width is not their idle width.
+ * Without ResizeObserver (jsdom, old browsers): level 0, as the row was before.
  */
-export function useActionFold({ rowRef, actionsRef, chipsRef, pagerRef, available, resetKey, watchKey = '', order = FOLD_ORDER }) {
+export function useActionFold({
+  available = [], resetKey = null, remeasureKey = '', order = FOLD_ORDER, frozen = false, noMeasure = [],
+} = {}) {
   const supported = typeof window !== 'undefined' && typeof window.ResizeObserver === 'function';
   const [level, setLevel] = useState(0);
-  const [tick, setTick] = useState(0);
+  const [narrow, setNarrow] = useState(false);
+  const [overflowing, setOverflowing] = useState(false);
+  const [fontsTick, setFontsTick] = useState(0);
+
+  const nodes = useRef({ row: null, actions: null, chips: null, pager: null });
   const widthsRef = useRef({});
   const levelRef = useRef(0);
   levelRef.current = level;
+  const roRef = useRef(null);
+  const rafRef = useRef(0);
+  const holdRef = useRef({ hover: false, focus: false });
+  const deferredRef = useRef(false); // a level change waited for the hold to end
+  const resetPendingRef = useRef(false); // waiting for the everything-shown render
+  const resetQueuedRef = useRef(false); // a re-measure waited for the hold to end
+
   const availableKey = (available || []).join(',');
   const orderKey = (order || FOLD_ORDER).join(',');
+  const noMeasureKey = (noMeasure || []).join(',');
+  const opts = useRef({});
+  opts.current = { availableKey, orderKey, noMeasureKey, frozen };
 
-  // A new ticket: forget the cached widths and measure everything afresh.
-  const resetPendingRef = useRef(false);
-  useLayoutEffect(() => {
-    widthsRef.current = {};
-    if (levelRef.current !== 0) { resetPendingRef.current = true; setLevel(0); }
-  }, [resetKey]);
+  const held = () => opts.current.frozen || holdRef.current.hover || holdRef.current.focus;
 
-  useEffect(() => {
-    if (!supported) return undefined;
-    const row = rowRef.current;
-    if (!row) return undefined;
-    let frame = 0;
-    const bump = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => setTick((t) => t + 1));
-    };
-    const ro = new window.ResizeObserver(bump);
-    for (const ref of [rowRef, actionsRef, chipsRef, pagerRef]) {
-      if (ref?.current) ro.observe(ref.current);
-    }
-    // Web fonts change every label's width; measure again once they are in.
-    document.fonts?.ready?.then(bump).catch(() => {});
-    return () => { cancelAnimationFrame(frame); ro.disconnect(); };
-  }, [supported, rowRef, actionsRef, chipsRef, pagerRef, resetKey, watchKey]);
-
-  useLayoutEffect(() => {
-    if (!supported) return;
-    // After a reset, wait for the everything-shown render to measure from.
+  const measure = useCallback(() => {
+    const { row, actions, chips, pager } = nodes.current;
+    if (!row || !actions || !row.isConnected) return;
     if (resetPendingRef.current) {
-      if (level !== 0) return;
+      if (levelRef.current !== 0) return;
       resetPendingRef.current = false;
     }
-    const row = rowRef.current;
-    const actions = actionsRef.current;
-    if (!row || !actions) return;
+    const { availableKey: av, orderKey: ord, noMeasureKey: skip } = opts.current;
+    const skipKeys = skip ? skip.split(',') : [];
     const gapA = gapOf(actions, 6);
     let fixedWidth = 0;
     let fixedCount = 0;
@@ -138,7 +145,7 @@ export function useActionFold({ rowRef, actionsRef, chipsRef, pagerRef, availabl
       const w = widthOf(child);
       const key = child.getAttribute('data-fold');
       if (key) {
-        if (w > 0) widthsRef.current[key] = w;
+        if (!skipKeys.includes(key)) widthsRef.current[key] = w;
         continue;
       }
       if (w > 0) { fixedWidth += w; fixedCount += 1; }
@@ -148,23 +155,144 @@ export function useActionFold({ rowRef, actionsRef, chipsRef, pagerRef, availabl
       rowWidth: row.clientWidth,
       fixedWidth,
       foldWidths: widthsRef.current,
-      available: availableKey ? availableKey.split(',') : [],
-      chipsWidth: widthOf(chipsRef?.current),
-      pagerWidth: widthOf(pagerRef?.current),
+      available: av ? av.split(',') : [],
+      chipsWidth: widthOf(chips),
+      pagerWidth: widthOf(pager),
       gapA,
       gapX: gapOf(row, 12),
       gapEnd: 8,
-      order: orderKey.split(','),
+      order: ord.split(','),
     };
     if (!m.rowWidth) return;
-    const next = computeFoldLevel(m, levelRef.current);
-    if (next !== levelRef.current) setLevel(next);
-  }, [supported, rowRef, actionsRef, chipsRef, pagerRef, tick, level, resetKey, availableKey, watchKey, orderKey]);
+    const current = levelRef.current;
+    let next = computeFoldLevel(m, current);
+    if (next !== current && held()) { deferredRef.current = true; next = current; }
+    const max = maxFoldLevel(m.order);
+    const over = next === max && neededWidth(max, m) > m.rowWidth;
+    setNarrow((v) => (v === (m.rowWidth < NARROW_ROW) ? v : !v));
+    setOverflowing((v) => (v === over ? v : over));
+    if (next !== current) setLevel(next);
+  }, []);
+
+  const schedule = useCallback(() => {
+    cancelAnimationFrame(rafRef.current);
+    rafRef.current = requestAnimationFrame(() => measure());
+  }, [measure]);
+
+  // Show everything once, measure every button at its idle width, fold again
+  // — before paint, so nothing flashes. Waits while a button is held.
+  const remeasure = useCallback(() => {
+    if (held()) { resetQueuedRef.current = true; return; }
+    resetQueuedRef.current = false;
+    if (levelRef.current !== 0) { resetPendingRef.current = true; setLevel(0); } else schedule();
+  }, [schedule]);
+
+  const release = useCallback(() => {
+    if (held()) return;
+    if (resetQueuedRef.current) remeasure();
+    else if (deferredRef.current) { deferredRef.current = false; schedule(); }
+  }, [remeasure, schedule]);
+
+  const observe = useCallback(() => {
+    if (!supported) return;
+    if (!roRef.current) roRef.current = new window.ResizeObserver(() => schedule());
+    roRef.current.disconnect();
+    for (const name of NODES) {
+      const el = nodes.current[name];
+      if (el) roRef.current.observe(el);
+    }
+    schedule();
+  }, [supported, schedule]);
+
+  // Pointing at or focusing a foldable button holds the row still.
+  const listeners = useRef(null);
+  if (!listeners.current) {
+    const inFold = (el) => Boolean(el?.closest?.('[data-fold]'));
+    listeners.current = {
+      over: (e) => { holdRef.current.hover = inFold(e.target); if (!holdRef.current.hover) release(); },
+      leave: () => { holdRef.current.hover = false; release(); },
+      focusin: (e) => { holdRef.current.focus = inFold(e.target); if (!holdRef.current.focus) release(); },
+      focusout: (e) => {
+        const to = e.relatedTarget;
+        holdRef.current.focus = Boolean(to && nodes.current.actions?.contains(to) && inFold(to));
+        if (!holdRef.current.focus) release();
+      },
+    };
+  }
+
+  const refFor = useCallback((name) => (el) => {
+    const prev = nodes.current[name];
+    if (prev === el) return;
+    if (name === 'actions') {
+      const l = listeners.current;
+      if (prev) {
+        prev.removeEventListener('mouseover', l.over);
+        prev.removeEventListener('mouseleave', l.leave);
+        prev.removeEventListener('focusin', l.focusin);
+        prev.removeEventListener('focusout', l.focusout);
+      }
+      holdRef.current = { hover: false, focus: false };
+      if (el) {
+        el.addEventListener('mouseover', l.over);
+        el.addEventListener('mouseleave', l.leave);
+        el.addEventListener('focusin', l.focusin);
+        el.addEventListener('focusout', l.focusout);
+      }
+    }
+    nodes.current[name] = el;
+    observe();
+  }, [observe]);
+  const [refs] = useState(() => ({}));
+  if (!refs.row) {
+    refs.row = refFor('row');
+    refs.actions = refFor('actions');
+    refs.chips = refFor('chips');
+    refs.pager = refFor('pager');
+  }
+
+  // Web fonts change every label's width: measure again once they are in.
+  useEffect(() => {
+    if (!supported) return undefined;
+    let alive = true;
+    document.fonts?.ready?.then(() => { if (alive) setFontsTick((t) => t + 1); }).catch(() => {});
+    return () => { alive = false; cancelAnimationFrame(rafRef.current); roRef.current?.disconnect(); };
+  }, [supported]);
+
+  // A new ticket forgets every width; a changed label or font re-measures.
+  const firstRef = useRef(true);
+  useLayoutEffect(() => {
+    if (!supported) return;
+    widthsRef.current = {};
+    deferredRef.current = false;
+    if (firstRef.current) { firstRef.current = false; return; }
+    holdRef.current = { hover: false, focus: false };
+    remeasure();
+  }, [supported, resetKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const remeasureFirst = useRef(true);
+  useLayoutEffect(() => {
+    if (!supported) return;
+    if (remeasureFirst.current) { remeasureFirst.current = false; return; }
+    remeasure();
+  }, [supported, remeasureKey, fontsTick]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Measure before paint whenever what the row shows may have changed (a
+  // narrow row also shrinks the viewers to their eye).
+  useLayoutEffect(() => {
+    if (!supported) return;
+    if (!frozen) release();
+    measure();
+  }, [supported, level, narrow, availableKey, orderKey, frozen, measure, release]);
 
   return {
+    rowRef: refs.row,
+    actionsRef: refs.actions,
+    chipsRef: refs.chips,
+    pagerRef: refs.pager,
     level,
     folded: foldedAt(level, orderKey.split(',')),
     chipsOnRow: chipsOnRowAt(level),
+    narrow,
+    overflowing,
     measuring: supported,
   };
 }

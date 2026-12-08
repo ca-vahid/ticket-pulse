@@ -2,7 +2,7 @@
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MacroMenu } from './MacroMenu';
+import { MacroMenu, MacroSubmenu, resetMacrosCache } from './MacroMenu';
 import { ticketsAPI } from '../../services/api';
 
 // QA 11-05 #2: applying a macro shows what it will do on this ticket first.
@@ -13,6 +13,7 @@ vi.mock('../../services/api', () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetMacrosCache();
   ticketsAPI.macros.mockResolvedValue({ success: true, data: [{ id: 9, name: 'Spam / phishing', description: 'Thank, note, close' }] });
   ticketsAPI.previewMacro.mockResolvedValue({ success: true, data: {
     macro: { id: 9, name: 'Spam / phishing' },
@@ -66,6 +67,45 @@ describe('MacroMenu', () => {
     const items = [...list.querySelectorAll('li')].map((li) => li.getAttribute('data-testid'));
     expect(items).toEqual(['macro-preview-status', 'macro-preview-reply']);
     expect(screen.getByText(/This reply runs after the ticket is set to Closed: it is still sent/)).toBeInTheDocument();
+  });
+
+  test('with onPick the page owns the confirm: no dialog here', async () => {
+    const onPick = vi.fn();
+    render(<MacroMenu ticketId={501} onPick={onPick} />);
+    fireEvent.click(screen.getByRole('button', { name: /Macros/ }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Spam \/ phishing/ }));
+    expect(onPick).toHaveBeenCalledWith(expect.objectContaining({ id: 9 }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  test('the list is fetched once and shared for a minute', async () => {
+    const { unmount } = render(<MacroMenu ticketId={501} />);
+    fireEvent.click(screen.getByRole('button', { name: /Macros/ }));
+    await screen.findByRole('menuitem', { name: /Spam \/ phishing/ });
+    unmount();
+    render(<MacroSubmenu onPick={() => {}} />);
+    fireEvent.click(screen.getByTestId('more-fold-macros'));
+    await screen.findByRole('menuitem', { name: /Spam \/ phishing/ });
+    expect(ticketsAPI.macros).toHaveBeenCalledTimes(1);
+  });
+
+  test('folded "Macros ›": arrow keys open the list, move through it and come back', async () => {
+    ticketsAPI.macros.mockResolvedValue({ success: true, data: [{ id: 9, name: 'Spam / phishing' }, { id: 10, name: 'Password reset' }] });
+    const onPick = vi.fn();
+    render(<MacroSubmenu onPick={onPick} />);
+    const trigger = screen.getByTestId('more-fold-macros');
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: 'ArrowRight' });
+    const first = await screen.findByRole('menuitem', { name: /Spam \/ phishing/ });
+    await waitFor(() => expect(first).toHaveFocus());
+    fireEvent.keyDown(first, { key: 'ArrowDown' });
+    const second = screen.getByRole('menuitem', { name: /Password reset/ });
+    expect(second).toHaveFocus();
+    fireEvent.keyDown(second, { key: 'ArrowDown' });
+    expect(first).toHaveFocus();
+    fireEvent.keyDown(first, { key: 'ArrowLeft' });
+    expect(trigger).toHaveFocus();
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
   });
 
   test('Cancel closes the preview without applying', async () => {

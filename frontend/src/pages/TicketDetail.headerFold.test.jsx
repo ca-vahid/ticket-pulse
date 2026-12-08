@@ -75,13 +75,16 @@ vi.mock('../services/api', () => ({
   assignmentAPI: new Proxy({}, { get: () => pending }),
   agentAPI: new Proxy({}, { get: () => pending }),
   uiPreferencesAPI: { get: () => Promise.resolve({ data: { value: null } }), set: () => Promise.resolve({ data: {} }) },
+  knowledgeAPI: { getSettings: () => Promise.resolve({ data: { canManage: true } }) },
+  knowledgeGrowthAPI: { draftFromTicket: () => new Promise(() => {}) },
 }));
 vi.mock('../contexts/WorkspaceContext', () => ({
   useWorkspace: () => ({ workspaceId: 1, currentWorkspace: { id: 1, name: 'IT' }, availableWorkspaces: [] }),
 }));
 vi.mock('../components/nav/navDestinations', () => ({ useWorkspaceRole: () => 'admin', NAV_DESTINATIONS: [] }));
 vi.mock('../hooks/useSSE', () => ({ useSSE: vi.fn() }));
-vi.mock('../hooks/useTicketPresence', () => ({ useTicketPresence: () => ({ viewers: [], onPresence: vi.fn() }) }));
+let currentViewers = [];
+vi.mock('../hooks/useTicketPresence', () => ({ useTicketPresence: () => ({ viewers: currentViewers, onPresence: () => {} }) }));
 vi.mock('../hooks/useTicketTypes', () => ({ useTicketTypes: () => ({ activeTypes: [], types: [], typeByName: () => null }) }));
 vi.mock('../components/AppHeader', () => ({ default: () => null }));
 vi.mock('../components/nav/MobileTabBar', () => ({ default: () => null }));
@@ -137,6 +140,7 @@ beforeEach(() => {
   sessionStorage.clear();
   currentTicket = BASE;
   currentMeta = META;
+  currentViewers = [];
   for (const fn of Object.values(apiOverrides)) fn.mockClear();
 });
 afterEach(() => cleanup());
@@ -240,6 +244,23 @@ describe('Reopen on a resolved or closed ticket', () => {
     expect(apiOverrides.assign).not.toHaveBeenCalled();
   });
 
+  test('reopens to the system Open status even when a custom Open-base status comes first', async () => {
+    currentTicket = { ...BASE, status: 'Closed' };
+    currentMeta = {
+      ...META,
+      statuses: [
+        { name: 'Triage', baseStatus: 'Open' },
+        { name: 'Open', baseStatus: 'Open', isSystem: true },
+        { name: 'Pending', baseStatus: 'Pending', isSystem: true },
+        { name: 'Closed', baseStatus: 'Closed', isSystem: true },
+      ],
+    };
+    renderPage();
+    await ready();
+    fireEvent.click(screen.getByTestId('header-reopen'));
+    await waitFor(() => expect(apiOverrides.setStatus).toHaveBeenCalledWith(501, 'Open'));
+  });
+
   test('the sidebar Status picker writes through the same call', async () => {
     currentTicket = { ...BASE, status: 'Closed' };
     renderPage();
@@ -285,25 +306,33 @@ describe('hand-over line', () => {
 describe('the action row folds into More instead of wrapping', () => {
   let rowWidth = 1200;
   let observers = [];
-  const FOLD = { delete: 80, noise: 120, macros: 90, solution: 130 };
+  const FOLD = { delete: 80, noise: 120, macros: 90, article: 140, solution: 130, close: 60 };
   const originalRect = HTMLElement.prototype.getBoundingClientRect;
   const originalClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
 
   beforeEach(() => {
     observers = [];
+    rowWidth = 1200;
+    // Like the real thing: an observer only hears about the nodes it watches.
     window.ResizeObserver = class {
-      constructor(cb) { this.cb = cb; observers.push(this); }
-      observe() {}
-      disconnect() {}
+      constructor(cb) { this.cb = cb; this.els = new Set(); observers.push(this); }
+      observe(el) { this.els.add(el); }
+      unobserve(el) { this.els.delete(el); }
+      disconnect() { this.els.clear(); }
     };
     HTMLElement.prototype.getBoundingClientRect = function rect() {
       const fold = this.getAttribute('data-fold');
       const id = this.getAttribute('data-testid');
+      const text = this.textContent.trim();
       let width = 0;
-      if (fold) width = FOLD[fold] || 0;
-      else if (id === 'ticket-chips-measure') width = 300;
-      // An empty child (the viewers slot with nobody else here) takes no room.
-      else if (this.parentElement?.getAttribute('data-testid') === 'ticket-actions' && this.textContent.trim()) width = 60;
+      // An empty wrapper (a button that renders nothing) takes no room.
+      if (fold === 'delete') width = /Confirm/.test(text) ? 200 : 80;
+      else if (fold) width = text ? (FOLD[fold] || 0) : 0;
+      else if (this.hasAttribute('inert')) width = 300; // the chips' measuring copy
+      else if (id === 'ticket-viewers') width = this.querySelector('.sr-only [data-testid="ticket-viewers-line"]') ? 28 : 160;
+      // A visually hidden child (the viewers' live region) takes no room either.
+      else if (this.classList.contains('sr-only')) width = 0;
+      else if (this.parentElement?.getAttribute('data-testid') === 'ticket-actions' && text) width = 60;
       return { width, height: 32, top: 0, left: 0, right: width, bottom: 32, x: 0, y: 0, toJSON() {} };
     };
     Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
@@ -319,7 +348,10 @@ describe('the action row folds into More instead of wrapping', () => {
   const resize = async (w) => {
     rowWidth = w;
     await act(async () => {
-      observers.forEach((o) => o.cb([]));
+      // Only observers still watching the row that is on the page fire.
+      observers
+        .filter((o) => [...o.els].some((el) => el.isConnected && el.getAttribute('data-testid') === 'ticket-action-row'))
+        .forEach((o) => o.cb([]));
       await new Promise((r) => setTimeout(r, 40));
     });
   };
@@ -429,5 +461,128 @@ describe('the action row folds into More instead of wrapping', () => {
     await resize(560); // 8 px to spare: back on the row (Delete stays folded)
     await waitFor(() => expect(within(actions()).getByRole('button', { name: 'Mark as noise' })).toBeInTheDocument());
     expect(within(actions()).queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument();
+  });
+
+  test('another ticket opened in place (a loading state between): the new row still folds', async () => {
+    sessionStorage.setItem('tp_ticket_nav', JSON.stringify([501, 502]));
+    let releaseNext;
+    apiOverrides.get = vi.fn((id) => (Number(id) === 502
+      ? new Promise((r) => { releaseNext = () => r({ data: { ...BASE, id: 502, displayRef: 'TP-1043', subject: 'Second ticket' } }); })
+      : Promise.resolve({ data: currentTicket })));
+    renderPage();
+    await ready();
+    await resize(1200);
+    expect(within(actions()).getByRole('button', { name: 'Delete' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Next ticket' }));
+    await waitFor(() => expect(apiOverrides.get).toHaveBeenCalledWith(502, expect.anything()));
+    await act(async () => { releaseNext(); await new Promise((r) => setTimeout(r, 40)); });
+    await screen.findByRole('heading', { level: 1, name: /Second ticket/ });
+    await resize(500);
+    await waitFor(() => expect(within(actions()).queryByRole('button', { name: 'Mark as noise' })).not.toBeInTheDocument());
+    expect(within(actions()).queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument();
+    apiOverrides.get = vi.fn(() => Promise.resolve({ data: currentTicket }));
+  });
+
+  test('an armed Delete holds the row still: its wider "Confirm delete" never slides Mark as noise under the cursor', async () => {
+    renderPage();
+    await ready();
+    await resize(700); // 636 needed: every button on the row, chips moved
+    const del = within(actions()).getByRole('button', { name: 'Delete' });
+    fireEvent.click(del);
+    expect(del).toHaveTextContent('Confirm delete');
+    await resize(700); // 120 px wider now: only its idle width counts
+    expect(within(actions()).getByRole('button', { name: 'Confirm delete' })).toBe(del);
+    expect(within(actions()).getByRole('button', { name: 'Mark as noise' })).toBeInTheDocument();
+    await resize(500); // even a real squeeze waits while it is armed
+    expect(within(actions()).getByRole('button', { name: 'Confirm delete' })).toBe(del);
+    expect(within(actions()).getByRole('button', { name: 'Mark as noise' })).toBeInTheDocument();
+    // Disarmed: the row catches up.
+    fireEvent.blur(del);
+    await waitFor(() => expect(within(actions()).queryByRole('button', { name: 'Mark as noise' })).not.toBeInTheDocument());
+    expect(within(actions()).queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument();
+  });
+
+  test('pointing at a foldable button holds the row; leaving lets it fold', async () => {
+    renderPage();
+    await ready();
+    await resize(700);
+    fireEvent.mouseOver(within(actions()).getByRole('button', { name: 'Mark as noise' }));
+    await resize(500);
+    expect(within(actions()).getByRole('button', { name: 'Delete' })).toBeInTheDocument();
+    fireEvent.mouseLeave(actions());
+    await waitFor(() => expect(within(actions()).queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument());
+  });
+
+  test('a Delete armed inside More disarms when More closes', async () => {
+    renderPage();
+    await ready();
+    await resize(200);
+    await waitFor(() => expect(within(actions()).queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument());
+    let menu = openMore();
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Delete' }));
+    expect(within(menu).getByRole('menuitem', { name: 'Click again to delete' })).toBeInTheDocument();
+    fireEvent.mouseDown(document.body); // an outside click closes More
+    expect(screen.queryByTestId('more-actions-menu')).not.toBeInTheDocument();
+    menu = openMore();
+    expect(within(menu).getByRole('menuitem', { name: 'Delete' })).toBeInTheDocument();
+  });
+
+  test('a resolved ticket: Close folds first, Reopen always stays', async () => {
+    currentTicket = { ...BASE, status: 'Resolved' };
+    renderPage();
+    await ready();
+    // Edit / Reopen / More 192 fixed. Needed: 702 everything · 636 −Close · 510 −noise.
+    await resize(650);
+    await waitFor(() => expect(screen.queryByTestId('header-close')).not.toBeInTheDocument());
+    expect(within(actions()).getByTestId('header-reopen')).toBeInTheDocument();
+    expect(within(actions()).getByRole('button', { name: 'Mark as noise' })).toBeInTheDocument();
+    const folded = within(openMore()).getByTestId('more-actions-folded');
+    expect(within(folded).getAllByRole('menuitem').map((el) => el.textContent.trim())).toEqual(['Close ticket']);
+    fireEvent.click(screen.getByTestId('more-actions'));
+    await resize(150);
+    await waitFor(() => expect(within(actions()).queryByRole('button', { name: 'Macros' })).not.toBeInTheDocument());
+    expect(within(actions()).getByTestId('header-reopen')).toBeInTheDocument();
+  });
+
+  test('360 px with Turn into an article and a viewer: it folds, the viewer shrinks to its eye, More stays reachable', async () => {
+    currentTicket = { ...BASE, status: 'Resolved', solutionVerifiedAt: '2026-12-07T17:00:00Z', solutionNote: 'Reseated the dock' };
+    currentViewers = [{ email: 'sam@example.com', name: 'Samantha Montgomery-Riveraweather' }];
+    renderPage();
+    await ready();
+    await waitFor(() => expect(screen.getByTestId('turn-into-article')).toBeInTheDocument());
+    await resize(360);
+    await waitFor(() => expect(screen.queryByTestId('turn-into-article')).not.toBeInTheDocument());
+    // The viewer: eye and count only; the name stays for screen readers.
+    expect(screen.getByTestId('ticket-viewers-line').parentElement.className).toContain('sr-only');
+    expect(screen.getByTestId('ticket-viewers-button')).toHaveAccessibleName(/Samantha Montgomery-Riveraweather is here/);
+    // Everything foldable is in More, Turn into an article before Mark as solution.
+    const folded = within(openMore()).getByTestId('more-actions-folded');
+    await within(folded).findByRole('menuitem', { name: /Turn into an article/ });
+    const names = within(folded).getAllByRole('menuitem').map((el) => el.textContent.trim());
+    expect(names.indexOf('Turn into an article')).toBeLessThan(names.indexOf('Remove solution mark'));
+    fireEvent.click(screen.getByTestId('more-actions'));
+  });
+
+  test('when even the tightest level does not fit, the row may wrap so More stays reachable', async () => {
+    currentViewers = [{ email: 'sam@example.com', name: 'Sam Ortiz' }];
+    renderPage();
+    await ready();
+    await resize(200); // Edit / Close / More + the viewer's eye: 192 + 34 > 200
+    await waitFor(() => expect(screen.getByTestId('ticket-action-row')).toHaveAttribute('data-overflowing', 'true'));
+    expect(screen.getByTestId('ticket-action-row').className).toContain('flex-wrap');
+    expect(actions().className).toContain('flex-wrap');
+    expect(screen.getByTestId('more-actions')).toBeInTheDocument();
+    await resize(1200);
+    await waitFor(() => expect(screen.getByTestId('ticket-action-row')).not.toHaveAttribute('data-overflowing'));
+  });
+
+  test('the measuring copy of the chips carries no test ids or ids', async () => {
+    renderPage();
+    await ready();
+    await resize(1200);
+    const copy = document.querySelector('[inert]');
+    expect(copy).not.toBeNull();
+    expect(copy.querySelector('[data-testid], [id]')).toBeNull();
+    expect(screen.getAllByTestId('type-badge')).toHaveLength(1);
   });
 });
