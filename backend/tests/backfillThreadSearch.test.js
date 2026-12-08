@@ -12,9 +12,11 @@ import { fileURLToPath } from 'node:url';
  */
 const here = path.dirname(fileURLToPath(import.meta.url));
 const migrationsDir = path.join(here, '..', 'prisma', 'migrations');
-const MIGRATION = fs.readFileSync(path.join(migrationsDir, '20261207120000_thread_search_index', 'migration.sql'), 'utf8');
-const INDEX_MIGRATION = fs.readFileSync(path.join(migrationsDir, '20261207120100_thread_search_tsv_index', 'migration.sql'), 'utf8');
-const SCHEMA = fs.readFileSync(path.join(here, '..', 'prisma', 'schema.prisma'), 'utf8');
+// LF always: a Windows checkout (core.autocrlf) has CRLF, which the comment stripper below would not see.
+const read = (file) => fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+const MIGRATION = read(path.join(migrationsDir, '20261207120000_thread_search_index', 'migration.sql'));
+const INDEX_MIGRATION = read(path.join(migrationsDir, '20261207120100_thread_search_tsv_index', 'migration.sql'));
+const SCHEMA = read(path.join(here, '..', 'prisma', 'schema.prisma'));
 
 const {
   runBackfill, runDry, runVerify, runBuildIndex, parseArgs, pauseAfter, batchInsertSql, ORPHAN_DELETE_SQL, UPPER_BOUND_SQL,
