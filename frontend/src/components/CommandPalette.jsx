@@ -12,6 +12,8 @@ import { useWorkspaceRole } from './nav/navDestinations';
 import { APP_VERSION } from '../data/appVersion';
 import ChangelogModal from './LazyChangelogModal';
 import { getRecentSearches, getRecentTickets, rememberSearch } from '../utils/recentSearches';
+import { pickUpBlocked } from '../utils/assignToMe';
+import { statusDefsFromMeta } from './tickets/statusDefs';
 
 /**
  * Ctrl/Cmd+K command palette (gap plan 2 P4.2): jump to a page, find a ticket,
@@ -138,6 +140,7 @@ export default function CommandPalette() {
             ticket: tRes.data,
             myTechId: me?.id || null,
             ticketingOn: mRes.data?.nativeTicketingEnabled !== false,
+            statusDefs: statusDefsFromMeta(mRes.data),
           });
         })
         .catch(() => {});
@@ -221,7 +224,10 @@ export default function CommandPalette() {
           },
         });
       }
-      if (actionable && myTechId && ticket.assignedTechId !== myTechId && matches(query, 'assign to me', 'take ticket')) {
+      // Dec 2026: never on a closed, resolved, removed or handed-over ticket
+      // (utils/assignToMe); unlike a pick-up it may take it from someone else.
+      if (actionable && myTechId && ticket.assignedTechId !== myTechId && !pickUpBlocked(ticket, context.statusDefs)
+        && matches(query, 'assign to me', 'take ticket')) {
         out.push({
           id: 'act-assign-me', section: `On ${ticket.displayRef}`, label: 'Assign to me',
           Icon: UserCheck, run: () => runTicketAction('assign-me'), busyKey: 'assign-me',

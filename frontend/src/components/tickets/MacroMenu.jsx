@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  ArrowRight, Check, ChevronDown, Info, Loader2, Mail, MinusCircle, StickyNote, Wand2, X,
+  ArrowRight, Check, ChevronDown, ChevronRight, Info, Loader2, Mail, MinusCircle, StickyNote, Wand2, X,
 } from 'lucide-react';
 import { ticketsAPI } from '../../services/api';
 import { SafeHtml } from './ticketUi';
@@ -137,15 +137,39 @@ export function MacroPreviewDialog({ ticketId, macro, onClose, onApplied }) {
   );
 }
 
-export function MacroMenu({ ticketId, onApplied, disabled = false }) {
+// The macro list, cached for a minute: More's "Macros ›" remounts on every
+// open, and the row's Macros and the folded one share it.
+const MACROS_TTL_MS = 60 * 1000;
+let macrosCache = null; // { at, promise }
+function loadMacros() {
+  if (!macrosCache || Date.now() - macrosCache.at > MACROS_TTL_MS) {
+    const promise = Promise.resolve()
+      .then(() => ticketsAPI.macros())
+      .then((res) => unwrap(res) || [])
+      .catch(() => { macrosCache = null; return []; });
+    macrosCache = { at: Date.now(), promise };
+  }
+  return macrosCache.promise;
+}
+/** Tests: forget the cached list. */
+export function resetMacrosCache() { macrosCache = null; }
+
+/**
+ * `onPick(macro)` (Dec 2026 header fold): the page shows the confirm itself,
+ * so it survives this menu unmounting when Macros folds into More mid-confirm.
+ * Without it the menu keeps its own confirm, as before.
+ */
+export function MacroMenu({ ticketId, onApplied, onPick = null, disabled = false }) {
   const [open, setOpen] = useState(false);
   const [macros, setMacros] = useState(null);
   const [confirming, setConfirming] = useState(null);
   const boxRef = useRef(null);
 
   useEffect(() => {
-    if (!open || macros) return;
-    ticketsAPI.macros().then((res) => setMacros(unwrap(res) || [])).catch(() => setMacros([]));
+    if (!open || macros) return undefined;
+    let alive = true;
+    loadMacros().then((list) => { if (alive) setMacros(list); });
+    return () => { alive = false; };
   }, [open, macros]);
   useEffect(() => {
     if (!open) return undefined;
@@ -178,7 +202,7 @@ export function MacroMenu({ ticketId, onApplied, disabled = false }) {
               key={macro.id}
               type="button"
               role="menuitem"
-              onClick={() => { setOpen(false); setConfirming(macro); }}
+              onClick={() => { setOpen(false); if (onPick) onPick(macro); else setConfirming(macro); }}
               className="tp-focus-ring w-full rounded-lg px-2 py-1.5 text-left hover:bg-violet-50 dark:hover:bg-violet-500/15"
             >
               <span className="block text-xs font-semibold text-foreground/85">{macro.name}</span>
@@ -196,6 +220,89 @@ export function MacroMenu({ ticketId, onApplied, disabled = false }) {
         />
       )}
     </span>
+  );
+}
+
+/**
+ * Macros folded into the header's More menu (Dec 2026 header fold): a
+ * "Macros ›" item that opens the same list in place. Picking one hands the
+ * macro to `onPick` — the page closes More and shows MacroPreviewDialog, so
+ * the confirm survives the menu closing.
+ */
+export function MacroSubmenu({ onPick, itemClassName = '' }) {
+  const [open, setOpen] = useState(false);
+  const [macros, setMacros] = useState(null);
+  const triggerRef = useRef(null);
+  const listRef = useRef(null);
+  const focusFirstRef = useRef(false);
+  useEffect(() => {
+    if (!open || macros) return undefined;
+    let alive = true;
+    loadMacros().then((list) => { if (alive) setMacros(list); });
+    return () => { alive = false; };
+  }, [open, macros]);
+  const items = () => Array.from(listRef.current?.querySelectorAll('[role="menuitem"]') || []);
+  // Opened from the keyboard: the first macro takes focus once the list is in.
+  useEffect(() => {
+    if (open && macros?.length && focusFirstRef.current) {
+      focusFirstRef.current = false;
+      items()[0]?.focus();
+    }
+  }, [open, macros]);
+  const openFromKeyboard = () => { focusFirstRef.current = true; setOpen(true); };
+  const onTriggerKey = (e) => {
+    if (e.key === 'ArrowRight' || ((e.key === 'Enter' || e.key === ' ') && !open)) { e.preventDefault(); openFromKeyboard(); }
+    else if (e.key === 'ArrowLeft' && open) { e.preventDefault(); setOpen(false); }
+  };
+  const onListKey = (e) => {
+    const list = items();
+    const at = list.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown') { e.preventDefault(); e.stopPropagation(); list[(at + 1) % list.length]?.focus(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); list[(at - 1 + list.length) % list.length]?.focus(); }
+    else if (e.key === 'Home') { e.preventDefault(); list[0]?.focus(); }
+    else if (e.key === 'End') { e.preventDefault(); list[list.length - 1]?.focus(); }
+    else if (e.key === 'ArrowLeft' || e.key === 'Escape') {
+      e.preventDefault(); e.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus();
+    }
+  };
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        role="menuitem"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        onKeyDown={onTriggerKey}
+        data-testid="more-fold-macros"
+        className={itemClassName}
+      >
+        <Wand2 className="h-5 w-5 text-muted-foreground" aria-hidden="true" />
+        <span className="flex-1">Macros</span>
+        <ChevronRight className={`h-4 w-4 text-muted-foreground transition-transform motion-off:transition-none ${open ? 'rotate-90' : ''}`} aria-hidden="true" />
+      </button>
+      {open && (
+        <span ref={listRef} role="menu" aria-label="Macros" onKeyDown={onListKey} className="ml-7 flex flex-col border-l border-border/60 pl-1.5">
+          {macros === null && <span className="px-2 py-1.5 text-xs text-muted-foreground/75">Loading…</span>}
+          {macros?.length === 0 && <span className="px-2 py-1.5 text-xs text-muted-foreground/75">No macros yet — admins create them in Settings → Macros.</span>}
+          {(macros || []).map((macro) => (
+            <button
+              key={macro.id}
+              type="button"
+              role="menuitem"
+              onClick={() => onPick?.(macro)}
+              className="tp-focus-ring w-full rounded-lg px-2 py-1.5 text-left hover:bg-violet-50 dark:hover:bg-violet-500/15"
+            >
+              <span className="block text-xs font-semibold text-foreground/85">{macro.name}</span>
+              {macro.description && <span className="block truncate text-[10px] text-muted-foreground/75">{macro.description}</span>}
+            </button>
+          ))}
+        </span>
+      )}
+    </>
   );
 }
 

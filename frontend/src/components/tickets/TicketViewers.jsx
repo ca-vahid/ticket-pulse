@@ -133,6 +133,11 @@ export function TicketViewersView({
   buttonProps = {},
   className = '',
   wrapperProps = {},
+  // Dec 2026 header fold: `compact` — the eye and count only (the line stays
+  // for screen readers and in the button's label); `lineClassName` — how far
+  // the line may run before it truncates.
+  compact = false,
+  lineClassName = 'max-w-[15rem]',
 }) {
   const count = viewers.length;
   if (!count && !departed?.length) return null;
@@ -152,10 +157,10 @@ export function TicketViewersView({
   const body = (
     <>
       <EyeMark count={count} closed={closed} anim={anim} />
-      <span className="flex min-w-0 flex-col leading-tight">
+      <span className={compact ? 'sr-only' : 'flex min-w-0 flex-col leading-tight'}>
         <span
           data-testid="ticket-viewers-line"
-          className={`tp-viewers-line max-w-[15rem] truncate px-0.5 text-sm font-semibold ${
+          className={`tp-viewers-line ${lineClassName} truncate px-0.5 text-sm font-semibold ${
             leaving ? 'text-muted-foreground' : 'text-violet-800 dark:text-violet-200'
           }`}
         >
@@ -239,7 +244,7 @@ export function TicketViewersView({
 }
 
 /** Stateful wrapper: diffs the viewer list into arrivals and departures. */
-export default function TicketViewers({ viewers = [], className = '' }) {
+export default function TicketViewers({ viewers = [], className = '', compact = false, lineClassName = 'max-w-[15rem]' }) {
   const mountedAt = useRef(Date.now());
   const prevRef = useRef(null); // Map(email -> viewer) as last seen
   const timers = useRef({});
@@ -386,6 +391,8 @@ export default function TicketViewers({ viewers = [], className = '' }) {
         buttonProps={buttonProps}
         wrapperProps={wrapperProps}
         className={className}
+        compact={compact}
+        lineClassName={lineClassName}
       />
       <span className="sr-only" role="status" aria-live="polite" data-testid="ticket-viewers-live">{announce}</span>
     </>

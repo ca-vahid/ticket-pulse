@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Drawer } from 'vaul';
-import { ArrowRightLeft, Check, Loader2, Search, Sparkles, UserRound, X } from 'lucide-react';
+import { ArrowRightLeft, Check, Loader2, Search, Sparkles, UserPlus, UserRound, X } from 'lucide-react';
 import { PersonAvatar, TagChip, ticketCategoryLabels } from './ticketUi';
 import { OverridePromptToast, useOverridePrompt } from './OverridePrompt';
 import HandBackReasonDialog from './HandBackReasonDialog';
@@ -37,6 +37,13 @@ export default function MobileAssignSheet({
   // assignee keeps their row). Same contract as AssigneePicker's prop:
   // null = whenever the sheet shows a hand-over row.
   hideOtherTeams = null,
+  // Dec 2026: "Assign to me" as the sheet's first row (the ticket page's old
+  // header "Pick up"). The caller decides when it shows (utils/assignToMe) and
+  // owns the flow: the first tap asks to confirm (`assignToMeConfirming`),
+  // the second assigns and the sheet closes.
+  onAssignToMe = null,
+  assignToMeConfirming = false,
+  assignToMeBusy = false,
 }) {
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
@@ -259,6 +266,25 @@ export default function MobileAssignSheet({
             </div>
 
             <div className="overflow-y-auto settings-scrollbar px-4 pb-2">
+              {typeof onAssignToMe === 'function' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (assignToMeConfirming) onClose?.();
+                    onAssignToMe();
+                  }}
+                  disabled={busy || assignToMeBusy}
+                  data-testid="sheet-assign-to-me"
+                  className="tp-focus-ring mb-1 flex w-full items-center gap-2.5 rounded-lg px-2 py-2.5 text-left active:bg-blue-50 dark:active:bg-blue-500/15 disabled:opacity-60"
+                >
+                  <span className="inline-flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary" aria-hidden="true">
+                    {assignToMeBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserPlus className="h-4 w-4" />}
+                  </span>
+                  <span className="flex-1 text-sm font-medium text-primary">
+                    {assignToMeConfirming ? 'Tap again to assign to me' : 'Assign to me'}
+                  </span>
+                </button>
+              )}
               {/* Current assignee */}
               {current && (
                 <div className="mb-2 flex items-center gap-2.5 rounded-xl border border-border bg-muted/50 px-3 py-2.5">

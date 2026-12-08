@@ -7,8 +7,8 @@ import { rememberTicket } from '../../utils/recentSearches';
 import { IntegrationAvatar } from './IntegrationAvatar';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Activity, ArrowRightLeft, Bot, CalendarDays, Check, ChevronDown, ChevronUp, ExternalLink, Forward, Hand, Inbox,
-  Loader2, Lock, Mail, MapPin, Pencil, Phone, Sparkles, Trash2, VolumeX, X,
+  Activity, ArrowRightLeft, Bot, CalendarDays, Check, ChevronDown, ChevronUp, ExternalLink, Forward, Inbox,
+  Loader2, Lock, Mail, MapPin, Pencil, Phone, Sparkles, Trash2, UserPlus, VolumeX, X,
 } from 'lucide-react';
 import {
   ExternalChip, MirrorChip, OriginChip, LinkedText, PersonAvatar, PriorityDot, ProvenanceChip, SlaChip, SlaTargetChip, StateChip, StatusPill,
@@ -27,6 +27,7 @@ import HandOverDialog from './HandOverDialog';
 import { handOverHidesOtherTeams, handedOverLabel, handedOverOf, pickerHandOverTeamsFrom, ticketMayHandOver } from '../../utils/handOver';
 import { assignmentAPI, ticketsAPI } from '../../services/api';
 import { baseStatusOf, fsBornStatusNames, isTerminalStatus, statusDefsFromMeta, statusToneFromDefs } from './statusDefs';
+import { mayTakeTicket } from '../../utils/assignToMe';
 import { FRESHSERVICE_DOMAIN } from '../tech-detail/constants';
 import { useWorkspaceRole } from '../nav/navDestinations';
 import { looksLikeRealHtml } from '../../utils/htmlContent';
@@ -194,7 +195,10 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
   const canReview = wsRole === 'admin' || wsRole === 'reviewer';
   const canSeeAi = Boolean(wsRole) && ticket?.aiSuggestionsHidden !== true
     && (canReview || meta?.aiSuggestionsForBasic !== false);
-  const canPickUp = canWrite && meta?.actor?.technicianId && ticket?.assignedTechId !== meta.actor.technicianId;
+  // "Assign to me" (was "Pick up"; Dec 2026): may still take the ticket from
+  // someone else, but never a closed, resolved, removed or handed-over one
+  // (utils/assignToMe).
+  const canPickUp = mayTakeTicket({ ticket, canWrite, technicianId: meta?.actor?.technicianId, statusDefs });
   // DS hand-over (Nov 2026): "Hand over to <team>" in the picker opens the dialog here.
   const [handOverTeam, setHandOverTeam] = useState(null);
   const pickerHandOverTeams = useMemo(() => (
@@ -893,12 +897,13 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
               }}
               onBlur={() => setConfirmPickup(false)}
               disabled={saving === 'pickup'}
+              data-testid="peek-assign-to-me"
               className={`tp-focus-ring inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border ${
                 confirmPickup ? 'bg-blue-600 text-white border-blue-600' : 'bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-200 border-blue-200 dark:border-blue-500/30 hover:bg-blue-100 dark:hover:bg-blue-500/20'
               }`}
             >
-              {saving === 'pickup' ? <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" /> : <Hand className="w-3 h-3" aria-hidden="true" />}
-              {confirmPickup ? 'Confirm?' : 'Pick up'}
+              {saving === 'pickup' ? <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" /> : <UserPlus className="w-3 h-3" aria-hidden="true" />}
+              {confirmPickup ? 'Confirm?' : 'Assign to me'}
             </button>
           )}
           {canWrite && !ticketTerminal && (

@@ -34,7 +34,10 @@ describe('a ticket handed over to another team (TP-15577)', () => {
 
   it('helpers: who and whether', () => {
     expect(handedOverByName('ada@example.com', technicians)).toBe('Ada Example');
-    expect(handedOverByName('someone@else.com', technicians)).toBe('someone');
+    expect(handedOverByName('someone@else.com', technicians)).toBe('Someone');
+    // Not one of ours: the address's local part, read as a name — never the raw address.
+    expect(handedOverByName('jane.doe-smith@example.com', technicians)).toBe('Jane Doe-Smith');
+    expect(handedOverByName('Ada@Example.com', technicians)).toBe('Ada Example');
     expect(handedOverOf({ handedOverTo: '  ' })).toBeNull();
     expect(handedOverOf({ handedOverTo: 'DS', handedOverAt: 'x', handedOverBy: 'y' })).toEqual({ to: 'DS', at: 'x', by: 'y' });
   });

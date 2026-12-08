@@ -6,7 +6,7 @@ import { personalKeyNameOf } from '../components/apiKeys/personalKeyText';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ticketShortLink } from '../utils/ticketShortLink';
 import {
-  Image as ImageIcon, Reply, Activity, SlidersHorizontal, GitBranch, AlertCircle, AlertTriangle, ArrowLeft, ArrowRightLeft, Bell, BellRing, BadgeCheck, CheckCheck, CheckCircle2, Lightbulb, CheckSquare, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleMinus, Copy, CopyPlus, Download, ExternalLink, Eye, FileText, Flame, Forward, GitMerge, Hand, History, Inbox, Info, Loader2, Lock, Mail, MessageCircleQuestion, MessageSquare, MoreHorizontal, Paperclip, Pencil, Phone, Pin, Plus, RefreshCw, Scissors, Send, ShieldCheck, Smartphone, Smile, Sparkles, Stamp, StickyNote, Trash2, VolumeX, X, XCircle, PauseCircle, Play, Keyboard, UsersRound,
+  Image as ImageIcon, Reply, Activity, SlidersHorizontal, GitBranch, AlertCircle, AlertTriangle, ArrowLeft, ArrowRightLeft, Bell, BellRing, BadgeCheck, CheckCheck, CheckCircle2, Lightbulb, CheckSquare, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleMinus, Copy, CopyPlus, Download, ExternalLink, Eye, FileText, Flame, Forward, GitMerge, Hand, History, Inbox, Info, Loader2, Lock, Mail, MessageCircleQuestion, MessageSquare, MoreHorizontal, Paperclip, Pencil, Phone, Pin, Plus, RefreshCw, Scissors, Send, ShieldCheck, Smartphone, Smile, Sparkles, Stamp, StickyNote, Trash2, VolumeX, X, XCircle, PauseCircle, Play, Keyboard, UserPlus, UsersRound, RotateCcw,
 } from 'lucide-react';
 import ComposerShortcuts, { Keys, MOD } from '../components/tickets/composer/ComposerShortcuts';
 import EmojiPicker from '../components/tickets/composer/EmojiPicker';
@@ -61,7 +61,7 @@ import RecipientsLine, { seedReplyCc, ccSourceForReply } from '../components/tic
 import FsSyncConfirm from '../components/tickets/FsSyncConfirm';
 import RichTextEditor, { htmlToPlainText, isRichContent } from '../components/tickets/RichTextEditor';
 import SolutionNoteModal from '../components/tickets/SolutionNoteModal';
-import TurnIntoArticleButton from '../components/knowledge/TurnIntoArticleButton';
+import TurnIntoArticleButton, { TurnIntoArticleMenuItem, useCanManageKnowledge } from '../components/knowledge/TurnIntoArticleButton';
 import ComposerSignatureStrip from '../components/tickets/ComposerSignatureStrip';
 import StagedFileChip from '../components/tickets/StagedFileChip';
 import ImageMarkupModal from '../components/tickets/ImageMarkupModal';
@@ -118,7 +118,12 @@ import FsDeleteDialog from '../components/tickets/FsDeleteDialog';
 import TeamForwardDialog from '../components/tickets/TeamForwardDialog';
 import HandOverDialog from '../components/tickets/HandOverDialog';
 import HandOverEventCard, { isHandOverEntry } from '../components/tickets/HandOverEventCard';
-import { handOverHidesOtherTeams, handedOverLabel, pickerHandOverTeamsFrom, ticketMayHandOver } from '../utils/handOver';
+import { handOverHidesOtherTeams, handedOverByName, handedOverLabel, pickerHandOverTeamsFrom, ticketMayHandOver } from '../utils/handOver';
+import { mayAssignToMe } from '../utils/assignToMe';
+import { FOLD_ORDER, FOLD_ORDER_CLOSED, useActionFold } from '../hooks/useActionFold';
+import HeaderChipsText from '../components/tickets/HeaderChipsText';
+import MeasureCopy from '../components/tickets/MeasureCopy';
+import { MacroPreviewDialog, MacroSubmenu } from '../components/tickets/MacroMenu';
 import HandedOverAssignee from '../components/tickets/HandedOverAssignee';
 import { baseStatusOf, fsBornStatusNames, isTerminalStatus, statusDefsFromMeta, statusDotClass, statusToneFromDefs } from '../components/tickets/statusDefs';
 import { looksLikeRealHtml } from '../utils/htmlContent';
@@ -1907,6 +1912,11 @@ export default function TicketDetail() {
   const canCloseFromHeader = Boolean(ticket) && (canWrite || fsEditable) && wsRole !== 'readonly'
     && meta?.actor?.workspaceRole !== 'readonly' && meta?.actor?.role !== 'readonly'
     && !['Deleted', 'Spam'].includes(ticket?.status) && baseStatusOf(statusDefs, ticket?.status) !== 'Closed';
+  // Header Reopen (Dec 2026): a resolved or closed ticket, the people the
+  // Status picker lets change it (and never a read-only member, like Close).
+  const canReopenFromHeader = Boolean(ticket) && (canWrite || fsEditable) && wsRole !== 'readonly'
+    && meta?.actor?.workspaceRole !== 'readonly' && meta?.actor?.role !== 'readonly'
+    && !['Deleted', 'Spam'].includes(ticket?.status) && ticketTerminal;
   const closedStatusName = useMemo(
     () => (statusDefs || []).find((d) => d.baseStatus === 'Closed')?.name || 'Closed',
     [statusDefs],
@@ -2732,6 +2742,8 @@ export default function TicketDetail() {
     document.addEventListener('keydown', onKey);
     return () => { document.removeEventListener('mousedown', onDoc); document.removeEventListener('keydown', onKey); };
   }, [alsoForOpen]);
+  // A Delete armed inside More disarms when More closes (Dec 2026 fold).
+  useEffect(() => { if (!noiseMenuOpen) setConfirmDelete(false); }, [noiseMenuOpen]);
   useEffect(() => {
     if (!noiseMenuOpen) return undefined;
     const onDoc = (e) => { if (noiseMenuRef.current && !noiseMenuRef.current.contains(e.target)) setNoiseMenuOpen(false); };
@@ -3090,6 +3102,24 @@ export default function TicketDetail() {
       onDone: (ok) => { if (ok) returnToQueue(closedToast()); },
     });
   };
+  // Header Reopen (Dec 2026): exactly what picking the workspace's Open status
+  // in the sidebar Status picker does — TP-born through changeStatusGated (Undo
+  // toast, same audit), FS-born through the FreshService write-back confirm.
+  // The server clears a hand-over marker on reopen, as it does for the picker.
+  // The system "Open" first (isSystem with base Open, or the name Open), then
+  // any other Open-base status the ticket may take.
+  const reopenStatusName = useMemo(() => {
+    const allowed = (st) => statusOptions.includes(st);
+    const sys = (statusDefs || []).find((d) => d.baseStatus === 'Open' && d.isSystem && allowed(d.name));
+    if (sys) return sys.name;
+    if (allowed('Open')) return 'Open';
+    return statusOptions.find((st) => baseStatusOf(statusDefs, st) === 'Open') || 'Open';
+  }, [statusOptions, statusDefs]);
+  const reopenFromHeader = () => {
+    const prev = ticket.status;
+    if (canWrite) changeStatusGated(reopenStatusName, prev, 'status');
+    else requestFsSync([{ field: 'Status', from: prev, to: reopenStatusName }], { status: reopenStatusName }).catch(() => {});
+  };
   // Team forward's "Resolve as forwarded": resolves true only once the ticket
   // really is resolved (reason prompt confirmed + write landed).
   const resolveTicketConfirmed = () => new Promise((done) => {
@@ -3341,8 +3371,76 @@ export default function TicketDetail() {
   const secondaryActionClass = 'tp-focus-ring inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 text-xs font-medium text-muted-foreground hover:border-blue-300 dark:hover:border-blue-500/40 hover:text-blue-700 dark:hover:text-blue-200';
   const moreItemClass = 'tp-focus-ring flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-foreground/85 hover:bg-blue-50 dark:hover:bg-blue-500/15 hover:text-blue-700 dark:hover:text-blue-200';
   const pipelineRuns = ticket?.pipelineRuns || [];
-  // Pick up = take an UNASSIGNED ticket (16 Sep 2026: never offered once someone has it).
-  const canPickUp = canWrite && meta?.actor?.technicianId && !ticket?.assignedTechId;
+  // "Assign to me" (Dec 2026, was the header's "Pick up this ticket"): an
+  // UNASSIGNED ticket that is still open and not handed over to another team.
+  // One rule for every pick-up surface (utils/assignToMe).
+  const canAssignToMe = mayAssignToMe({ ticket, canWrite, technicianId: meta?.actor?.technicianId, statusDefs });
+  const assignToMeButton = canAssignToMe ? (
+    <button
+      type="button"
+      onClick={pickUp}
+      onBlur={() => setConfirmPickup(false)}
+      disabled={savingField === 'pickup'}
+      data-testid="assign-to-me"
+      className="tp-focus-ring mt-1.5 inline-flex items-center gap-1.5 rounded px-1 py-0.5 text-xs font-medium text-primary hover:underline disabled:opacity-60"
+    >
+      {savingField === 'pickup' ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />}
+      {confirmPickup ? 'Confirm: assign to me?' : 'Assign to me'}
+    </button>
+  ) : null;
+
+  // ---- Header action row fold (Dec 2026): buttons fold into More instead of
+  // wrapping; the chips move to the created line first (hooks/useActionFold).
+  // Close folds only beside Reopen (a resolved ticket) — and first there.
+  const closeFoldable = canCloseFromHeader && canReopenFromHeader;
+  // Turn into an article only counts once the Knowledge check has answered
+  // yes — never as a zero width while it is still out.
+  const showArticle = useCanManageKnowledge(Boolean(ticket?.solutionVerifiedAt)) === true;
+  const foldAvailable = [
+    ...(closeFoldable ? ['close'] : []),
+    ...(isNative && canReview ? ['delete'] : []),
+    'noise',
+    ...(canConverse ? ['macros'] : []),
+    ...(showArticle ? ['article'] : []),
+    'solution',
+  ];
+  const {
+    rowRef: actionRowRef, actionsRef: actionButtonsRef, chipsRef: chipsMeasureRef, pagerRef,
+    folded: foldedKeys, chipsOnRow, measuring: foldMeasuring, narrow: actionRowNarrow, overflowing: actionRowOverflowing,
+  } = useActionFold({
+    available: foldAvailable,
+    resetKey: ticketId,
+    // A label that changes width (Unmark noise, Verified solution) re-measures.
+    remeasureKey: `${ticket?.isNoise ? 1 : 0}-${ticket?.solutionVerifiedAt ? 1 : 0}-${showArticle ? 1 : 0}`,
+    // Resolved / closed: Close, Mark as noise and Mark as solution fold first.
+    order: ticketTerminal ? FOLD_ORDER_CLOSED : FOLD_ORDER,
+    // Delete's "Confirm delete" is wider: hold the row still while it is armed,
+    // and never cache that width.
+    frozen: confirmDelete,
+    noMeasure: confirmDelete ? ['delete'] : [],
+  });
+  const isFolded = (key) => foldedKeys.includes(key);
+  // An armed Delete disarms when it leaves the row.
+  const deleteFolded = isFolded('delete');
+  useEffect(() => { setConfirmDelete(false); }, [deleteFolded]);
+  const [foldMacro, setFoldMacro] = useState(null);
+  // A macro confirm belongs to its ticket: opening another one closes it.
+  useEffect(() => { setFoldMacro(null); }, [ticketId]);
+  // The row's Macros and the folded "Macros ›" in More report the same way.
+  const onMacroApplied = (result) => {
+    setFoldMacro(null);
+    lastLocalMutationRef.current = Date.now();
+    fetchTicket({ silent: true });
+    const failed = (result?.steps || []).filter((s) => !s.ok);
+    // 6 Nov 2026: a skipped step (e.g. a close a Security ticket can't take
+    // without a reason) is said too, so nobody reads "applied" as "closed".
+    const skipped = (result?.steps || []).filter((s) => s.ok && s.skipped);
+    showToast(failed.length || skipped.length ? 'amber' : 'emerald', failed.length
+      ? `Macro applied with ${failed.length} failed step${failed.length === 1 ? '' : 's'}`
+      : skipped.length
+        ? `Macro applied; skipped: ${skipped.map((s) => s.summary || s.type).join(', ')}${skipped.length === 1 && skipped[0].reason ? ` (${skipped[0].reason})` : ''}`
+        : `Macro "${result?.macro?.name || ''}" applied`);
+  };
 
   // ---- AI assignment: pending suggestion + live-run modal ----
   const aiPendingRun = pipelineRuns.find((r) => r.status === 'completed' && r.decision === 'pending_review') || null;
@@ -3413,6 +3511,59 @@ export default function TicketDetail() {
       </button>
     </span>
   ) : null;
+  // The type / origin / mirror / AI chips (QA 12-07 #2): on the action row
+  // when there is room, else as text on the created line (HeaderChipsText).
+  const headerChips = ticket ? (
+    <>
+      <TypeBadge type={ticket.ticketType} compact />
+      <OriginChip origin={ticket.origin} />
+      {ticket.isExternal && <ExternalChip />}
+      <MirrorBadge
+        ticket={ticket}
+        fsUrl={isNative && ticket.freshserviceTicketId ? fsUrl : null}
+        onRetry={isNative && isAdmin && ['pending', 'error'].includes(ticket.mirrorState) ? retryMirror : null}
+        busy={savingField === 'mirror'}
+        fsEnabled={fsOn}
+      />
+      <ProvenanceChip ticket={ticket} iconOnly />
+      <StateChip state={ticket.stateChip} />
+      {approvalSummary && (
+        <button
+          type="button"
+          onClick={() => setPageTab('approvals')}
+          title="View approvals"
+          className={`tp-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${approvalSummary.cls}`}
+        >
+          <Stamp className="w-3 h-3" aria-hidden="true" /> {approvalSummary.label}
+        </button>
+      )}
+      {ticket.isNoise && (
+        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-muted text-muted-foreground border border-border">{isGroupedCopy ? 'Grouped' : 'Noise'}</span>
+      )}
+      {/* Requester sentiment (AI, team-safe: requester state only).
+        Neutral is the default state — only the actionable ends
+        get a chip, so it means something when one appears. */}
+      {ticket.sentiment === 'frustrated' && (
+        <span
+          title={`Requester sounds frustrated in their recent messages (AI classification${ticket.sentimentComputedAt ? `, ${timeAgo(ticket.sentimentComputedAt)}` : ''}). Describes the requester, never the agent.`}
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-red-50 dark:bg-red-500/15 text-red-700 dark:text-red-200 border border-red-200 dark:border-red-500/30"
+        >
+          <Flame className="w-3 h-3" aria-hidden="true" /> Requester frustrated
+        </span>
+      )}
+      {ticket.sentiment === 'positive' && (
+        <span
+          title={`Requester sounds positive in their recent messages (AI classification${ticket.sentimentComputedAt ? `, ${timeAgo(ticket.sentimentComputedAt)}` : ''}).`}
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/30"
+        >
+          <Smile className="w-3 h-3" aria-hidden="true" /> Requester positive
+        </span>
+      )}
+    </>
+  ) : null;
+  // Hand-over line (Dec 2026): who handed it over, by name — the same helper
+  // as the locked Assignee card, so the two never disagree.
+  const handedOverByLabel = ticket?.handedOverTo ? handedOverByName(ticket.handedOverBy, meta?.technicians || []) : '';
   // "Created … by <name>" only when an agent wrote it for someone else.
   const createdByOther = ticketCreatedByOther(ticket);
 
@@ -3443,8 +3594,7 @@ export default function TicketDetail() {
               <div className="tp-dock-single lg:grid lg:grid-cols-[minmax(0,1fr)_clamp(300px,24vw,420px)] lg:gap-5">
                 <div className="min-w-0">
                   {/* Row 1 (16 Sep 2026): the subject IS the top — big priority and
-                      status badges on the right, and the Pick up call-to-action
-                      under them when nobody has the ticket yet. */}
+                      status badges on the right. */}
                   {/* Phone (12 Oct 2026): badges on their own line above the subject, so
                       the subject has the full width instead of one word a line. */}
                   {/* QA 12-07 #2: Back leads the title row (on a phone it leads the
@@ -3544,6 +3694,20 @@ export default function TicketDetail() {
                                 </span>
                               </>
                             ) : null}
+                            {/* Dec 2026 fold: the chips that do not fit on the
+                                action row read here as quiet text. */}
+                            {!chipsOnRow && (
+                              <HeaderChipsText
+                                ticket={ticket}
+                                fsUrl={isNative && ticket.freshserviceTicketId ? fsUrl : null}
+                                onRetry={isNative && isAdmin && ['pending', 'error'].includes(ticket.mirrorState) ? retryMirror : null}
+                                busy={savingField === 'mirror'}
+                                fsEnabled={fsOn}
+                                approvalSummary={approvalSummary}
+                                onOpenApprovals={() => setPageTab('approvals')}
+                                isGroupedCopy={isGroupedCopy}
+                              />
+                            )}
                           </p>
                         )}
                       </div>
@@ -3589,32 +3753,31 @@ export default function TicketDetail() {
                         <StatusBadge status={ticket.parkedUntil ? 'Parked' : ticket.status} tone={ticket.parkedUntil ? 'slate' : statusToneFromDefs(statusDefs, ticket.status)} className="max-sm:gap-1.5 max-sm:px-2.5 max-sm:py-1 max-sm:text-xs" />
                         {ticket.solutionVerifiedAt && <SolutionMark withLabel className="ml-1" />}
                       </div>
-                      {canPickUp && (
-                        <button
-                          onClick={pickUp}
-                          onBlur={() => setConfirmPickup(false)}
-                          disabled={savingField === 'pickup'}
-                          data-testid="pickup-button"
-                          className={`tp-focus-ring inline-flex h-9 items-center gap-2 rounded-xl px-3.5 text-sm font-semibold text-white shadow-subtle transition-colors ${
-                            confirmPickup ? 'bg-blue-700 ring-2 ring-blue-200 dark:ring-blue-500/30' : 'bg-blue-600 hover:bg-blue-700'
-                          }`}
-                        >
-                          {savingField === 'pickup' ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <ActionIcon name="pickup" className="h-5 w-5 brightness-0 invert" />}
-                          {confirmPickup ? 'Confirm pick up?' : <><span className="sm:hidden">Pick up</span><span className="hidden sm:inline">Pick up this ticket</span></>}
-                        </button>
-                      )}
+                      {/* Dec 2026: "Pick up this ticket" left the header — it is
+                          "Assign to me" under the Assignee picker (and first in
+                          the phone assign sheet) now. */}
                     </div>
                   </div>
 
                   {/* Quick actions (16 Sep 2026, v2): the everyday ones stay in the
                       row — Edit, Delete, Mark as noise, Macros, Close ticket — and
                       the utilities (Print, Copy link, Clone, Merge, Split) live
-                      behind More. Pick up sits under the status badges, not here.
-                      QA 12-07 #2: the type / mirror / AI chips and the queue's
-                      ‹ n / m › end the same row. The buttons never shrink for
-                      them: when there is no room, the chips drop below. */}
-                  <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2" data-testid="ticket-action-row">
-                    <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5 print-hide" data-testid="ticket-actions">
+                      behind More. QA 12-07 #2: the type / mirror / AI chips and
+                      the queue's ‹ n / m › end the same row.
+                      Dec 2026 fold: the row never wraps. As room runs out the
+                      chips move to the created line as quiet text, then Delete,
+                      Mark as noise, Macros and Mark as solution fold into More
+                      (hooks/useActionFold measures the row). Edit, Close, More
+                      and the pager always stay. */}
+                  {/* Last resort (a 360 px phone with everything folded): the row
+                      may wrap, so More is always reachable. */}
+                  <div
+                    ref={actionRowRef}
+                    className={`relative mt-3 flex items-center gap-x-3 ${actionRowOverflowing ? 'flex-wrap gap-y-2' : 'flex-nowrap'}`}
+                    data-testid="ticket-action-row"
+                    data-overflowing={actionRowOverflowing ? 'true' : undefined}
+                  >
+                    <div ref={actionButtonsRef} className={`flex items-center gap-1.5 print-hide ${actionRowOverflowing ? 'min-w-0 flex-wrap gap-y-2' : 'shrink-0 flex-nowrap'}`} data-testid="ticket-actions">
                       {canConverse && ticket.status !== 'Deleted' && (
                         <button
                           onClick={() => setEditOpen(true)}
@@ -3625,13 +3788,45 @@ export default function TicketDetail() {
                         Edit
                         </button>
                       )}
-                      {isNative && canReview && (
+                      {/* Dec 2026: a resolved or closed ticket reopens from here — the
+                        same write as choosing Open in the Status picker. Never folds. */}
+                      {canReopenFromHeader && (
+                        <button
+                          onClick={reopenFromHeader}
+                          disabled={savingField === 'status' || Boolean(fsConfirm)}
+                          data-testid="header-reopen"
+                          title={isNative ? `Reopen this ticket (status → ${reopenStatusName})` : `Reopen this ticket (status → ${reopenStatusName}) — written to FreshService first`}
+                          className="tp-focus-ring inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-xs font-medium text-muted-foreground hover:border-blue-300 hover:text-blue-700 disabled:opacity-60 dark:hover:border-blue-500/40 dark:hover:text-blue-200"
+                        >
+                          {savingField === 'status' ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />}
+                          Reopen
+                        </button>
+                      )}
+                      {/* QA 10-09 #8: an action like its neighbours — the filled green
+                        read as a status. Dec 2026: right after Edit, so Edit and
+                        Close / Reopen never fold apart. Beside Reopen (a resolved
+                        ticket) Close is the first to fold, so Reopen always stays. */}
+                      {canCloseFromHeader && !(closeFoldable && isFolded('close')) && (
+                        <button
+                          onClick={closeFromHeader}
+                          disabled={savingField === 'resolve' || Boolean(fsConfirm)}
+                          data-testid="header-close"
+                          data-fold={closeFoldable ? 'close' : undefined}
+                          title={isNative ? 'Close this ticket' : 'Close this ticket — written to FreshService first'}
+                          className="tp-focus-ring inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-xs font-medium text-muted-foreground hover:border-emerald-300 hover:text-emerald-700 disabled:opacity-60 dark:hover:border-emerald-500/40 dark:hover:text-emerald-200"
+                        >
+                          {savingField === 'resolve' ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />}
+                        Close<span className="max-sm:sr-only"> ticket</span>
+                        </button>
+                      )}
+                      {isNative && canReview && !isFolded('delete') && (
                         <button
                           onClick={deleteTicket}
                           onBlur={() => setConfirmDelete(false)}
                           disabled={savingField === 'delete'}
                           title="Delete this Ticket Pulse ticket"
-                          className={`tp-focus-ring hidden sm:inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors ${
+                          data-fold="delete"
+                          className={`tp-focus-ring inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors ${
                             confirmDelete
                               ? 'border-red-600 bg-red-600 text-white hover:bg-red-700'
                               : 'border-border bg-card text-muted-foreground hover:border-red-300 hover:text-red-700 dark:hover:border-red-500/40 dark:hover:text-red-200'
@@ -3641,11 +3836,12 @@ export default function TicketDetail() {
                           {confirmDelete ? 'Confirm delete' : 'Delete'}
                         </button>
                       )}
-                      <button
+                      {!isFolded('noise') && <button
                         onClick={() => setNoiseFlag(!ticket.isNoise)}
                         disabled={savingField === 'noise'}
                         title={ticket.isNoise ? 'Put this ticket back in the default queue' : 'Flag as noise — leaves the default queue (Views → Noise & spam)'}
-                        className={`tp-focus-ring hidden sm:inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors ${
+                        data-fold="noise"
+                        className={`tp-focus-ring inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors ${
                           ticket.isNoise
                             ? 'border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100 dark:border-violet-500/30 dark:bg-violet-500/15 dark:text-violet-200 dark:hover:bg-violet-500/20'
                             : 'border-border bg-card text-muted-foreground hover:border-violet-300 hover:text-violet-700 dark:hover:border-violet-500/40 dark:hover:text-violet-200'
@@ -3653,8 +3849,8 @@ export default function TicketDetail() {
                       >
                         {savingField === 'noise' ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <ActionIcon name="noise" />}
                         {ticket.isNoise ? 'Unmark noise' : 'Mark as noise'}
-                      </button>
-                      <button
+                      </button>}
+                      {!isFolded('solution') && <button
                         onClick={() => (ticket.solutionVerifiedAt
                           ? setSolutionFlag(false)
                           : setSolutionPrompt({ note: ticket.solutionNote || ticket.resolutionNote || '' }))}
@@ -3662,7 +3858,8 @@ export default function TicketDetail() {
                         title={ticket.solutionVerifiedAt
                           ? 'Remove the verified-solution mark'
                           : 'Mark this ticket as a verified solution — it shows up for tickets in the same category'}
-                        className={`tp-focus-ring hidden xl:inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors ${
+                        data-fold="solution"
+                        className={`tp-focus-ring inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors ${
                           ticket.solutionVerifiedAt
                             ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-200'
                             : 'border-border bg-card text-muted-foreground hover:border-emerald-300 hover:text-emerald-700 dark:hover:border-emerald-500/40 dark:hover:text-emerald-200'
@@ -3670,88 +3867,19 @@ export default function TicketDetail() {
                       >
                         {savingField === 'solution' ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <BadgeCheck className="w-3.5 h-3.5" aria-hidden="true" />}
                         {ticket.solutionVerifiedAt ? 'Verified solution' : 'Mark as solution'}
-                      </button>
-                      {ticket.solutionVerifiedAt && <TurnIntoArticleButton ticketId={ticketId} />}
-                      {teamForward && (
-                        <TeamForwardDialog
-                          ticketId={ticketId}
-                          ticketRef={ticket.displayRef || null}
-                          team={teamForward}
-                          canResolve={canWrite && !ticketTerminal}
-                          onResolve={resolveTicketConfirmed}
-                          suspended={Boolean(resolvePrompt)}
-                          onSent={() => fetchTicket({ silent: true })}
-                          onClose={() => setTeamForward(null)}
-                        />
+                      </button>}
+                      {/* empty:hidden — a wrapper whose button renders nothing (no
+                          Knowledge rights) takes no room and no gap. */}
+                      {showArticle && !isFolded('article') && (
+                        <span data-fold="article" className="inline-flex shrink-0 empty:hidden">
+                          <TurnIntoArticleButton ticketId={ticketId} />
+                        </span>
                       )}
-                      {handOverTeam && (
-                        <HandOverDialog
-                          ticketId={ticketId}
-                          ticket={ticket}
-                          team={handOverTeam}
-                          onClose={() => setHandOverTeam(null)}
-                          onDone={(result) => {
-                            setHandOverTeam(null);
-                            lastLocalMutationRef.current = Date.now();
-                            fetchTicket({ silent: true });
-                            showToast(result?.partial ? 'amber' : 'emerald', result?.partial
-                              ? (result.message || `Forwarded to ${handOverTeam.label}; check the ticket`)
-                              : `Handed over to ${handOverTeam.label} and closed`);
-                          }}
-                        />
-                      )}
-                      {parkDialog && (
-                        <ParkDialog
-                          ticketRef={ticket.displayRef || `TP-${ticket.nativeNumber || ticket.id}`}
-                          initial={parkDialog.initial}
-                          wakeZone={ticket.parkZone || null}
-                          busy={parkBusy}
-                          error={parkError}
-                          onClose={() => setParkDialog(null)}
-                          onSubmit={parkTicket}
-                          onUsePendingResponse={ticket.origin === 'ticketpulse' ? () => { setParkDialog(null); changeStatusGated('Pending Response', ticket.status); } : null}
-                        />
-                      )}
-                      {solutionPrompt && (
-                        <SolutionNoteModal
-                          ticketRef={ticket.displayRef || `TP-${ticket.nativeNumber || ticket.id}`}
-                          initialNote={solutionPrompt.note}
-                          busy={savingField === 'solution'}
-                          onConfirm={(note) => setSolutionFlag(true, note)}
-                          onClose={() => setSolutionPrompt(null)}
-                        />
-                      )}
-                      {canConverse && (
-                        <MacroMenu
-                          ticketId={ticketId}
-                          onApplied={(result) => {
-                            lastLocalMutationRef.current = Date.now();
-                            fetchTicket({ silent: true });
-                            const failed = (result?.steps || []).filter((s) => !s.ok);
-                            // 6 Nov 2026: a skipped step (e.g. a close a Security ticket can't take
-                            // without a reason) is said too, so nobody reads "applied" as "closed".
-                            const skipped = (result?.steps || []).filter((s) => s.ok && s.skipped);
-                            showToast(failed.length || skipped.length ? 'amber' : 'emerald', failed.length
-                              ? `Macro applied with ${failed.length} failed step${failed.length === 1 ? '' : 's'}`
-                              : skipped.length
-                                ? `Macro applied; skipped: ${skipped.map((s) => s.summary || s.type).join(', ')}${skipped.length === 1 && skipped[0].reason ? ` (${skipped[0].reason})` : ''}`
-                                : `Macro "${result?.macro?.name || ''}" applied`);
-                          }}
-                        />
-                      )}
-                      {/* QA 10-09 #8: last in the row, and an action like its
-                        neighbours — the filled green read as a status. */}
-                      {canCloseFromHeader && (
-                        <button
-                          onClick={closeFromHeader}
-                          disabled={savingField === 'resolve' || Boolean(fsConfirm)}
-                          data-testid="header-close"
-                          title={isNative ? 'Close this ticket' : 'Close this ticket — written to FreshService first'}
-                          className="tp-focus-ring inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-xs font-medium text-muted-foreground hover:border-emerald-300 hover:text-emerald-700 disabled:opacity-60 dark:hover:border-emerald-500/40 dark:hover:text-emerald-200"
-                        >
-                          {savingField === 'resolve' ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />}
-                        Close<span className="max-sm:sr-only"> ticket</span>
-                        </button>
+                      {canConverse && !isFolded('macros') && (
+                        <span data-fold="macros" className="inline-flex shrink-0 empty:hidden">
+                          {/* The confirm lives on the page, so it survives Macros folding mid-confirm. */}
+                          <MacroMenu ticketId={ticketId} onApplied={onMacroApplied} onPick={setFoldMacro} />
+                        </span>
                       )}
                       {/* QA 11-05: the divider and More wrap together — never a lone
                         divider at a row's end, or More alone with nothing before it. */}
@@ -3781,26 +3909,68 @@ export default function TicketDetail() {
                           </button>
                           {noiseMenuOpen && (
                             <span className={`absolute ${moreMenuAlign === 'right' ? 'right-0' : 'left-0'} top-full mt-1 z-30 w-64 max-w-[calc(100vw-2rem)] tp-card rounded-xl shadow-soft p-1.5 flex flex-col animate-popIn`} role="menu" data-testid="more-actions-menu" data-align={moreMenuAlign}>
-                              {/* Phone: the three actions that leave the row live here. */}
-                              {/* Below xl, Mark as solution lives here too (QA 11-05: the
-                              row then fits at 1024 px without More wrapping alone). */}
-                              <span className="flex flex-col xl:hidden" data-testid="more-actions-phone">
-                                <button onClick={() => { setNoiseFlag(!ticket.isNoise); setNoiseMenuOpen(false); }} disabled={savingField === 'noise'} role="menuitem" className={`sm:hidden ${moreItemClass}`}>
-                                  <ActionIcon name="noise" className="h-5 w-5" /> {ticket.isNoise ? 'Unmark noise' : 'Mark as noise'}
-                                </button>
-                                <button
-                                  onClick={() => { if (ticket.solutionVerifiedAt) setSolutionFlag(false); else setSolutionPrompt({ note: ticket.solutionNote || ticket.resolutionNote || '' }); setNoiseMenuOpen(false); }}
-                                  disabled={savingField === 'solution'} role="menuitem" className={moreItemClass}
-                                >
-                                  <BadgeCheck className="h-5 w-5 text-muted-foreground" aria-hidden="true" /> {ticket.solutionVerifiedAt ? 'Remove solution mark' : 'Mark as solution'}
-                                </button>
-                                {isNative && canReview && (
-                                  <button onClick={deleteTicket} disabled={savingField === 'delete'} role="menuitem" className={`sm:hidden ${moreItemClass} ${confirmDelete ? '!text-red-700 dark:!text-red-200' : ''}`}>
-                                    <ActionIcon name="delete" className="h-5 w-5" /> {confirmDelete ? 'Tap again to delete' : 'Delete'}
-                                  </button>
-                                )}
-                                <span aria-hidden="true" className="my-1 h-px bg-border/60" />
-                              </span>
+                              {/* Dec 2026 fold: the buttons the row had no room for,
+                                  first, in the order they folded (open: Delete, Mark
+                                  as noise, Macros, Turn into an article, Mark as
+                                  solution; resolved / closed: Close, noise,
+                                  article, solution, Delete, Macros). */}
+                              {(() => {
+                                const items = foldedKeys.filter((k) => foldAvailable.includes(k));
+                                if (!items.length) return null;
+                                return (
+                                  <span className="flex flex-col" data-testid="more-actions-folded">
+                                    <span className="px-2.5 pb-1 pt-0.5 text-[11px] font-medium text-muted-foreground/75" aria-hidden="true">Moved here at this width</span>
+                                    {items.map((key) => {
+                                      if (key === 'close') {
+                                        return (
+                                          <button key={key} onClick={() => { setNoiseMenuOpen(false); closeFromHeader(); }} disabled={savingField === 'resolve' || Boolean(fsConfirm)} role="menuitem" data-fold-item="close" className={moreItemClass}>
+                                            <CheckCircle2 className="h-5 w-5 text-muted-foreground" aria-hidden="true" /> Close ticket
+                                          </button>
+                                        );
+                                      }
+                                      if (key === 'article') {
+                                        return <TurnIntoArticleMenuItem key={key} ticketId={ticketId} className={moreItemClass} />;
+                                      }
+                                      if (key === 'delete') {
+                                        return (
+                                          <button key={key} onClick={deleteTicket} disabled={savingField === 'delete'} role="menuitem" data-fold-item="delete" title="Delete this Ticket Pulse ticket" className={`${moreItemClass} ${confirmDelete ? '!text-red-700 dark:!text-red-200' : ''}`}>
+                                            {savingField === 'delete' ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" /> : <ActionIcon name="delete" className="h-5 w-5" />} {confirmDelete ? 'Click again to delete' : 'Delete'}
+                                          </button>
+                                        );
+                                      }
+                                      if (key === 'noise') {
+                                        return (
+                                          <button key={key} onClick={() => { setNoiseFlag(!ticket.isNoise); setNoiseMenuOpen(false); }} disabled={savingField === 'noise'} role="menuitem" data-fold-item="noise" className={moreItemClass}>
+                                            <ActionIcon name="noise" className="h-5 w-5" /> {ticket.isNoise ? 'Unmark noise' : 'Mark as noise'}
+                                          </button>
+                                        );
+                                      }
+                                      if (key === 'macros') {
+                                        return (
+                                          <MacroSubmenu
+                                            key={key}
+                                            itemClassName={moreItemClass}
+                                            onPick={(macro) => { setNoiseMenuOpen(false); setFoldMacro(macro); }}
+                                          />
+                                        );
+                                      }
+                                      return (
+                                        <button
+                                          key={key}
+                                          onClick={() => { if (ticket.solutionVerifiedAt) setSolutionFlag(false); else setSolutionPrompt({ note: ticket.solutionNote || ticket.resolutionNote || '' }); setNoiseMenuOpen(false); }}
+                                          disabled={savingField === 'solution'}
+                                          role="menuitem"
+                                          data-fold-item="solution"
+                                          className={moreItemClass}
+                                        >
+                                          <BadgeCheck className="h-5 w-5 text-muted-foreground" aria-hidden="true" /> {ticket.solutionVerifiedAt ? 'Remove solution mark' : 'Mark as solution'}
+                                        </button>
+                                      );
+                                    })}
+                                    <span aria-hidden="true" className="my-1 h-px bg-border/60" />
+                                  </span>
+                                );
+                              })()}
                               <button onClick={() => { window.print(); setNoiseMenuOpen(false); }} role="menuitem" className={moreItemClass}>
                                 <ActionIcon name="print" className="h-5 w-5" /> Print
                               </button>
@@ -3913,66 +4083,91 @@ export default function TicketDetail() {
                       </span>
                       {/* MEGA 11-14 Part K: who else is here — an eye with the count
                         and the name, after More. */}
-                      <TicketViewers key={ticketId} viewers={alsoViewing} />
+                      {/* Dec 2026 fold: the name truncates sooner here, and on a
+                          narrow row only the eye and count show. */}
+                      <TicketViewers key={ticketId} viewers={alsoViewing} compact={actionRowNarrow} lineClassName="max-w-[10rem]" />
                     </div>
                     {/* What kind of ticket and its identity (the row under the created
-                      line until QA 12-07 #2), then the queue arrows at the far end. */}
-                    {/* Phone: the whole width, every line flush right (the pager's last
-                      chevron pulled out to the same edge as the chips). */}
-                    <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 max-sm:basis-full" data-testid="ticket-chips">
-                      <TypeBadge type={ticket.ticketType} compact />
-                      <OriginChip origin={ticket.origin} />
-                      {ticket.isExternal && <ExternalChip />}
-                      <MirrorBadge
-                        ticket={ticket}
-                        fsUrl={isNative && ticket.freshserviceTicketId ? fsUrl : null}
-                        onRetry={isNative && isAdmin && ['pending', 'error'].includes(ticket.mirrorState) ? retryMirror : null}
-                        busy={savingField === 'mirror'}
-                        fsEnabled={fsOn}
-                      />
-                      <ProvenanceChip ticket={ticket} iconOnly />
-                      <StateChip state={ticket.stateChip} />
-                      {approvalSummary && (
-                        <button
-                          type="button"
-                          onClick={() => setPageTab('approvals')}
-                          title="View approvals"
-                          className={`tp-focus-ring inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${approvalSummary.cls}`}
-                        >
-                          <Stamp className="w-3 h-3" aria-hidden="true" /> {approvalSummary.label}
-                        </button>
-                      )}
-                      {ticket.isNoise && (
-                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-muted text-muted-foreground border border-border">{isGroupedCopy ? 'Grouped' : 'Noise'}</span>
-                      )}
-                      {/* Requester sentiment (AI, team-safe: requester state only).
-                        Neutral is the default state — only the actionable ends
-                        get a chip, so it means something when one appears. */}
-                      {ticket.sentiment === 'frustrated' && (
-                        <span
-                          title={`Requester sounds frustrated in their recent messages (AI classification${ticket.sentimentComputedAt ? `, ${timeAgo(ticket.sentimentComputedAt)}` : ''}). Describes the requester, never the agent.`}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-red-50 dark:bg-red-500/15 text-red-700 dark:text-red-200 border border-red-200 dark:border-red-500/30"
-                        >
-                          <Flame className="w-3 h-3" aria-hidden="true" /> Requester frustrated
-                        </span>
-                      )}
-                      {ticket.sentiment === 'positive' && (
-                        <span
-                          title={`Requester sounds positive in their recent messages (AI classification${ticket.sentimentComputedAt ? `, ${timeAgo(ticket.sentimentComputedAt)}` : ''}).`}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/30"
-                        >
-                          <Smile className="w-3 h-3" aria-hidden="true" /> Requester positive
-                        </span>
-                      )}
-                      {queueNav && (
-                        <>
-                          <span aria-hidden="true" className="mx-0.5 hidden h-5 w-px bg-border/80 sm:block print-hide" />
-                          <span className="print-hide inline-flex -mr-1.5">{queueNav}</span>
-                        </>
-                      )}
-                    </div>
+                      line until QA 12-07 #2), then the queue arrows at the far end.
+                      Dec 2026 fold: no room → the chips read as text on the created
+                      line instead; the pager always ends the row. */}
+                    {(chipsOnRow || queueNav) && (
+                      <div className="ml-auto flex shrink-0 flex-nowrap items-center justify-end gap-2" data-testid="ticket-row-end">
+                        {chipsOnRow && (
+                          <div className="flex flex-nowrap items-center gap-2" data-testid="ticket-chips">{headerChips}</div>
+                        )}
+                        {queueNav && (
+                          <span ref={pagerRef} className="print-hide inline-flex shrink-0 items-center gap-2" data-testid="ticket-pager">
+                            <span aria-hidden="true" className="mx-0.5 hidden h-5 w-px bg-border/80 sm:block" />
+                            <span className="inline-flex -mr-1.5">{queueNav}</span>
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    {/* An invisible copy of the chips, so their width is known while
+                        they sit on the created line. Only where the row is measured. */}
+                    {foldMeasuring && <MeasureCopy measureRef={chipsMeasureRef} className="gap-2">{headerChips}</MeasureCopy>}
                   </div>
 
+                  {/* The header dialogs (overlays) — outside the action row, which is measured. */}
+                  {teamForward && (
+                    <TeamForwardDialog
+                      ticketId={ticketId}
+                      ticketRef={ticket.displayRef || null}
+                      team={teamForward}
+                      canResolve={canWrite && !ticketTerminal}
+                      onResolve={resolveTicketConfirmed}
+                      suspended={Boolean(resolvePrompt)}
+                      onSent={() => fetchTicket({ silent: true })}
+                      onClose={() => setTeamForward(null)}
+                    />
+                  )}
+                  {handOverTeam && (
+                    <HandOverDialog
+                      ticketId={ticketId}
+                      ticket={ticket}
+                      team={handOverTeam}
+                      onClose={() => setHandOverTeam(null)}
+                      onDone={(result) => {
+                        setHandOverTeam(null);
+                        lastLocalMutationRef.current = Date.now();
+                        fetchTicket({ silent: true });
+                        showToast(result?.partial ? 'amber' : 'emerald', result?.partial
+                          ? (result.message || `Forwarded to ${handOverTeam.label}; check the ticket`)
+                          : `Handed over to ${handOverTeam.label} and closed`);
+                      }}
+                    />
+                  )}
+                  {parkDialog && (
+                    <ParkDialog
+                      ticketRef={ticket.displayRef || `TP-${ticket.nativeNumber || ticket.id}`}
+                      initial={parkDialog.initial}
+                      wakeZone={ticket.parkZone || null}
+                      busy={parkBusy}
+                      error={parkError}
+                      onClose={() => setParkDialog(null)}
+                      onSubmit={parkTicket}
+                      onUsePendingResponse={ticket.origin === 'ticketpulse' ? () => { setParkDialog(null); changeStatusGated('Pending Response', ticket.status); } : null}
+                    />
+                  )}
+                  {solutionPrompt && (
+                    <SolutionNoteModal
+                      ticketRef={ticket.displayRef || `TP-${ticket.nativeNumber || ticket.id}`}
+                      initialNote={solutionPrompt.note}
+                      busy={savingField === 'solution'}
+                      onConfirm={(note) => setSolutionFlag(true, note)}
+                      onClose={() => setSolutionPrompt(null)}
+                    />
+                  )}
+                  {/* A macro picked from the folded "Macros ›" in More: the same confirm. */}
+                  {foldMacro && (
+                    <MacroPreviewDialog
+                      ticketId={ticketId}
+                      macro={foldMacro}
+                      onClose={() => setFoldMacro(null)}
+                      onApplied={onMacroApplied}
+                    />
+                  )}
                   {/* QA 10-28 #4: a grouped copy is kept out of the totals the way
                       noise is, but it is not noise. Say where it went. */}
                   {/* DS hand-over (Nov 2026): a quiet line, not a banner — the ticket is closed here. */}
@@ -3982,7 +4177,7 @@ export default function TicketDetail() {
                       <span className="font-medium text-foreground/85">{handedOverLabel(ticket)}</span>
                       {ticket.handedOverAt && (
                         <span title={new Date(ticket.handedOverAt).toLocaleString()}>
-                          · {formatDayTime(ticket.handedOverAt)}{ticket.handedOverBy ? ` by ${ticket.handedOverBy}` : ''}
+                          · {formatDayTime(ticket.handedOverAt)}{handedOverByLabel ? <> by <span data-testid="handed-over-by">{handedOverByLabel}</span></> : null}
                         </span>
                       )}
                     </p>
@@ -4255,7 +4450,7 @@ export default function TicketDetail() {
             <MobileAssignSheet
               ticket={ticket}
               open={mobileAssignOpen}
-              onClose={() => setMobileAssignOpen(false)}
+              onClose={() => { setMobileAssignOpen(false); setConfirmPickup(false); }}
               technicians={meta?.technicians || []}
               assignFn={fsEditable ? fsAssign : undefined}
               canReview={canReview}
@@ -4263,6 +4458,9 @@ export default function TicketDetail() {
               handOverTeams={forwardAvailable ? pickerHandOverTeams : []}
               onHandOver={(team) => { setMobileAssignOpen(false); setHandOverTeam(team); }}
               hideOtherTeams={handOverHidesOtherTeams(meta)}
+              onAssignToMe={canAssignToMe ? pickUp : null}
+              assignToMeConfirming={confirmPickup}
+              assignToMeBusy={savingField === 'pickup'}
               onAssigned={() => {
                 lastLocalMutationRef.current = Date.now();
                 fetchTicket({ silent: true });
@@ -5695,6 +5893,9 @@ export default function TicketDetail() {
                         <span className="text-sm text-muted-foreground truncate">{ticket.assignedTech?.name || 'Unassigned'}</span>
                       </div>
                     )}
+                    {/* Dec 2026: the header's "Pick up this ticket", as a quiet
+                        text button under the empty picker. */}
+                    {assignToMeButton}
                     {/* QA 10-16 item 1: an escalation shows under the assignee. */}
                     <EscalationNote activities={ticket.activities} className="mt-1.5 px-1" />
                   </SidebarField>

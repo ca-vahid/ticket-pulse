@@ -167,3 +167,35 @@ describe('MobileAssignSheet', () => {
     });
   });
 });
+
+// Dec 2026: the ticket page's "Assign to me" is the sheet's first row.
+describe('MobileAssignSheet: Assign to me', () => {
+  const unassigned = { ...suggestedTicket, ai: null };
+  test('first row when the caller offers it; the tap runs the caller flow', () => {
+    const onAssignToMe = vi.fn();
+    render(<MobileAssignSheet open ticket={unassigned} technicians={team} onClose={() => {}} onAssigned={() => {}} onAssignToMe={onAssignToMe} />);
+    const row = screen.getByTestId('sheet-assign-to-me');
+    expect(row).toHaveTextContent('Assign to me');
+    const firstButton = screen.getAllByRole('button').find((b) => b.getAttribute('aria-label') !== 'Close');
+    expect(firstButton).toBe(row);
+    fireEvent.click(row);
+    expect(onAssignToMe).toHaveBeenCalledTimes(1);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  test('the confirming tap closes the sheet as it assigns', () => {
+    const onAssignToMe = vi.fn();
+    const onClose = vi.fn();
+    render(<MobileAssignSheet open ticket={unassigned} technicians={team} onClose={onClose} onAssigned={() => {}} onAssignToMe={onAssignToMe} assignToMeConfirming />);
+    const row = screen.getByTestId('sheet-assign-to-me');
+    expect(row).toHaveTextContent('Tap again to assign to me');
+    fireEvent.click(row);
+    expect(onClose).toHaveBeenCalled();
+    expect(onAssignToMe).toHaveBeenCalledTimes(1);
+  });
+
+  test('absent without the prop', () => {
+    render(<MobileAssignSheet open ticket={unassigned} technicians={team} onClose={() => {}} onAssigned={() => {}} />);
+    expect(screen.queryByTestId('sheet-assign-to-me')).not.toBeInTheDocument();
+  });
+});
