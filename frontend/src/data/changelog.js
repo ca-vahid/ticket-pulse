@@ -1,8 +1,8 @@
-export const APP_VERSION = '4.4.60-preview';
+export const APP_VERSION = '4.4.59-preview';
 
 export const changelog = [
   {
-    version: '4.4.60-preview',
+    version: '4.4.59-preview',
     date: 'December 7, 2026',
     entries: [
       { type: 'improved', html: '<strong>FreshService exit: tickets marked as noise get their full copy too</strong> &mdash; the final copy of conversations, files and pictures from FreshService skipped tickets marked as noise. The mark is not always right, so before FreshService ends a second pass now copies those tickets as well (about 5,000 in IT and 260 in Accounting).' },
