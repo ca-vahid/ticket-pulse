@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Pencil } from 'lucide-react';
+import TypingDots from './TypingDots';
 import { motionReduced } from '../../utils/motionPreference';
 import { agoWords, formatPacificFull } from '../../utils/ticketDates';
 import './TicketViewers.css';
@@ -64,53 +64,91 @@ function sinceWords(entry, now) {
   return `Arrived ${agoWords(entry.at, now)}`;
 }
 
-/** The eye: open with the count in the iris, or shut (a lid with lashes). */
-export function EyeMark({ count = 0, closed = false, anim = null }) {
+/**
+ * The eye: open with the count in the iris, or shut (a lid with lashes).
+ * 8 Dec 2026 redraw (Vahid: "make it 300% better looking"): an almond with a
+ * soft gradient white, a layered iris with the count, a glint, fine lashes and
+ * a slow halo while people are here. Same open / blink / shut moves as before.
+ * `writing` adds a small chat bubble with typing dots at the top right.
+ */
+export function EyeMark({ count = 0, closed = false, anim = null, writing = false }) {
   const label = count > 9 ? '9+' : String(count);
   const showLid = !closed || anim === 'shut';
+  const uid = useId().replace(/:/g, '');
+  const g = (n) => `tp-eye-${n}-${uid}`;
   return (
-    <svg
-      viewBox="0 0 48 32"
-      width="48"
-      height="32"
-      aria-hidden="true"
-      focusable="false"
-      data-eye={closed ? 'closed' : 'open'}
-      data-anim={anim || undefined}
-      className={`shrink-0 overflow-visible ${anim ? `tp-eye-anim-${anim}` : ''}`}
-    >
-      {showLid && (
-        <g className="tp-eye-lid">
-          <path
-            d="M2 16 C 10 1.5, 38 1.5, 46 16 C 38 30.5, 10 30.5, 2 16 Z"
-            strokeWidth="2"
-            strokeLinejoin="round"
-            className="fill-violet-50 stroke-violet-500 dark:fill-violet-500/15 dark:stroke-violet-300"
-          />
-          <circle cx="24" cy="16" r="9.25" className="fill-violet-600 dark:fill-violet-400" />
-          {!closed && (
-            <g className="tp-eye-count">
-              <text
-                x="24"
-                y="16.25"
-                textAnchor="middle"
-                dominantBaseline="central"
-                className="fill-white dark:fill-violet-950"
-                style={{ fontSize: label.length > 1 ? 10.5 : 13, fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}
-              >
-                {label}
-              </text>
+    <span className="relative inline-flex shrink-0">
+      <svg
+        viewBox="0 0 48 32"
+        width="44"
+        height="30"
+        aria-hidden="true"
+        focusable="false"
+        data-eye={closed ? 'closed' : 'open'}
+        data-anim={anim || undefined}
+        className={`shrink-0 overflow-visible ${anim ? `tp-eye-anim-${anim}` : ''}`}
+      >
+        <defs>
+          <linearGradient id={g('rim')} x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor="#a78bfa" />
+            <stop offset="100%" stopColor="#6366f1" />
+          </linearGradient>
+          <linearGradient id={g('white')} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#ffffff" />
+            <stop offset="100%" stopColor="#ede9fe" />
+          </linearGradient>
+          <radialGradient id={g('iris')} cx="0.42" cy="0.38" r="0.75">
+            <stop offset="0%" stopColor="#a78bfa" />
+            <stop offset="55%" stopColor="#7c3aed" />
+            <stop offset="100%" stopColor="#4c1d95" />
+          </radialGradient>
+        </defs>
+        {!closed && (
+          <ellipse cx="24" cy="16" rx="24.5" ry="14.5" className="tp-eye-halo" fill={`url(#${g('rim')})`} opacity="0.18" />
+        )}
+        {showLid && (
+          <g className="tp-eye-lid">
+            <path
+              d="M2.5 16 C 10.5 3, 37.5 3, 45.5 16 C 37.5 29, 10.5 29, 2.5 16 Z"
+              fill={`url(#${g('white')})`}
+              stroke={`url(#${g('rim')})`}
+              strokeWidth="2"
+              strokeLinejoin="round"
+              className="dark:[fill:#2e1065]"
+            />
+            <circle cx="24" cy="16" r="9.75" fill={`url(#${g('iris')})`} />
+            <circle cx="24" cy="16" r="9.75" fill="none" stroke="#ffffff" strokeOpacity="0.35" strokeWidth="1" />
+            <circle cx="20.2" cy="11.8" r="2.1" fill="#ffffff" fillOpacity="0.75" />
+            <g fill="none" stroke={`url(#${g('rim')})`} strokeWidth="1.6" strokeLinecap="round">
+              <path d="M12 7.2 L10.2 4.6" />
+              <path d="M24 5.2 L24 2.2" />
+              <path d="M36 7.2 L37.8 4.6" />
             </g>
-          )}
-        </g>
-      )}
-      {closed && (
-        <g className="tp-eye-closed" fill="none" strokeLinecap="round">
-          <path d="M5 13 C 13 23, 35 23, 43 13" strokeWidth="2.25" className="stroke-violet-400 dark:stroke-violet-300" />
-          <path d="M13.5 19.5 L11 24 M24 21.6 L24 26.6 M34.5 19.5 L37 24" strokeWidth="2" className="stroke-violet-400 dark:stroke-violet-300" />
-        </g>
-      )}
-    </svg>
+            {!closed && (
+              <g className="tp-eye-count">
+                <text
+                  x="24"
+                  y="16.4"
+                  textAnchor="middle"
+                  dominantBaseline="central"
+                  fill="#ffffff"
+                  style={{ fontSize: label.length > 1 ? 10 : 12.5, fontWeight: 800, fontVariantNumeric: 'tabular-nums', letterSpacing: '-0.02em' }}
+                >
+                  {label}
+                </text>
+              </g>
+            )}
+          </g>
+        )}
+        {closed && (
+          <g className="tp-eye-closed" fill="none" strokeLinecap="round">
+            <path d="M5 13 C 13 23, 35 23, 43 13" strokeWidth="2.25" stroke={`url(#${g('rim')})`} />
+            <path d="M13.5 19.5 L11 24 M24 21.6 L24 26.6 M34.5 19.5 L37 24" strokeWidth="2" stroke={`url(#${g('rim')})`} />
+          </g>
+        )}
+      </svg>
+      {writing && !closed && <TypingDots bubble small className="absolute -right-4 -top-3" />}
+    </span>
   );
 }
 
@@ -156,7 +194,7 @@ export function TicketViewersView({
 
   const body = (
     <>
-      <EyeMark count={count} closed={closed} anim={anim} />
+      <EyeMark count={count} closed={closed} anim={anim} writing={writers.length > 0} />
       <span className={compact ? 'sr-only' : 'flex min-w-0 flex-col leading-tight'}>
         <span
           data-testid="ticket-viewers-line"
@@ -167,9 +205,9 @@ export function TicketViewersView({
           {line}
         </span>
         {writerLine && (
-          <span className="mt-0.5 inline-flex items-center gap-1 px-0.5 text-xs font-medium text-amber-700 dark:text-amber-300" data-testid="ticket-viewers-writing">
-            <Pencil className="h-3 w-3 shrink-0" aria-hidden="true" />
-            {writerLine}
+          <span className="mt-0.5 inline-flex items-center gap-1.5 px-0.5 text-xs font-medium text-amber-700 dark:text-amber-300">
+            <span data-testid="ticket-viewers-writing">{writerLine}</span>
+            <TypingDots />
           </span>
         )}
       </span>
@@ -217,9 +255,13 @@ export function TicketViewersView({
               const entry = since[v.email];
               return (
                 <li key={v.email} className="flex items-center gap-2.5 rounded-lg px-2 py-1.5" data-testid="ticket-viewer">
-                  <span aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-violet-100 text-[11px] font-bold text-violet-700 dark:bg-violet-500/20 dark:text-violet-200">
-                    {initialsOf(v)}
-                  </span>
+                  {v.photoUrl ? (
+                    <img src={v.photoUrl} alt="" className="h-8 w-8 shrink-0 rounded-full object-cover ring-2 ring-card" />
+                  ) : (
+                    <span aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-violet-100 text-[11px] font-bold text-violet-700 dark:bg-violet-500/20 dark:text-violet-200">
+                      {initialsOf(v)}
+                    </span>
+                  )}
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-medium text-foreground">{nameOf(v)}</span>
                     <span className="block text-xs text-muted-foreground" title={entry?.at ? formatPacificFull(entry.at) : undefined}>
@@ -227,9 +269,9 @@ export function TicketViewersView({
                     </span>
                   </span>
                   {isWriting(v) && (
-                    <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-amber-700 dark:text-amber-300" data-testid="ticket-viewer-writing">
-                      <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                      {v.composing === 'note' ? 'Writing a note' : 'Writing a reply'}
+                    <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-amber-700 dark:text-amber-300">
+                      <span data-testid="ticket-viewer-writing">{v.composing === 'note' ? 'Writing a note' : 'Writing a reply'}</span>
+                      <TypingDots />
                     </span>
                   )}
                 </li>

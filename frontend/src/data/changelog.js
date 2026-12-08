@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.4.63-preview';
+export const APP_VERSION = '4.4.64-preview';
 
 export const changelog = [
+  {
+    version: '4.4.64-preview',
+    date: 'December 8, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>See who is typing</strong> &mdash; when a colleague is writing on the ticket you have open, the header&rsquo;s eye (redrawn: a glossy iris with the count, fine lashes, a soft halo) shows a small chat bubble with moving dots, and &ldquo;Kim is writing a reply&rdquo; gets moving dots too. Above the reply box, a soft amber strip with their picture, a typing bubble and a slow sheen says the same, so you notice before you both answer. The &ldquo;who is here&rdquo; list shows pictures. The dots stand still when motion is turned off in your settings.' },
+    ],
+  },
   {
     version: '4.4.63-preview',
     date: 'December 8, 2026',
