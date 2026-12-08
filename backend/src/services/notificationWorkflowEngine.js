@@ -2248,6 +2248,15 @@ export function recipientExclusions(context) {
   return { emails, output };
 }
 
+/** The context without the give-back's requester-mail suppression (a resumed run's later steps). */
+export function withoutRequesterMailSuppression(eventContext) {
+  const extra = eventContext?.event?.extra;
+  if (!extra || extra.suppressRequesterMail === undefined) return eventContext;
+  const rest = { ...extra };
+  delete rest.suppressRequesterMail;
+  return { ...eventContext, event: { ...eventContext.event, extra: rest } };
+}
+
 /**
  * Hand-back give-back (8 Dec 2026, event.extra.suppressRequesterMail): the
  * requester side of a ticket — the requester and the ticket's "Also for" /
@@ -2945,11 +2954,8 @@ async function executeNode({
   if (node.type === 'propose_reply') {
     const ticketId = Number(eventContext.ticket?.id);
     if (!Number.isFinite(ticketId) || ticketId <= 0) return { skipped: true, reason: 'No ticket in event context' };
-    // A reply to the requester is requester-facing: not from a run started by
-    // the hand-back's quiet give-back (8 Dec 2026).
-    if (eventContext.event?.extra?.suppressRequesterMail === true) {
-      return { skipped: true, requesterMailSuppressed: true, reason: 'Not proposed: the ticket was given back to its agent after a hand-back; nothing goes to the requester' };
-    }
+    // (suppressRequesterMail does not apply here: a proposed reply is a draft
+    // for the agent, never sent by this step.)
 
     // Draft source: a pinned producer (contentFrom) wins; otherwise LLM
     // output first, else the rendered template (QA 07-07 #5).
@@ -3552,8 +3558,9 @@ async function executeNode({
   if (EMAIL_NODE_TYPES.has(node.type)) {
     let recipients = state.recipients || { to: [], cc: [], bcc: [] };
     // Hand-back give-back (8 Dec 2026): whatever filled the recipients, the
-    // requester side is left out of a run started by that quiet assignment.
-    if (eventContext?.event?.extra?.suppressRequesterMail === true) {
+    // requester side is left out of a run started by that quiet assignment —
+    // in its first pass only (a resume after a Wait drops the flag).
+    if (eventContext?.event?.extra?.suppressRequesterMail === true && resumed !== true) {
       const side = requesterSideEmails(eventContext);
       if (side.length) {
         recipients = {
@@ -5589,6 +5596,9 @@ async function resumeRun(run) {
   } catch (error) {
     logger.warn('Workflow resume: context rehydrate failed, using the stored copy', { runId: run.id, error: error.message });
   }
+  // Hand-back give-back (8 Dec 2026): the requester side was kept out of the
+  // sends AT the assignment; steps after a Wait send normally.
+  eventContext = withoutRequesterMailSuppression(eventContext);
 
   // Review B2: a delayed sentiment reader did not wait for a classification
   // at event time - pick up whatever the background classifier stored since.

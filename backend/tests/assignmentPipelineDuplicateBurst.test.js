@@ -220,6 +220,47 @@ describe('assignmentPipelineService duplicate-burst toggle', () => {
     expect(result).toEqual(expect.objectContaining({ id: 8801, status: 'queued' }));
   });
 
+  describe('8 Dec 2026 review: a queued requester-reopen run is never downgraded', () => {
+    const ASSIGNED = { id: 501, workspaceId: 5, origin: 'ticketpulse', status: 'Open', assignedTechId: 7, freshserviceTicketId: null, subject: 'Dock' };
+
+    test('someone took the ticket first → the run is stale (skipped), not turned into a classification run', async () => {
+      assignmentRepositoryMock.getConfig.mockResolvedValue({ isEnabled: true, autoCategorizeEnabled: true });
+      const reopen = await assignmentPipelineService.validateQueuedRun({ id: 1, ticketId: 501, triggerSource: 'requester_reopen', ticket: ASSIGNED }, { liveCheck: false });
+      expect(reopen).toEqual(expect.objectContaining({ valid: false, reason: 'Ticket already assigned to a technician' }));
+      expect(reopen.downgradeTo).toBeUndefined();
+      // A new ticket's queued run still downgrades as before.
+      const poll = await assignmentPipelineService.validateQueuedRun({ id: 2, ticketId: 501, triggerSource: 'poll', ticket: ASSIGNED }, { liveCheck: false });
+      expect(poll).toEqual(expect.objectContaining({ valid: true, downgradeTo: 'classification_only' }));
+    });
+
+    test('the queue drain skips the stale run, and runs a valid one keyed on the trigger it was queued with', async () => {
+      const run = { id: 9, ticketId: 501, triggerSource: 'requester_reopen' };
+      assignmentRepositoryMock.listQueuedRuns = jest.fn().mockResolvedValue([run]);
+      assignmentRepositoryMock.claimQueuedRun = jest.fn().mockResolvedValue(true);
+      assignmentRepositoryMock.markRunSkippedStale = jest.fn().mockResolvedValue({});
+      const clientSpy = jest.spyOn(assignmentPipelineService, '_initializeQueueValidationClient').mockResolvedValue(null);
+      const validateSpy = jest.spyOn(assignmentPipelineService, 'validateQueuedRun').mockResolvedValueOnce({ valid: false, reason: 'Ticket already assigned to a technician' });
+      const executeSpy = jest.spyOn(assignmentPipelineService, '_executeRun').mockResolvedValue({});
+
+      expect(await assignmentPipelineService._drainQueued(5, 1, 1)).toEqual({ processed: 0, skipped: 1 });
+      expect(assignmentRepositoryMock.markRunSkippedStale).toHaveBeenCalledWith(9, 'Ticket already assigned to a technician');
+      expect(executeSpy).not.toHaveBeenCalled();
+
+      validateSpy.mockResolvedValueOnce({ valid: true });
+      expect(await assignmentPipelineService._drainQueued(5, 1, 1)).toEqual({ processed: 1, skipped: 0 });
+      expect(executeSpy).toHaveBeenCalledWith(9, 501, 5, 'requester_reopen', expect.any(Number), expect.any(Function), null, { originalTriggerSource: 'requester_reopen' });
+      clientSpy.mockRestore();
+      validateSpy.mockRestore();
+      executeSpy.mockRestore();
+    });
+
+    test('assignment-only: no priority write-back from a reopen run', async () => {
+      const { priorityWritebackSkipReasonForTrigger } = await import('../src/services/assignmentPipelineService.js');
+      expect(priorityWritebackSkipReasonForTrigger('requester_reopen', {})).toBe('requester_reopen_assignment_only');
+      expect(priorityWritebackSkipReasonForTrigger('poll', {})).toBeNull();
+    });
+  });
+
   describe('8 Dec 2026: a requester-reopen run never overwrites an existing category', () => {
     const REC = { internalCategoryId: 11, internalSubcategoryId: null, classificationRationale: 'Software request', categoryFit: 'good', confidence: 'high' };
     const arm = (prior) => {

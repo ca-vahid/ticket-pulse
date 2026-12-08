@@ -93,11 +93,12 @@ describe('emitTicketLifecycleNotifications — suppressRequesterMail (hand-back 
       source: 'ticketpulse_native',
       allowNotificationWorkflows: true,
       suppressRequesterMail: true,
-      actor: { name: 'Ticket Pulse (hand-back)', email: null, technicianId: null },
+      handBackAlertTo: 7,
+      actor: { name: 'Ticket Pulse (back from team)', email: null, technicianId: null },
     });
     expect(result.events).toContain('ticket.assigned');
     const [ctx] = contexts('ticket.assigned');
-    expect(ctx.event.extra).toEqual(expect.objectContaining({ suppressRequesterMail: true, source: 'ticketpulse_native' }));
+    expect(ctx.event.extra).toEqual(expect.objectContaining({ suppressRequesterMail: true, handBackAlertTo: 7, source: 'ticketpulse_native' }));
   });
 
   test('without the flag nothing is marked', async () => {

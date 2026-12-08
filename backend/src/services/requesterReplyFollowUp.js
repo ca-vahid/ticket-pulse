@@ -9,7 +9,7 @@
  *
  *  1. Owner away      → clear the owner, send the ticket back for assignment.
  *  2. New request?    → suggest splitting the reply into its own ticket.
- *  3. Hand-back / nobody has it (8 Dec 2026, handBackService) → a ticket
+ *  3. Back from the other team / nobody has it (8 Dec 2026, handBackService) → a ticket
  *     handed over to another team goes back to the agent who handed it over
  *     (or to the assignment run), and they are alerted; any other reopen that
  *     leaves the ticket unassigned goes to the assignment run.
@@ -40,16 +40,20 @@ export async function afterRequesterReplyEvent({ before, statusBaseBefore = null
   // Nothing to route or split: the requester only said thanks (or is away).
   if (staysClosed) return { ...out, skipped: `stays_closed_${staysClosed}` };
 
-  // A hand-back is read first (nothing changes here): the new-request check
-  // reads a reply on a just-handed-back ticket even within a day of the hand-over.
+  // A return from the other team is read and CLAIMED first — one per
+  // hand-over, across instances, before the new-request model call — so a
+  // second reply adds nothing. The new-request check then reads a reply on a
+  // just-returned ticket even within a day of the hand-over.
   let handBack = null;
   let handBackService = null;
   try {
     ({ default: handBackService } = await import('./handBackService.js'));
     handBack = await handBackService.detect({ before, statusBaseBefore, extra: extra || {} });
+    if (handBack) handBack = { ...handBack, claimed: await handBackService.claim({ before, statusBaseBefore, handBack }) };
   } catch (err) {
-    logger.warn(`Hand-back check skipped for ticket ${before.id}: ${err.message}`);
+    logger.warn(`Back-from-team check skipped for ticket ${before.id}: ${err.message}`);
   }
+  const returned = handBack?.claimed === true;
 
   try {
     const { default: ownerAwayRerouteService } = await import('./ownerAwayRerouteService.js');
@@ -71,7 +75,7 @@ export async function afterRequesterReplyEvent({ before, statusBaseBefore = null
       },
       replyStamp: stamp,
       extra: extra || {},
-      ...(handBack ? { handBack: { teamLabel: handBack.teamLabel, handedOverAt: handBack.handedOverAt } } : {}),
+      ...(returned ? { handBack: { teamLabel: handBack.teamLabel, handedOverAt: handBack.handedOverAt } } : {}),
     });
   } catch (err) {
     logger.warn(`New-request follow-up skipped for ticket ${before.id}: ${err.message}`);

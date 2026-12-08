@@ -963,6 +963,9 @@ export async function emitTicketLifecycleNotifications({
   // to the requester side (notificationWorkflowEngine.recipientExclusions,
   // propose_reply).
   suppressRequesterMail = false,
+  // The technician a hand-back give-back went to: they get the hand-back
+  // alert, so the Teams "assigned" card for them is skipped (no duplicate).
+  handBackAlertTo = null,
   // Event-level actor kind for the status/assignment events (TU-10): native
   // callers pass the writer's kind; sync sources are 'freshservice'.
   actorKind = null,
@@ -1083,6 +1086,9 @@ export async function emitTicketLifecycleNotifications({
       }
     }
     if (suppressRequesterMail === true) event.extra = { ...(event.extra || {}), suppressRequesterMail: true };
+    if (handBackAlertTo && (event.type === 'ticket.assigned' || event.type === 'ticket.reassigned')) {
+      event.extra = { ...(event.extra || {}), handBackAlertTo: Number(handBackAlertTo) };
+    }
     emitted.push(event.type);
     // "Ticket ready" follows "Ticket arrived" (30 Sep 2026): only a ticket
     // whose arrival reached the workflows can become ready, with the same

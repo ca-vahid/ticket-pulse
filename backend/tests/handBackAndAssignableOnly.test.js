@@ -15,7 +15,7 @@ const prismaMock = {
   queueCardConfig: { findUnique: jest.fn() },
   ticketFormConfig: { findUnique: jest.fn() },
   customFieldDefinition: { findMany: jest.fn().mockResolvedValue([]) },
-  ticket: { create: jest.fn(), findFirst: jest.fn(), findUnique: jest.fn(), update: jest.fn(), count: jest.fn(), findMany: jest.fn(), groupBy: jest.fn() },
+  ticket: { create: jest.fn(), findFirst: jest.fn(), findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn(), count: jest.fn(), findMany: jest.fn(), groupBy: jest.fn() },
   competencyCategory: { findFirst: jest.fn(), findMany: jest.fn(), findUnique: jest.fn() },
   group: { findFirst: jest.fn(), findMany: jest.fn() },
   requester: { findUnique: jest.fn() },
@@ -178,14 +178,35 @@ describe('assignTicket — TP-born hand-back', () => {
     prismaMock.assignmentPipelineRun.findFirst.mockResolvedValue(null);
     const actor = { name: 'Ticket Pulse (hand-back)', email: null, role: 'automation', technicianId: null };
 
-    await ticketService.assignTicket(501, 1, 9, actor, { suppressRequesterMail: true, auditNote: 'Back from Example Solutions: Alex Example wrote to IT' });
+    prismaMock.ticket.updateMany.mockResolvedValue({ count: 1 });
 
+    await ticketService.assignTicket(501, 1, 9, actor, {
+      suppressRequesterMail: true, handBackAlertTo: 9, onlyIfUnassigned: true, auditNote: 'Back from Example Solutions: Alex Example wrote to IT',
+    });
+
+    expect(prismaMock.ticket.updateMany).toHaveBeenCalledWith({ where: { id: 501, assignedTechId: null }, data: { assignedTechId: 9 } });
     expect(lifecycle.emitTicketLifecycleNotifications).toHaveBeenCalledWith(expect.objectContaining({
-      allowNotificationWorkflows: true, suppressRequesterMail: true, upsertedTicket: expect.objectContaining({ assignedTechId: 9 }),
+      allowNotificationWorkflows: true, suppressRequesterMail: true, handBackAlertTo: 9, upsertedTicket: expect.objectContaining({ assignedTechId: 9 }),
     }));
     expect(ticketActivityCreate).toHaveBeenCalledWith(expect.objectContaining({
       activityType: 'assigned', details: expect.objectContaining({ toTechId: 9, note: 'Back from Example Solutions: Alex Example wrote to IT' }),
     }));
+  });
+
+  test('8 Dec 2026: onlyIfUnassigned — someone got the ticket first → nothing written, nothing fired, raced', async () => {
+    const { default: lifecycle } = await import('../src/services/ticketLifecycleNotificationService.js');
+    prismaMock.ticket.findFirst.mockResolvedValue({ ...tpTicket, assignedTechId: null, assignedTech: null, handedOverTo: null });
+    prismaMock.technician.findFirst.mockResolvedValue({ id: 9, name: 'Jordan Lee', freshserviceId: null, origin: 'local' });
+    prismaMock.ticket.updateMany.mockResolvedValue({ count: 0 });
+    const out = await ticketService.assignTicket(501, 1, 9, { name: 'Ticket Pulse (back from team)' }, { onlyIfUnassigned: true });
+    expect(out).toMatchObject({ changed: false, raced: true });
+    expect(prismaMock.ticket.update).not.toHaveBeenCalled();
+    expect(lifecycle.emitTicketLifecycleNotifications).not.toHaveBeenCalled();
+    // Already someone's when read: not even the conditional write.
+    prismaMock.ticket.updateMany.mockClear();
+    prismaMock.ticket.findFirst.mockResolvedValue({ ...tpTicket, assignedTechId: 12, handedOverTo: null });
+    expect(await ticketService.assignTicket(501, 1, 9, { name: 'Ticket Pulse (back from team)' }, { onlyIfUnassigned: true })).toMatchObject({ raced: true });
+    expect(prismaMock.ticket.updateMany).not.toHaveBeenCalled();
   });
 
   test('a bad reason is refused before anything changes', async () => {

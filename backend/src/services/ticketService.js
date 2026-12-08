@@ -1140,7 +1140,7 @@ class TicketService {
     };
   }
 
-  async _applyFsEditNatively(ticket, workspaceId, input = {}, actor, { allowAssignableOnly = false, assignableOnlyFact = false, notifyLifecycle = true, suppressRequesterMail = false } = {}) {
+  async _applyFsEditNatively(ticket, workspaceId, input = {}, actor, { allowAssignableOnly = false, assignableOnlyFact = false, notifyLifecycle = true, suppressRequesterMail = false, handBackAlertTo = null } = {}) {
     const numOrNull = (v) => (v === null || v === '' ? null : Number(v));
     const fields = {};
     if (input.priority !== undefined) fields.priority = Number(input.priority);
@@ -1187,6 +1187,7 @@ class TicketService {
       await step(['assignedTechId'], () => this.assignTicket(ticket.id, workspaceId, techId, actor, {
         handBack: input.handBack ?? null, allowAssignableOnly, ...(assignableOnlyFact ? { assignableOnlyFact: true } : {}), notifyLifecycle,
         ...(suppressRequesterMail ? { suppressRequesterMail: true } : {}),
+        ...(handBackAlertTo ? { handBackAlertTo } : {}),
       }));
     }
     if (input.status !== undefined) {
@@ -1618,7 +1619,7 @@ class TicketService {
     return results;
   }
 
-  async _notifyLifecycle(existingTicket, upsertedTicket, { allow = true, suppressRequesterAck = false, suppressRequesterMail = false, actorKind = null, actor = null } = {}) {
+  async _notifyLifecycle(existingTicket, upsertedTicket, { allow = true, suppressRequesterAck = false, suppressRequesterMail = false, handBackAlertTo = null, actorKind = null, actor = null } = {}) {
     await ticketLifecycleNotificationService.emitTicketLifecycleNotifications({
       existingTicket,
       upsertedTicket,
@@ -1631,6 +1632,8 @@ class TicketService {
       // this write still fires (webhooks, Teams, SSE, history, workflows), but
       // the workflows send nothing to the requester side.
       ...(suppressRequesterMail ? { suppressRequesterMail: true } : {}),
+      // The agent a hand-back went back to gets the hand-back alert, not a second generic Teams card.
+      ...(handBackAlertTo ? { handBackAlertTo } : {}),
       ...(actorKind ? { actorKind } : {}),
       ...(actor ? { actor: { name: actor.name || null, email: actor.email || null, technicianId: actor.technicianId ?? null } } : {}),
       // Personal API keys (4.4.05): the status webhook says the person resolved through their key.
@@ -5352,7 +5355,7 @@ class TicketService {
    * our row — an FS failure (or silent non-acceptance) changes NOTHING
    * locally, so the two systems can never diverge through this path.
    */
-  async updateFsTicket(ticketId, workspaceId, input, actor, { allowAssignableOnly = false, assignableOnlyFact = false, notifyLifecycle = true, auditDetails = null, handOver = false, suppressRequesterMail = false } = {}) {
+  async updateFsTicket(ticketId, workspaceId, input, actor, { allowAssignableOnly = false, assignableOnlyFact = false, notifyLifecycle = true, auditDetails = null, handOver = false, suppressRequesterMail = false, handBackAlertTo = null } = {}) {
     const ticket = await prisma.ticket.findFirst({
       where: { id: ticketId, workspaceId },
       include: TICKET_INCLUDE,
@@ -5366,7 +5369,7 @@ class TicketService {
     if (!(await this._fsBornWritable(ticket, workspaceId, 'writeback'))) {
       const adopted = await this._adoptForWrite(ticket, workspaceId, actor);
       if (!adopted) return this._importedLeftAsIs(ticket);
-      return this._applyFsEditNatively(adopted, workspaceId, input, actor, { allowAssignableOnly, assignableOnlyFact, notifyLifecycle, auditDetails, suppressRequesterMail });
+      return this._applyFsEditNatively(adopted, workspaceId, input, actor, { allowAssignableOnly, assignableOnlyFact, notifyLifecycle, auditDetails, suppressRequesterMail, handBackAlertTo });
     }
 
     const workspace = await this._getWorkspace(workspaceId);
@@ -5851,7 +5854,7 @@ class TicketService {
     // The workflow engine's writes pass notifyLifecycle:false — its standing rule that
     // workflow status writes never fire status_changed, so workflows cannot set each other off.
     if (notifyLifecycle && (changes.status || 'assignee' in changes || 'assignedTechId' in changes)) {
-      await this._notifyLifecycle(ticket, updated, { actorKind: resolvedByKindFromActor(actor), actor, ...(suppressRequesterMail ? { suppressRequesterMail: true } : {}) });
+      await this._notifyLifecycle(ticket, updated, { actorKind: resolvedByKindFromActor(actor), actor, ...(suppressRequesterMail ? { suppressRequesterMail: true } : {}), ...(handBackAlertTo ? { handBackAlertTo } : {}) });
     } else if (changes.status) {
       // A workflow's write-back tells no lifecycle listener (notifyLifecycle
       // false), so a close it makes ends the ticket's open approvals here
@@ -6274,7 +6277,7 @@ class TicketService {
     return { ...updated, displayRef: ticketDisplayRef(updated), changed: true };
   }
 
-  async assignTicket(ticketId, workspaceId, technicianId, actor, { fromFreshService = false, handBack: handBackInput = null, allowAssignableOnly = false, assignableOnlyFact = false, notifyLifecycle = true, handOver = null, refuseHandedOver = false, auditNote = null, suppressRequesterMail = false } = {}) {
+  async assignTicket(ticketId, workspaceId, technicianId, actor, { fromFreshService = false, handBack: handBackInput = null, allowAssignableOnly = false, assignableOnlyFact = false, notifyLifecycle = true, handOver = null, refuseHandedOver = false, auditNote = null, suppressRequesterMail = false, handBackAlertTo = null, onlyIfUnassigned = false } = {}) {
     const ticket = await this._requireNativeTicket(ticketId, workspaceId);
     const targetId = technicianId === null || technicianId === undefined ? null : Number(technicianId);
     // QA 10-16 item 1: a change from one person to another may carry the same
@@ -6307,6 +6310,15 @@ class TicketService {
     }
     if (ticket.assignedTechId === targetId) {
       return { ...ticket, displayRef: ticketDisplayRef(ticket), changed: false };
+    }
+    // onlyIfUnassigned (hand-back give-back, 8 Dec 2026): an automatic pick
+    // never takes a ticket from someone who got it meanwhile. The owner is
+    // claimed in ONE conditional write (WHERE assigned_tech_id IS NULL); a lost
+    // race changes nothing and says so.
+    if (onlyIfUnassigned && targetId !== null) {
+      if (ticket.assignedTechId) return { ...ticket, displayRef: ticketDisplayRef(ticket), changed: false, raced: true };
+      const claimed = await prisma.ticket.updateMany({ where: { id: ticket.id, assignedTechId: null }, data: { assignedTechId: targetId } });
+      if (!claimed?.count) return { ...ticket, displayRef: ticketDisplayRef(ticket), changed: false, raced: true };
     }
 
     const now = new Date();
@@ -6386,9 +6398,9 @@ class TicketService {
     if (notifyLifecycle) {
       // suppressRequesterMail (hand-back give-back): the events still fire; the
       // workflows they start send nothing to the requester side.
-      const quiet = suppressRequesterMail ? { suppressRequesterMail: true } : {};
+      const quiet = { ...(suppressRequesterMail ? { suppressRequesterMail: true } : {}), ...(handBackAlertTo ? { handBackAlertTo } : {}) };
       if (actor) await this._notifyLifecycle(ticket, updated, { actor, ...quiet });
-      else if (suppressRequesterMail) await this._notifyLifecycle(ticket, updated, quiet);
+      else if (Object.keys(quiet).length) await this._notifyLifecycle(ticket, updated, quiet);
       else await this._notifyLifecycle(ticket, updated);
     }
     this._broadcast(workspaceId, 'assignment', updated, { fromTechId: ticket.assignedTechId });

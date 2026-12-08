@@ -3,7 +3,7 @@ import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, test } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import HandBackMarker, { handBackWords } from './HandBackMarker';
-import { buildHistoryItems, handedBackDetail, handedBackSentence } from '../../utils/ticketHistory';
+import { buildHistoryItems, returnedFromTeamDetail, returnedFromTeamSentence } from '../../utils/ticketHistory';
 
 // 8 Dec 2026: the requester wrote to IT again on a ticket handed over to
 // another team; it reopened and came back. Invented people only.
@@ -40,25 +40,27 @@ describe('HandBackMarker (the header line)', () => {
   });
 });
 
-describe('Activity tab: handed_back', () => {
-  test('"Alex Example handed it back (wrote to IT)" with where it went', () => {
+describe('Activity tab: returned_from_team', () => {
+  test('"Alex Example wrote to IT again" with where it went (and the first row name still reads)', () => {
     const items = buildHistoryItems({
       activities: [{
-        id: 1, activityType: 'handed_back', performedBy: 'Alex Example', performedAt: HAND_BACK.at,
+        id: 1, activityType: 'returned_from_team', performedBy: 'Alex Example', performedAt: HAND_BACK.at,
         details: { teamLabel: 'Example Solutions', workspaceName: 'IT', outcome: 'assigned_back', assignedTechName: 'Jordan Lee', actorKind: 'system' },
       }],
     });
-    const row = items.find((i) => i.atype === 'handed_back');
-    expect(row).toMatchObject({ actor: 'Alex Example', verb: 'handed it back (wrote to IT)', detail: 'Back from Example Solutions · given back to Jordan Lee', machine: false });
+    const row = items.find((i) => i.atype === 'returned_from_team');
+    expect(row).toMatchObject({ actor: 'Alex Example', verb: 'wrote to IT again', detail: 'Back from Example Solutions · given back to Jordan Lee', machine: false });
   });
 
   test('the detail says why it did not go back', () => {
-    expect(handedBackSentence({})).toBe('handed it back (wrote to this team)');
-    expect(handedBackDetail({ teamLabel: 'Example Solutions', outcome: 'sent_for_assignment', notGivenBack: 'hander_away', handedOverByName: 'Jordan Lee' }))
+    expect(returnedFromTeamSentence({})).toBe('wrote to this team again');
+    const legacy = buildHistoryItems({ activities: [{ id: 3, activityType: 'handed_back', performedBy: 'Alex Example', performedAt: HAND_BACK.at, details: { teamLabel: 'Example Solutions', workspaceName: 'IT' } }] });
+    expect(legacy.find((i) => i.atype === 'handed_back')).toMatchObject({ verb: 'wrote to IT again', detail: 'Back from Example Solutions' });
+    expect(returnedFromTeamDetail({ teamLabel: 'Example Solutions', outcome: 'sent_for_assignment', notGivenBack: 'hander_away', handedOverByName: 'Jordan Lee' }))
       .toBe('Back from Example Solutions · sent for assignment (Jordan Lee is away)');
-    expect(handedBackDetail({ teamLabel: 'Example Solutions', outcome: 'sent_for_assignment', notGivenBack: 'hander_unknown' }))
+    expect(returnedFromTeamDetail({ teamLabel: 'Example Solutions', outcome: 'sent_for_assignment', notGivenBack: 'hander_unknown' }))
       .toBe('Back from Example Solutions · sent for assignment');
-    expect(handedBackDetail({ teamLabel: 'Example Solutions', outcome: 'sent_for_assignment', notGivenBack: 'hander_unknown', coordinatorsAlerted: 2 }))
+    expect(returnedFromTeamDetail({ teamLabel: 'Example Solutions', outcome: 'sent_for_assignment', notGivenBack: 'hander_unknown', coordinatorsAlerted: 2 }))
       .toBe('Back from Example Solutions · sent for assignment · coordinators told');
   });
 

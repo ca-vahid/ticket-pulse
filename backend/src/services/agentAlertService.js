@@ -644,7 +644,7 @@ class AgentAlertService {
     } catch { /* telemetry must not break delivery */ }
   }
 
-  // ---- hand-back alert (8 Dec 2026) -------------------------------------
+  // ---- back-from-team alert (8 Dec 2026; kind 'handback') -------------------------------------
 
   /**
    * "<Writer> wrote to IT again on <ref>, which you handed to <team> on
@@ -709,7 +709,7 @@ class AgentAlertService {
             to: [String(technician.email).toLowerCase()],
             subject: parts.emailSubject,
             html: parts.emailHtml,
-            label: 'hand-back alert',
+            label: 'back-from-team alert',
             replyTo: String(technician.email).toLowerCase(),
             mailboxTicket: { workspaceId: ticket.workspaceId, groupId: ticket.groupId ?? null, internalGroupId: ticket.internalGroupId ?? null },
           });

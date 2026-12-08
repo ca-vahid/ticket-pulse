@@ -39,7 +39,17 @@ import { normalizeSubmitRecommendationPayload } from './assignmentRecommendation
 
 const MAX_TURNS = 20;
 /** Re-assessments of an open ticket - never an intake settle (Auto-help integration W1). */
-const NON_INTAKE_SETTLE_TRIGGERS = Object.freeze(['priority_assessment_only', 'priority_changed']);
+// requester_reopen (8 Dec 2026): an old ticket a reply reopened is not a new
+// intake — no "Ticket intake settled", no Auto-help on it.
+const NON_INTAKE_SETTLE_TRIGGERS = Object.freeze(['priority_assessment_only', 'priority_changed', 'requester_reopen']);
+/**
+ * A requester reply reopened an old ticket and nobody has it (handBackService).
+ * The run is ASSIGNMENT-ONLY: it picks an owner; it never re-assesses priority
+ * or type, never marks or closes as noise, and writes a category only when the
+ * ticket has none. Never downgraded to classification-only in the queue.
+ */
+export const REQUESTER_REOPEN_TRIGGER = 'requester_reopen';
+const REQUESTER_REOPEN_SECTION = '\n\n## Reopened-ticket Assignment Mode\nThis is an existing ticket that a requester reply has just reopened; nobody owns it. Your job is to recommend who should own it now. Ticket Pulse will NOT change its category (unless it has none), priority or ticket type from this run, and will not treat it as noise: a real person wrote back. Read the latest requester reply as the current need.';
 const PRIORITY_ASSESSMENT_DISABLED_REASON = 'priority_assessment_disabled';
 const PRIORITY_WRITEBACK_DISABLED_REASON = 'priority_writeback_disabled';
 // Level match (26 Oct 2026): appended to the system prompt when the workspace
@@ -95,6 +105,9 @@ export function priorityWritebackSkipReasonForTrigger(triggerSource, assignmentC
   if (triggerSource === 'priority_changed') {
     return 'external_priority_change_reassessment_no_writeback';
   }
+  if (triggerSource === REQUESTER_REOPEN_TRIGGER) {
+    return 'requester_reopen_assignment_only';
+  }
   if (assignmentConfig?.priorityWritebackEnabled === false) {
     return PRIORITY_WRITEBACK_DISABLED_REASON;
   }
@@ -136,7 +149,7 @@ class AssignmentPipelineService {
     // handBackService): a run like a new ticket's, minus the new-ticket guards
     // (alert pairing, grouping, duplicate burst), which would read an old
     // ticket's subject and date as if it had just arrived.
-    const isRequesterReopen = triggerSource === 'requester_reopen';
+    const isRequesterReopen = triggerSource === REQUESTER_REOPEN_TRIGGER;
 
     if (signal?.aborted) {
       return { skipped: true, reason: 'cancelled_before_start' };
@@ -353,7 +366,8 @@ class AssignmentPipelineService {
         const queuedReason = this._buildAfterHoursQueuedReason(bh.reason || 'Outside business hours', reboundFrom);
         let run;
 
-        if (priorityAssessmentEnabled && assignmentConfig?.priorityAssessmentAfterHoursEnabled) {
+        // A requester-reopen run never re-assesses priority, by night either.
+        if (priorityAssessmentEnabled && assignmentConfig?.priorityAssessmentAfterHoursEnabled && !isRequesterReopen) {
           run = await this._runAfterHoursPriorityAssessmentAndQueue({
             ticketId,
             workspaceId,
@@ -685,8 +699,12 @@ class AssignmentPipelineService {
       // Uncategorized. Assignment is moot once someone owns the ticket, but the
       // category, priority and type are not: downgrade to the existing
       // classification-only mode instead of throwing the run away.
+      // A requester-reopen run is assignment-only: once someone has the ticket
+      // there is nothing left for it to do, and it must never turn into a
+      // classification run that re-reads an old ticket's category (8 Dec 2026).
       if (localBlocker.reason === 'Ticket already assigned to a technician'
         && run.triggerSource !== 'classification_only'
+        && run.triggerSource !== REQUESTER_REOPEN_TRIGGER
         && await this._autoCategorizeEnabled(ticket.workspaceId)) {
         return { valid: true, downgradeTo: 'classification_only', reason: localBlocker.reason };
       }
@@ -982,7 +1000,9 @@ class AssignmentPipelineService {
 
       try {
         logger.info('Queue drain: processing queued run', { runId: run.id, ticketId: run.ticketId, workspaceId });
-        await this._executeRun(run.id, run.ticketId, workspaceId, triggerSource, Date.now(), () => {}, null);
+        await this._executeRun(run.id, run.ticketId, workspaceId, triggerSource, Date.now(), () => {}, null, {
+          originalTriggerSource: run.triggerSource,
+        });
         processed++;
       } catch (error) {
         logger.error('Queue drain: run failed', { runId: run.id, error: error.message });
@@ -1019,7 +1039,10 @@ class AssignmentPipelineService {
     return this._executeRun(liveRunId, ticketId, workspaceId, triggerSource, Date.now(), () => {}, signal, { shadow: { model, provider } });
   }
 
-  async _executeRun(runId, ticketId, workspaceId, triggerSource, pipelineStart, emit, signal, { shadow = null } = {}) {
+  async _executeRun(runId, ticketId, workspaceId, triggerSource, pipelineStart, emit, signal, { shadow = null, originalTriggerSource = null } = {}) {
+    // Keyed on the trigger the run was QUEUED with too, so nothing that
+    // rewrites triggerSource on the way can lift the assignment-only rules.
+    const isRequesterReopen = triggerSource === REQUESTER_REOPEN_TRIGGER || originalTriggerSource === REQUESTER_REOPEN_TRIGGER;
     // Shadow mode (AI cost plan §5.1): the SAME prompt assembly, tools and
     // loop as a live run, on a named model, with every write swapped for a
     // no-op; the run returns its verdict before any decision is persisted.
@@ -1079,6 +1102,8 @@ class AssignmentPipelineService {
         systemPrompt += '\n\nFreshService priority changed outside Ticket Pulse. Treat that change as an escalation signal to consider, but still assess priority from the ticket evidence and explain whether the evidence supports the new FreshService priority. This reassessment is audit-only for FreshService native priority: the system will not write the assessed priority back to FreshService from this trigger.';
       }
     }
+
+    if (isRequesterReopen) systemPrompt += REQUESTER_REOPEN_SECTION;
 
     const workspace = await prisma.workspace.findUnique({
       where: { id: workspaceId },
@@ -1609,6 +1634,12 @@ class AssignmentPipelineService {
       // coordinator decides (QA 10-16 item 1).
       const escalationHeld = escalationGuard?.outcome === 'none_higher' && decision === 'auto_assigned';
       if (escalationHeld) decision = 'pending_review';
+      // Requester reopen (8 Dec 2026): a real person just wrote back, so a
+      // noise verdict is never applied — the run goes to review instead.
+      if (isRequesterReopen && decision === 'noise_dismissed') {
+        decision = 'pending_review';
+        logger.info('Pipeline: requester-reopen run - noise verdict not applied, held for review', { runId, ticketId, workspaceId });
+      }
 
       // Apply the never_noise veto: the dismissal becomes a pending review
       // with an explicit trace step so the run detail shows WHY the ticket
@@ -2046,11 +2077,16 @@ class AssignmentPipelineService {
         // when the workspace opted into the observation carve-out (accounting
         // wants AR tickets categorized while assignment stays mocked).
         if (observeApplyCategories) {
-          await this._persistInternalClassification(ticketId, workspaceId, recommendation, { triggerSource });
+          await this._persistInternalClassification(ticketId, workspaceId, recommendation, { triggerSource: isRequesterReopen ? REQUESTER_REOPEN_TRIGGER : triggerSource });
         }
         logger.info(`Pipeline: observe-only group — ${observeApplyCategories ? 'applied category only; ' : ''}skipped ${observeApplyCategories ? '' : 'classification/'}priority/type/noise ticket writes`, {
           runId, ticketId, workspaceId,
         });
+      } else if (recommendation && isRequesterReopen) {
+        // Assignment-only: a category only where the ticket has none; no
+        // priority, type or noise write (8 Dec 2026).
+        await this._persistInternalClassification(ticketId, workspaceId, recommendation, { triggerSource: REQUESTER_REOPEN_TRIGGER });
+        logger.info('Pipeline: requester-reopen run - priority/type/noise ticket writes skipped (assignment-only)', { runId, ticketId, workspaceId });
       } else if (recommendation) {
         await this._persistInternalClassification(ticketId, workspaceId, recommendation, { triggerSource });
         if (priorityAssessmentEnabled) {
@@ -2131,7 +2167,7 @@ class AssignmentPipelineService {
       // (after-hours priority-only) runs settle provisionally; the
       // business-hours run settles finally. Durable job first, then the
       // "Ticket intake settled" workflow trigger. Never fails the run.
-      if (recommendation && finalStatus === 'completed' && !NON_INTAKE_SETTLE_TRIGGERS.includes(triggerSource)) {
+      if (recommendation && finalStatus === 'completed' && !NON_INTAKE_SETTLE_TRIGGERS.includes(triggerSource) && !isRequesterReopen) {
         await this._emitIntakeSettled({
           ticketId,
           workspaceId,
@@ -2157,7 +2193,7 @@ class AssignmentPipelineService {
 
       if (recommendation && finalStatus === 'completed') {
         const priorityWritebackSkipReason = priorityAssessmentEnabled
-          ? priorityWritebackSkipReasonForTrigger(triggerSource, assignmentConfig)
+          ? priorityWritebackSkipReasonForTrigger(isRequesterReopen ? REQUESTER_REOPEN_TRIGGER : triggerSource, assignmentConfig)
           : PRIORITY_ASSESSMENT_DISABLED_REASON;
         if (priorityWritebackSkipReason) {
           await prisma.assignmentPipelineRun.update({
@@ -2191,7 +2227,7 @@ class AssignmentPipelineService {
           });
         }
 
-        if (recommendation.ticketType || recommendation.assessedTicketType) {
+        if (!isRequesterReopen && (recommendation.ticketType || recommendation.assessedTicketType)) {
           await freshServiceActionService.executeTicketTypeWriteback(
             runId,
             workspaceId,

@@ -7,7 +7,7 @@ import { formatDay } from './ticketUi';
  * handed over to another team, and it reopened. Same quiet line as the
  * hand-over marker it replaces while the ticket is open:
  *   "Back from Example Team · Alex Example wrote to IT on Dec 8"
- * `handBack` is the ticket payload's (newest handed_back row, only while it is
+ * `handBack` is the ticket payload's (newest returned_from_team row, only while it is
  * newer than the latest hand-over and the ticket is open). The hand-over
  * itself stays in the conversation as its own entry.
  */

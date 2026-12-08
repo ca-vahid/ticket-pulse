@@ -68,11 +68,11 @@ describe('sendHandBackAlert', () => {
     const out = await agentAlertService.sendHandBackAlert(INPUT);
     expect(out).toEqual({ sent: true, channels: { teams: true, email: true } });
     expect(teamsMock.sendAgentAlert).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 1, technician: JORDAN, url: 'https://tp.example.com/tickets/900' }));
-    expect(mailMock.sendTransactionalEmail).toHaveBeenCalledWith(expect.objectContaining({ to: ['jordan.lee@example.com'], replyTo: 'jordan.lee@example.com', label: 'hand-back alert' }));
+    expect(mailMock.sendTransactionalEmail).toHaveBeenCalledWith(expect.objectContaining({ to: ['jordan.lee@example.com'], replyTo: 'jordan.lee@example.com', label: 'back-from-team alert' }));
     const row = activityRepoMock.create.mock.calls[0][0];
     expect(row).toMatchObject({ ticketId: 900, activityType: 'alert_sent' });
     expect(row.details).toMatchObject({ kind: 'handback', technicianId: 7, handbackKey: 'entry:7001', channels: { sent: ['teams', 'email'], failed: [], queued: [] } });
-    expect(row.details.sentence).toBe('Hand-back alert sent to Jordan Lee by Teams and e-mail: they handed the ticket over, and it came back to them');
+    expect(row.details.sentence).toBe('Back-from-team alert sent to Jordan Lee by Teams and e-mail: they handed the ticket over, and it came back to them');
   });
 
   test('Teams off or not connected is not a channel; e-mail alone still goes', async () => {
@@ -105,7 +105,7 @@ describe('sendHandBackAlert', () => {
     expect(teamsMock.sendAgentAlert).not.toHaveBeenCalled();
     const details = activityRepoMock.create.mock.calls[0][0].details;
     expect(details).toMatchObject({ kind: 'handback', audience: 'coordinator', technicianId: null, handbackKey: 'entry:7001:coordinator:admin.one@example.com' });
-    expect(details.sentence).toMatch(/Hand-back alert sent to admin\.one@example\.com by e-mail: coordinator/);
+    expect(details.sentence).toMatch(/Back-from-team alert sent to admin\.one@example\.com by e-mail: coordinator/);
   });
 
   test('a failed send is recorded without the key, so a later copy may retry', async () => {

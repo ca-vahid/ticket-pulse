@@ -1,5 +1,5 @@
 /**
- * Hand-backs, and reopens nobody picks up (8 Dec 2026).
+ * Back from the other team, and reopens nobody picks up (8 Dec 2026).
  *
  * The case: an IT agent handed a ticket over to another team (closed,
  * unassigned, `handed_over_to` set). Days later the REQUESTER wrote to IT on
@@ -8,26 +8,37 @@
  * unassigned: the workflow tells only the assignee, and no assignment run
  * starts on a reopen.
  *
+ * Words: this is a ticket RETURNED FROM a team (history row
+ * `returned_from_team`). It is not an assignee's "hand-back" (an agent giving a
+ * ticket back to the queue, ticketHandBackService), which is another thing.
+ *
  * Owner decisions (8 Dec 2026):
- *  1. A hand-back (someone who is not the other team and not one of our agents
+ *  1. A return (someone who is not the other team and not one of our agents
  *     writes to us on a ticket whose hand-over was still in effect, and the
- *     ticket reopens) is recorded as a `handed_back` history row and goes back
- *     to the agent who handed it over, when they are active here and not away
- *     at the next working moment (assigneeAwayService, the pickers' rule).
- *     Otherwise it goes to the normal AI assignment run. The agent it went
- *     back to is alerted (agentAlertService.sendHandBackAlert), with the
- *     "Looks like a new request" reason when the reply reads as one. The
- *     give-back is a normal assignment for everything internal (ticket.assigned
- *     webhook, Teams card, SSE, history, workflows); only the workflows it
- *     starts are kept from mailing the requester side (suppressRequesterMail).
- *     When the agent cannot take it AND no AI run will assign it (pipeline
- *     off or dry-run), the workspace's coordinators (else its admins) get the
- *     same alert with "Nobody has it yet", once per message each.
+ *     ticket reopens) is recorded as a `returned_from_team` history row and
+ *     goes back to the agent who handed it over, when they are active here and
+ *     not away at the next working moment (assigneeAwayService, the pickers'
+ *     rule) — only if nobody has the ticket by then (one conditional write).
+ *     Otherwise it goes to the normal AI assignment run. The agent it went back
+ *     to is alerted (agentAlertService.sendHandBackAlert), with the "Looks like
+ *     a new request" reason when the reply reads as one. The give-back is a
+ *     normal assignment for everything internal (ticket.assigned webhook, SSE,
+ *     history, workflows); the workflows it starts keep the requester side out
+ *     of the mail they send at that moment (suppressRequesterMail), and the
+ *     generic Teams "assigned" card is skipped for that agent (they get the
+ *     alert instead). When the agent cannot take it AND no AI run will assign
+ *     it (pipeline off, dry-run, or auto-assign off), the workspace's
+ *     coordinators (else its active admins) get the same alert with "Nobody
+ *     has it yet", once per message each.
+ *     A reply that only answers the hand-over notice ("thanks, got it") counts
+ *     as a return too: the reopen workflow decided it reopens, and an open
+ *     ticket with nobody on it is exactly the gap this closes.
  *  2. Any reopen caused by a requester reply that leaves the ticket with no
- *     one assigned is sent to the assignment run (trigger 'requester_reopen'),
- *     once per reopen, under the workspace's pipeline settings (enabled,
- *     Shadow, auto-assign: runPipeline decides). Never for noise, grouped,
- *     merged or duplicate copies, or onboarding families.
+ *     one assigned is sent to the assignment run (trigger 'requester_reopen',
+ *     assignment-only: no category change unless it has none, no priority,
+ *     type or noise verdicts), once per reopen, under the workspace's pipeline
+ *     settings. Never for noise, grouped, merged or duplicate copies, or
+ *     onboarding families.
  *
  * Ordering. The reopen clears the marker inside the status write (whatever
  * reopened it). So the hand-over is read from what was true when the reply
@@ -35,44 +46,61 @@
  * the event's own ticket row (hydrated before the workflows ran) has it too.
  * When neither does (a FreshService copy that reopened before its reply
  * synced), the hand-over history row stands in, only for a reopen in the last
- * RECENT_REOPEN_MS that nobody has claimed. The work runs after the reopen
+ * RECENT_REOPEN_MS, done by a workflow or the FreshService sync (not a person),
+ * that nobody has claimed. The work runs after the reopen
  * (requesterReplyFollowUp, after the workflows; or the engine, for a reopen
  * that came after a Wait step).
+ *
+ * After a Wait step the event comes from the run's stored AUDIT copy, where
+ * e-mail-looking strings are '[redacted-email]' and fromEmail became
+ * hasFromEmail. So addresses are read from the database (the thread entry's
+ * actorEmail, the ticket's handed_over_by), never trusted from `extra`; a
+ * writer whose address cannot be read is unknown, and an unknown writer is
+ * never a return.
  *
  * Known gap (left as is, 8 Dec 2026): a FreshService-born ticket whose reopen
  * workflow waits (a Wait step) reopens through the FreshService write-back
  * (applyFsBornStatusWriteback → updateFsTicket), not the engine's own status
  * write, so the engine's after-Wait hook does not fire for it, and the first
- * pass found it still closed: no hand-back, no assignment run for that reply.
+ * pass found it still closed: no return, no assignment run for that reply.
  *
- * Duplicates. One hand-back per message (the history row is written before
- * anything else and checked first, by entry id and reply stamp) and one
- * assignment run per reopen (the row with the reply stamp, a row since the
- * reopen, the open-run check, runPipeline's own dedupe). An in-process set
- * covers two copies of one event at once. Never throws.
+ * Duplicates. ONE return per hand-over, across instances: an insert-if-absent
+ * claim on app_settings (unique key per ticket and hand-over time), taken
+ * before the new-request model call; a second reply gets no second row, alert
+ * or assignment. One assignment run per reopen (the row with the reply stamp,
+ * a row since the reopen, the open-run check, runPipeline's own dedupe). An
+ * in-process set covers two copies of one event at once. Never throws.
  */
 import prisma from './prisma.js';
 import logger from '../utils/logger.js';
 import { TICKET_ORIGIN, ticketDisplayRef } from '../utils/ticketOrigin.js';
-import { HANDED_BACK_ACTIVITY } from '../utils/handBackMarker.js';
+import { RETURNED_FROM_TEAM_ACTIVITY, RETURNED_ACTIVITY_TYPES } from '../utils/handBackMarker.js';
 
-export { HANDED_BACK_ACTIVITY };
+export { RETURNED_FROM_TEAM_ACTIVITY };
 export const REOPEN_ASSIGNMENT_ACTIVITY = 'reopen_sent_for_assignment';
 export const REOPEN_TRIGGER_SOURCE = 'requester_reopen';
-export const HAND_BACK_ACTOR = Object.freeze({ name: 'Ticket Pulse (hand-back)', email: null, role: 'automation', technicianId: null });
+export const HAND_BACK_ACTOR = Object.freeze({ name: 'Ticket Pulse (back from team)', email: null, role: 'automation', technicianId: null });
 /** The history fallback only trusts a reopen this recent. */
 export const RECENT_REOPEN_MS = 30 * 60 * 1000;
 /** Clock skew between the reply's own time and the reopen it caused. */
 const REPLY_BEFORE_REOPEN_SLACK_MS = 2 * 60 * 1000;
+/** Who may have done the reopen the history fallback trusts: automation, not a person. */
+const AUTOMATIC_REOPEN_KINDS = Object.freeze(['workflow', 'system', 'freshservice_sync', 'freshservice', 'reconcile']);
 const EXCERPT_CHARS = 300;
 const TERMINAL = ['Resolved', 'Closed'];
 const REMOVED = ['Deleted', 'Spam'];
 const MERGE_LINKS = ['duplicate_of', 'merged_into'];
 
 const soft = (fn, fallback = null) => Promise.resolve().then(fn).catch(() => fallback);
+/** A bare lower-case address, or '' (a redacted or missing value is ''). */
 export const bareEmail = (value) => {
-  const match = String(value || '').match(/[^\s<>"',;]+@[^\s<>"',;]+/);
+  const match = String(value || '').match(/[^\s<>"',;[\]]+@[^\s<>"',;[\]]+\.[^\s<>"',;[\]]+/);
   return match ? match[0].toLowerCase() : '';
+};
+/** A name that is not a redaction marker. */
+const plainName = (value) => {
+  const text = String(value || '').trim();
+  return text && !/\[redacted-/i.test(text) ? text : '';
 };
 /** "Mon 14 Dec" from 'yyyy-MM-dd' (a calendar day, no zone shift). */
 const calendarDay = (dateStr) => {
@@ -92,24 +120,33 @@ const iso = (value) => {
   return Number.isNaN(at.getTime()) ? null : at.toISOString();
 };
 
+/** The claim key: one return per ticket and hand-over (app_settings.key, VarChar(100)). */
+export function returnClaimKey(ticketId, handedOverAt) {
+  const at = handedOverAt ? new Date(handedOverAt).getTime() : NaN;
+  return `returned_from_team:t${Number(ticketId)}:${Number.isFinite(at) ? at : 'unknown'}`;
+}
+
 /**
  * The hand-over in effect when the reply arrived, from the event alone. Pure.
  * extra.handOverAtArrival (mail intake) first, then the event's ticket row
  * (only while it was closed: a hand-over whose close failed is not in effect).
+ * A redacted `by` never wins over the ticket's own handed_over_by.
  * { teamLabel, handedOverBy, handedOverAt, source } or null.
  */
 export function handOverFromEvent({ before = null, statusBaseBefore = null, extra = null } = {}) {
   const arrival = extra?.handOverAtArrival;
-  if (arrival && String(arrival.to || '').trim()) {
+  if (arrival && plainName(arrival.to)) {
     return {
-      teamLabel: String(arrival.to).trim(),
-      handedOverBy: arrival.by || before?.handedOverBy || null,
+      teamLabel: plainName(arrival.to),
+      handedOverBy: bareEmail(arrival.by) || bareEmail(before?.handedOverBy) || null,
       handedOverAt: iso(arrival.at) || iso(before?.handedOverAt),
       source: 'arrival',
     };
   }
   if (String(before?.handedOverTo || '').trim() && TERMINAL.includes(statusBaseBefore)) {
-    return { teamLabel: String(before.handedOverTo).trim(), handedOverBy: before.handedOverBy || null, handedOverAt: iso(before.handedOverAt), source: 'event_ticket' };
+    return {
+      teamLabel: String(before.handedOverTo).trim(), handedOverBy: bareEmail(before.handedOverBy) || null, handedOverAt: iso(before.handedOverAt), source: 'event_ticket',
+    };
   }
   return null;
 }
@@ -128,18 +165,19 @@ class HandBackService {
   }
 
   /**
-   * Was this reply a hand-back? Read-only. Call it with the event's ticket row
-   * (as it was before the workflows ran). Returns
+   * Was this reply a return from the other team? Read-only. Call it with the
+   * event's ticket row (as it was before the workflows ran). Returns
    * { teamLabel, handedOverBy, handedOverAt, source, writer: { email, name, kind }, entryId }
-   * or null: no hand-over in effect, or the writer is the other team or one of
-   * our agents (their mail is not the requester coming back).
+   * or null: no hand-over in effect, the writer is the other team or one of our
+   * agents, or the writer cannot be told (unknown writer → never a return).
    */
   async detect({ before = null, statusBaseBefore = null, extra = null, now = new Date() } = {}) {
     try {
       if (!before?.id || !before?.workspaceId) return null;
       const e = extra || {};
       if (e.isSurveyResponse === true || e.senderIsAgent === true || e.forwardedBy) return null;
-      const hand = handOverFromEvent({ before, statusBaseBefore, extra: e }) || await this._handOverFromHistory(before, now, e);
+      const entry = await this._replyEntry(before.id, e);
+      const hand = handOverFromEvent({ before, statusBaseBefore, extra: e }) || await this._handOverFromHistory(before, now, entry);
       if (!hand) return null;
       if (!hand.handedOverBy) {
         // Who handed it over is on the hand-over's own history row too.
@@ -148,26 +186,40 @@ class HandBackService {
           orderBy: { performedAt: 'desc' },
           select: { details: true },
         }));
-        hand.handedOverBy = over?.details?.actorEmail || null;
+        hand.handedOverBy = bareEmail(over?.details?.actorEmail) || null;
       }
-      const writer = await this._writer(before, e, hand);
+      const writer = await this._writer(before, e, hand, entry);
       if (!writer) return null;
-      return { ...hand, writer, entryId: e.entryId ?? null };
+      return { ...hand, writer, entryId: entry?.id ?? e.entryId ?? null };
     } catch (err) {
-      logger.warn(`Hand-back check failed for ticket ${before?.id} (non-fatal): ${err.message}`);
+      logger.warn(`Back-from-team check failed for ticket ${before?.id} (non-fatal): ${err.message}`);
       return null;
     }
+  }
+
+  /** The reply's thread entry (by entryId, else externalEntryId), or null. Addresses come from here. */
+  async _replyEntry(ticketId, extra = {}) {
+    const select = { id: true, occurredAt: true, actorEmail: true, actorName: true, authorType: true, rawPayload: true };
+    const id = Number(extra?.entryId);
+    if (Number.isInteger(id) && id > 0) {
+      const row = await soft(() => prisma.ticketThreadEntry.findFirst({ where: { id, ticketId: Number(ticketId) }, select }));
+      if (row) return row;
+    }
+    const ext = plainName(extra?.externalEntryId);
+    if (ext) return soft(() => prisma.ticketThreadEntry.findFirst({ where: { ticketId: Number(ticketId), externalEntryId: ext }, select }));
+    return null;
   }
 
   /**
    * The order-robust fallback: the marker is already gone (the reopen came
    * first), so the latest hand-over row stands in — only when the ticket
-   * reopened in the last RECENT_REOPEN_MS, after that hand-over, the reply
-   * itself was written before that reopen (it caused it: a reply that came
-   * after someone reopened the ticket by hand is not a hand-back), the
-   * hand-over really closed the ticket, and no hand-back has been recorded since.
+   * reopened in the last RECENT_REOPEN_MS, after that hand-over; the reopen
+   * was done by automation (a workflow, Ticket Pulse, the FreshService sync —
+   * not a person, who would have taken the ticket back themselves); the reply
+   * itself was written before that reopen (it caused it); the hand-over really
+   * closed the ticket; and no return has been recorded since.
    */
-  async _handOverFromHistory(before, now, extra = {}) {
+  async _handOverFromHistory(before, now, entry) {
     if (String(before.handedOverTo || '').trim()) return null;
     const row = await soft(() => prisma.ticket.findUnique({
       where: { id: Number(before.id) }, select: { handedOverTo: true, reopenedAt: true },
@@ -175,10 +227,6 @@ class HandBackService {
     if (!row || String(row.handedOverTo || '').trim() || !row.reopenedAt) return null;
     const reopenedAt = new Date(row.reopenedAt).getTime();
     if (!Number.isFinite(reopenedAt) || new Date(now).getTime() - reopenedAt > RECENT_REOPEN_MS) return null;
-    const entryWhere = extra?.entryId !== undefined && extra?.entryId !== null
-      ? { id: Number(extra.entryId), ticketId: Number(before.id) }
-      : (extra?.externalEntryId ? { ticketId: Number(before.id), externalEntryId: String(extra.externalEntryId) } : null);
-    const entry = entryWhere ? await soft(() => prisma.ticketThreadEntry.findFirst({ where: entryWhere, select: { occurredAt: true } })) : null;
     const wroteAt = entry?.occurredAt ? new Date(entry.occurredAt).getTime() : NaN;
     if (!Number.isFinite(wroteAt) || wroteAt > reopenedAt + REPLY_BEFORE_REOPEN_SLACK_MS) return null;
     const over = await soft(() => prisma.ticketActivity.findFirst({
@@ -190,47 +238,153 @@ class HandBackService {
     const d = over.details && typeof over.details === 'object' ? over.details : {};
     if (d.closed === false || d.markerCleared === true) return null;
     if (new Date(over.performedAt).getTime() > reopenedAt) return null;
+    if (!(await this._reopenedAutomatically(before, over.performedAt))) return null;
     const claimed = await soft(() => prisma.ticketActivity.findFirst({
-      where: { ticketId: Number(before.id), activityType: HANDED_BACK_ACTIVITY, performedAt: { gte: over.performedAt } },
+      where: { ticketId: Number(before.id), activityType: { in: [...RETURNED_ACTIVITY_TYPES] }, performedAt: { gte: over.performedAt } },
       select: { id: true },
     }));
     if (claimed) return null;
     return {
-      teamLabel: d.teamLabel || null, handedOverBy: d.actorEmail || null, handedOverAt: iso(over.performedAt), source: 'history',
+      teamLabel: d.teamLabel || null, handedOverBy: bareEmail(d.actorEmail) || null, handedOverAt: iso(over.performedAt), source: 'history',
     };
   }
 
-  /** Who wrote, and whether it counts: { email, name, kind } or null (the other team, or our agent). */
-  async _writer(before, extra, hand) {
-    const from = bareEmail(extra.from || extra.fromEmail);
-    const onBehalf = bareEmail(extra.onBehalfOf);
-    const requester = before.requester || (before.requesterId
+  /**
+   * Was the latest move back to an open status since `since` made by
+   * automation? The status history row says who: a workflow's update
+   * (workflow_updated_ticket, or status_changed with actorKind workflow /
+   * system) or the FreshService sync (actorKind freshservice_sync / reconcile)
+   * whose FreshService actor is not one of our agents. A person's reopen, or
+   * no row at all, is not trusted.
+   */
+  async _reopenedAutomatically(before, since) {
+    const rows = await soft(() => prisma.ticketActivity.findMany({
+      where: {
+        ticketId: Number(before.id),
+        activityType: { in: ['status_changed', 'workflow_updated_ticket', 'fs_write_back'] },
+        performedAt: { gte: new Date(since) },
+      },
+      orderBy: { performedAt: 'desc' },
+      take: 10,
+      select: { activityType: true, details: true },
+    }), []);
+    const { default: statusService } = await import('./statusService.js');
+    for (const r of rows || []) {
+      const d = r?.details && typeof r.details === 'object' ? r.details : {};
+      const to = d.newStatus || d.changes?.status?.to || null;
+      if (!to) continue;
+      const base = await soft(() => statusService.resolveBaseStatus(before.workspaceId, to));
+      if (!base || TERMINAL.includes(base)) continue; // not the reopen
+      if (r.activityType === 'workflow_updated_ticket') return true;
+      const kind = String(d.actorKind || '').toLowerCase();
+      if (!AUTOMATIC_REOPEN_KINDS.includes(kind)) return false;
+      if ((kind === 'freshservice_sync' || kind === 'freshservice') && d.actorFsId) {
+        const agent = await soft(() => prisma.technician.findFirst({
+          where: { workspaceId: Number(before.workspaceId), freshserviceId: BigInt(d.actorFsId) }, select: { id: true },
+        }));
+        if (agent) return false; // an agent reopened it in FreshService
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Who wrote, and whether it counts: { email, name, kind } or null (the other
+   * team, one of our agents, or nobody we can name). The address comes from the
+   * thread entry (actorEmail, its on-behalf-of); `extra` only when it carries a
+   * real address (never after a Wait, where it is redacted). An empty or
+   * non-address sender is UNKNOWN — never assumed to be the requester.
+   */
+  async _writer(before, extra, hand, entry = null) {
+    if (entry && entry.authorType === 'agent') return null;
+    const raw = entry?.rawPayload && typeof entry.rawPayload === 'object' ? entry.rawPayload : {};
+    const from = bareEmail(entry?.actorEmail) || bareEmail(extra.from) || bareEmail(extra.fromEmail);
+    const onBehalf = bareEmail(raw.onBehalfOf?.email) || bareEmail(extra.onBehalfOf);
+    const address = from || onBehalf;
+    if (!address) return null;
+    const requester = before.requester?.email !== undefined ? before.requester : (before.requesterId
       ? await soft(() => prisma.requester.findUnique({ where: { id: before.requesterId }, select: { name: true, email: true } }))
       : null);
     const requesterEmail = bareEmail(requester?.email);
     const isRequester = Boolean(requesterEmail) && (from === requesterEmail || onBehalf === requesterEmail);
-    const name = String(extra.fromName || '').trim() || (isRequester ? String(requester?.name || '').trim() : '') || from || 'The requester';
-    if (isRequester || !from) {
-      return { email: from || requesterEmail || null, name: name || 'The requester', kind: 'requester' };
-    }
+    const name = plainName(entry?.actorName) || plainName(extra.fromName) || (isRequester ? plainName(requester?.name) : '') || address;
+    if (isRequester) return { email: requesterEmail, name, kind: 'requester' };
     // The receiving team (its address, or a member on a ticket handed over to it).
     const { default: teamForwardService } = await import('./teamForwardService.js');
-    const partner = await soft(() => teamForwardService.partnerForTicketAddress(before.workspaceId, { handedOverTo: hand.teamLabel }, from));
+    const partner = await soft(() => teamForwardService.partnerForTicketAddress(before.workspaceId, { handedOverTo: hand.teamLabel }, address));
     if (partner) return null;
     // One of our own agents.
     const agent = await soft(() => prisma.technician.findFirst({
-      where: { workspaceId: Number(before.workspaceId), isActive: true, email: { equals: from, mode: 'insensitive' } },
+      where: { workspaceId: Number(before.workspaceId), isActive: true, email: { equals: address, mode: 'insensitive' } },
       select: { id: true },
     }));
     if (agent) return null;
-    return { email: from, name, kind: 'other' };
+    return { email: address, name, kind: 'other' };
+  }
+
+  /**
+   * The ticket now, if this reply reopened it and it is still open:
+   * { ticket } or { skipped }.
+   */
+  async _openAfterReopen(before, statusBaseBefore, hand) {
+    const ticket = await prisma.ticket.findFirst({
+      where: { id: Number(before.id), workspaceId: Number(before.workspaceId) },
+      select: {
+        id: true, workspaceId: true, origin: true, nativeNumber: true, freshserviceTicketId: true, subject: true, status: true,
+        assignedTechId: true, isNoise: true, noiseRuleMatched: true, triageMode: true, reopenedAt: true, handedOverTo: true,
+        groupId: true, internalGroupId: true,
+      },
+    });
+    if (!ticket) return { skipped: 'ticket_not_found' };
+    const { default: statusService } = await import('./statusService.js');
+    const baseNow = await soft(() => statusService.resolveBaseStatus(ticket.workspaceId, ticket.status));
+    if (!baseNow || TERMINAL.includes(baseNow) || REMOVED.includes(ticket.status)) return { skipped: 'not_open' };
+    // The reply reopened it (the history fallback is itself a recent reopen).
+    const reopened = TERMINAL.includes(statusBaseBefore) || hand?.source === 'history';
+    if (!reopened) return { skipped: 'not_a_reopen' };
+    return { ticket };
+  }
+
+  /**
+   * Claim this return: ONE per ticket and hand-over, across instances. An
+   * insert into app_settings under returnClaimKey (its unique key) — a second
+   * reply, or a second instance, loses the insert. Only when the ticket is
+   * open after this reply reopened it. Call before the new-request model call.
+   * Returns true (ours), false (already claimed by another reply or
+   * instance), or null (not claimed: the ticket is not open after a reopen,
+   * or the claim could not be written — handled as a plain reopen, never as a
+   * second return).
+   */
+  async claim({ before = null, statusBaseBefore = null, handBack = null, now = new Date() } = {}) {
+    if (!before?.id || !handBack) return null;
+    try {
+      const open = await this._openAfterReopen(before, statusBaseBefore, handBack);
+      if (!open.ticket) return null;
+      await prisma.appSettings.create({
+        data: {
+          key: returnClaimKey(before.id, handBack.handedOverAt),
+          value: JSON.stringify({ ticketId: Number(before.id), entryId: handBack.entryId ?? null, claimedAt: new Date(now).toISOString() }),
+          description: 'Back from the other team: one return per hand-over (handBackService)',
+        },
+      });
+      return true;
+    } catch (err) {
+      if (err?.code === 'P2002') {
+        logger.info(`Ticket ${before.id}: a return for this hand-over is already handled; this reply adds nothing`);
+        return false;
+      }
+      logger.warn(`Ticket ${before.id}: return claim not written (${err.message}); handled as a plain reopen`);
+      return null;
+    }
   }
 
   /**
    * After a requester reply reopened a ticket (the workflows ran). Never
-   * throws. `handBack` = detect()'s answer (detected here when undefined);
-   * `newRequest` = the new-request check's answer; `ownerAway` = the
-   * owner-away reroute's answer (it already sent the ticket for assignment).
+   * throws. `handBack` = detect()'s answer (detected here when undefined),
+   * with `claimed` when the caller already claimed it; `newRequest` = the
+   * new-request check's answer; `ownerAway` = the owner-away reroute's answer
+   * (it already sent the ticket for assignment).
    */
   async afterReplyReopen({
     before = null, statusBaseBefore = null, stamp = null, extra = null, handBack, newRequest = null, ownerAway = null, now = new Date(),
@@ -243,24 +397,18 @@ class HandBackService {
     if (this._inFlight.has(ticketId)) return { skipped: 'in_progress' };
     this._inFlight.add(ticketId);
     try {
-      const hand = handBack === undefined ? await this.detect({ before, statusBaseBefore, extra: e, now }) : handBack;
-      const ticket = await prisma.ticket.findFirst({
-        where: { id: ticketId, workspaceId },
-        select: {
-          id: true, workspaceId: true, origin: true, nativeNumber: true, freshserviceTicketId: true, subject: true, status: true,
-          assignedTechId: true, isNoise: true, noiseRuleMatched: true, triageMode: true, reopenedAt: true, handedOverTo: true,
-          groupId: true, internalGroupId: true,
-        },
-      });
-      if (!ticket) return { skipped: 'ticket_not_found' };
-      const { default: statusService } = await import('./statusService.js');
-      const baseNow = await soft(() => statusService.resolveBaseStatus(workspaceId, ticket.status));
-      if (!baseNow || TERMINAL.includes(baseNow) || REMOVED.includes(ticket.status)) return { skipped: 'not_open' };
-      // The reply reopened it (the history fallback is itself a recent reopen).
-      const reopened = TERMINAL.includes(statusBaseBefore) || hand?.source === 'history';
-      if (!reopened) return { skipped: 'not_a_reopen' };
-      if (hand) return await this._handBack(ticket, hand, { stamp, extra: e, newRequest, now });
-      return await this._unassignedReopen(ticket, { stamp, ownerAway, now });
+      let hand = handBack === undefined ? await this.detect({ before, statusBaseBefore, extra: e, now }) : handBack;
+      if (hand && hand.claimed === undefined) {
+        hand = { ...hand, claimed: await this.claim({ before, statusBaseBefore, handBack: hand, now }) };
+      }
+      // Another reply (or instance) already handled this hand-over's return.
+      if (hand && hand.claimed === false) return { skipped: 'already_returned' };
+      // The claim could not be written: a plain reopen, never a second return.
+      if (hand && hand.claimed !== true) hand = null;
+      const open = await this._openAfterReopen(before, statusBaseBefore, hand);
+      if (!open.ticket) return { skipped: open.skipped };
+      if (hand) return await this._handBack(open.ticket, hand, { stamp, extra: e, newRequest, now });
+      return await this._unassignedReopen(open.ticket, { stamp, ownerAway, now });
     } catch (err) {
       logger.warn(`Reopen follow-up failed for ticket ${ticketId} (non-fatal): ${err.message}`);
       return { skipped: 'error', error: err.message };
@@ -269,10 +417,10 @@ class HandBackService {
     }
   }
 
-  /** A history row of `type` for this reply already (by entry id or reply stamp)? */
-  async _alreadyFor(ticketId, type, { entryId = null, stamp = null, since = null } = {}) {
+  /** A history row of these types for this reply already (by entry id or reply stamp)? */
+  async _alreadyFor(ticketId, types, { entryId = null, stamp = null, since = null } = {}) {
     const rows = await soft(() => prisma.ticketActivity.findMany({
-      where: { ticketId, activityType: type, performedAt: { gte: new Date(Date.now() - 30 * 86400e3) } },
+      where: { ticketId, activityType: { in: [].concat(types) }, performedAt: { gte: new Date(Date.now() - 30 * 86400e3) } },
       orderBy: { id: 'desc' },
       take: 20,
       select: { performedAt: true, details: true },
@@ -307,10 +455,35 @@ class HandBackService {
     return { tech };
   }
 
+  /**
+   * Give it back: the normal assignment path, only while nobody has the
+   * ticket (one conditional write for a Ticket Pulse ticket; a fresh read just
+   * before the FreshService write for a FreshService one). Every internal
+   * signal fires; the workflows it starts keep the requester side out of the
+   * mail they send at that moment, and the Teams "assigned" card is skipped for
+   * this agent (they get the alert). Returns 'assigned' | 'raced'.
+   */
+  async _giveBack(ticket, tech, note) {
+    const { default: ticketService } = await import('./ticketService.js');
+    const quiet = { suppressRequesterMail: true, handBackAlertTo: tech.id };
+    if (ticket.origin === TICKET_ORIGIN.TICKETPULSE) {
+      const res = await ticketService.assignTicket(ticket.id, ticket.workspaceId, tech.id, HAND_BACK_ACTOR, {
+        ...quiet, onlyIfUnassigned: true, auditNote: note,
+      });
+      return res?.raced ? 'raced' : 'assigned';
+    }
+    const fresh = await prisma.ticket.findUnique({ where: { id: ticket.id }, select: { assignedTechId: true } });
+    if (fresh?.assignedTechId) return 'raced';
+    await ticketService.updateFsTicket(ticket.id, ticket.workspaceId, { assignedTechId: tech.id }, HAND_BACK_ACTOR, {
+      ...quiet, auditDetails: { note },
+    });
+    return 'assigned';
+  }
+
   async _handBack(ticket, hand, { stamp, extra, newRequest, now }) {
     const ref = ticketDisplayRef(ticket);
     const entryId = hand.entryId ?? extra.entryId ?? null;
-    if (await this._alreadyFor(ticket.id, HANDED_BACK_ACTIVITY, { entryId, stamp })) return { handBack: true, skipped: 'duplicate' };
+    if (await this._alreadyFor(ticket.id, RETURNED_ACTIVITY_TYPES, { entryId, stamp })) return { handBack: true, skipped: 'duplicate' };
     const workspaceName = await this._workspaceName(ticket.workspaceId);
     const hander = await this._handerFor(ticket.workspaceId, hand.handedOverBy);
     const note = handBackNote({ teamLabel: hand.teamLabel, writerName: hand.writer.name, workspaceName });
@@ -319,11 +492,11 @@ class HandBackService {
     else if (hander.reason) plan = 'sent_for_assignment';
     else plan = 'assigned_back';
 
-    // The record comes first: it is also the once-per-message marker.
+    // The record comes before any change: it is also the once-per-message marker.
     const { default: ticketActivityRepository } = await import('./ticketActivityRepository.js');
     const row = await ticketActivityRepository.create({
       ticketId: ticket.id,
-      activityType: HANDED_BACK_ACTIVITY,
+      activityType: RETURNED_FROM_TEAM_ACTIVITY,
       performedBy: hand.writer.name,
       performedAt: now,
       details: {
@@ -352,22 +525,18 @@ class HandBackService {
     const out = { handBack: true, outcome: plan, ...(hander.reason ? { notGivenBack: hander.reason } : {}) };
     if (plan === 'assigned_back') {
       try {
-        const { default: ticketService } = await import('./ticketService.js');
-        // The normal assignment path. Every internal signal still fires (the
-        // ticket.assigned webhook, the Teams assignment card, SSE, history,
-        // workflows); suppressRequesterMail only keeps the workflows it starts
-        // from mailing the requester side about it.
-        if (ticket.origin === TICKET_ORIGIN.TICKETPULSE) {
-          await ticketService.assignTicket(ticket.id, ticket.workspaceId, hander.tech.id, HAND_BACK_ACTOR, { suppressRequesterMail: true, auditNote: note });
+        const done = await this._giveBack(ticket, hander.tech, note);
+        if (done === 'raced') {
+          // Somebody took it meanwhile: theirs. Nothing moved, nobody alerted.
+          out.outcome = 'already_assigned';
+          out.raced = true;
+          await setOutcome({ outcome: 'already_assigned', raced: true });
         } else {
-          await ticketService.updateFsTicket(ticket.id, ticket.workspaceId, { assignedTechId: hander.tech.id }, HAND_BACK_ACTOR, {
-            suppressRequesterMail: true, auditDetails: { note },
-          });
+          out.assignedTechId = hander.tech.id;
+          await setOutcome({ outcome: 'assigned_back', assignedTechId: hander.tech.id, assignedTechName: hander.tech.name || null });
         }
-        out.assignedTechId = hander.tech.id;
-        await setOutcome({ outcome: 'assigned_back', assignedTechId: hander.tech.id, assignedTechName: hander.tech.name || null });
       } catch (err) {
-        logger.warn(`${ref}: hand-back could not go back to ${hander.tech.name || hander.tech.id} (${err.message}); sending it for assignment`);
+        logger.warn(`${ref}: return could not go back to ${hander.tech.name || hander.tech.id} (${err.message}); sending it for assignment`);
         out.outcome = 'sent_for_assignment';
         out.assignFailed = err.message;
         out.notGivenBack = 'assign_failed';
@@ -378,8 +547,9 @@ class HandBackService {
       const run = never ? { outcome: never, live: false } : await this._queueForAssignment(ticket);
       out.assignment = run.outcome;
       // Nobody will have it: the agent cannot take it, and no AI run will
-      // assign it (pipeline off, dry-run, or no run started). The workspace's
-      // coordinators (else its admins) are told instead, once per message.
+      // assign it (pipeline off, dry-run, auto-assign off — the review queue —
+      // or no run started). The workspace's coordinators (else its admins) are
+      // told instead, once per message.
       const willAssign = run.live === true && ['queued', 'open_run_exists'].includes(run.outcome);
       if (!willAssign) {
         out.coordinators = await this._alertCoordinators(ticket, hand, {
@@ -406,11 +576,11 @@ class HandBackService {
       });
     }
     this._broadcast(ticket);
-    logger.info(`${ref}: handed back by ${hand.writer.kind} ${hand.writer.email || hand.writer.name} (was with ${hand.teamLabel}); ${out.outcome}${out.notGivenBack ? ` (${out.notGivenBack})` : ''}`);
+    logger.info(`${ref}: back from ${hand.teamLabel} (${hand.writer.kind} wrote); ${out.outcome}${out.notGivenBack ? ` (${out.notGivenBack})` : ''}`);
     return out;
   }
 
-  /** What every hand-back alert says (the hander's and the coordinators'). */
+  /** What every return alert says (the agent's and the coordinators'). */
   async _alertBody(ticket, hand, { entryId, newRequest, workspaceName }) {
     const text = await this._entryText(ticket.id, entryId);
     const { replyExcerpt } = await import('./handOverReplyNoticeService.js');
@@ -440,8 +610,9 @@ class HandBackService {
    * (workspaceCoordinatorService — the same list urgent response and group
    * coordination fall back to), else the workspace's admins (workspace_access
    * role admin, as the Auto-help and report mails find them). Active
-   * technicians only for coordinators; an admin without a technician row here
-   * gets the e-mail alone. The agent who could not take it is left out.
+   * technicians only: an admin whose technician row here is inactive is left
+   * out; an admin with no technician row here gets the e-mail alone. The agent
+   * who could not take it is left out.
    * [{ id|null, name|null, email }]
    */
   async _coordinatorRecipients(workspaceId, { exclude = null } = {}) {
@@ -465,14 +636,20 @@ class HandBackService {
     const emails = [...new Set((admins || []).map((a) => bareEmail(a.email)).filter(Boolean))];
     if (!emails.length) return [];
     const techs = await soft(() => prisma.technician.findMany({
-      where: { workspaceId: ws, isActive: true, email: { in: emails, mode: 'insensitive' } },
-      select: { id: true, name: true, email: true },
+      where: { workspaceId: ws, email: { in: emails, mode: 'insensitive' } },
+      select: { id: true, name: true, email: true, isActive: true },
     }), []);
     const byEmail = new Map((techs || []).map((t) => [bareEmail(t.email), t]));
-    return keep(emails.map((email) => byEmail.get(email) || { id: null, name: null, email }));
+    const people = [];
+    for (const email of emails) {
+      const tech = byEmail.get(email);
+      if (tech && tech.isActive !== true) continue; // an inactive agent is not told
+      people.push(tech ? { id: tech.id, name: tech.name, email: tech.email } : { id: null, name: null, email });
+    }
+    return keep(people);
   }
 
-  /** The hand-back alert to the coordinators (else admins), "Nobody has it yet". Once per message per person. */
+  /** The return alert to the coordinators (else admins), "Nobody has it yet". Once per message per person. */
   async _alertCoordinators(ticket, hand, {
     entryId, stamp, newRequest, workspaceName, now, rowId, handerName, whyNotHander, handerEmail,
   }) {
@@ -542,15 +719,18 @@ class HandBackService {
   /**
    * One assignment run, like a new ticket's (runPipeline: business hours,
    * Shadow and auto-assign are the workspace's own). Not awaited: a run in
-   * business hours calls the model. { outcome }.
+   * business hours calls the model. { outcome, live } — `live` = the run can
+   * really give the ticket an owner: the pipeline is on, not in dry-run, and
+   * auto-assign is on (otherwise it only lands in the review queue).
    */
   async _queueForAssignment(ticket) {
     try {
       const { default: assignmentRepository } = await import('./assignmentRepository.js');
       const cfg = await assignmentRepository.getConfig(ticket.workspaceId);
       if (!cfg?.isEnabled) return { outcome: 'pipeline_disabled', live: false };
-      // Dry-run (dryRunMode, on unless switched off) decides but never applies the assignment.
-      const live = cfg.dryRunMode === false;
+      // Dry-run (dryRunMode, on unless switched off) decides but never applies;
+      // auto-assign off parks the pick in the review queue for a person.
+      const live = cfg.dryRunMode === false && cfg.autoAssign === true;
       const open = await assignmentRepository.getOpenPipelineRun(ticket.id);
       if (open) return { outcome: 'open_run_exists', runId: open.id, live };
       const { default: assignmentPipelineService } = await import('./assignmentPipelineService.js');
@@ -559,7 +739,7 @@ class HandBackService {
       return { outcome: 'queued', live };
     } catch (err) {
       logger.warn(`Reopen assignment run not started for ticket ${ticket.id}: ${err.message}`);
-      return { outcome: 'failed' };
+      return { outcome: 'failed', live: false };
     }
   }
 

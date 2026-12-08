@@ -740,6 +740,12 @@ class TeamsNotificationService {
 
     // Never about your own action.
     if ((actor.email && actor.email === lc(tech.email)) || (actor.technicianId && actor.technicianId === tech.id)) return;
+    // Hand-back give-back (8 Dec 2026): the agent gets the hand-back alert
+    // (Teams and e-mail) for this same assignment — not a second, generic card.
+    if (eventKey === 'assigned' && Number(ctx.event?.extra?.handBackAlertTo) === Number(tech.id)) {
+      await this._record({ ...base, status: 'skipped', reason: 'handback_alert', summary });
+      return;
+    }
     if (eventKey === 'group_unassigned' && Number(ctx.ticket.priority || 0) < Number(prefs.options.groupMinPriority || 3)) return;
 
     const mute = await prisma.ticketNotificationMute.findUnique({ where: { technicianId_ticketId: { technicianId: tech.id, ticketId: ctx.ticket.id } } }).catch(() => null);

@@ -1,13 +1,20 @@
 /**
- * The ticket page's hand-back line (8 Dec 2026): "Back from <team> · <writer>
- * wrote to IT on <date>", from the ticket's history rows. Pure, no imports:
- * safe in ticketService's detail read. The rows come from handBackService.
+ * The ticket page's "back from the other team" line (8 Dec 2026): "Back from
+ * <team> · <writer> wrote to IT on <date>", from the ticket's history rows.
+ * Pure, no imports: safe in ticketService's detail read. The rows come from
+ * handBackService.
+ *
+ * The history row is `returned_from_team` — not to be confused with an
+ * assignee's "hand-back" (an agent giving a ticket back to the queue). Rows
+ * written under the first name, `handed_back`, are still read.
  */
 
-export const HANDED_BACK_ACTIVITY = 'handed_back';
+export const RETURNED_FROM_TEAM_ACTIVITY = 'returned_from_team';
+export const LEGACY_RETURNED_ACTIVITY = 'handed_back';
+export const RETURNED_ACTIVITY_TYPES = Object.freeze([RETURNED_FROM_TEAM_ACTIVITY, LEGACY_RETURNED_ACTIVITY]);
 
 /**
- * The latest hand-back, while it is newer than the latest hand-over and the
+ * The latest return, while it is newer than the latest hand-over and the
  * ticket is open (not handed over again, not closed). `activities` are the
  * ticket's history rows in any order. Returns the line's facts or null.
  */
@@ -15,10 +22,10 @@ export function handBackFromActivities(activities = [], ticket = null, { closed 
   if (!ticket || closed || String(ticket.handedOverTo || '').trim()) return null;
   const rows = Array.isArray(activities) ? activities : [];
   const time = (a) => new Date(a?.performedAt).getTime() || 0;
-  const latest = (type) => rows.filter((a) => a?.activityType === type).sort((x, y) => time(y) - time(x))[0] || null;
-  const back = latest(HANDED_BACK_ACTIVITY);
+  const latest = (types) => rows.filter((a) => types.includes(a?.activityType)).sort((x, y) => time(y) - time(x))[0] || null;
+  const back = latest(RETURNED_ACTIVITY_TYPES);
   if (!back) return null;
-  const over = latest('handed_over');
+  const over = latest(['handed_over']);
   if (over && time(over) > time(back)) return null;
   const d = back.details && typeof back.details === 'object' ? back.details : {};
   return {
@@ -36,4 +43,4 @@ export function handBackFromActivities(activities = [], ticket = null, { closed 
   };
 }
 
-export default { HANDED_BACK_ACTIVITY, handBackFromActivities };
+export default { RETURNED_FROM_TEAM_ACTIVITY, LEGACY_RETURNED_ACTIVITY, RETURNED_ACTIVITY_TYPES, handBackFromActivities };

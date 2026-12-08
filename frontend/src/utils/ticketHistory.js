@@ -181,14 +181,18 @@ export function parseFsFeedLine(entry) {
 const IMPORTANCE = { status: 3, assignment: 3, created: 3, priority: 2, group: 2, ownership: 2, reopen: 3, note: 1, reply: 2, category: 1, accepted: 1, field: 1, due: 1, ai: 1, workflow: 0, system: 0, forward: 2, noise: 2, task: 1 };
 const TERMINAL = new Set(['resolved', 'closed']);
 
-/** The hand-back row's words (8 Dec 2026): "handed it back (wrote to IT)" after the writer's name. */
-export function handedBackSentence(d = {}) {
+/**
+ * A ticket back from the other team (8 Dec 2026, row returned_from_team; the
+ * first name handed_back is still read): "wrote to IT again" after the
+ * writer's name. Not an assignee's hand-back to the queue.
+ */
+export function returnedFromTeamSentence(d = {}) {
   const ws = String(d.workspaceName || '').trim();
-  return `handed it back (wrote to ${ws || 'this team'})`;
+  return `wrote to ${ws || 'this team'} again`;
 }
 
 /** "Back from Example Team · given back to Jordan Lee" / "· sent for assignment (Jordan Lee is away)". */
-export function handedBackDetail(d = {}) {
+export function returnedFromTeamDetail(d = {}) {
   const team = String(d.teamLabel || '').trim();
   const who = String(d.assignedTechName || d.handedOverByName || '').trim();
   const why = { hander_away: 'is away', hander_inactive: 'is not active here', hander_unknown: null, assign_failed: 'could not be assigned' }[d.notGivenBack];
@@ -364,11 +368,11 @@ export function buildHistoryItems({ activities = [], assignmentEpisodes = [], pi
       // The owner was away when the requester replied (13 Oct 2026): the ticket
       // went back for assignment. Worth seeing, so it is not folded as machine chatter.
       item = baseItem({ event: 'assignment', verb: 'sent the ticket back for assignment', from: d.technicianName || null, detail: d.note || null, importance: 3, machine: false });
-    } else if (t === 'handed_back') {
+    } else if (t === 'returned_from_team' || t === 'handed_back') {
       // 8 Dec 2026: the requester wrote to us again on a ticket handed over to
       // another team; it reopened and came back (to whoever handed it over, or
       // to the assignment run).
-      item = baseItem({ event: 'assignment', verb: handedBackSentence(d), detail: handedBackDetail(d), importance: 3, machine: false });
+      item = baseItem({ event: 'assignment', verb: returnedFromTeamSentence(d), detail: returnedFromTeamDetail(d), importance: 3, machine: false });
     } else if (t === 'reopen_sent_for_assignment') {
       // 8 Dec 2026: a reply reopened it with no one assigned; it went to the assignment run.
       item = baseItem({ event: 'assignment', verb: 'sent the reopened ticket for assignment', detail: d.note || null, importance: 2, machine: false });

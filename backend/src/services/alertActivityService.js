@@ -43,7 +43,7 @@ const KIND_WORDS = Object.freeze({
   custom: 'alert',
   // 8 Dec 2026: a requester wrote to the workspace again on a ticket the agent
   // had handed over to another team; it came back to them (handBackService).
-  handback: 'hand-back alert',
+  handback: 'back-from-team alert',
 });
 
 /** "e-mail", "e-mail and SMS", "e-mail, SMS and phone call". */
