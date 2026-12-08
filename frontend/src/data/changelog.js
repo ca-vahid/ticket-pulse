@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.4.57-preview';
+export const APP_VERSION = '4.4.58-preview';
 
 export const changelog = [
+  {
+    version: '4.4.58-preview',
+    date: 'December 7, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>Operational logs are kept for one year</strong> &mdash; a quiet nightly clean-up removes finished AI assignment, workflow, e-mail delivery and AI provider log entries older than a year, in small batches. Anything still in use or referenced by a ticket&rsquo;s history is never removed; long-kept records only lose their bulky AI transcript. Nothing is old enough yet: the first removals come in spring 2027.' },
+    ],
+  },
   {
     version: '4.4.57-preview',
     date: 'December 7, 2026',
