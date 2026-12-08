@@ -41,7 +41,8 @@ export const SIMILAR_MIN_QUERY_LENGTH = 3;
 // text-embedding-3-small at 256 dims, where short queries against ticket text
 // score lower than ticket-to-ticket pairs (the related-tickets card uses 0.5).
 // NEEDS TUNING against real queries once all history is embedded.
-export const SIMILAR_MIN_SCORE = 0.35;
+// Tuned 8 Dec 2026 on production IT data: real paraphrase matches scored 0.50-0.90, a nonsense query's best hit 0.41.
+export const SIMILAR_MIN_SCORE = 0.45;
 // Nearest neighbours fetched before the floor and the UI's de-duplication.
 export const SIMILAR_CANDIDATES = 25;
 // HNSW search breadth (pgvector default 40). Above SIMILAR_CANDIDATES, so the
