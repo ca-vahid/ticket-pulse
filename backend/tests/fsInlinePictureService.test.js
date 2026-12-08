@@ -13,10 +13,10 @@ const prismaMock = {
   $queryRawUnsafe: jest.fn(async (sql, ...p) => {
     sqlCalls.push(sql);
     if (/FROM tickets t\s+WHERE t.workspace_id = \$1/.test(sql)) {
-      const [ws, beforeId, floor, limit] = p;
+      const [ws, beforeId, floor, limit, scope] = p;
       const has = (t) => String(t.description || '').includes('attachment.freshservice.com/inline/attachment')
         || [...db.entries.values()].some((e) => e.ticketId === t.id && String(e.html || '').includes('attachment.freshservice.com/inline/attachment'));
-      return [...db.tickets.values()].filter((t) => t.workspaceId === ws && t.id < beforeId && t.id >= floor && has(t)).sort((a, b) => b.id - a.id).slice(0, limit).map((t) => ({ id: t.id, workspaceId: t.workspaceId }));
+      return [...db.tickets.values()].filter((t) => t.workspaceId === ws && t.id < beforeId && t.id >= floor && has(t) && (scope === 'noise') === Boolean(t.isNoise)).sort((a, b) => b.id - a.id).slice(0, limit).map((t) => ({ id: t.id, workspaceId: t.workspaceId }));
     }
     if (/FROM tickets WHERE id = \$1/.test(sql)) {
       const t = db.tickets.get(p[0]);
@@ -218,6 +218,17 @@ describe('the walk', () => {
     finalImport([{ workspaceId: 1, beforeId: 10, done: false }]);
     await svc.tick(NIGHT);
     expect(db.tickets.get(30).description).toContain('data-tp-picture=');
+  });
+
+  test('a noise lap rewrites only the tickets marked noise (7 Dec 2026)', async () => {
+    const st = await svc.arm([{ workspaceId: 1, scope: 'noise' }]);
+    expect(st.plan[0].scope).toBe('noise');
+    finalImport([{ workspaceId: 1, beforeId: 5, done: true, scope: 'noise' }]);
+    db.tickets.set(14, { id: 14, workspaceId: 1, description: img(4), isNoise: true });
+    db.tickets.set(13, { id: 13, workspaceId: 1, description: img(5) });
+    await svc.tick(NIGHT);
+    expect(db.tickets.get(14).description).toContain('data-tp-picture=');
+    expect(db.tickets.get(13).description).toBe(img(5));
   });
 
   test('a workspace finishes when the final import is done there, then the plan moves on', async () => {

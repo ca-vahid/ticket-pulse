@@ -126,7 +126,7 @@ const CANDIDATE_SQL = `
     AND t.id < $2 AND t.id >= $3
     AND t.origin = 'freshservice'
     AND t.status NOT IN ('Deleted', 'Spam')
-    AND t.is_noise IS NOT TRUE
+    AND (CASE WHEN $5 = 'noise' THEN t.is_noise IS TRUE ELSE t.is_noise IS NOT TRUE END)
     AND (t.description LIKE '%${MARK}%'
          OR EXISTS (SELECT 1 FROM ticket_thread_entries e WHERE e.ticket_id = t.id AND e.body_html LIKE '%${MARK}%'))
   ORDER BY t.id DESC
@@ -179,7 +179,11 @@ class FsInlinePictureService {
   }
 
   async arm(workspaceIds, { note = null } = {}) {
-    const plan = workspaceIds.map((workspaceId) => ({ workspaceId: Number(workspaceId), beforeId: null, done: false, totals: emptyTotals() }));
+    // An entry may be { workspaceId, scope: 'noise' }: follows the final import's noise lap (7 Dec 2026).
+    const plan = workspaceIds.map((entry) => {
+      const o = entry && typeof entry === 'object' ? entry : { workspaceId: entry };
+      return { workspaceId: Number(o.workspaceId), beforeId: null, scope: o.scope === 'noise' ? 'noise' : 'tickets', done: false, totals: emptyTotals() };
+    });
     const state = { plan, current: 0, done: false, armedAt: new Date().toISOString(), note };
     await this._save(state);
     return state;
@@ -318,7 +322,7 @@ class FsInlinePictureService {
     this.running = true;
     try {
       const beforeId = item.beforeId ?? 2147483647;
-      const rows = await prisma.$queryRawUnsafe(CANDIDATE_SQL, item.workspaceId, beforeId, floor, TICKETS_PER_TICK);
+      const rows = await prisma.$queryRawUnsafe(CANDIDATE_SQL, item.workspaceId, beforeId, floor, TICKETS_PER_TICK, item.scope === 'noise' ? 'noise' : 'tickets');
       if (!rows.length) {
         // Caught up with part 1 (floor > 0): wait for it to read more. Done only when part 1 is done here.
         if (floor > 0) return { skipped: 'waiting_for_final_import', workspaceId: item.workspaceId, floor };
