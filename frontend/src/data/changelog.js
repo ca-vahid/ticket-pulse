@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.4.65-preview';
+export const APP_VERSION = '4.4.66-preview';
 
 export const changelog = [
+  {
+    version: '4.4.66-preview',
+    date: 'December 8, 2026',
+    entries: [
+      { type: 'fixed', html: '<strong>Signature logos are kept</strong> &mdash; the small picture in an e-mail signature (the BGC logo, for example) was thrown away with tracking pixels, leaving a gap in the signature on the ticket, in the preview and in forwards. It now stays where the sender put it, at their size, inside the message; only invisible tracking pixels are dropped. It travels with the message when you forward or reply.' },
+    ],
+  },
   {
     version: '4.4.65-preview',
     date: 'December 8, 2026',

@@ -1517,6 +1517,24 @@ describe('helpdesk mailbox: pictures pasted into the mail', () => {
     expect(uploaded).toEqual(['picture-1-xyz987-image001.png', 'invoice.pdf']);
   });
 
+  test('a signature logo stays in place at the writer\'s size; a tracking dot is dropped (TP-15783)', async () => {
+    const logo = Buffer.alloc(3000, 7);
+    graphMock.getMessageAttachments.mockResolvedValue({ files: [
+      { name: 'image001.png', contentType: 'image/png', sizeBytes: logo.length, buffer: logo, contentId: 'sig@01DC', isInline: true },
+      { name: 'dot.gif', contentType: 'image/gif', sizeBytes: 43, buffer: Buffer.alloc(43), contentId: 'dot@01DC', isInline: true },
+    ], skipped: [] });
+    const sigBody = '<p>Thanks</p><img width="90" height="72" src="cid:sig@01DC" alt="BGC"><img width="1" height="1" src="cid:dot@01DC">';
+    expect(await mailboxIngestService.processEmail(front, { ...baseEmail, id: 'AAMkAD-sig001', internetMessageId: '<sig@example.com>', bodyHtml: sigBody, hasAttachments: true })).toBe('created');
+    const description = ticketServiceMock.createTicket.mock.calls[0][1].description;
+    expect(description).toContain(`src="data:image/png;base64,${logo.toString('base64')}" data-tp-logo="1"`);
+    expect(description).toContain('width="90" height="72"');
+    expect(description).not.toContain('cid:');
+    expect(description).not.toContain('dot.gif');
+    expect(description.match(/<img\b/g)).toHaveLength(1);
+    // Neither is stored as a file of its own.
+    expect(attachmentMock.upload).not.toHaveBeenCalled();
+  });
+
   test('a real attachment that Outlook gave a content id is kept (FS #251107: the invoice PDF was dropped)', async () => {
     const withCids = [
       ...files().slice(0, 3),
