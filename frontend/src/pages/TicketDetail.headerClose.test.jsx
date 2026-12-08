@@ -167,13 +167,16 @@ describe('Header Close (2 Oct 2026)', () => {
 
   // QA 10-09 #8: last of the everyday actions (only More follows), and an
   // outlined action like its neighbours rather than a filled green status.
-  test('comes at the end of the row, after Mark as noise and before More, as a plain outlined button', async () => {
+  // Dec 2026 header fold: Close (Reopen on a closed ticket) sits right after
+  // Edit, so the two never fold apart; More stays last.
+  test('comes right after Edit, before Mark as noise, as a plain outlined button', async () => {
     await ready();
     const row = screen.getByTestId('ticket-actions');
     const close = within(row).getByTestId('header-close');
     const buttons = within(row).getAllByRole('button');
-    expect(buttons.indexOf(close)).toBeGreaterThan(buttons.indexOf(within(row).getByRole('button', { name: 'Mark as noise' })));
-    expect(buttons.indexOf(close)).toBe(buttons.indexOf(within(row).getByTestId('more-actions')) - 1);
+    expect(buttons.indexOf(close)).toBeLessThan(buttons.indexOf(within(row).getByRole('button', { name: 'Mark as noise' })));
+    expect(buttons[buttons.indexOf(close) - 1]).toHaveTextContent('Edit');
+    expect(buttons[buttons.length - 1]).toBe(within(row).getByTestId('more-actions'));
     expect(close.className).toContain('border-border');
     expect(close.className).not.toMatch(/bg-emerald/);
   });

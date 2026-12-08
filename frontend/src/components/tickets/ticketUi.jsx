@@ -463,7 +463,7 @@ export function LinkedText({ text, className = '' }) {
   );
 }
 
-const STATE_CHIP_STYLES = {
+export const STATE_CHIP_STYLES = {
   new: { label: 'New', dot: 'bg-blue-500' },
   response_due: { label: 'Response due', dot: 'bg-amber-500' },
   requester_responded: { label: 'Requester replied', dot: 'bg-sky-500' },

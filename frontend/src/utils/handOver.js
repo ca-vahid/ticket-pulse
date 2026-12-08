@@ -131,9 +131,19 @@ export function handedOverLabel(ticket) {
   return team ? `Handed over to ${team}` : '';
 }
 
+/** "jane.doe-smith" → "Jane Doe-Smith" (an address's local part, read as a name). */
+function prettyLocalPart(local) {
+  return String(local || '')
+    .split(/[._]+/)
+    .filter(Boolean)
+    .map((w) => w.replace(/(^|-)([a-z])/g, (_m, dash, c) => `${dash}${c.toUpperCase()}`))
+    .join(' ');
+}
+
 /**
- * Who handed the ticket over, for the locked Assignee card: the technician's
- * name when the stored address is one of ours, else the part before the @.
+ * Who handed the ticket over, for the locked Assignee card and the header's
+ * hand-over line: the technician's name when the stored address is one of
+ * ours, else the part before the @ read as a name ("jane.doe" → "Jane Doe").
  */
 export function handedOverByName(by, technicians = []) {
   const raw = String(by || '').trim();
@@ -141,7 +151,7 @@ export function handedOverByName(by, technicians = []) {
   const email = raw.toLowerCase();
   const tech = (Array.isArray(technicians) ? technicians : []).find((t) => String(t?.email || '').toLowerCase() === email);
   if (tech?.name) return tech.name;
-  return raw.includes('@') ? raw.split('@')[0] : raw;
+  return raw.includes('@') ? (prettyLocalPart(raw.split('@')[0]) || raw.split('@')[0]) : raw;
 }
 
 /** The hand-over facts the Assignee slot needs, or null when the team still owns it. */

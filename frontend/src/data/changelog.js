@@ -1,6 +1,15 @@
-export const APP_VERSION = '4.4.60-preview';
+export const APP_VERSION = '4.4.61-preview';
 
 export const changelog = [
+  {
+    version: '4.4.61-preview',
+    date: 'December 7, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>A tidier ticket header on smaller screens</strong> &mdash; instead of wrapping onto extra rows, buttons that don&rsquo;t fit move into More (under &ldquo;Moved here at this width&rdquo;), and the ticket type and mirror details become quiet text on the created line. Edit and Close always stay; on a closed ticket that spot is Reopen.' },
+      { type: 'changed', html: '<strong>&ldquo;Pick up this ticket&rdquo; is now &ldquo;Assign to me&rdquo;</strong> &mdash; it moved from the header into the Assignee card (and the top of the phone assignee sheet), and it only shows on open, unassigned tickets that weren&rsquo;t handed over to another team.' },
+      { type: 'fix', html: '<strong>No more taking closed or handed-over tickets</strong> &mdash; Assign to me (in the preview and the phone swipe too) is no longer offered on closed, resolved, deleted or handed-over tickets, and the hand-over line shows the person&rsquo;s name instead of their e-mail address.' },
+    ],
+  },
   {
     version: '4.4.60-preview',
     date: 'December 7, 2026',

@@ -207,19 +207,20 @@ describe('QA 11-05 #7: the creation date leads, the number is quieter', () => {
 });
 
 describe('QA 11-05 review: the action row wraps cleanly', () => {
-  test('the divider and More wrap as one group; Mark as solution leaves the row below xl and sits under More', async () => {
+  // Dec 2026: the row folds by measurement (TicketDetail.headerFold.test.jsx);
+  // without a ResizeObserver (here) everything stays on one row, as before.
+  test('the divider and More stay one group; with nothing measured every button stays on the row', async () => {
     await renderAt(FROM);
     const more = screen.getByTestId('more-actions');
     const group = more.parentElement.parentElement;
     expect(group.querySelector('[aria-hidden="true"].w-px')).not.toBeNull();
     expect(group.className).toContain('inline-flex');
-    const rowSolution = within(screen.getByTestId('ticket-actions')).getAllByRole('button', { name: 'Mark as solution' })[0];
-    expect(rowSolution.className).toContain('hidden xl:inline-flex');
+    const actions = screen.getByTestId('ticket-actions');
+    expect(within(actions).getByRole('button', { name: 'Mark as solution' }).className).not.toMatch(/\bhidden\b/);
+    expect(within(actions).getByRole('button', { name: 'Mark as noise' }).className).not.toMatch(/\bhidden\b/);
+    expect(screen.getByTestId('ticket-action-row').className).toContain('flex-nowrap');
     fireEvent.click(more);
-    const phoneSection = screen.getByTestId('more-actions-phone');
-    expect(phoneSection.className).toContain('xl:hidden');
-    expect(within(phoneSection).getByRole('menuitem', { name: 'Mark as solution' }).className).not.toContain('sm:hidden');
-    expect(within(phoneSection).getByRole('menuitem', { name: /Mark as noise/ }).className).toContain('sm:hidden');
+    expect(screen.queryByTestId('more-actions-folded')).not.toBeInTheDocument();
   });
 });
 

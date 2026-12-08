@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  ArrowRight, Check, ChevronDown, Info, Loader2, Mail, MinusCircle, StickyNote, Wand2, X,
+  ArrowRight, Check, ChevronDown, ChevronRight, Info, Loader2, Mail, MinusCircle, StickyNote, Wand2, X,
 } from 'lucide-react';
 import { ticketsAPI } from '../../services/api';
 import { SafeHtml } from './ticketUi';
@@ -196,6 +196,57 @@ export function MacroMenu({ ticketId, onApplied, disabled = false }) {
         />
       )}
     </span>
+  );
+}
+
+/**
+ * Macros folded into the header's More menu (Dec 2026 header fold): a
+ * "Macros ›" item that opens the same list in place. Picking one hands the
+ * macro to `onPick` — the page closes More and shows MacroPreviewDialog, so
+ * the confirm survives the menu closing.
+ */
+export function MacroSubmenu({ onPick, itemClassName = '', disabled = false }) {
+  const [open, setOpen] = useState(false);
+  const [macros, setMacros] = useState(null);
+  useEffect(() => {
+    if (!open || macros) return;
+    ticketsAPI.macros().then((res) => setMacros(unwrap(res) || [])).catch(() => setMacros([]));
+  }, [open, macros]);
+  return (
+    <>
+      <button
+        type="button"
+        role="menuitem"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        disabled={disabled}
+        onClick={() => setOpen((v) => !v)}
+        data-testid="more-fold-macros"
+        className={itemClassName}
+      >
+        <Wand2 className="h-5 w-5 text-muted-foreground" aria-hidden="true" />
+        <span className="flex-1">Macros</span>
+        <ChevronRight className={`h-4 w-4 text-muted-foreground transition-transform motion-off:transition-none ${open ? 'rotate-90' : ''}`} aria-hidden="true" />
+      </button>
+      {open && (
+        <span role="menu" aria-label="Macros" className="ml-7 flex flex-col border-l border-border/60 pl-1.5">
+          {macros === null && <span className="px-2 py-1.5 text-xs text-muted-foreground/75">Loading…</span>}
+          {macros?.length === 0 && <span className="px-2 py-1.5 text-xs text-muted-foreground/75">No macros yet — admins create them in Settings → Macros.</span>}
+          {(macros || []).map((macro) => (
+            <button
+              key={macro.id}
+              type="button"
+              role="menuitem"
+              onClick={() => onPick?.(macro)}
+              className="tp-focus-ring w-full rounded-lg px-2 py-1.5 text-left hover:bg-violet-50 dark:hover:bg-violet-500/15"
+            >
+              <span className="block text-xs font-semibold text-foreground/85">{macro.name}</span>
+              {macro.description && <span className="block truncate text-[10px] text-muted-foreground/75">{macro.description}</span>}
+            </button>
+          ))}
+        </span>
+      )}
+    </>
   );
 }
 

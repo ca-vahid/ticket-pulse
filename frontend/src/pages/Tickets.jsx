@@ -26,6 +26,7 @@ import { boardColumnScopes, useBoardColumns } from '../components/tickets/boardC
 import MobileAssignSheet from '../components/tickets/MobileAssignSheet';
 import HandOverDialog from '../components/tickets/HandOverDialog';
 import { handOverHidesOtherTeams, pickerHandOverTeamsFrom, ticketMayHandOver } from '../utils/handOver';
+import { mayTakeTicket } from '../utils/assignToMe';
 import { OverridePromptToast, useOverridePrompt } from '../components/tickets/OverridePrompt';
 import { queueSearchToKeep, readQueueScroll, recallQueueScroll, recallQueueView, rememberQueueScroll, rememberQueueView, restoredQueueSearch } from '../utils/queueMemory';
 import { initialPull, stepPull, touchPull } from '../utils/pullToReveal';
@@ -2857,7 +2858,9 @@ export default function Tickets() {
                                 // Each has a visible twin: the Assign button, the status
                                 // control, and Select in the toolbar.
                                 const phoneActions = [
-                                  ...(myTechId && mobileAssignable && !resolvedLike && !removedLike && ticket.assignedTechId !== myTechId
+                                  // Dec 2026: may still take it from someone else, but never a closed,
+                                  // resolved, removed or handed-over ticket (utils/assignToMe).
+                                  ...(mayTakeTicket({ ticket, canWrite: mobileAssignable, technicianId: myTechId, statusDefs })
                                     ? [{ key: 'mine', label: 'Mine', Icon: Hand, tone: 'blue', onClick: () => phonePickUp(ticket, fsRowEditable) }] : []),
                                   ...(mobileAssignable && !resolvedLike && !removedLike && !ticket.parkedUntil
                                     ? [{ key: 'resolve', label: 'Resolve', Icon: CheckCheck, tone: 'emerald', onClick: () => phoneResolve(ticket, fsRowEditable) }] : []),

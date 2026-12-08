@@ -347,9 +347,12 @@ describe('QA 12-07 #2: the header is shorter', () => {
     expect(type).toHaveAttribute('data-compact', 'true');
     expect(type.className).toContain('text-[11px]');
     expect(type.querySelector('.h-4.w-4')).not.toBeNull();
-    // The buttons keep their width; the chips wrap below instead.
+    // The buttons keep their width; the row never wraps (Dec 2026 fold).
     expect(actions.className).toContain('shrink-0');
-    const nav = within(chips).getByTestId('queue-nav');
+    expect(row.className).toContain('flex-nowrap');
+    // The pager ends the row, after the chips.
+    const nav = within(within(row).getByTestId('ticket-pager')).getByTestId('queue-nav');
+    expect(chips.compareDocumentPosition(nav) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(nav).toHaveTextContent('2 / 3');
     expect(within(nav).getByRole('button', { name: 'Previous ticket' })).toBeEnabled();
     fireEvent.click(within(nav).getByRole('button', { name: 'Next ticket' }));
