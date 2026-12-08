@@ -44,7 +44,9 @@ jest.unstable_mockModule('../src/services/ticketLifecycleNotificationService.js'
   emitTicketEvent: jest.fn(), default: { emitTicketEvent: jest.fn(), emitTicketLifecycleNotifications: jest.fn() },
 }));
 
-const { sanitizeWorkflowAuditPayload, withoutRequesterMailSuppression } = await import('../src/services/notificationWorkflowEngine.js');
+const {
+  sanitizeWorkflowAuditPayload, withoutRequesterMailSuppression, requesterMailSuppressedFor, markRetriedRequesterMailSuppression,
+} = await import('../src/services/notificationWorkflowEngine.js');
 const { default: handBackService } = await import('../src/services/handBackService.js');
 
 const HANDED_AT = '2026-12-02T19:00:00.000Z';
@@ -104,4 +106,22 @@ test('after a Wait the requester-mail suppression is dropped (later steps send n
   expect(withoutRequesterMailSuppression(ctx).event.extra).toEqual({ actorKind: 'system' });
   const plain = { event: { type: 'ticket.assigned', extra: { actorKind: 'system' } } };
   expect(withoutRequesterMailSuppression(plain)).toBe(plain);
+});
+
+test('a first-pass send that parks to be retried keeps the block when it runs again; later steps do not', () => {
+  const ctx = { event: { type: 'ticket.assigned', extra: { suppressRequesterMail: true } } };
+  const state = {};
+  expect(requesterMailSuppressedFor({ eventContext: ctx, state, nodeId: 'send', resumed: false })).toBe(true);
+  // The send parks for a retry (e.g. the Auto-help merge wait) in the first pass.
+  markRetriedRequesterMailSuppression(state, { __waitMinutes: 1, __retryNodeId: 'send' }, ctx, false);
+  expect(state.requesterMailSuppressedNodes).toEqual(['send']);
+  // Resumed: the context no longer carries the flag, the run state does — for that node only.
+  const resumedCtx = withoutRequesterMailSuppression(ctx);
+  expect(requesterMailSuppressedFor({ eventContext: resumedCtx, state, nodeId: 'send', resumed: true })).toBe(true);
+  expect(requesterMailSuppressedFor({ eventContext: resumedCtx, state, nodeId: 'later-send', resumed: true })).toBe(false);
+  // A plain Wait (no retry) marks nothing; a resumed pass never marks.
+  const plain = {};
+  markRetriedRequesterMailSuppression(plain, { __waitMinutes: 60 }, ctx, false);
+  markRetriedRequesterMailSuppression(plain, { __waitMinutes: 1, __retryNodeId: 'send' }, ctx, true);
+  expect(plain.requesterMailSuppressedNodes).toBeUndefined();
 });

@@ -15,7 +15,7 @@ const prismaMock = {
   workspace: { findUnique: jest.fn() },
   ticketLink: { findFirst: jest.fn() },
   ticketThreadEntry: { findFirst: jest.fn() },
-  appSettings: { create: jest.fn() },
+  appSettings: { create: jest.fn(), deleteMany: jest.fn(), findUnique: jest.fn() },
 };
 const statusServiceMock = { resolveBaseStatus: jest.fn() };
 const activityRepoMock = { create: jest.fn() };
@@ -45,7 +45,7 @@ jest.unstable_mockModule('../src/routes/sse.routes.js', () => ({ sseManager: { b
 
 const {
   default: service, handOverFromEvent, handBackFromActivities, RETURNED_FROM_TEAM_ACTIVITY, REOPEN_ASSIGNMENT_ACTIVITY, REOPEN_TRIGGER_SOURCE,
-  HAND_BACK_ACTOR, RECENT_REOPEN_MS, returnClaimKey, bareEmail,
+  HAND_BACK_ACTOR, RECENT_REOPEN_MS, CLAIM_GRACE_MS, returnClaimKey, bareEmail, giveBackResult,
 } = await import('../src/services/handBackService.js');
 
 const NOW = new Date('2026-12-08T18:00:00Z');
@@ -65,6 +65,7 @@ const OPEN_ROW = {
   assignedTechId: null, isNoise: false, noiseRuleMatched: null, triageMode: null, reopenedAt: NOW, handedOverTo: null, groupId: null, internalGroupId: null,
 };
 const JORDAN = { id: 7, name: 'Jordan Lee', email: 'jordan.lee@example.com', isActive: true };
+const OVER_ROW = { id: 4400, performedAt: new Date(HANDED_AT), performedBy: 'Jordan Lee', details: { teamLabel: 'Example Solutions', actorEmail: 'jordan.lee@example.com', closed: true } };
 const uniqueViolation = () => Object.assign(new Error('Unique constraint failed on the fields: (`key`)'), { code: 'P2002' });
 
 let order;
@@ -74,7 +75,8 @@ beforeEach(() => {
   statusServiceMock.resolveBaseStatus.mockImplementation(async (_ws, s) => ({ Open: 'Open', Closed: 'Closed', Resolved: 'Resolved' }[s] || 'Open'));
   prismaMock.ticket.findFirst.mockResolvedValue({ ...OPEN_ROW });
   prismaMock.ticket.findUnique.mockResolvedValue({ handedOverTo: null, reopenedAt: NOW, assignedTechId: null });
-  prismaMock.ticketActivity.findFirst.mockResolvedValue(null);
+  // The hand-over's own history row (its id keys the claim).
+  prismaMock.ticketActivity.findFirst.mockImplementation(async ({ where }) => (where.activityType === 'handed_over' ? { ...OVER_ROW } : null));
   prismaMock.ticketActivity.findMany.mockResolvedValue([]);
   prismaMock.ticketActivity.update.mockResolvedValue({});
   prismaMock.technician.findFirst.mockImplementation(async ({ where }) => {
@@ -85,9 +87,11 @@ beforeEach(() => {
   prismaMock.ticketLink.findFirst.mockResolvedValue(null);
   prismaMock.ticketThreadEntry.findFirst.mockResolvedValue({ ...ENTRY });
   prismaMock.appSettings.create.mockImplementation(async () => { order.push('claim'); return { id: 1 }; });
+  prismaMock.appSettings.deleteMany.mockResolvedValue({ count: 0 });
+  prismaMock.appSettings.findUnique.mockResolvedValue(null);
   activityRepoMock.create.mockImplementation(async (row) => { order.push(`activity:${row.activityType}`); return { id: 501, ...row }; });
   ticketServiceMock.assignTicket.mockImplementation(async () => { order.push('assign'); return { changed: true }; });
-  ticketServiceMock.updateFsTicket.mockImplementation(async () => { order.push('assign_fs'); return {}; });
+  ticketServiceMock.updateFsTicket.mockImplementation(async (_id, _ws, input) => { order.push('assign_fs'); return { id: 900, assignedTechId: input.assignedTechId }; });
   awayMock.forTechnician.mockResolvedValue(null);
   assignmentRepoMock.getConfig.mockResolvedValue({ isEnabled: true, dryRunMode: false, autoAssign: true });
   coordinatorsMock.getEffective.mockResolvedValue({ technicianIds: [], mode: 'first_available' });
@@ -214,14 +218,47 @@ describe('detect: order robustness (the marker cleared before the event read it)
 });
 
 describe('claim: one return per hand-over, across instances', () => {
-  const hand = { teamLabel: 'Example Solutions', handedOverAt: HANDED_AT, entryId: 7001 };
+  const hand = { teamLabel: 'Example Solutions', handedOverAt: HANDED_AT, handOverActivityId: 4400, entryId: 7001 };
+  // A tiny app_settings: its unique key makes a second insert fail (P2002).
+  const keys = new Set();
+  const realStore = () => {
+    keys.clear();
+    prismaMock.appSettings.create.mockImplementation(async ({ data }) => {
+      if (keys.has(data.key)) throw uniqueViolation();
+      keys.add(data.key);
+      return { id: keys.size, ...data };
+    });
+    prismaMock.appSettings.deleteMany.mockImplementation(async ({ where }) => {
+      const had = typeof where.key === 'string' && keys.delete(where.key);
+      return { count: had ? 1 : 0 };
+    });
+  };
 
-  test('an insert under a key of the ticket and the hand-over time; the second insert loses', async () => {
+  test('the key is the hand-over\'s own history row id (the marker time only when it has none); the second insert loses', async () => {
+    expect(returnClaimKey(900, hand)).toBe('returned_from_team:t900:h4400');
+    expect(returnClaimKey(900, { handedOverAt: HANDED_AT })).toBe(`returned_from_team:t900:at${Date.parse(HANDED_AT)}`);
     expect(await service.claim({ before: BEFORE, statusBaseBefore: 'Closed', handBack: hand, now: NOW })).toBe(true);
-    expect(prismaMock.appSettings.create).toHaveBeenCalledWith({ data: expect.objectContaining({ key: returnClaimKey(900, HANDED_AT) }) });
-    expect(returnClaimKey(900, HANDED_AT)).toBe(`returned_from_team:t900:${Date.parse(HANDED_AT)}`);
+    expect(prismaMock.appSettings.create).toHaveBeenCalledWith({ data: expect.objectContaining({ key: 'returned_from_team:t900:h4400' }) });
+    // Old claims are tidied away on each new one.
+    expect(prismaMock.appSettings.deleteMany).toHaveBeenCalledWith({ where: { key: { startsWith: 'returned_from_team:' }, updatedAt: { lt: expect.any(Date) } } });
     prismaMock.appSettings.create.mockRejectedValueOnce(uniqueViolation());
     expect(await service.claim({ before: BEFORE, statusBaseBefore: 'Closed', handBack: hand, now: NOW })).toBe(false);
+  });
+
+  test('reply A through the marker and reply B through the history fallback make ONE claim', async () => {
+    realStore();
+    const a = await service.detect({ before: BEFORE, statusBaseBefore: 'Closed', extra: EXTRA, now: NOW });
+    expect(a).toMatchObject({ source: 'event_ticket', handOverActivityId: 4400 });
+    expect(await service.claim({ before: BEFORE, statusBaseBefore: 'Closed', handBack: a, now: NOW })).toBe(true);
+
+    const cleared = { ...BEFORE, status: 'Open', handedOverTo: null, handedOverBy: null, handedOverAt: null };
+    prismaMock.ticketActivity.findMany.mockImplementation(async ({ where }) => (
+      Array.isArray(where.activityType?.in) && where.activityType.in.includes('status_changed')
+        ? [{ activityType: 'workflow_updated_ticket', details: { changes: { status: { to: 'Open' } } } }] : []));
+    const b = await service.detect({ before: cleared, statusBaseBefore: 'Open', extra: { ...EXTRA, entryId: 7002 }, now: NOW });
+    expect(b).toMatchObject({ source: 'history', handOverActivityId: 4400 });
+    expect(await service.claim({ before: cleared, statusBaseBefore: 'Open', handBack: b, now: NOW })).toBe(false);
+    expect([...keys]).toEqual(['returned_from_team:t900:h4400']);
   });
 
   test('never claimed for a ticket the reply left closed', async () => {
@@ -230,14 +267,53 @@ describe('claim: one return per hand-over, across instances', () => {
     expect(prismaMock.appSettings.create).not.toHaveBeenCalled();
   });
 
-  test('a second reply on the same hand-over: no second row, assignment or alert', async () => {
+  test('a second reply on the same hand-over, the return recorded: no second row, assignment or alert', async () => {
     prismaMock.appSettings.create.mockRejectedValue(uniqueViolation());
+    prismaMock.ticketActivity.findMany.mockImplementation(async ({ where }) => (
+      where.activityType?.in?.includes('returned_from_team') ? [{ details: { handOverActivityId: 4400 } }] : []));
     const out = await service.afterReplyReopen({ before: BEFORE, statusBaseBefore: 'Closed', stamp: 'reply:7002', extra: { ...EXTRA, entryId: 7002 }, now: NOW });
     expect(out).toEqual({ skipped: 'already_returned' });
     expect(activityRepoMock.create).not.toHaveBeenCalled();
     expect(ticketServiceMock.assignTicket).not.toHaveBeenCalled();
     expect(pipelineMock.runPipeline).not.toHaveBeenCalled();
     expect(alertMock.sendHandBackAlert).not.toHaveBeenCalled();
+  });
+
+  test('a second reply while the holder is still at work (fresh claim, no row yet) → nothing; a stale claim with no row → a plain reopen', async () => {
+    prismaMock.appSettings.create.mockRejectedValue(uniqueViolation());
+    prismaMock.appSettings.findUnique.mockResolvedValue({ value: JSON.stringify({ claimedAt: new Date(NOW.getTime() - 30e3).toISOString() }), updatedAt: NOW });
+    const args = { before: BEFORE, statusBaseBefore: 'Closed', stamp: 'reply:7002', extra: { ...EXTRA, entryId: 7002 }, now: NOW };
+    expect(await service.afterReplyReopen(args)).toEqual({ skipped: 'return_in_progress' });
+
+    prismaMock.appSettings.findUnique.mockResolvedValue({ value: JSON.stringify({ claimedAt: new Date(NOW.getTime() - CLAIM_GRACE_MS - 60e3).toISOString() }), updatedAt: NOW });
+    expect(await service.afterReplyReopen(args)).toEqual({ sentForAssignment: true, outcome: 'queued' });
+    expect(activityRepoMock.create.mock.calls.map(([r]) => r.activityType)).toEqual([REOPEN_ASSIGNMENT_ACTIVITY]);
+    expect(ticketServiceMock.assignTicket).not.toHaveBeenCalled();
+  });
+
+  test('a claim taken but never acted on is released: busy ticket, not open, an error', async () => {
+    realStore();
+    // Busy: another follow-up for this ticket is running in this process.
+    service._inFlight.add(900);
+    expect(await service.afterReplyReopen({ before: BEFORE, statusBaseBefore: 'Closed', stamp: 'reply:7001', extra: EXTRA, now: NOW })).toEqual({ skipped: 'in_progress' });
+    service._inFlight.delete(900);
+    expect(keys.size).toBe(0);
+
+    // Closed again by the time the work runs (the claim was taken by the caller).
+    keys.add('returned_from_team:t900:h4400');
+    prismaMock.ticket.findFirst.mockResolvedValue({ ...OPEN_ROW, status: 'Closed' });
+    const claimed = { ...(await service.detect({ before: BEFORE, statusBaseBefore: 'Closed', extra: EXTRA, now: NOW })), claimed: true };
+    expect(await service.afterReplyReopen({ before: BEFORE, statusBaseBefore: 'Closed', stamp: 'reply:7001', extra: EXTRA, handBack: claimed, now: NOW })).toEqual({ skipped: 'not_open' });
+    expect(keys.size).toBe(0);
+
+    // The history row cannot be written.
+    prismaMock.ticket.findFirst.mockResolvedValue({ ...OPEN_ROW });
+    activityRepoMock.create.mockRejectedValueOnce(new Error('db down'));
+    expect(await service.afterReplyReopen({ before: BEFORE, statusBaseBefore: 'Closed', stamp: 'reply:7001', extra: EXTRA, now: NOW })).toMatchObject({ skipped: 'error' });
+    expect(keys.size).toBe(0);
+    // …so the next reply is a return again.
+    expect(await service.afterReplyReopen({ before: BEFORE, statusBaseBefore: 'Closed', stamp: 'reply:7003', extra: { ...EXTRA, entryId: 7003 }, now: NOW })).toMatchObject({ outcome: 'assigned_back' });
+    expect(keys.size).toBe(1);
   });
 
   test('a claim that cannot be written → handled as a plain reopen (an assignment run), never as a return', async () => {
@@ -247,7 +323,6 @@ describe('claim: one return per hand-over, across instances', () => {
     expect(ticketServiceMock.assignTicket).not.toHaveBeenCalled();
   });
 });
-
 describe('afterReplyReopen: give it back', () => {
   const run = (more = {}) => service.afterReplyReopen({
     before: BEFORE, statusBaseBefore: 'Closed', stamp: 'reply:7001', extra: EXTRA, now: NOW, ...more,
@@ -300,20 +375,40 @@ describe('afterReplyReopen: give it back', () => {
     expect(alertMock.sendHandBackAlert).toHaveBeenCalledWith(expect.objectContaining({ suggestion: null }));
   });
 
-  test('a FreshService-born ticket goes back through the FreshService write path, after a fresh "still unassigned?" read', async () => {
+  test('a FreshService-born ticket goes back through the FreshService write path, only if still unassigned, by what the write really did', async () => {
     prismaMock.ticket.findFirst.mockResolvedValue({ ...OPEN_ROW, origin: 'freshservice', freshserviceTicketId: BigInt(888001) });
-    await run();
+    expect(await run()).toMatchObject({ outcome: 'assigned_back', assignedTechId: 7 });
     expect(ticketServiceMock.updateFsTicket).toHaveBeenCalledWith(900, 1, { assignedTechId: 7 }, HAND_BACK_ACTOR, {
-      suppressRequesterMail: true, handBackAlertTo: 7, auditDetails: { note: 'Back from Example Solutions: Alex Example wrote to IT' },
+      suppressRequesterMail: true, handBackAlertTo: 7, onlyIfUnassigned: true, auditDetails: { note: 'Back from Example Solutions: Alex Example wrote to IT' },
     });
+  });
+
+  test('FreshService-born: refused because someone has it → theirs; imported history left as it is → nobody has it (coordinators)', async () => {
+    prismaMock.ticket.findFirst.mockResolvedValue({ ...OPEN_ROW, origin: 'freshservice', freshserviceTicketId: BigInt(888001) });
+    ticketServiceMock.updateFsTicket.mockResolvedValueOnce({ id: 900, assignedTechId: 12, raced: true, skipped: 'already_assigned' });
+    expect(await run()).toMatchObject({ outcome: 'already_assigned', raced: true });
+    expect(alertMock.sendHandBackAlert).not.toHaveBeenCalled();
+
     jest.clearAllMocks();
     prismaMock.appSettings.create.mockResolvedValue({ id: 2 });
     activityRepoMock.create.mockResolvedValue({ id: 502, details: {} });
-    prismaMock.ticket.findUnique.mockResolvedValue({ assignedTechId: 12 });
-    expect(await run({ extra: { ...EXTRA, entryId: 7009 }, stamp: 'reply:7009' })).toMatchObject({ outcome: 'already_assigned', raced: true });
-    expect(ticketServiceMock.updateFsTicket).not.toHaveBeenCalled();
+    assignmentRepoMock.getConfig.mockResolvedValue({ isEnabled: false });
+    coordinatorsMock.getEffective.mockResolvedValue({ technicianIds: [2] });
+    prismaMock.technician.findMany.mockResolvedValue([{ id: 2, name: 'Cora Coordinator', email: 'cora@example.com' }]);
+    ticketServiceMock.updateFsTicket.mockResolvedValueOnce({ id: 900, assignedTechId: null, noChanges: true, skipped: 'freshservice_off_imported' });
+    const out = await run({ extra: { ...EXTRA, entryId: 7009 }, stamp: 'reply:7009' });
+    expect(out).toMatchObject({ outcome: 'sent_for_assignment', notGivenBack: 'not_writable', assignment: 'pipeline_disabled', coordinators: { sent: 1 } });
+    expect(alertMock.sendHandBackAlert).toHaveBeenCalledWith(expect.objectContaining({ audience: 'coordinator', whyNotHander: expect.stringMatching(/could not be changed here/) }));
   });
 
+  test('giveBackResult reads the write, never assumes it', () => {
+    expect(giveBackResult({ assignedTechId: 7 }, 7)).toBe('assigned');
+    expect(giveBackResult({ assignedTechId: 12 }, 7)).toBe('raced');
+    expect(giveBackResult({ raced: true }, 7)).toBe('raced');
+    expect(giveBackResult({ skipped: 'freshservice_off_imported', assignedTechId: null }, 7)).toBe('not_assigned');
+    expect(giveBackResult({ noChanges: true, assignedTechId: null }, 7)).toBe('not_assigned');
+    expect(giveBackResult(null, 7)).toBe('not_assigned');
+  });
   test.each([
     ['away', () => awayMock.forTechnician.mockResolvedValue({ backOn: '2026-12-14' }), 'hander_away'],
     ['inactive', () => prismaMock.technician.findFirst.mockImplementation(async ({ where }) => (where.isActive === true ? null : { ...JORDAN, isActive: false })), 'hander_inactive'],
@@ -482,5 +577,45 @@ describe('handBackFromActivities (the ticket payload)', () => {
     expect(handBackFromActivities([back, over], ticket, { closed: true })).toBeNull();
     expect(handBackFromActivities([back, over], { ...ticket, handedOverTo: 'Example Solutions' })).toBeNull();
     expect(handBackFromActivities([over], ticket)).toBeNull();
+  });
+});
+
+describe('afterReopenRunOutcome: the queued run held it for review', () => {
+  const CORA = { id: 2, name: 'Cora Coordinator', email: 'cora@example.com' };
+  const RETURN_ROW = {
+    id: 501, performedAt: NOW, details: {
+      outcome: 'sent_for_assignment', teamLabel: 'Example Solutions', fromName: 'Alex Example', entryId: 7001, replyStamp: 'reply:7001',
+      handedOverBy: 'jordan.lee@example.com', handedOverByName: 'Jordan Lee', handedOverAt: HANDED_AT, notGivenBack: 'hander_away', handerBackOn: '2026-12-14', workspaceName: 'IT',
+    },
+  };
+  const arm = (row = RETURN_ROW) => {
+    prismaMock.ticketActivity.findFirst.mockImplementation(async ({ where }) => (where.activityType === 'handed_over' ? { ...OVER_ROW } : row));
+    coordinatorsMock.getEffective.mockResolvedValue({ technicianIds: [2] });
+    prismaMock.technician.findMany.mockResolvedValue([CORA]);
+  };
+
+  test('pending review, still nobody on it → the coordinators hear (same per-person key as "nobody has it")', async () => {
+    arm();
+    const out = await service.afterReopenRunOutcome({ ticketId: 900, workspaceId: 1, runId: 77, decision: 'pending_review', now: NOW });
+    expect(out).toEqual({ alerted: 1, recipients: 1 });
+    expect(alertMock.sendHandBackAlert).toHaveBeenCalledWith(expect.objectContaining({
+      technician: CORA, audience: 'coordinator', key: 'entry:7001:coordinator:cora@example.com',
+      whyNotHander: 'Jordan Lee is away until Mon 14 Dec. The assignment run held it for review instead of giving it an owner.',
+    }));
+    expect(prismaMock.ticketActivity.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 501 }, data: { details: expect.objectContaining({ runOutcome: { runId: 77, decision: 'pending_review' }, coordinatorsAlerted: 1 }) },
+    }));
+  });
+
+  test('auto-assigned, someone has it, no return sent to the run, or handed over again → nothing', async () => {
+    arm();
+    expect(await service.afterReopenRunOutcome({ ticketId: 900, workspaceId: 1, decision: 'auto_assigned', now: NOW })).toEqual({ skipped: 'assigned' });
+    prismaMock.ticket.findFirst.mockResolvedValueOnce({ ...OPEN_ROW, assignedTechId: 12 });
+    expect(await service.afterReopenRunOutcome({ ticketId: 900, workspaceId: 1, decision: 'pending_review', now: NOW })).toEqual({ skipped: 'not_unowned' });
+    arm({ ...RETURN_ROW, details: { ...RETURN_ROW.details, outcome: 'assigned_back' } });
+    expect(await service.afterReopenRunOutcome({ ticketId: 900, workspaceId: 1, decision: 'pending_review', now: NOW })).toEqual({ skipped: 'no_return_sent_for_assignment' });
+    arm({ ...RETURN_ROW, performedAt: new Date('2026-12-01T00:00:00Z') });
+    expect(await service.afterReopenRunOutcome({ ticketId: 900, workspaceId: 1, decision: 'pending_review', now: NOW })).toEqual({ skipped: 'handed_over_again' });
+    expect(alertMock.sendHandBackAlert).not.toHaveBeenCalled();
   });
 });

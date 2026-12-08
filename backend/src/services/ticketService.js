@@ -1140,7 +1140,7 @@ class TicketService {
     };
   }
 
-  async _applyFsEditNatively(ticket, workspaceId, input = {}, actor, { allowAssignableOnly = false, assignableOnlyFact = false, notifyLifecycle = true, suppressRequesterMail = false, handBackAlertTo = null } = {}) {
+  async _applyFsEditNatively(ticket, workspaceId, input = {}, actor, { allowAssignableOnly = false, assignableOnlyFact = false, notifyLifecycle = true, suppressRequesterMail = false, handBackAlertTo = null, onlyIfUnassigned = false } = {}) {
     const numOrNull = (v) => (v === null || v === '' ? null : Number(v));
     const fields = {};
     if (input.priority !== undefined) fields.priority = Number(input.priority);
@@ -1188,6 +1188,7 @@ class TicketService {
         handBack: input.handBack ?? null, allowAssignableOnly, ...(assignableOnlyFact ? { assignableOnlyFact: true } : {}), notifyLifecycle,
         ...(suppressRequesterMail ? { suppressRequesterMail: true } : {}),
         ...(handBackAlertTo ? { handBackAlertTo } : {}),
+        ...(onlyIfUnassigned ? { onlyIfUnassigned: true } : {}),
       }));
     }
     if (input.status !== undefined) {
@@ -5355,7 +5356,7 @@ class TicketService {
    * our row — an FS failure (or silent non-acceptance) changes NOTHING
    * locally, so the two systems can never diverge through this path.
    */
-  async updateFsTicket(ticketId, workspaceId, input, actor, { allowAssignableOnly = false, assignableOnlyFact = false, notifyLifecycle = true, auditDetails = null, handOver = false, suppressRequesterMail = false, handBackAlertTo = null } = {}) {
+  async updateFsTicket(ticketId, workspaceId, input, actor, { allowAssignableOnly = false, assignableOnlyFact = false, notifyLifecycle = true, auditDetails = null, handOver = false, suppressRequesterMail = false, handBackAlertTo = null, onlyIfUnassigned = false } = {}) {
     const ticket = await prisma.ticket.findFirst({
       where: { id: ticketId, workspaceId },
       include: TICKET_INCLUDE,
@@ -5364,12 +5365,19 @@ class TicketService {
     if (ticket.origin === TICKET_ORIGIN.TICKETPULSE || !ticket.freshserviceTicketId) {
       throw new ValidationError('This ticket is Ticket Pulse-owned — edit it directly, no FreshService sync needed');
     }
+    // onlyIfUnassigned (back-from-team give-back, 8 Dec 2026): someone has it
+    // already → nothing is written here or in FreshService.
+    if (onlyIfUnassigned && input?.assignedTechId && ticket.assignedTechId) {
+      return {
+        ...ticket, displayRef: ticketDisplayRef(ticket), synced: [], noChanges: true, raced: true, skipped: 'already_assigned',
+      };
+    }
     // FreshService switch: Off → imported history. Adopt it, then apply the
     // same edit through the Ticket Pulse path (no FreshService call).
     if (!(await this._fsBornWritable(ticket, workspaceId, 'writeback'))) {
       const adopted = await this._adoptForWrite(ticket, workspaceId, actor);
       if (!adopted) return this._importedLeftAsIs(ticket);
-      return this._applyFsEditNatively(adopted, workspaceId, input, actor, { allowAssignableOnly, assignableOnlyFact, notifyLifecycle, auditDetails, suppressRequesterMail, handBackAlertTo });
+      return this._applyFsEditNatively(adopted, workspaceId, input, actor, { allowAssignableOnly, assignableOnlyFact, notifyLifecycle, auditDetails, suppressRequesterMail, handBackAlertTo, onlyIfUnassigned });
     }
 
     const workspace = await this._getWorkspace(workspaceId);
@@ -5853,8 +5861,10 @@ class TicketService {
     // Pulse missed 84 closed-e-mail runs in IT in one week. The event goes out here, once, like changeStatus.
     // The workflow engine's writes pass notifyLifecycle:false — its standing rule that
     // workflow status writes never fire status_changed, so workflows cannot set each other off.
+    // Back-from-team give-back (8 Dec 2026): still every event; the requester side kept out of its mail.
+    const giveBack = { ...(suppressRequesterMail ? { suppressRequesterMail: true } : {}), ...(handBackAlertTo ? { handBackAlertTo } : {}) };
     if (notifyLifecycle && (changes.status || 'assignee' in changes || 'assignedTechId' in changes)) {
-      await this._notifyLifecycle(ticket, updated, { actorKind: resolvedByKindFromActor(actor), actor, ...(suppressRequesterMail ? { suppressRequesterMail: true } : {}), ...(handBackAlertTo ? { handBackAlertTo } : {}) });
+      await this._notifyLifecycle(ticket, updated, { actorKind: resolvedByKindFromActor(actor), actor, ...giveBack });
     } else if (changes.status) {
       // A workflow's write-back tells no lifecycle listener (notifyLifecycle
       // false), so a close it makes ends the ticket's open approvals here
@@ -6311,15 +6321,12 @@ class TicketService {
     if (ticket.assignedTechId === targetId) {
       return { ...ticket, displayRef: ticketDisplayRef(ticket), changed: false };
     }
-    // onlyIfUnassigned (hand-back give-back, 8 Dec 2026): an automatic pick
-    // never takes a ticket from someone who got it meanwhile. The owner is
-    // claimed in ONE conditional write (WHERE assigned_tech_id IS NULL); a lost
-    // race changes nothing and says so.
-    if (onlyIfUnassigned && targetId !== null) {
-      if (ticket.assignedTechId) return { ...ticket, displayRef: ticketDisplayRef(ticket), changed: false, raced: true };
-      const claimed = await prisma.ticket.updateMany({ where: { id: ticket.id, assignedTechId: null }, data: { assignedTechId: targetId } });
-      if (!claimed?.count) return { ...ticket, displayRef: ticketDisplayRef(ticket), changed: false, raced: true };
-    }
+    // onlyIfUnassigned (back-from-team give-back, 8 Dec 2026): an automatic
+    // pick never takes a ticket from someone who got it meanwhile. The whole
+    // assignment is ONE conditional write below (WHERE assigned_tech_id IS
+    // NULL); a lost race changes nothing and says so.
+    const conditional = onlyIfUnassigned && targetId !== null;
+    if (conditional && ticket.assignedTechId) return { ...ticket, displayRef: ticketDisplayRef(ticket), changed: false, raced: true };
 
     const now = new Date();
     const isSelfPicked = Boolean(targetId && actor?.technicianId && actor.technicianId === targetId);
@@ -6350,11 +6357,20 @@ class TicketService {
         ...mirrorPatch,
       };
 
-    const updated = await prisma.ticket.update({
-      where: { id: ticket.id },
-      data: patch,
-      include: TICKET_INCLUDE,
-    });
+    let updated;
+    if (conditional) {
+      // The full patch in the conditional write: nothing can slip in between,
+      // and a lost race leaves nothing half-written.
+      const won = await prisma.ticket.updateMany({ where: { id: ticket.id, assignedTechId: null }, data: patch });
+      if (!won?.count) return { ...ticket, displayRef: ticketDisplayRef(ticket), changed: false, raced: true };
+      updated = await prisma.ticket.findFirst({ where: { id: ticket.id }, include: TICKET_INCLUDE });
+    } else {
+      updated = await prisma.ticket.update({
+        where: { id: ticket.id },
+        data: patch,
+        include: TICKET_INCLUDE,
+      });
+    }
 
     if (targetId !== null) {
       await prisma.ticketAssignmentEpisode.create({

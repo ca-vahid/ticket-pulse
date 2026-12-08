@@ -2248,6 +2248,24 @@ export function recipientExclusions(context) {
   return { emails, output };
 }
 
+/**
+ * Does this send keep the requester side out (back-from-team give-back,
+ * 8 Dec 2026)? In the run's first pass when the event says so, and in a
+ * RETRY of a first-pass send of it (the run state names the node); never in
+ * a later step after a Wait.
+ */
+export function requesterMailSuppressedFor({ eventContext = null, state = null, nodeId = null, resumed = false } = {}) {
+  if (eventContext?.event?.extra?.suppressRequesterMail === true && resumed !== true) return true;
+  return Array.isArray(state?.requesterMailSuppressedNodes) && nodeId !== null && state.requesterMailSuppressedNodes.includes(nodeId);
+}
+
+/** A first-pass node of such a run parks to be retried: remember it in the run state (it survives the park). */
+export function markRetriedRequesterMailSuppression(state, output, eventContext, resumed = false) {
+  if (!state || !output?.__retryNodeId || resumed) return;
+  if (eventContext?.event?.extra?.suppressRequesterMail !== true) return;
+  state.requesterMailSuppressedNodes = [...new Set([...(state.requesterMailSuppressedNodes || []), output.__retryNodeId])];
+}
+
 /** The context without the give-back's requester-mail suppression (a resumed run's later steps). */
 export function withoutRequesterMailSuppression(eventContext) {
   const extra = eventContext?.event?.extra;
@@ -3559,8 +3577,9 @@ async function executeNode({
     let recipients = state.recipients || { to: [], cc: [], bcc: [] };
     // Hand-back give-back (8 Dec 2026): whatever filled the recipients, the
     // requester side is left out of a run started by that quiet assignment —
-    // in its first pass only (a resume after a Wait drops the flag).
-    if (eventContext?.event?.extra?.suppressRequesterMail === true && resumed !== true) {
+    // in its first pass only (a resume after a Wait drops the flag), and in a
+    // retry of a first-pass send of it (run state carries which node).
+    if (requesterMailSuppressedFor({ eventContext, state, nodeId: node.id, resumed })) {
       const side = requesterSideEmails(eventContext);
       if (side.length) {
         recipients = {
@@ -4116,6 +4135,10 @@ export async function executeDefinition({
           const resumeTargets = output.__retryNodeId
             ? [output.__retryNodeId]
             : nextNodeIds(normalizedDefinition, node, output);
+          // Back-from-team give-back (8 Dec 2026): a first-pass send that parks
+          // to be RETRIED is still the send of that assignment — it keeps the
+          // requester side out when it runs again (later steps do not).
+          markRetriedRequesterMailSuppression(state, output, normalizedContext, Boolean(resume));
           const waitOutput = {
             waiting: true,
             waitMinutes: output.__waitMinutes,

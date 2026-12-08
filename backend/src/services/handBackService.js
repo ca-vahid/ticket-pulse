@@ -120,10 +120,25 @@ const iso = (value) => {
   return Number.isNaN(at.getTime()) ? null : at.toISOString();
 };
 
-/** The claim key: one return per ticket and hand-over (app_settings.key, VarChar(100)). */
-export function returnClaimKey(ticketId, handedOverAt) {
+export const CLAIM_PREFIX = 'returned_from_team:';
+/** Claims older than this are tidied away (the knowledge-digest precedent). */
+export const CLAIM_KEEP_MS = 7 * 86400e3;
+/** A claim this young with no row yet: its holder is still at work. Older: it gave up or crashed. */
+export const CLAIM_GRACE_MS = 2 * 60 * 1000;
+
+/**
+ * The claim key: one return per ticket and hand-over (app_settings.key,
+ * VarChar(100)). The SAME in every detection path: the hand-over's own
+ * history row id (`handed_over` activity), resolved for the marker, the
+ * arrival copy and the history fallback alike; the marker's time only when a
+ * hand-over has no history row at all (then no fallback can see it either).
+ */
+export function returnClaimKey(ticketId, { handOverActivityId = null, handedOverAt = null } = {}) {
+  if (Number.isInteger(Number(handOverActivityId)) && Number(handOverActivityId) > 0) {
+    return `${CLAIM_PREFIX}t${Number(ticketId)}:h${Number(handOverActivityId)}`;
+  }
   const at = handedOverAt ? new Date(handedOverAt).getTime() : NaN;
-  return `returned_from_team:t${Number(ticketId)}:${Number.isFinite(at) ? at : 'unknown'}`;
+  return `${CLAIM_PREFIX}t${Number(ticketId)}:at${Number.isFinite(at) ? at : 'unknown'}`;
 }
 
 /**
@@ -151,6 +166,23 @@ export function handOverFromEvent({ before = null, statusBaseBefore = null, extr
   return null;
 }
 
+/**
+ * What a FreshService-born give-back write really did. Pure.
+ *   'assigned'      the ticket now belongs to `techId`;
+ *   'raced'         someone else has it (refused, or theirs by now);
+ *   'not_assigned'  nothing changed hands (imported history left as it is,
+ *                   no change written) — nobody has it.
+ */
+export function giveBackResult(res, techId) {
+  if (!res) return 'not_assigned';
+  if (res.raced) return 'raced';
+  if (res.skipped === 'freshservice_off_imported') return 'not_assigned';
+  const owner = res.assignedTechId ?? null;
+  if (owner !== null && Number(owner) === Number(techId)) return 'assigned';
+  if (owner !== null) return 'raced';
+  return 'not_assigned';
+}
+
 /** The note on the assignment and the history row: "Back from Example Team: Alex Example wrote to IT". */
 export function handBackNote({ teamLabel, writerName, workspaceName }) {
   return `Back from ${teamLabel || 'the other team'}: ${writerName || 'the requester'} wrote to ${workspaceName || 'this team'}`;
@@ -176,17 +208,22 @@ class HandBackService {
       if (!before?.id || !before?.workspaceId) return null;
       const e = extra || {};
       if (e.isSurveyResponse === true || e.senderIsAgent === true || e.forwardedBy) return null;
-      const entry = await this._replyEntry(before.id, e);
-      const hand = handOverFromEvent({ before, statusBaseBefore, extra: e }) || await this._handOverFromHistory(before, now, entry);
+      // The hand-over first (no extra read on an ordinary ticket); the entry
+      // only once there is one to check it against.
+      let entry;
+      const loadEntry = async () => {
+        if (entry === undefined) entry = await this._replyEntry(before.id, e);
+        return entry;
+      };
+      const hand = handOverFromEvent({ before, statusBaseBefore, extra: e }) || await this._handOverFromHistory(before, now, loadEntry);
       if (!hand) return null;
-      if (!hand.handedOverBy) {
-        // Who handed it over is on the hand-over's own history row too.
-        const over = await soft(() => prisma.ticketActivity.findFirst({
-          where: { ticketId: Number(before.id), activityType: 'handed_over' },
-          orderBy: { performedAt: 'desc' },
-          select: { details: true },
-        }));
-        hand.handedOverBy = bareEmail(over?.details?.actorEmail) || null;
+      await loadEntry();
+      if (!hand.handOverActivityId || !hand.handedOverBy) {
+        // The hand-over's own history row: its id keys the claim (the same in
+        // every path), and it names who handed it over.
+        const over = await this._latestHandOver(before.id);
+        if (!hand.handOverActivityId) hand.handOverActivityId = over?.id ?? null;
+        if (!hand.handedOverBy) hand.handedOverBy = bareEmail(over?.details?.actorEmail) || null;
       }
       const writer = await this._writer(before, e, hand, entry);
       if (!writer) return null;
@@ -219,7 +256,7 @@ class HandBackService {
    * itself was written before that reopen (it caused it); the hand-over really
    * closed the ticket; and no return has been recorded since.
    */
-  async _handOverFromHistory(before, now, entry) {
+  async _handOverFromHistory(before, now, loadEntry) {
     if (String(before.handedOverTo || '').trim()) return null;
     const row = await soft(() => prisma.ticket.findUnique({
       where: { id: Number(before.id) }, select: { handedOverTo: true, reopenedAt: true },
@@ -227,13 +264,10 @@ class HandBackService {
     if (!row || String(row.handedOverTo || '').trim() || !row.reopenedAt) return null;
     const reopenedAt = new Date(row.reopenedAt).getTime();
     if (!Number.isFinite(reopenedAt) || new Date(now).getTime() - reopenedAt > RECENT_REOPEN_MS) return null;
+    const entry = await loadEntry();
     const wroteAt = entry?.occurredAt ? new Date(entry.occurredAt).getTime() : NaN;
     if (!Number.isFinite(wroteAt) || wroteAt > reopenedAt + REPLY_BEFORE_REOPEN_SLACK_MS) return null;
-    const over = await soft(() => prisma.ticketActivity.findFirst({
-      where: { ticketId: Number(before.id), activityType: 'handed_over' },
-      orderBy: { performedAt: 'desc' },
-      select: { performedAt: true, performedBy: true, details: true },
-    }));
+    const over = await this._latestHandOver(before.id);
     if (!over) return null;
     const d = over.details && typeof over.details === 'object' ? over.details : {};
     if (d.closed === false || d.markerCleared === true) return null;
@@ -246,7 +280,17 @@ class HandBackService {
     if (claimed) return null;
     return {
       teamLabel: d.teamLabel || null, handedOverBy: bareEmail(d.actorEmail) || null, handedOverAt: iso(over.performedAt), source: 'history',
+      handOverActivityId: over.id ?? null,
     };
+  }
+
+  /** The ticket's latest `handed_over` history row ({ id, performedAt, performedBy, details }), or null. */
+  async _latestHandOver(ticketId) {
+    return soft(() => prisma.ticketActivity.findFirst({
+      where: { ticketId: Number(ticketId), activityType: 'handed_over' },
+      orderBy: { performedAt: 'desc' },
+      select: { id: true, performedAt: true, performedBy: true, details: true },
+    }));
   }
 
   /**
@@ -363,11 +407,17 @@ class HandBackService {
       if (!open.ticket) return null;
       await prisma.appSettings.create({
         data: {
-          key: returnClaimKey(before.id, handBack.handedOverAt),
+          key: returnClaimKey(before.id, handBack),
           value: JSON.stringify({ ticketId: Number(before.id), entryId: handBack.entryId ?? null, claimedAt: new Date(now).toISOString() }),
           description: 'Back from the other team: one return per hand-over (handBackService)',
         },
       });
+      // Old claims are tidied away (never shown as settings either: settingsRepository.getAll).
+      Promise.resolve()
+        .then(() => prisma.appSettings.deleteMany({
+          where: { key: { startsWith: CLAIM_PREFIX }, updatedAt: { lt: new Date(new Date(now).getTime() - CLAIM_KEEP_MS) } },
+        }))
+        .catch(() => {});
       return true;
     } catch (err) {
       if (err?.code === 'P2002') {
@@ -394,27 +444,83 @@ class HandBackService {
     if (!ticketId || !workspaceId) return { skipped: 'no_ticket' };
     const e = extra || {};
     if (e.isSurveyResponse === true || e.senderIsAgent === true) return { skipped: 'not_a_requester_reply' };
-    if (this._inFlight.has(ticketId)) return { skipped: 'in_progress' };
-    this._inFlight.add(ticketId);
+    // The claim is settled BEFORE the per-ticket gate, and a claim this call
+    // holds is let go again whenever no returned_from_team row gets written
+    // (busy ticket, not open, error) — a claim is never left without its row.
+    let hand = null;
+    let ownClaim = false;
+    let rowWritten = false;
+    let gated = false;
     try {
-      let hand = handBack === undefined ? await this.detect({ before, statusBaseBefore, extra: e, now }) : handBack;
+      hand = handBack === undefined ? await this.detect({ before, statusBaseBefore, extra: e, now }) : handBack;
       if (hand && hand.claimed === undefined) {
         hand = { ...hand, claimed: await this.claim({ before, statusBaseBefore, handBack: hand, now }) };
       }
-      // Another reply (or instance) already handled this hand-over's return.
-      if (hand && hand.claimed === false) return { skipped: 'already_returned' };
+      ownClaim = hand?.claimed === true;
+      if (hand && hand.claimed === false) {
+        // Another reply (or instance) holds this hand-over's claim. Done if its
+        // row is there; still at work if the claim is fresh; otherwise it gave
+        // up without a row: this reply is a plain reopen.
+        if (await this._returnRecorded(ticketId, hand)) return { skipped: 'already_returned' };
+        if (await this._claimFresh(ticketId, hand, now)) return { skipped: 'return_in_progress' };
+        hand = null;
+      }
       // The claim could not be written: a plain reopen, never a second return.
       if (hand && hand.claimed !== true) hand = null;
+      // Not a return and the ticket was not closed when the reply came: no
+      // reopen to follow up, and no read of the ticket at all.
+      if (!hand && !TERMINAL.includes(statusBaseBefore)) return { skipped: 'not_a_reopen' };
+      if (this._inFlight.has(ticketId)) return { skipped: 'in_progress' };
+      this._inFlight.add(ticketId);
+      gated = true;
       const open = await this._openAfterReopen(before, statusBaseBefore, hand);
       if (!open.ticket) return { skipped: open.skipped };
-      if (hand) return await this._handBack(open.ticket, hand, { stamp, extra: e, newRequest, now });
+      if (hand) {
+        const out = await this._handBack(open.ticket, hand, { stamp, extra: e, newRequest, now });
+        rowWritten = out?.rowWritten === true || out?.skipped === 'duplicate';
+        return out;
+      }
       return await this._unassignedReopen(open.ticket, { stamp, ownerAway, now });
     } catch (err) {
       logger.warn(`Reopen follow-up failed for ticket ${ticketId} (non-fatal): ${err.message}`);
       return { skipped: 'error', error: err.message };
     } finally {
-      this._inFlight.delete(ticketId);
+      if (gated) this._inFlight.delete(ticketId);
+      if (ownClaim && !rowWritten) await this.releaseClaim(ticketId, hand);
     }
+  }
+
+  /** Let a claim go (nothing was recorded under it). Never throws. */
+  async releaseClaim(ticketId, hand) {
+    if (!hand) return;
+    await soft(() => prisma.appSettings.deleteMany({ where: { key: returnClaimKey(ticketId, hand) } }));
+    logger.info(`Ticket ${ticketId}: return claim released (no return was recorded under it)`);
+  }
+
+  /** Is a return already recorded for this hand-over (its row id, else a row since the hand-over)? */
+  async _returnRecorded(ticketId, hand) {
+    const rows = await soft(() => prisma.ticketActivity.findMany({
+      where: {
+        ticketId: Number(ticketId),
+        activityType: { in: [...RETURNED_ACTIVITY_TYPES] },
+        ...(hand.handedOverAt ? { performedAt: { gte: new Date(hand.handedOverAt) } } : {}),
+      },
+      orderBy: { id: 'desc' },
+      take: 10,
+      select: { details: true },
+    }), null);
+    if (rows === null) return true; // unreadable: assume the holder did its work (never a double return)
+    if (!hand.handOverActivityId) return rows.length > 0;
+    return rows.some((r) => Number(r?.details?.handOverActivityId) === Number(hand.handOverActivityId) || r?.details?.handOverActivityId === undefined);
+  }
+
+  /** Was this hand-over's claim taken less than CLAIM_GRACE_MS ago (its holder still at work)? */
+  async _claimFresh(ticketId, hand, now = new Date()) {
+    const row = await soft(() => prisma.appSettings.findUnique({ where: { key: returnClaimKey(ticketId, hand) }, select: { value: true, updatedAt: true } }));
+    if (!row) return false; // released meanwhile: nobody holds it
+    let at = row.updatedAt ? new Date(row.updatedAt).getTime() : NaN;
+    try { at = new Date(JSON.parse(row.value)?.claimedAt).getTime() || at; } catch { /* the row's own time */ }
+    return !Number.isFinite(at) || new Date(now).getTime() - at < CLAIM_GRACE_MS;
   }
 
   /** A history row of these types for this reply already (by entry id or reply stamp)? */
@@ -472,12 +578,13 @@ class HandBackService {
       });
       return res?.raced ? 'raced' : 'assigned';
     }
-    const fresh = await prisma.ticket.findUnique({ where: { id: ticket.id }, select: { assignedTechId: true } });
-    if (fresh?.assignedTechId) return 'raced';
-    await ticketService.updateFsTicket(ticket.id, ticket.workspaceId, { assignedTechId: tech.id }, HAND_BACK_ACTOR, {
-      ...quiet, auditDetails: { note },
+    // FreshService-born (adopted or not): updateFsTicket refuses when someone
+    // has it already (onlyIfUnassigned, also through the adopted path's
+    // assignTicket), and says what it really did — read, never assumed.
+    const res = await ticketService.updateFsTicket(ticket.id, ticket.workspaceId, { assignedTechId: tech.id }, HAND_BACK_ACTOR, {
+      ...quiet, onlyIfUnassigned: true, auditDetails: { note },
     });
-    return 'assigned';
+    return giveBackResult(res, tech.id);
   }
 
   async _handBack(ticket, hand, { stamp, extra, newRequest, now }) {
@@ -510,6 +617,7 @@ class HandBackService {
         handedOverBy: hand.handedOverBy,
         handedOverByName: hander.tech?.name || null,
         handedOverAt: hand.handedOverAt,
+        handOverActivityId: hand.handOverActivityId ?? null,
         workspaceName,
         detectedFrom: hand.source,
         outcome: plan,
@@ -522,7 +630,9 @@ class HandBackService {
       ? soft(() => prisma.ticketActivity.update({ where: { id: row.id }, data: { details: { ...(row.details || {}), ...patch } } }))
       : null);
 
-    const out = { handBack: true, outcome: plan, ...(hander.reason ? { notGivenBack: hander.reason } : {}) };
+    const out = {
+      handBack: true, outcome: plan, rowWritten: true, ...(hander.reason ? { notGivenBack: hander.reason } : {}),
+    };
     if (plan === 'assigned_back') {
       try {
         const done = await this._giveBack(ticket, hander.tech, note);
@@ -531,6 +641,11 @@ class HandBackService {
           out.outcome = 'already_assigned';
           out.raced = true;
           await setOutcome({ outcome: 'already_assigned', raced: true });
+        } else if (done === 'not_assigned') {
+          // The write did not give it an owner (an imported FreshService ticket
+          // left as it is, …): nobody has it — the assignment run, else the coordinators.
+          out.outcome = 'sent_for_assignment';
+          out.notGivenBack = 'not_writable';
         } else {
           out.assignedTechId = hander.tech.id;
           await setOutcome({ outcome: 'assigned_back', assignedTechId: hander.tech.id, assignedTechName: hander.tech.name || null });
@@ -580,6 +695,73 @@ class HandBackService {
     return out;
   }
 
+  /**
+   * A requester-reopen assignment run finished WITHOUT giving the ticket an
+   * owner (held for review: auto-assign off, a noise verdict, an excluded
+   * group, an escalation hold …). For a ticket back from the other team whose
+   * return was sent to that run, the coordinators (else admins) are told now
+   * — once per message: the same per-person keys as the "nobody has it"
+   * alert, so people who already heard are not told twice. Never throws.
+   */
+  async afterReopenRunOutcome({ ticketId, workspaceId, runId = null, decision = null, now = new Date() } = {}) {
+    try {
+      if (decision === 'auto_assigned') return { skipped: 'assigned' };
+      const ticket = await prisma.ticket.findFirst({
+        where: { id: Number(ticketId), workspaceId: Number(workspaceId) },
+        select: {
+          id: true, workspaceId: true, origin: true, nativeNumber: true, freshserviceTicketId: true, subject: true, status: true,
+          assignedTechId: true, handedOverTo: true, groupId: true, internalGroupId: true,
+        },
+      });
+      if (!ticket || ticket.assignedTechId || String(ticket.handedOverTo || '').trim()) return { skipped: 'not_unowned' };
+      const { default: statusService } = await import('./statusService.js');
+      const base = await soft(() => statusService.resolveBaseStatus(ticket.workspaceId, ticket.status));
+      if (!base || TERMINAL.includes(base) || REMOVED.includes(ticket.status)) return { skipped: 'not_open' };
+      const row = await soft(() => prisma.ticketActivity.findFirst({
+        where: { ticketId: ticket.id, activityType: { in: [...RETURNED_ACTIVITY_TYPES] } },
+        orderBy: { performedAt: 'desc' },
+        select: { id: true, performedAt: true, details: true },
+      }));
+      const d = row?.details && typeof row.details === 'object' ? row.details : null;
+      if (!d || d.outcome !== 'sent_for_assignment') return { skipped: 'no_return_sent_for_assignment' };
+      const over = await this._latestHandOver(ticket.id);
+      if (over && new Date(over.performedAt).getTime() > new Date(row.performedAt).getTime()) return { skipped: 'handed_over_again' };
+      const hand = {
+        teamLabel: d.teamLabel || null,
+        handedOverAt: d.handedOverAt || null,
+        handedOverBy: d.handedOverBy || null,
+        writer: { name: d.fromName || 'The requester', email: d.fromEmail || null, kind: d.writerKind || 'requester' },
+      };
+      const hander = { tech: d.handedOverByName ? { name: d.handedOverByName } : null, away: d.handerBackOn ? { backOn: d.handerBackOn } : null };
+      const runWords = 'The assignment run held it for review instead of giving it an owner.';
+      const coordinators = await this._alertCoordinators(ticket, hand, {
+        entryId: d.entryId ?? null,
+        stamp: d.replyStamp || null,
+        newRequest: null,
+        workspaceName: d.workspaceName || null,
+        now,
+        rowId: row.id,
+        handerName: d.handedOverByName || d.handedOverBy || null,
+        whyNotHander: [this._whyNotHanderWords(d.notGivenBack, hander), runWords].filter(Boolean).join(' '),
+        handerEmail: d.handedOverBy || null,
+      });
+      await soft(() => prisma.ticketActivity.update({
+        where: { id: row.id },
+        data: {
+          details: {
+            ...d,
+            runOutcome: { runId, decision },
+            coordinatorsAlerted: Math.max(Number(d.coordinatorsAlerted) || 0, coordinators.sent),
+          },
+        },
+      }));
+      return { alerted: coordinators.sent, recipients: coordinators.recipients };
+    } catch (err) {
+      logger.warn(`Reopen-run outcome follow-up failed for ticket ${ticketId} (non-fatal): ${err.message}`);
+      return { skipped: 'error', error: err.message };
+    }
+  }
+
   /** What every return alert says (the agent's and the coordinators'). */
   async _alertBody(ticket, hand, { entryId, newRequest, workspaceName }) {
     const text = await this._entryText(ticket.id, entryId);
@@ -601,6 +783,7 @@ class HandBackService {
     if (reason === 'hander_away') return `${name} is away${hander.away?.backOn ? ` until ${calendarDay(hander.away.backOn)}` : ''}.`;
     if (reason === 'hander_inactive') return `${name} is not active here any more.`;
     if (reason === 'assign_failed') return `It could not be given back to ${name}.`;
+    if (reason === 'not_writable') return `It could not be given back to ${name}: the ticket could not be changed here.`;
     if (reason === 'hander_unknown') return 'Who handed it over is not one of this workspace\'s agents.';
     return null;
   }

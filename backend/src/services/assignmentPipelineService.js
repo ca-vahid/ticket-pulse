@@ -1638,6 +1638,19 @@ class AssignmentPipelineService {
       // noise verdict is never applied — the run goes to review instead.
       if (isRequesterReopen && decision === 'noise_dismissed') {
         decision = 'pending_review';
+        const holdMessage = 'Reopened by a requester reply: a person wrote back, so the noise verdict is not applied — held for review.';
+        stepCounter++;
+        await runRepo.createPipelineStep({
+          pipelineRunId: runId,
+          stepNumber: stepCounter,
+          stepName: 'requester_reopen_guard',
+          status: 'completed',
+          durationMs: 0,
+          output: { kind: 'requester_reopen_guard', llmVerdict: 'noise', forcedDecision: 'pending_review', message: holdMessage },
+        }).catch((stepError) => {
+          logger.warn('Pipeline: failed to record requester_reopen_guard step', { runId, error: stepError.message });
+        });
+        emit({ type: 'requester_reopen_guard', message: holdMessage });
         logger.info('Pipeline: requester-reopen run - noise verdict not applied, held for review', { runId, ticketId, workspaceId });
       }
 
@@ -2146,6 +2159,17 @@ class AssignmentPipelineService {
         ...(pipelineDidDecide ? { decidedAt: new Date() } : {}),
         ...(willTriggerSync ? { syncStatus: 'pending' } : {}),
       });
+
+      // 8 Dec 2026 review: a requester-reopen run that did not give the ticket
+      // an owner (held for review: no auto-assign, a noise verdict, an excluded
+      // group, an escalation hold …) — a ticket back from the other team must
+      // not sit unseen: its coordinators are told now (handBackService; once
+      // per message, so an earlier "nobody has it" alert is not repeated).
+      if (isRequesterReopen && !shadow && finalStatus === 'completed' && decision !== 'auto_assigned') {
+        import('./handBackService.js')
+          .then(({ default: handBackService }) => handBackService.afterReopenRunOutcome({ ticketId, workspaceId, runId, decision }))
+          .catch((err) => logger.warn('Pipeline: reopen-run outcome follow-up failed (non-fatal)', { runId, ticketId, error: err.message }));
+      }
 
       // QA 11-23 item 4: Live follow-up routing leaves a private note
       // suggesting a merge into the earlier ticket. Fire and forget.
