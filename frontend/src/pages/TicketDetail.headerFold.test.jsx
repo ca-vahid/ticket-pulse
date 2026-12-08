@@ -1,6 +1,7 @@
 /** @vitest-environment jsdom */
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { StrictMode } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
@@ -94,11 +95,20 @@ vi.mock('../components/tickets/TicketFamilyCard', () => ({ default: () => null }
 vi.mock('../components/tickets/TicketAiTab', () => ({ default: () => null }));
 vi.mock('../components/tickets/TicketTasksTab', () => ({ default: () => null }));
 vi.mock('../components/tickets/TicketTagEditor', () => ({ default: () => null }));
-vi.mock('../components/tickets/TicketOpsCards', () => ({
-  CustomFieldsCard: () => null,
-  MacroMenu: () => <button type="button">Macros</button>,
-  TicketLinksCard: () => null,
-}));
+vi.mock('../components/tickets/TicketOpsCards', async () => {
+  const { useState } = await import('react');
+  // A small stand-in for the row's Macros: a button and a list that closes on a pick.
+  function MacroMenu() {
+    const [open, setOpen] = useState(false);
+    return (
+      <span>
+        <button type="button" onClick={() => setOpen((v) => !v)}>Macros</button>
+        {open && <span role="menu"><button type="button" role="menuitem" onClick={() => setOpen(false)}>Password reset reply</button></span>}
+      </span>
+    );
+  }
+  return { CustomFieldsCard: () => null, MacroMenu, TicketLinksCard: () => null };
+});
 vi.mock('../components/tickets/AssigneePicker', () => ({ default: () => <div data-testid="assignee-picker" /> }));
 vi.mock('../components/tickets/DueDateEditor', () => ({ default: () => null }));
 vi.mock('../components/tickets/MobileAssignSheet', () => ({ default: () => null }));
@@ -306,6 +316,9 @@ describe('hand-over line', () => {
 describe('the action row folds into More instead of wrapping', () => {
   let rowWidth = 1200;
   let observers = [];
+  // jsdom has no hover: the test says which element the mouse is over.
+  let hoveredEl = null;
+  const originalMatches = Element.prototype.matches;
   const FOLD = { delete: 80, noise: 120, macros: 90, article: 140, solution: 130, close: 60 };
   const originalRect = HTMLElement.prototype.getBoundingClientRect;
   const originalClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
@@ -313,6 +326,11 @@ describe('the action row folds into More instead of wrapping', () => {
   beforeEach(() => {
     observers = [];
     rowWidth = 1200;
+    hoveredEl = null;
+    Element.prototype.matches = function matches(sel) {
+      if (sel === ':hover') return Boolean(hoveredEl && (this === hoveredEl || this.contains(hoveredEl)));
+      return originalMatches.call(this, sel);
+    };
     // Like the real thing: an observer only hears about the nodes it watches.
     window.ResizeObserver = class {
       constructor(cb) { this.cb = cb; this.els = new Set(); observers.push(this); }
@@ -342,6 +360,7 @@ describe('the action row folds into More instead of wrapping', () => {
   });
   afterEach(() => {
     delete window.ResizeObserver;
+    Element.prototype.matches = originalMatches;
     HTMLElement.prototype.getBoundingClientRect = originalRect;
     if (originalClientWidth) Object.defineProperty(HTMLElement.prototype, 'clientWidth', originalClientWidth);
   });
@@ -506,11 +525,101 @@ describe('the action row folds into More instead of wrapping', () => {
     renderPage();
     await ready();
     await resize(700);
-    fireEvent.mouseOver(within(actions()).getByRole('button', { name: 'Mark as noise' }));
+    hoveredEl = within(actions()).getByRole('button', { name: 'Mark as noise' });
+    fireEvent.mouseOver(hoveredEl);
     await resize(500);
     expect(within(actions()).getByRole('button', { name: 'Delete' })).toBeInTheDocument();
+    hoveredEl = null;
     fireEvent.mouseLeave(actions());
     await waitFor(() => expect(within(actions()).queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument());
+  });
+
+  test('a focused button holds the row; once it turns disabled (no focusout fires) a resize folds again', async () => {
+    renderPage();
+    await ready();
+    await resize(700);
+    const noise = within(actions()).getByRole('button', { name: 'Mark as noise' });
+    noise.focus();
+    expect(noise).toHaveFocus();
+    await resize(500);
+    expect(within(actions()).getByRole('button', { name: 'Delete' })).toBeInTheDocument();
+    noise.disabled = true; // e.g. saving: still document.activeElement, no focusout
+    await resize(500);
+    await waitFor(() => expect(within(actions()).queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument());
+  });
+
+  test('a focused macro item that unmounts lets the row fold', async () => {
+    renderPage();
+    await ready();
+    await resize(700);
+    fireEvent.click(within(actions()).getByRole('button', { name: 'Macros' }));
+    const item = within(actions()).getByRole('menuitem', { name: 'Password reset reply' });
+    item.focus();
+    await resize(500);
+    expect(within(actions()).getByRole('button', { name: 'Delete' })).toBeInTheDocument();
+    fireEvent.click(item); // the list closes: the focused item is gone
+    expect(item.isConnected).toBe(false);
+    await resize(500);
+    await waitFor(() => expect(within(actions()).queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument());
+  });
+
+  test('a touch tap never holds the row (no mouseleave ever follows it)', async () => {
+    renderPage();
+    await ready();
+    await resize(700);
+    const noise = within(actions()).getByRole('button', { name: 'Mark as noise' });
+    const tap = new Event('pointerdown', { bubbles: true });
+    Object.defineProperty(tap, 'pointerType', { value: 'touch' });
+    noise.dispatchEvent(tap);
+    hoveredEl = noise; // a touch leaves :hover stuck on the tapped element
+    await resize(500);
+    await waitFor(() => expect(within(actions()).queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument());
+  });
+
+  test('under React StrictMode (effects run twice) the row is still observed and folds', async () => {
+    render(
+      <StrictMode>
+        <MemoryRouter initialEntries={['/tickets/501']}>
+          <Routes>
+            <Route path="/tickets/:id" element={<TicketDetail />} />
+          </Routes>
+        </MemoryRouter>
+      </StrictMode>,
+    );
+    await ready();
+    await resize(1200);
+    expect(within(actions()).getByRole('button', { name: 'Delete' })).toBeInTheDocument();
+    await resize(500);
+    await waitFor(() => expect(within(actions()).queryByRole('button', { name: 'Mark as noise' })).not.toBeInTheDocument());
+  });
+
+  test('a macro confirm closes when another ticket opens in place', async () => {
+    sessionStorage.setItem('tp_ticket_nav', JSON.stringify([501, 502]));
+    apiOverrides.get = vi.fn((id) => Promise.resolve({ data: { ...currentTicket, id: Number(id) } }));
+    renderPage();
+    await ready();
+    await resize(200);
+    await waitFor(() => expect(within(actions()).queryByRole('button', { name: 'Macros' })).not.toBeInTheDocument());
+    const menu = openMore();
+    fireEvent.click(within(menu).getByTestId('more-fold-macros'));
+    fireEvent.click(await within(menu).findByRole('menuitem', { name: /Password reset reply/ }));
+    expect(await screen.findByTestId('macro-preview')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Next ticket' }));
+    await waitFor(() => expect(apiOverrides.get).toHaveBeenCalledWith(502, expect.anything()));
+    await waitFor(() => expect(screen.queryByTestId('macro-preview')).not.toBeInTheDocument());
+    apiOverrides.get = vi.fn(() => Promise.resolve({ data: currentTicket }));
+  });
+
+  test('wrapping ends only with 8 px to spare', async () => {
+    renderPage();
+    await ready();
+    // Open ticket: Edit / Close / More = 192 at the tightest level.
+    await resize(190);
+    await waitFor(() => expect(screen.getByTestId('ticket-action-row')).toHaveAttribute('data-overflowing', 'true'));
+    await resize(195); // fits by 3 px: still wrapping
+    expect(screen.getByTestId('ticket-action-row')).toHaveAttribute('data-overflowing', 'true');
+    await resize(200);
+    await waitFor(() => expect(screen.getByTestId('ticket-action-row')).not.toHaveAttribute('data-overflowing'));
   });
 
   test('a Delete armed inside More disarms when More closes', async () => {

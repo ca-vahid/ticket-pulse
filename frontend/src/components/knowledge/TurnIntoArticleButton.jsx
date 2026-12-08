@@ -16,20 +16,30 @@ function canManageKnowledge() {
 }
 
 /**
+ * May this person manage Knowledge? null while the check is out (or when
+ * `enabled` is false and nothing was asked), then true / false. The ticket
+ * header waits for it before counting the button's width (Dec 2026 fold).
+ */
+export function useCanManageKnowledge(enabled = true) {
+  const [allowed, setAllowed] = useState(null);
+  useEffect(() => {
+    if (!enabled) return undefined;
+    let cancelled = false;
+    canManageKnowledge().then((ok) => { if (!cancelled) setAllowed(ok); });
+    return () => { cancelled = true; };
+  }, [enabled]);
+  return enabled ? allowed : null;
+}
+
+/**
  * The "Turn into an article" flow, shared by the header button and its
  * folded twin in the header's More menu (Dec 2026 header fold).
  */
 export function useTurnIntoArticle(ticketId) {
   const navigate = useNavigate();
-  const [allowed, setAllowed] = useState(false);
+  const allowed = useCanManageKnowledge(true) === true;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    canManageKnowledge().then((ok) => { if (!cancelled) setAllowed(ok); });
-    return () => { cancelled = true; };
-  }, []);
 
   const run = async () => {
     setBusy(true);

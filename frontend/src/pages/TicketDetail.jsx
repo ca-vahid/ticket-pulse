@@ -61,7 +61,7 @@ import RecipientsLine, { seedReplyCc, ccSourceForReply } from '../components/tic
 import FsSyncConfirm from '../components/tickets/FsSyncConfirm';
 import RichTextEditor, { htmlToPlainText, isRichContent } from '../components/tickets/RichTextEditor';
 import SolutionNoteModal from '../components/tickets/SolutionNoteModal';
-import TurnIntoArticleButton, { TurnIntoArticleMenuItem } from '../components/knowledge/TurnIntoArticleButton';
+import TurnIntoArticleButton, { TurnIntoArticleMenuItem, useCanManageKnowledge } from '../components/knowledge/TurnIntoArticleButton';
 import ComposerSignatureStrip from '../components/tickets/ComposerSignatureStrip';
 import StagedFileChip from '../components/tickets/StagedFileChip';
 import ImageMarkupModal from '../components/tickets/ImageMarkupModal';
@@ -3393,12 +3393,15 @@ export default function TicketDetail() {
   // wrapping; the chips move to the created line first (hooks/useActionFold).
   // Close folds only beside Reopen (a resolved ticket) — and first there.
   const closeFoldable = canCloseFromHeader && canReopenFromHeader;
+  // Turn into an article only counts once the Knowledge check has answered
+  // yes — never as a zero width while it is still out.
+  const showArticle = useCanManageKnowledge(Boolean(ticket?.solutionVerifiedAt)) === true;
   const foldAvailable = [
     ...(closeFoldable ? ['close'] : []),
     ...(isNative && canReview ? ['delete'] : []),
     'noise',
     ...(canConverse ? ['macros'] : []),
-    ...(ticket?.solutionVerifiedAt ? ['article'] : []),
+    ...(showArticle ? ['article'] : []),
     'solution',
   ];
   const {
@@ -3408,7 +3411,7 @@ export default function TicketDetail() {
     available: foldAvailable,
     resetKey: ticketId,
     // A label that changes width (Unmark noise, Verified solution) re-measures.
-    remeasureKey: `${ticket?.isNoise ? 1 : 0}-${ticket?.solutionVerifiedAt ? 1 : 0}`,
+    remeasureKey: `${ticket?.isNoise ? 1 : 0}-${ticket?.solutionVerifiedAt ? 1 : 0}-${showArticle ? 1 : 0}`,
     // Resolved / closed: Close, Mark as noise and Mark as solution fold first.
     order: ticketTerminal ? FOLD_ORDER_CLOSED : FOLD_ORDER,
     // Delete's "Confirm delete" is wider: hold the row still while it is armed,
@@ -3421,6 +3424,8 @@ export default function TicketDetail() {
   const deleteFolded = isFolded('delete');
   useEffect(() => { setConfirmDelete(false); }, [deleteFolded]);
   const [foldMacro, setFoldMacro] = useState(null);
+  // A macro confirm belongs to its ticket: opening another one closes it.
+  useEffect(() => { setFoldMacro(null); }, [ticketId]);
   // The row's Macros and the folded "Macros ›" in More report the same way.
   const onMacroApplied = (result) => {
     setFoldMacro(null);
@@ -3865,7 +3870,7 @@ export default function TicketDetail() {
                       </button>}
                       {/* empty:hidden — a wrapper whose button renders nothing (no
                           Knowledge rights) takes no room and no gap. */}
-                      {ticket.solutionVerifiedAt && !isFolded('article') && (
+                      {showArticle && !isFolded('article') && (
                         <span data-fold="article" className="inline-flex shrink-0 empty:hidden">
                           <TurnIntoArticleButton ticketId={ticketId} />
                         </span>

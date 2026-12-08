@@ -84,6 +84,10 @@ const gapOf = (el, fallback) => {
   return Number.isFinite(v) ? v : fallback;
 };
 const NODES = ['row', 'actions', 'chips', 'pager'];
+const inFold = (el) => Boolean(el?.closest?.('[data-fold]'));
+const isHovered = (el) => {
+  try { return el.matches(':hover'); } catch { return false; }
+};
 
 /**
  * Returns callback refs for
@@ -116,10 +120,11 @@ export function useActionFold({
   levelRef.current = level;
   const roRef = useRef(null);
   const rafRef = useRef(0);
-  const holdRef = useRef({ hover: false, focus: false });
+  const lastPointerRef = useRef('mouse'); // the last pointerdown's type
   const deferredRef = useRef(false); // a level change waited for the hold to end
   const resetPendingRef = useRef(false); // waiting for the everything-shown render
   const resetQueuedRef = useRef(false); // a re-measure waited for the hold to end
+  const overRef = useRef(false);
 
   const availableKey = (available || []).join(',');
   const orderKey = (order || FOLD_ORDER).join(',');
@@ -127,7 +132,18 @@ export function useActionFold({
   const opts = useRef({});
   opts.current = { availableKey, orderKey, noMeasureKey, frozen };
 
-  const held = () => opts.current.frozen || holdRef.current.hover || holdRef.current.focus;
+  // The hold is read from the page each time, never kept as flags that an
+  // event may fail to clear (a focused button that turns disabled or unmounts
+  // fires no focusout; a touch fires no mouseleave). Touch never holds.
+  const held = () => {
+    if (opts.current.frozen) return true;
+    const actions = nodes.current.actions;
+    if (!actions || !actions.isConnected) return false;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    if (active && !active.disabled && actions.contains(active) && inFold(active)) return true;
+    if (lastPointerRef.current === 'touch') return false;
+    return Array.from(actions.querySelectorAll('[data-fold]')).some((el) => isHovered(el));
+  };
 
   const measure = useCallback(() => {
     const { row, actions, chips, pager } = nodes.current;
@@ -168,7 +184,11 @@ export function useActionFold({
     let next = computeFoldLevel(m, current);
     if (next !== current && held()) { deferredRef.current = true; next = current; }
     const max = maxFoldLevel(m.order);
-    const over = next === max && neededWidth(max, m) > m.rowWidth;
+    // Wrapping starts as soon as the tightest level does not fit, and ends
+    // only with HYSTERESIS px to spare.
+    const tight = neededWidth(max, m);
+    const over = next === max && (overRef.current ? tight + FOLD_HYSTERESIS > m.rowWidth : tight > m.rowWidth);
+    overRef.current = over;
     setNarrow((v) => (v === (m.rowWidth < NARROW_ROW) ? v : !v));
     setOverflowing((v) => (v === over ? v : over));
     if (next !== current) setLevel(next);
@@ -204,19 +224,19 @@ export function useActionFold({
     schedule();
   }, [supported, schedule]);
 
-  // Pointing at or focusing a foldable button holds the row still.
+  // The hold is read when it matters; these events only say "look again"
+  // once the pointer or focus may have left (a frame later, when the page
+  // has settled on the new focus).
   const listeners = useRef(null);
   if (!listeners.current) {
-    const inFold = (el) => Boolean(el?.closest?.('[data-fold]'));
+    let frame = 0;
+    const later = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(() => release()); };
     listeners.current = {
-      over: (e) => { holdRef.current.hover = inFold(e.target); if (!holdRef.current.hover) release(); },
-      leave: () => { holdRef.current.hover = false; release(); },
-      focusin: (e) => { holdRef.current.focus = inFold(e.target); if (!holdRef.current.focus) release(); },
-      focusout: (e) => {
-        const to = e.relatedTarget;
-        holdRef.current.focus = Boolean(to && nodes.current.actions?.contains(to) && inFold(to));
-        if (!holdRef.current.focus) release();
-      },
+      pointerdown: (e) => { lastPointerRef.current = e.pointerType || 'mouse'; if (e.pointerType === 'touch') later(); },
+      // A mouse back after a touch counts again.
+      pointermove: (e) => { if (e.pointerType && e.pointerType !== 'touch') lastPointerRef.current = e.pointerType; },
+      leave: later,
+      focusout: later,
     };
   }
 
@@ -226,22 +246,24 @@ export function useActionFold({
     if (name === 'actions') {
       const l = listeners.current;
       if (prev) {
-        prev.removeEventListener('mouseover', l.over);
+        prev.removeEventListener('pointerdown', l.pointerdown);
+        prev.removeEventListener('pointermove', l.pointermove);
         prev.removeEventListener('mouseleave', l.leave);
-        prev.removeEventListener('focusin', l.focusin);
         prev.removeEventListener('focusout', l.focusout);
       }
-      holdRef.current = { hover: false, focus: false };
       if (el) {
-        el.addEventListener('mouseover', l.over);
+        el.addEventListener('pointerdown', l.pointerdown);
+        el.addEventListener('pointermove', l.pointermove);
         el.addEventListener('mouseleave', l.leave);
-        el.addEventListener('focusin', l.focusin);
         el.addEventListener('focusout', l.focusout);
       }
     }
     nodes.current[name] = el;
     observe();
-  }, [observe]);
+    // The row mounts last (its children's refs come first): measure now, in
+    // the commit, so a remounted header never paints one unfolded frame.
+    if (name === 'row' && el) measure();
+  }, [observe, measure]);
   const [refs] = useState(() => ({}));
   if (!refs.row) {
     refs.row = refFor('row');
@@ -255,8 +277,16 @@ export function useActionFold({
     if (!supported) return undefined;
     let alive = true;
     document.fonts?.ready?.then(() => { if (alive) setFontsTick((t) => t + 1); }).catch(() => {});
-    return () => { alive = false; cancelAnimationFrame(rafRef.current); roRef.current?.disconnect(); };
+    return () => { alive = false; };
   }, [supported]);
+
+  // The observer's own lifetime. The setup observes again, so React 18
+  // StrictMode's effect double-run (setup, cleanup, setup) leaves it watching.
+  useEffect(() => {
+    if (!supported) return undefined;
+    observe();
+    return () => { cancelAnimationFrame(rafRef.current); roRef.current?.disconnect(); };
+  }, [supported, observe]);
 
   // A new ticket forgets every width; a changed label or font re-measures.
   const firstRef = useRef(true);
@@ -265,7 +295,6 @@ export function useActionFold({
     widthsRef.current = {};
     deferredRef.current = false;
     if (firstRef.current) { firstRef.current = false; return; }
-    holdRef.current = { hover: false, focus: false };
     remeasure();
   }, [supported, resetKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const remeasureFirst = useRef(true);
