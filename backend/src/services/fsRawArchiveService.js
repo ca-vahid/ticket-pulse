@@ -36,6 +36,8 @@ export const MIN_GAP_MS = process.env.NODE_ENV === 'test' ? 0 : 400;
 export const TICKETS_PER_TICK = 20;
 export const INCLUDED_CONVERSATIONS = 10;
 const MAX_PAGES = 30;
+// Activity pages are 20 each; 50 keeps 1,000 (alert tickets can have more: then `activitiesTruncated`).
+export const MAX_ACTIVITY_PAGES = 50;
 const MAX_LIST_PAGES = 300;
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
 export const TICKET_INCLUDE = 'conversations,requester,requested_for,stats';
@@ -75,6 +77,16 @@ const COUNT_SQL = `
 
 const emptyTotals = () => ({ tickets: 0, conversations: 0, activities: 0, timeEntries: 0, ticketsWithTime: 0, csat: 0, bytes: 0, gone: 0, failed: 0 });
 const statusOf = (err) => Number(err?.response?.status || err?.freshserviceStatus || err?.originalError?.response?.status || 0);
+/** FreshService pages a ticket's activities with a start_token in next_page_url, not a page number. */
+export function startTokenFrom(nextPageUrl) {
+  if (!nextPageUrl) return null;
+  try {
+    return new URL(String(nextPageUrl), 'https://freshservice.invalid').searchParams.get('start_token') || null;
+  } catch {
+    return null;
+  }
+}
+
 const firstArray = (data) => {
   const key = Object.keys(data || {}).find((k) => Array.isArray(data[k]));
   return key ? data[key] : [];
@@ -177,15 +189,24 @@ class FsRawArchiveService {
     return out;
   }
 
-  /** The full activity log (FreshService pages it with next_page_url). */
+  /**
+   * The full activity log. FreshService pages it with a start_token carried in
+   * next_page_url (8 Dec 2026: a `page` parameter is ignored, so the first
+   * version read page 1 up to 30 times). Stops on no token, the same token, or an
+   * empty page.
+   */
   async _activities(client, fsId) {
     const out = [];
-    for (let page = 1; page <= MAX_PAGES; page += 1) {
-      const data = await this._read(client, `/tickets/${fsId}/activities`, page > 1 ? { page } : undefined);
-      out.push(...(data?.activities || []));
-      if (!data?.next_page_url) break;
+    let token = null;
+    for (let i = 0; i < MAX_ACTIVITY_PAGES; i += 1) {
+      const data = await this._read(client, `/tickets/${fsId}/activities`, token ? { start_token: token } : undefined);
+      const rows = data?.activities || [];
+      out.push(...rows);
+      const next = startTokenFrom(data?.next_page_url);
+      if (!rows.length || !next || next === token) return { activities: out, truncated: false };
+      token = next;
     }
-    return out;
+    return { activities: out, truncated: true };
   }
 
   async _attachments() { return (await import('./attachmentService.js')).default; }
@@ -226,7 +247,7 @@ class FsRawArchiveService {
     }
     const ticketFields = { ...ticket };
     delete ticketFields.conversations; // kept in full below
-    const activities = await this._activities(client, row.fsId);
+    const { activities, truncated: activitiesTruncated } = await this._activities(client, row.fsId);
     const timeEntries = await this._pages(client, `/tickets/${row.fsId}/time_entries`);
     let csatResponse = null;
     if (row.hasCsat) {
@@ -241,6 +262,7 @@ class FsRawArchiveService {
       ticket: ticketFields,
       conversations,
       activities,
+      activitiesTruncated,
       timeEntries,
       csatResponse,
     };
