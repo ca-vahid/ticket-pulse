@@ -174,6 +174,8 @@ export default function TicketSearchBox({
   const [allHistory, setAllHistory] = useState(false);
   const abortRef = useRef(null);
   const [active, setActive] = useState(-1);
+  // Has the person moved the highlight (arrows, hover) since the last keyword results?
+  const userMovedRef = useRef(false);
   // Search v3: full-text over conversation bodies, and a workspace scope.
   // QA 11-09 #6: conversations are ON unless this person turned them off
   // (an explicit off is remembered; nothing stored means on).
@@ -265,6 +267,8 @@ export default function TicketSearchBox({
       // Same scope (workspaces, history) as the keyword sections; fills in
       // whenever it lands, after or before them.
       if (withSimilar && q.length >= SIMILAR_MIN_QUERY) {
+        // In flight: the panel shows a quiet "Looking for similar tickets…" line.
+        setSimilar({ query: q, rows: [], pending: true });
         searchAPI.global(q, 'similar', opts)
           .then((res) => {
             if (seqRef.current !== seq) return;
@@ -290,9 +294,13 @@ export default function TicketSearchBox({
     open();
   }, [currentWorkspace?.id, switchWorkspace]);
 
-  // Late-arriving meaning rows change the row list too: the highlight starts
-  // over rather than land on a different row than the one the person picked.
-  useEffect(() => { setActive(-1); }, [q, results, open, similar]);
+  // New keyword results (or a new query) start the highlight over, and forget
+  // that the person had moved it. Late-arriving meaning rows do NOT reset it:
+  // see the effect after `rows`.
+  useEffect(() => { setActive(-1); userMovedRef.current = false; }, [q, results, open]);
+
+  // Arrow keys and hovering mark the highlight as the person's own.
+  const hoverRow = useCallback((i) => { userMovedRef.current = true; setActive(i); }, []);
 
   // "Combined into TP-…" (QA 11-09 #5): open the ticket the conversation went to.
   const openSurvivor = useCallback((id, e) => {
@@ -363,11 +371,33 @@ export default function TicketSearchBox({
     return out;
   }, [q, recent, recentTickets, results, conversations, similar, allHistory, apply, onViewAll, onOpenTicket, onOpenRequester, onOpenAgent, onFilterDepartment, onOpenTask, openInWorkspace]);
 
+  // When the row list changes under a highlight the person placed (the
+  // meaning rows landing — they arrive last), the highlight follows its ROW,
+  // never its old position: it stays under their finger. An untouched
+  // highlight is left exactly as it is. New keyword results reset everything
+  // in the effect above (declared first, so it runs first and clears the flag).
+  const prevRowsRef = useRef(rows);
+  useEffect(() => {
+    const prev = prevRowsRef.current;
+    prevRowsRef.current = rows;
+    if (prev === rows || !userMovedRef.current) return;
+    setActive((cur) => {
+      const key = cur >= 0 ? prev[cur]?.key : null;
+      if (!key) return cur;
+      const at = rows.findIndex((r) => r.key === key);
+      return at >= 0 ? at : cur;
+    });
+  }, [rows]);
+
+  // The meaning request is out and the keyword rows are already showing: one
+  // quiet line where the section will appear (replaced by it, or gone).
+  const similarLoading = Boolean(similar?.pending && similar.query === q && results && results.query === q && !results.error);
+
   const onKeyDown = (e) => {
     if (e.key === 'Escape') { setOpen(false); inputRef.current?.blur(); return; }
     if (!open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { setOpen(true); return; }
-    if (e.key === 'ArrowDown') { e.preventDefault(); setActive((i) => (rows.length ? (i + 1) % rows.length : -1)); return; }
-    if (e.key === 'ArrowUp') { e.preventDefault(); setActive((i) => (rows.length ? (i <= 0 ? rows.length - 1 : i - 1) : -1)); return; }
+    if (e.key === 'ArrowDown') { e.preventDefault(); userMovedRef.current = true; setActive((i) => (rows.length ? (i + 1) % rows.length : -1)); return; }
+    if (e.key === 'ArrowUp') { e.preventDefault(); userMovedRef.current = true; setActive((i) => (rows.length ? (i <= 0 ? rows.length - 1 : i - 1) : -1)); return; }
     if (e.key === 'Enter') {
       e.preventDefault();
       if (active >= 0 && rows[active]) rows[active].run(e);
@@ -430,7 +460,7 @@ export default function TicketSearchBox({
                   <SectionHeading icon={History} right={<button type="button" onClick={() => setRecent(clearRecentSearches())} className="tp-focus-ring rounded text-[11px] font-semibold text-primary hover:underline">Clear all</button>}>Recent searches</SectionHeading>
                   {recent.map((r) => { idx += 1; const i = idx; return (
                     <div key={`recent-${r}`} className="group flex items-center">
-                      <button type="button" role="option" aria-selected={i === active} onMouseEnter={() => setActive(i)} onClick={() => apply(r)} className={rowClass(i)}>
+                      <button type="button" role="option" aria-selected={i === active} onMouseEnter={() => hoverRow(i)} onClick={() => apply(r)} className={rowClass(i)}>
                         <Clock className="h-3.5 w-3.5 shrink-0 text-muted-foreground/60" aria-hidden="true" />
                         <span className="min-w-0 flex-1 truncate text-foreground">{r}</span>
                       </button>
@@ -445,7 +475,7 @@ export default function TicketSearchBox({
                 <>
                   <SectionHeading icon={TicketIcon}>Recently viewed</SectionHeading>
                   {recentTickets.map((t) => { idx += 1; const i = idx; return (
-                    <button key={`viewed-${t.id}`} type="button" role="option" aria-selected={i === active} onMouseEnter={() => setActive(i)} onClick={(e) => rows[i]?.run(e)} className={rowClass(i)}>
+                    <button key={`viewed-${t.id}`} type="button" role="option" aria-selected={i === active} onMouseEnter={() => hoverRow(i)} onClick={(e) => rows[i]?.run(e)} className={rowClass(i)}>
                       <span className="shrink-0 font-mono text-[11px] font-bold text-muted-foreground">{t.displayRef || `#${t.id}`}</span>
                       <span className="min-w-0 flex-1 truncate text-foreground">{t.subject || '(no subject)'}</span>
                       {t.at && <span className="shrink-0 text-[11px] text-muted-foreground/75">{timeAgoShort(new Date(t.at).toISOString())}</span>}
@@ -466,7 +496,7 @@ export default function TicketSearchBox({
                   type="button"
                   role="option"
                   aria-selected={scopeIndex === active}
-                  onMouseEnter={() => setActive(scopeIndex)}
+                  onMouseEnter={() => hoverRow(scopeIndex)}
                   onClick={() => setAllHistory(!allHistory)}
                   className={`tp-focus-ring shrink-0 rounded px-1.5 py-0.5 font-semibold text-primary hover:underline ${scopeIndex === active ? 'bg-blue-50 underline dark:bg-blue-500/15' : ''}`}
                   data-testid="search-scope-link"
@@ -479,7 +509,7 @@ export default function TicketSearchBox({
                 if (row.kind === 'direct') {
                   return (
                     <div key={row.key} className="flex items-center border-b border-border/60 mb-1 pb-1">
-                      <button type="button" role="option" aria-selected={i === active} onMouseEnter={() => setActive(i)} onClick={(e) => row.run(e)} className={`${rowClass(i)} min-w-0 flex-1 pb-1`}>
+                      <button type="button" role="option" aria-selected={i === active} onMouseEnter={() => hoverRow(i)} onClick={(e) => row.run(e)} className={`${rowClass(i)} min-w-0 flex-1 pb-1`}>
                         <CornerDownLeft className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
                         <span className="min-w-0 flex-1 truncate">
                           <span className="font-semibold text-foreground">Open {row.ref.label}</span>
@@ -510,7 +540,7 @@ export default function TicketSearchBox({
                     )}
                     {row.kind === 'ticket' && (
                       <div className="flex items-center">
-                        <button type="button" role="option" aria-selected={i === active} onMouseEnter={() => setActive(i)} onClick={(e) => row.run(e)} className={`${rowClass(i)} min-w-0 flex-1`} title="Open in the peek panel · Ctrl-click for the full page">
+                        <button type="button" role="option" aria-selected={i === active} onMouseEnter={() => hoverRow(i)} onClick={(e) => row.run(e)} className={`${rowClass(i)} min-w-0 flex-1`} title="Open in the peek panel · Ctrl-click for the full page">
                           <span className="shrink-0 font-mono text-[11px] font-bold text-muted-foreground">{row.ticket.displayRef}</span>
                           {row.ticket.workspaceName && <span className="shrink-0 rounded border border-border bg-muted/60 px-1 py-px text-[10px] font-semibold text-muted-foreground">{row.ticket.workspaceName}</span>}
                           <span className="min-w-0 flex-1 truncate text-foreground"><Highlight text={row.ticket.subject || '(no subject)'} q={q} /></span>
@@ -526,7 +556,7 @@ export default function TicketSearchBox({
                     )}
                     {row.kind === 'similar' && (
                       <div className="flex items-center" data-testid="similar-row">
-                        <button type="button" role="option" aria-selected={i === active} onMouseEnter={() => setActive(i)} onClick={(e) => row.run(e)} className={`${rowClass(i)} min-w-0 flex-1`} title="Matched by meaning, not by the words typed · Ctrl-click for a new tab">
+                        <button type="button" role="option" aria-selected={i === active} onMouseEnter={() => hoverRow(i)} onClick={(e) => row.run(e)} className={`${rowClass(i)} min-w-0 flex-1`} title="Matched by meaning, not by the words typed · Ctrl-click for a new tab">
                           <span className="shrink-0 font-mono text-[11px] font-bold text-muted-foreground">{row.ticket.displayRef}</span>
                           {row.ticket.workspaceName && <span className="shrink-0 rounded border border-border bg-muted/60 px-1 py-px text-[10px] font-semibold text-muted-foreground">{row.ticket.workspaceName}</span>}
                           <span className="min-w-0 flex-1 truncate text-foreground">{row.ticket.subject || '(no subject)'}</span>
@@ -541,13 +571,13 @@ export default function TicketSearchBox({
                       </div>
                     )}
                     {row.kind === 'view-all' && (
-                      <button type="button" role="option" aria-selected={i === active} onMouseEnter={() => setActive(i)} onClick={() => row.run()} className={`${rowClass(i)} text-[13px] font-semibold text-primary`}>
+                      <button type="button" role="option" aria-selected={i === active} onMouseEnter={() => hoverRow(i)} onClick={() => row.run()} className={`${rowClass(i)} text-[13px] font-semibold text-primary`}>
                         <CornerDownLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         View all{Number.isFinite(row.total) ? ` ${countLabel(row.total, row.totalCapped)}` : ''} in the list
                       </button>
                     )}
                     {row.kind === 'requester' && (
-                      <button type="button" role="option" aria-selected={i === active} onMouseEnter={() => setActive(i)} onClick={() => row.run()} className={rowClass(i)}>
+                      <button type="button" role="option" aria-selected={i === active} onMouseEnter={() => hoverRow(i)} onClick={() => row.run()} className={rowClass(i)}>
                         <RequesterAvatar name={row.requester.name} email={row.requester.email} photoUrl={row.requester.photoUrl || null} />
                         <span className="min-w-0 flex-1 truncate">
                           <span className="font-medium text-foreground"><Highlight text={row.requester.name || row.requester.email} q={q} /></span>
@@ -557,21 +587,21 @@ export default function TicketSearchBox({
                       </button>
                     )}
                     {row.kind === 'agent' && (
-                      <button type="button" role="option" aria-selected={i === active} onMouseEnter={() => setActive(i)} onClick={() => row.run()} className={rowClass(i)}>
+                      <button type="button" role="option" aria-selected={i === active} onMouseEnter={() => hoverRow(i)} onClick={() => row.run()} className={rowClass(i)}>
                         <PersonAvatar name={row.agent.name} photoUrl={row.agent.photoUrl || null} size="h-6 w-6" textSize="text-[9px]" />
                         <span className="min-w-0 flex-1 truncate"><span className="font-medium text-foreground"><Highlight text={row.agent.name} q={q} /></span>{row.agent.location ? <span className="text-muted-foreground"> · {row.agent.location}</span> : null}</span>
                         <span className="shrink-0 text-[11px] text-muted-foreground">agent →</span>
                       </button>
                     )}
                     {row.kind === 'department' && (
-                      <button type="button" role="option" aria-selected={i === active} onMouseEnter={() => setActive(i)} onClick={() => row.run()} className={rowClass(i)}>
+                      <button type="button" role="option" aria-selected={i === active} onMouseEnter={() => hoverRow(i)} onClick={() => row.run()} className={rowClass(i)}>
                         <Building2 className="h-3.5 w-3.5 shrink-0 text-muted-foreground/70" aria-hidden="true" />
                         <span className="min-w-0 flex-1 truncate text-foreground"><Highlight text={row.department.name} q={q} /></span>
                         <span className="shrink-0 text-[11px] text-muted-foreground">filter the list →</span>
                       </button>
                     )}
                     {row.kind === 'conversation' && (
-                      <button type="button" role="option" aria-selected={i === active} onMouseEnter={() => setActive(i)} onClick={(e) => row.run(e)} className={`${rowClass(i)} !items-start`} title="Open the ticket">
+                      <button type="button" role="option" aria-selected={i === active} onMouseEnter={() => hoverRow(i)} onClick={(e) => row.run(e)} className={`${rowClass(i)} !items-start`} title="Open the ticket">
                         <MessageSquareText className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground/70" aria-hidden="true" />
                         <span className="min-w-0 flex-1">
                           <span className="flex items-center gap-2 text-[12px]">
@@ -586,7 +616,7 @@ export default function TicketSearchBox({
                       </button>
                     )}
                     {row.kind === 'task' && (
-                      <button type="button" role="option" aria-selected={i === active} onMouseEnter={() => setActive(i)} onClick={() => row.run()} className={rowClass(i)}>
+                      <button type="button" role="option" aria-selected={i === active} onMouseEnter={() => hoverRow(i)} onClick={() => row.run()} className={rowClass(i)}>
                         <CheckSquare className="h-3.5 w-3.5 shrink-0 text-muted-foreground/70" aria-hidden="true" />
                         <span className="min-w-0 flex-1 truncate text-foreground"><Highlight text={row.task.title} q={q} /><span className="text-muted-foreground"> · {row.task.ticket?.displayRef}</span></span>
                       </button>
@@ -594,6 +624,13 @@ export default function TicketSearchBox({
                   </div>
                 );
               })}
+              {/* Where "Similar meaning" will land: quiet, not an option, announced politely. */}
+              {similarLoading && (
+                <p className="flex items-center gap-1.5 px-3 pb-1 pt-2.5 text-[12px] text-muted-foreground" role="status" aria-live="polite" data-testid="similar-loading">
+                  <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  Looking for similar tickets…
+                </p>
+              )}
               {noResults && (
                 <div className="px-3 py-3 text-sm text-muted-foreground">
                   {allHistory ? (
