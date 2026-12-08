@@ -183,6 +183,21 @@ async function fsTakesThisMail(workspaceId, email, ticket = null) {
 // Pictures pasted into a mail body. Smaller ones are signature logos and tracking dots.
 const INLINE_MIN_BYTES = 8 * 1024;
 const INLINE_MAX = 12;
+// 8 Dec 2026 (Vahid, TP-15783): signature logos were dropped with the tracking dots, leaving a
+// hole in every BGC signature. A small picture now stays where it was, at the writer's size,
+// embedded in the HTML (data:, marked data-tp-logo); only real tracking dots are dropped.
+const LOGO_MAX = 4;
+const LOGO_BUDGET_BYTES = 40 * 1024;
+const TRACKING_DOT_BYTES = 400;
+const LOGO_TYPES = /^image\/(png|jpe?g|gif|webp|bmp)$/i;
+
+/** A 1x1 (or a few pixels) image, or a few hundred bytes: a tracking dot, not a logo. */
+export function isTrackingDot(tag, sizeBytes) {
+  if ((sizeBytes || 0) < TRACKING_DOT_BYTES) return true;
+  const w = Number((String(tag).match(/\bwidth\s*=\s*["']?(\d+)/i) || [])[1]);
+  const h = Number((String(tag).match(/\bheight\s*=\s*["']?(\d+)/i) || [])[1]);
+  return (Number.isFinite(w) && w > 0 && w <= 3) || (Number.isFinite(h) && h > 0 && h <= 3);
+}
 // The opening message's plain text on its conversation entry (the HTML is what people read).
 const ORIGINAL_TEXT_KEEP = 20000;
 const HOUR_MS = 60 * 60 * 1000;
@@ -2091,8 +2106,9 @@ class MailboxIngestService {
    * Each one becomes an attachment with a name of its own, and the body keeps "[Image: name]"
    * where it was. The ticket page shows the picture there, small, and opens it on a click
    * (components/tickets/InlineImageBody.jsx; until 13 Oct 2026 only replies did, as a link, and
-   * the description showed the bare text). Logos and tracking dots (under 8 KB) are dropped.
-   * Returns null when the body has none.
+   * the description showed the bare text). Pictures under 8 KB are signature logos: since
+   * 8 Dec 2026 they stay in place, embedded (data:, data-tp-logo), at most 4 / 40 KB a mail;
+   * tracking dots are dropped. Returns null when the body has none.
    */
   async _inlineImages(connection, email, html) {
     if (typeof html !== 'string' || !/\bsrc\s*=\s*["']\s*cid:/i.test(html)) return null;
@@ -2100,11 +2116,24 @@ class MailboxIngestService {
       const fetched = await graphMailClient.getMessageAttachments(connection.address, email.id);
       const byCid = new Map((fetched.files || []).filter((f) => f.contentId).map((f) => [String(f.contentId).toLowerCase(), f]));
       let used = 0;
+      let logos = 0;
+      let logoBytes = 0;
       const out = html.replace(/<img\b[^>]*?\bsrc\s*=\s*(["'])\s*cid:([^"']+)\1[^>]*>/gi, (match, _q, cid) => {
         const file = byCid.get(String(cid).trim().toLowerCase());
         if (!file) return '';
+        const bytes = file.sizeBytes || file.buffer?.length || 0;
+        if (!file.inlineName && bytes < INLINE_MIN_BYTES) {
+          // A signature logo stays in the message; it is not a file anyone sent.
+          file.inlineDropped = true;
+          if (isTrackingDot(match, bytes) || !file.buffer?.length || !LOGO_TYPES.test(file.contentType || '')
+            || logos >= LOGO_MAX || logoBytes + bytes > LOGO_BUDGET_BYTES) return '';
+          logos += 1;
+          logoBytes += bytes;
+          const dataUri = `data:${String(file.contentType).toLowerCase()};base64,${Buffer.from(file.buffer).toString('base64')}`;
+          return match.replace(/\bsrc\s*=\s*(["'])\s*cid:[^"']+\1/i, `src="${dataUri}" data-tp-logo="1"`);
+        }
         if (!file.inlineName) {
-          if ((file.sizeBytes || file.buffer?.length || 0) < INLINE_MIN_BYTES || used >= INLINE_MAX) { file.inlineDropped = true; return ''; }
+          if (used >= INLINE_MAX) { file.inlineDropped = true; return ''; }
           used += 1;
           const base = String(file.name || 'image.png').replace(/[^\w.-]+/g, '-').slice(-60);
           file.inlineName = `picture-${used}-${String(email.id || '').replace(/[^A-Za-z0-9]/g, '').slice(-6) || 'mail'}-${base}`;

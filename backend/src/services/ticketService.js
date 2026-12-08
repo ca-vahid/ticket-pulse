@@ -492,6 +492,8 @@ export function extractInlineImages(html) {
   const out = head.replace(
     /<img\b[^>]*?\bsrc\s*=\s*(["'])\s*data:(image\/([a-z0-9.+-]+));base64,([A-Za-z0-9+/=\s]+?)\1[^>]*>/gi,
     (match, _q, mime, sub, b64) => {
+      // A signature logo kept by mail intake (data-tp-logo, 8 Dec 2026) stays where it is.
+      if (/\bdata-tp-logo\s*=/i.test(match)) return match;
       if (files.length >= MAX_INLINE_IMAGES) return '';
       let buffer;
       try { buffer = Buffer.from(b64.replace(/\s+/g, ''), 'base64'); } catch { return ''; }
