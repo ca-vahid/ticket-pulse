@@ -67,3 +67,48 @@ html[data-motion="reduce"] .tp-eye-closed {
 }
 html[data-motion="reduce"] .tp-eye-anim-shut .tp-eye-lid { display: none; }
 html[data-motion="reduce"] .tp-eye-anim-shut .tp-eye-closed { opacity: 1; }
+
+/* ── Typing (8 Dec 2026) ─────────────────────────────────────────────
+   Three dots rise and fall in turn, like a chat app. The bubble pops in
+   once. The composer strip gets a slow sheen so a reviewer notices it. */
+.tp-typing-dot { animation: tpTypingDot 1.2s ease-in-out infinite both; }
+.tp-typing-dot:nth-child(2) { animation-delay: 0.16s; }
+.tp-typing-dot:nth-child(3) { animation-delay: 0.32s; }
+@keyframes tpTypingDot {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.45; }
+  30% { transform: translateY(-3px); opacity: 1; }
+}
+.tp-typing-bubble { animation: tpBubbleIn 320ms cubic-bezier(0.2, 0.9, 0.3, 1.2) 1 both; transform-origin: 0% 100%; }
+@keyframes tpBubbleIn {
+  0% { transform: scale(0.4); opacity: 0; }
+  100% { transform: scale(1); opacity: 1; }
+}
+.tp-writing-strip { position: relative; overflow: hidden; }
+.tp-writing-strip::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 0%, rgb(245 158 11 / 0.10) 45%, rgb(245 158 11 / 0.18) 50%, rgb(245 158 11 / 0.10) 55%, transparent 100%);
+  transform: translateX(-100%);
+  animation: tpSheen 3.2s ease-in-out infinite;
+  pointer-events: none;
+}
+@keyframes tpSheen {
+  0% { transform: translateX(-100%); }
+  55%, 100% { transform: translateX(100%); }
+}
+/* The eye's soft halo while someone is here: one slow breath, not a blink. */
+.tp-eye-halo { animation: tpEyeHalo 3.6s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
+@keyframes tpEyeHalo {
+  0%, 100% { opacity: 0.12; transform: scale(1); }
+  50% { opacity: 0.28; transform: scale(1.05); }
+}
+
+html[data-motion="reduce"] .tp-typing-dot,
+html[data-motion="reduce"] .tp-typing-bubble,
+html[data-motion="reduce"] .tp-eye-halo,
+html[data-motion="reduce"] .tp-writing-strip::after {
+  animation: none !important;
+}
+html[data-motion="reduce"] .tp-typing-dot { opacity: 0.8; }
+html[data-motion="reduce"] .tp-writing-strip::after { display: none; }

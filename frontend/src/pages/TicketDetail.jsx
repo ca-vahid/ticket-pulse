@@ -125,6 +125,7 @@ import HeaderChipsText from '../components/tickets/HeaderChipsText';
 import MeasureCopy from '../components/tickets/MeasureCopy';
 import { MacroPreviewDialog, MacroSubmenu } from '../components/tickets/MacroMenu';
 import HandedOverAssignee from '../components/tickets/HandedOverAssignee';
+import TypingDots from '../components/tickets/TypingDots';
 import { baseStatusOf, fsBornStatusNames, isTerminalStatus, statusDefsFromMeta, statusDotClass, statusToneFromDefs } from '../components/tickets/statusDefs';
 import { looksLikeRealHtml } from '../utils/htmlContent';
 import { readTicketList } from '../utils/lastTicketList';
@@ -1788,7 +1789,17 @@ export default function TicketDetail() {
   // What I am writing right now, announced to others on this ticket (and theirs to me).
   const myComposing = composerText.trim() && (composerMode === 'reply' || composerMode === 'note') ? composerMode : null;
   const { viewers: alsoViewing, onPresence } = useTicketPresence(ticketId, Number.isFinite(ticketId), myComposing);
-  const othersWriting = alsoViewing.filter((v) => v.composing === 'reply' || v.composing === 'note');
+  // 8 Dec 2026: presence rows carry the person's photo when we have one (header eye list, writing strip).
+  const presencePhotos = useMemo(() => {
+    const map = new Map();
+    for (const t of meta?.technicians || []) if (t?.email && t.photoUrl) map.set(String(t.email).toLowerCase(), t.photoUrl);
+    return map;
+  }, [meta?.technicians]);
+  const viewersShown = useMemo(
+    () => alsoViewing.map((v) => ({ ...v, photoUrl: v.photoUrl || presencePhotos.get(String(v.email || '').toLowerCase()) || null })),
+    [alsoViewing, presencePhotos],
+  );
+  const othersWriting = viewersShown.filter((v) => v.composing === 'reply' || v.composing === 'note');
   useSSE({ onTicketChange, onPresence, enabled: Number.isFinite(ticketId), reconnectKey: workspaceId });
   useEffect(() => () => { if (liveRefetchTimerRef.current) clearTimeout(liveRefetchTimerRef.current); }, []);
 
@@ -4085,7 +4096,7 @@ export default function TicketDetail() {
                         and the name, after More. */}
                       {/* Dec 2026 fold: the name truncates sooner here, and on a
                           narrow row only the eye and count show. */}
-                      <TicketViewers key={ticketId} viewers={alsoViewing} compact={actionRowNarrow} lineClassName="max-w-[10rem]" />
+                      <TicketViewers key={ticketId} viewers={viewersShown} compact={actionRowNarrow} lineClassName="max-w-[10rem]" />
                     </div>
                     {/* What kind of ticket and its identity (the row under the created
                       line until QA 12-07 #2), then the queue arrows at the far end.
@@ -4842,11 +4853,24 @@ export default function TicketDetail() {
                             <span className="shrink-0">Esc to go back</span>
                           </p>
                         )}
+                        {/* 8 Dec 2026 (Vahid): someone else typing on this ticket should catch the
+                            eye — their face with a typing bubble, moving dots and a slow sheen. */}
                         {othersWriting.length > 0 && (
-                          <p role="status" data-testid="others-writing" className="mb-2 flex items-center gap-1.5 text-xs font-medium text-amber-700 dark:text-amber-300">
-                            <Pencil className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                            {othersWriting.map((v) => `${(v.name || v.email).split(/\s+/)[0]} is writing ${v.composing === 'reply' ? 'a reply' : 'a note'}`).join(' · ')} on this ticket right now.
-                          </p>
+                          <div role="status" className="tp-writing-strip mb-2 flex items-center gap-2.5 rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 dark:border-amber-500/30 dark:bg-amber-500/10" data-testid="others-writing-strip">
+                            <span className="flex flex-none items-center">
+                              <span className="flex -space-x-2">
+                                {othersWriting.slice(0, 3).map((v) => (
+                                  <span key={v.email} className="rounded-full ring-2 ring-amber-50 dark:ring-transparent">
+                                    <PersonAvatar name={v.name || v.email} photoUrl={v.photoUrl} size="h-6 w-6" textSize="text-[10px]" />
+                                  </span>
+                                ))}
+                              </span>
+                            </span>
+                            <p data-testid="others-writing" className="min-w-0 text-xs font-medium text-amber-800 dark:text-amber-200">
+                              {othersWriting.map((v) => `${(v.name || v.email).split(/\s+/)[0]} is writing ${v.composing === 'reply' ? 'a reply' : 'a note'}`).join(' · ')} on this ticket right now.
+                            </p>
+                            <TypingDots bubble className="flex-none" />
+                          </div>
                         )}
                         {composerDragOver && (
                           <p className="mb-2 rounded-lg border-2 border-dashed border-primary/60 bg-primary/5 px-3 py-2 text-center text-xs font-medium text-primary" aria-hidden="true">
