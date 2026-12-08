@@ -806,8 +806,8 @@ export function ThreadEntry({ entry, attachments = [], ticketId = null, onPrevie
               <Copy className="w-3 h-3" aria-hidden="true" />
             </button>
             {pinned && isNote && (
-              <span className="inline-flex text-amber-600 dark:text-amber-300" title="Pinned to the top of the ticket" data-testid="entry-pinned-mark">
-                <Pin className="w-3 h-3" aria-label="Pinned to the top" />
+              <span role="img" aria-label="Pinned to the top" className="inline-flex text-amber-600 dark:text-amber-300" title="Pinned to the top of the ticket" data-testid="entry-pinned-mark">
+                <Pin className="w-3 h-3" aria-hidden="true" />
               </span>
             )}
             <EntryMenu
@@ -3425,7 +3425,9 @@ export default function TicketDetail() {
         {/* QA 12-07 #2: no page row above the header any more. Back leads the
             title row inside the card; the queue arrows end the action row. */}
         {isLoading ? (
-          <div className="tp-card rounded-xl p-16 flex items-center justify-center">
+          <div className="tp-card rounded-xl p-16 flex items-center justify-center relative">
+            {/* Back is there while the ticket loads, as the old page row was. */}
+            <span className="absolute left-3 top-3">{backButton}</span>
             <Activity className="w-8 h-8 animate-spin text-blue-600 dark:text-blue-300" aria-label="Loading ticket" />
           </div>
         ) : loadError ? (
@@ -3915,8 +3917,10 @@ export default function TicketDetail() {
                     </div>
                     {/* What kind of ticket and its identity (the row under the created
                       line until QA 12-07 #2), then the queue arrows at the far end. */}
-                    <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2" data-testid="ticket-chips">
-                      <TypeBadge type={ticket.ticketType} />
+                    {/* Phone: the whole width, every line flush right (the pager's last
+                      chevron pulled out to the same edge as the chips). */}
+                    <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 max-sm:basis-full" data-testid="ticket-chips">
+                      <TypeBadge type={ticket.ticketType} compact />
                       <OriginChip origin={ticket.origin} />
                       {ticket.isExternal && <ExternalChip />}
                       <MirrorBadge
@@ -3963,7 +3967,7 @@ export default function TicketDetail() {
                       {queueNav && (
                         <>
                           <span aria-hidden="true" className="mx-0.5 hidden h-5 w-px bg-border/80 sm:block print-hide" />
-                          <span className="print-hide">{queueNav}</span>
+                          <span className="print-hide inline-flex -mr-1.5">{queueNav}</span>
                         </>
                       )}
                     </div>
@@ -4079,7 +4083,7 @@ export default function TicketDetail() {
                             const full = [...new Set([jobTitle, department, place].filter(Boolean))].join(' · ');
                             if (!line && !department) return null;
                             return (
-                              <p className="mt-0.5 truncate text-xs text-muted-foreground" title={full} data-testid="requester-role-line">
+                              <p className="mt-0.5 break-words text-xs leading-snug text-muted-foreground" title={full} data-testid="requester-role-line">
                                 {line || department}
                               </p>
                             );

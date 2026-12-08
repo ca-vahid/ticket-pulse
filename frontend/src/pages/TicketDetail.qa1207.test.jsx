@@ -231,7 +231,7 @@ describe('QA 12-07 #1: Pin to top in the note menu', () => {
     renderPage();
     await ready();
     const note = screen.getAllByText('Locker code is in the vault').map((el) => el.closest('li.flex')).find(Boolean);
-    expect(within(note).getByTestId('entry-pinned-mark')).toBeInTheDocument();
+    expect(within(note).getByRole('img', { name: 'Pinned to the top' })).toHaveAttribute('data-testid', 'entry-pinned-mark');
     fireEvent.click(within(note).getByTestId('entry-menu-button'));
     fireEvent.click(within(note).getByRole('menuitem', { name: 'Unpin' }));
     await waitFor(() => expect(apiOverrides.unpinNote).toHaveBeenCalledWith(501, 9002));
@@ -288,6 +288,13 @@ describe('QA 12-07 #2: the header is shorter', () => {
     expect(await screen.findByTestId('tickets-list')).toBeInTheDocument();
   });
 
+  test('while the ticket loads, Back is already there', async () => {
+    apiOverrides.get.mockImplementationOnce(() => new Promise(() => {}));
+    renderPage();
+    expect(await screen.findByLabelText('Loading ticket')).toBeInTheDocument();
+    expect(screen.getByTestId('ticket-back')).toHaveAccessibleName('Back to the queue');
+  });
+
   test('opened with a return address it reads "Back"', async () => {
     renderPage({ pathname: '/tickets/501', state: { from: '/tickets?status=Open' } });
     await ready();
@@ -335,6 +342,11 @@ describe('QA 12-07 #2: the header is shorter', () => {
     const chips = within(row).getByTestId('ticket-chips');
     expect(actions.compareDocumentPosition(chips) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(chips).getByText('Service Request')).toBeInTheDocument();
+    // The type chip is as small as its neighbours, so the chips can share the row.
+    const type = within(chips).getByTestId('type-badge');
+    expect(type).toHaveAttribute('data-compact', 'true');
+    expect(type.className).toContain('text-[11px]');
+    expect(type.querySelector('.h-4.w-4')).not.toBeNull();
     // The buttons keep their width; the chips wrap below instead.
     expect(actions.className).toContain('shrink-0');
     const nav = within(chips).getByTestId('queue-nav');
@@ -357,7 +369,11 @@ describe('QA 12-07 #2: the header is shorter', () => {
     const panel = screen.getByTestId('requester-panel');
     const nameRow = within(panel).getByTestId('requester-name').parentElement;
     expect(within(nameRow).getByTestId('requester-other-tickets')).toHaveTextContent('12 other tickets');
-    expect(within(panel).getByTestId('requester-role-line')).toHaveTextContent(/^Office Administrator · Fredericton$/);
+    const role = within(panel).getByTestId('requester-role-line');
+    expect(role).toHaveTextContent(/^Office Administrator · Fredericton$/);
+    // Wraps to a second line instead of cutting the place off; full text in the tooltip too.
+    expect(role.className).not.toContain('truncate');
+    expect(role).toHaveAttribute('title', 'Office Administrator · Fredericton');
     const phones = within(panel).getByTestId('requester-phones');
     expect(within(phones).getByRole('button', { name: 'Copy work phone' })).toBeInTheDocument();
     expect(within(phones).getByRole('button', { name: 'Copy mobile' })).toBeInTheDocument();

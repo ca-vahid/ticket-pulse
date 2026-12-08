@@ -2131,22 +2131,44 @@ router.get('/:id', asyncHandler(async (req, res) => {
     ]);
     let ticket = loaded;
     if (ticket && hideAi) ticket = withoutAiSuggestions(ticket);
+    // The side reads run side by side; each failure only drops its own field.
+    //  - counts: the closed tabs' and header's counts (perf Phase 2D).
+    //  - zone (QA 10-26 #2): the zone a park wakes in (the assignee's, else
+    //    the requester's, else the workspace's) — the dialog and the park line say it.
+    //  - workflowRuns (QA 11-05 #9): Ticket Pulse workflow runs on this ticket,
+    //    for the Activity tab (a run that only e-mailed, or stopped, left no
+    //    other trace). Here in the internal route, never in getTicket, so the
+    //    public v1 shape cannot pick it up.
+    //  - pinnedNotes (QA 12-07 #1): pinned internal notes, from the live
+    //    entries. Only this internal route ships them: the ticket page and the
+    //    queue's peek preview (?reconcile=0), both agent-only surfaces that
+    //    already show internal notes. getTicket leaves them out of pinnedCards,
+    //    so API v1 and the public token pages never carry them. [] when the
+    //    workspace switch is off.
+    //  - creator (QA 12-07 #2): who wrote the ticket in Ticket Pulse, when that
+    //    was an agent (the header says "by <agent>" only when it is not the requester).
     if (ticket) {
-      const counts = await Promise.resolve()
-        .then(() => ticketService.detailSideCounts(ticket, req.workspaceId))
-        .catch(() => null);
+      const soft = (fn, fallback) => Promise.resolve().then(fn).catch(() => fallback);
+      const [counts, zone, workflowRuns, pinnedNotes, creator] = await Promise.all([
+        soft(() => ticketService.detailSideCounts(ticket, req.workspaceId), null),
+        soft(() => ticketParkService.wakeZoneFor(ticketId, req.workspaceId), null),
+        soft(() => import('../services/ticketWorkflowRunsService.js').then(({ listTicketWorkflowRuns }) => listTicketWorkflowRuns(ticketId)), []),
+        soft(() => import('../services/ticketPinnedNoteService.js').then(({ default: svc }) => svc.listForTicket(ticketId, req.workspaceId)), []),
+        ticket.createdByTechId
+          ? soft(() => prisma.technician.findFirst({
+            where: { id: ticket.createdByTechId, workspaceId: req.workspaceId },
+            select: { id: true, name: true, email: true },
+          }), null)
+          : null,
+      ]);
       if (counts) Object.assign(ticket, counts);
+      if (zone) ticket.parkZone = zone;
+      ticket.workflowRuns = workflowRuns || [];
+      ticket.pinnedNotes = pinnedNotes || [];
+      if (creator) ticket.createdByAgent = creator;
     }
     // Parked (plans/PARKED_BUILD_PLAN.md): the active park rides on the ticket.
     if (ticket?.parkedUntil) ticket.park = parkView(await ticketParkService.activePark(ticketId));
-    // QA 10-26 #2: the zone a park wakes in (the assignee's, else the
-    // requester's, else the workspace's) — the dialog and the park line say it.
-    if (ticket) {
-      const zone = await Promise.resolve()
-        .then(() => ticketParkService.wakeZoneFor(ticketId, req.workspaceId))
-        .catch(() => null);
-      if (zone) ticket.parkZone = zone;
-    }
     // @mentions: the ones of the signed-in agent nobody had seen, marked seen
     // now. The peek preview (?reconcile=0) leaves them for the full page.
     if (ticket && reconcile && req.ticketActor?.technicianId) {
@@ -2165,36 +2187,6 @@ router.get('/:id', asyncHandler(async (req, res) => {
       } catch (error) {
         logger.debug?.(`Urgent clock not attached to ticket ${ticketId}: ${error.message}`);
       }
-    }
-    // QA 11-05 #9: Ticket Pulse workflow runs on this ticket, for the Activity
-    // tab (a run that only e-mailed, or stopped, left no other trace). Here in
-    // the internal route, never in getTicket, so the public v1 shape cannot
-    // pick it up. A failure only hides the rows.
-    if (ticket) {
-      ticket.workflowRuns = await import('../services/ticketWorkflowRunsService.js')
-        .then(({ listTicketWorkflowRuns }) => listTicketWorkflowRuns(ticketId))
-        .catch(() => []);
-    }
-    // QA 12-07 #1: pinned internal notes, from the live entries. Only this
-    // internal route ships them (everyone who reaches it sees the private
-    // thread anyway); getTicket leaves them out of pinnedCards, so API v1,
-    // the peek preview and the public token pages never carry them. [] when
-    // the workspace switch is off.
-    if (ticket) {
-      ticket.pinnedNotes = await import('../services/ticketPinnedNoteService.js')
-        .then(({ default: pinnedNotes }) => pinnedNotes.listForTicket(ticketId, req.workspaceId))
-        .catch(() => []);
-    }
-    // QA 12-07 #2: who wrote the ticket in Ticket Pulse, when that was an agent
-    // other than the requester (the header says "by <agent>" only then).
-    if (ticket?.createdByTechId) {
-      const creator = await Promise.resolve()
-        .then(() => prisma.technician.findFirst({
-          where: { id: ticket.createdByTechId, workspaceId: req.workspaceId },
-          select: { id: true, name: true, email: true },
-        }))
-        .catch(() => null);
-      if (creator) ticket.createdByAgent = creator;
     }
     res.json({ success: true, data: ticket });
   } catch (err) {

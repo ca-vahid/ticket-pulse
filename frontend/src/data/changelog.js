@@ -1,6 +1,14 @@
-export const APP_VERSION = '4.4.56-preview';
+export const APP_VERSION = '4.4.57-preview';
 
 export const changelog = [
+  {
+    version: '4.4.57-preview',
+    date: 'December 7, 2026',
+    entries: [
+      { type: 'feature', html: '<strong>Pin an internal note to the top of a ticket</strong> &mdash; a Pin button in the internal-note editor (and &ldquo;Pin to top&rdquo; on existing notes) keeps important context right under the description, with who pinned it and when. Only your team sees pinned notes. Turn it on per workspace in Settings &rarr; Ticket Ops &rarr; Pinned notes.' },
+      { type: 'improved', html: '<strong>A shorter ticket header</strong> &mdash; Back and the previous/next arrows now live inside the header, the created time sits beside the title, the ticket type and mirror details share the action row, and the requester card is tighter, so the conversation starts higher on the page.' },
+    ],
+  },
   {
     version: '4.4.56-preview',
     date: 'December 7, 2026',

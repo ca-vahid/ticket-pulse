@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowDownToLine, ChevronDown, Lock, Pin, PinOff } from 'lucide-react';
-import { LinkedText, SafeHtml, formatDayTime, timeAgo } from './ticketUi';
+import { LinkedText, SafeHtml, formatDayTime } from './ticketUi';
 import { looksLikeRealHtml } from '../../utils/htmlContent';
+import { formatPacificFull } from '../../utils/ticketDates';
 
 /**
  * Pinned internal notes (QA 12-07 #1), under the description.
@@ -27,13 +28,16 @@ function NoteBody({ html, text }) {
   }, [html, text]);
   return (
     <div>
-      <div ref={ref} className={`relative ${open ? '' : 'max-h-40 overflow-hidden'}`}>
+      {/* A clipped note fades out by mask, so the fade is the panel's own amber
+          tint in light and dark alike (no colour to match). */}
+      <div
+        ref={ref}
+        data-testid="pinned-note-body"
+        className={`relative ${open ? '' : 'max-h-40 overflow-hidden'} ${long && !open ? '[mask-image:linear-gradient(to_bottom,black_70%,transparent)]' : ''}`}
+      >
         {html && looksLikeRealHtml(html)
           ? <SafeHtml html={html} />
           : <LinkedText text={text || html || ''} className="text-sm text-foreground/85" />}
-        {long && !open && (
-          <span aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-amber-50 dark:from-card to-transparent" />
-        )}
       </div>
       {long && (
         <button
@@ -74,15 +78,15 @@ export default function PinnedNotesCard({ notes = [], canUnpin = false, onUnpin 
           <li key={n.entryId} className="py-2.5 first:pt-1 last:pb-0.5" data-testid="pinned-note" data-entry-id={n.entryId}>
             <p className="mb-1 flex flex-wrap items-baseline gap-x-1.5 text-xs text-muted-foreground">
               <span className="font-semibold text-foreground">{n.authorName || 'Ticket Pulse'}</span>
-              <time dateTime={n.occurredAt || undefined} title={n.occurredAt ? new Date(n.occurredAt).toLocaleString() : undefined}>
+              <time dateTime={n.occurredAt || undefined} title={n.occurredAt ? formatPacificFull(n.occurredAt) : undefined}>
                 {formatDayTime(n.occurredAt)}
               </time>
-              {n.editedAt && <span title={`Edited ${new Date(n.editedAt).toLocaleString()}`}>· edited</span>}
+              {n.editedAt && <span title={`Edited ${formatPacificFull(n.editedAt)}`}>· edited</span>}
             </p>
             <NoteBody html={n.bodyHtml} text={n.bodyText} />
             <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-              <span data-testid="pinned-note-by" title={n.pinnedAt ? new Date(n.pinnedAt).toLocaleString() : undefined}>
-                Pinned by {n.pinnedByName || n.pinnedBy || 'someone'}{n.pinnedAt ? ` · ${formatDayTime(n.pinnedAt)} · ${timeAgo(n.pinnedAt)}` : ''}
+              <span data-testid="pinned-note-by" title={n.pinnedAt ? formatPacificFull(n.pinnedAt) : undefined}>
+                Pinned by {n.pinnedByName || n.pinnedBy || 'someone'}{n.pinnedAt ? ` · ${formatDayTime(n.pinnedAt)}` : ''}
               </span>
               <span className="ml-auto inline-flex items-center gap-3">
                 {onJump && (

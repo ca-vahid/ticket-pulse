@@ -222,6 +222,19 @@ describe('POST /api/tickets/:id/pinned-notes', () => {
     expect(prismaMock.ticketPinnedCard.create).toHaveBeenCalled();
   });
 
+  test('a stray dismissed row never blocks re-pinning or counts toward the limit', async () => {
+    await pin().expect(201);
+    expect(prismaMock.ticketPinnedCard.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { ticketId: 42, kind: 'note', dismissedAt: null },
+    }));
+    prismaMock.ticketPinnedCard.findMany.mockClear();
+    switchOn();
+    await unpin().expect(200);
+    expect(prismaMock.ticketPinnedCard.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { ticketId: 42, kind: 'note', dismissedAt: null },
+    }));
+  });
+
   test('read-only access is refused by the service too', async () => {
     await expect(pinnedNotes.pin(42, 1, 900, { email: 'ro@example.com', role: 'user', workspaceRole: 'readonly' }))
       .rejects.toMatchObject({ statusCode: 403, code: 'read_only' });

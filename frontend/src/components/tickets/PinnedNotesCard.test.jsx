@@ -3,6 +3,7 @@ import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import PinnedNotesCard, { PINNED_VISIBLE } from './PinnedNotesCard';
+import { formatPacificFull } from '../../utils/ticketDates';
 
 // QA 12-07 #1: the pinned internal notes under the description.
 
@@ -35,7 +36,13 @@ describe('PinnedNotesCard', () => {
     expect(card.className).toMatch(/bg-amber-50/);
     expect(within(card).getByText('locker 4').tagName).toBe('STRONG');
     expect(within(card).getByText('Author 1')).toBeInTheDocument();
-    expect(within(card).getByTestId('pinned-note-by')).toHaveTextContent(/^Pinned by Sam Ortiz · /);
+    // An absolute date only, no "· 50m ago".
+    const by = within(card).getByTestId('pinned-note-by');
+    expect(by).toHaveTextContent(/^Pinned by Sam Ortiz · \S/);
+    expect(by.textContent).not.toMatch(/ago|·.*·/);
+    // Tooltips in Pacific time, like the header.
+    expect(by).toHaveAttribute('title', formatPacificFull('2026-12-07T17:00:00.000Z'));
+    expect(card.querySelector('time')).toHaveAttribute('title', formatPacificFull('2026-12-07T16:00:00.000Z'));
   });
 
   test(`shows ${PINNED_VISIBLE}, then "N more pinned" opens the rest`, () => {

@@ -170,6 +170,12 @@ describe('ticketService.dismissPinnedCard', () => {
     expect(ticketActivityRepositoryMock.create).not.toHaveBeenCalled();
   });
 
+  test('a pinned internal note (kind note) is never dismissed here → NotFoundError', async () => {
+    prismaMock.ticketPinnedCard.findFirst.mockResolvedValue({ ...CARD, kind: 'note', workflowId: null, payload: { entryId: 900 } });
+    await expect(ticketService.dismissPinnedCard(100, 1, 41, actor)).rejects.toThrow(/pinned card not found/i);
+    expect(prismaMock.ticketPinnedCard.update).not.toHaveBeenCalled();
+  });
+
   test('unknown card or wrong ticket → NotFoundError', async () => {
     prismaMock.ticketPinnedCard.findFirst.mockResolvedValue(null);
     await expect(ticketService.dismissPinnedCard(100, 1, 999, actor)).rejects.toThrow(/pinned card not found/i);

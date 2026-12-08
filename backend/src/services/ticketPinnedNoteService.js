@@ -24,9 +24,11 @@ import { AuthorizationError, ConflictError, NotFoundError, ValidationError } fro
  * workflow card is dismissed instead because its workflow revives it).
  *
  * Privacy: the pinned body is an internal note. getTicket leaves 'note' rows
- * out of `pinnedCards` (the shape API v1 and the peek preview read); only the
- * internal ticket page asks for `pinnedNotes` through listForTicket. Public
- * token pages, e-mails and API v1 never read them.
+ * out of `pinnedCards` (the shape API v1 reads); only the internal
+ * GET /api/tickets/:id adds `pinnedNotes` through listForTicket. That route
+ * also serves the queue's peek preview (?reconcile=0), so the peek payload
+ * carries them too, which is fine: the peek is agent-only and already shows
+ * internal notes. Public token pages, e-mails and API v1 never read them.
  */
 
 export const MAX_PINNED_NOTES = 5;
@@ -215,8 +217,9 @@ class TicketPinnedNoteService {
     const result = await prisma.$transaction(async (tx) => {
       // One pin at a time per ticket, so two agents cannot both take the last slot.
       await tx.$queryRaw`SELECT id FROM tickets WHERE id = ${ticket.id} FOR UPDATE`;
+      // dismissedAt: null — a stray dismissed row never blocks a pin or counts.
       const existing = await tx.ticketPinnedCard.findMany({
-        where: { ticketId: ticket.id, kind: PINNED_NOTE_KIND },
+        where: { ticketId: ticket.id, kind: PINNED_NOTE_KIND, dismissedAt: null },
         select: { id: true, payload: true },
       });
       const already = existing.find((c) => payloadEntryId(c) === entryId);
@@ -249,11 +252,15 @@ class TicketPinnedNoteService {
     return { pinned: true, entryId, cardId: result.card?.id ?? null, ...(result.alreadyPinned ? { alreadyPinned: true } : {}) };
   }
 
-  /** Unpin (delete the row). Idempotent: a note that is not pinned is a success. */
+  /**
+   * Unpin (delete the row). Idempotent: a note that is not pinned is a success.
+   * Refused (403) while the switch is off too: the pins are only hidden then,
+   * and come back as they were when an admin turns the switch on again.
+   */
   async unpin(ticketId, workspaceId, rawEntryId, actor = null) {
     const { ticket, entryId } = await this._gate(ticketId, workspaceId, rawEntryId, actor);
     const rows = await prisma.ticketPinnedCard.findMany({
-      where: { ticketId: ticket.id, kind: PINNED_NOTE_KIND },
+      where: { ticketId: ticket.id, kind: PINNED_NOTE_KIND, dismissedAt: null },
       select: { id: true, payload: true },
     });
     const mine = (rows || []).filter((c) => payloadEntryId(c) === entryId).map((c) => c.id);
