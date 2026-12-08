@@ -32,8 +32,9 @@ describe('SplitTicketModal — from a message onward (QA 09-18 #6)', () => {
     await screen.findByTestId('split-entries');
     expect(screen.getByTestId('split-cut-line')).toBeInTheDocument();
     expect(screen.getByText('(2)')).toBeInTheDocument();
-    // the anchor's excerpt seeds the subject
-    expect(screen.getByLabelText('New ticket subject')).toHaveValue('separately, my VPN drops every hour');
+    // the anchor's excerpt seeds the subject (set in an effect after the entries load — wait for it;
+    // asserting synchronously raced under CI load on 7 Dec 2026)
+    await waitFor(() => expect(screen.getByLabelText('New ticket subject')).toHaveValue('separately, my VPN drops every hour'));
     fireEvent.click(screen.getByTestId('split-submit'));
     await waitFor(() => {
       expect(ticketsAPI.split).toHaveBeenCalledWith(500, expect.objectContaining({ entryIds: [], fromEntryId: 9002, subject: 'separately, my VPN drops every hour' }));
