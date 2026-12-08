@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.4.67-preview';
+export const APP_VERSION = '4.4.68-preview';
 
 export const changelog = [
+  {
+    version: '4.4.68-preview',
+    date: 'December 8, 2026',
+    entries: [
+      { type: 'feature', html: '<strong>Search finds tickets by meaning, not just words</strong> &mdash; under the usual results, header search now shows a &ldquo;Similar meaning&rdquo; section: tickets about the same thing even when they use different words (&ldquo;Outlook keeps crashing&rdquo; finds &ldquo;outlook app not working&rdquo;). Every ticket in history is covered, and new tickets join within about 10 minutes.' },
+    ],
+  },
   {
     version: '4.4.67-preview',
     date: 'December 8, 2026',
