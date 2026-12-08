@@ -286,6 +286,7 @@ const OPS_LABELS = {
   manual: 'Manual',
   rebound: 'Rebound',
   rebound_exhausted: 'Rebound exhausted',
+  requester_reopen: 'Reopened by a reply',
 };
 
 const INSIGHT_SEVERITY = {

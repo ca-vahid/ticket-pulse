@@ -252,6 +252,21 @@ describe('D. reply-all after a hand-over', () => {
     expect(replyEvents()).toHaveLength(1);
   });
 
+  test('8 Dec 2026: the hand-over in effect on arrival rides on the reply event and its history row (the reopen clears the marker)', async () => {
+    const handed = { ...HANDED_OVER, handedOverBy: 'jordan.lee@ourco.example', handedOverAt: new Date('2026-12-02T19:00:00Z') };
+    await ingest.ingestReply(itBox, handed, mail({ from: REQUESTER, fromName: 'Alice Example', to: [IT] }), 'threading_headers', {});
+    const arrival = { to: 'Example Solutions Team', by: 'jordan.lee@ourco.example', at: '2026-12-02T19:00:00.000Z' };
+    expect(replyEvents()[0][2].extra).toMatchObject({ handOverAtArrival: arrival });
+    expect(activityMock.create).toHaveBeenCalledWith(expect.objectContaining({
+      activityType: 'requester_reply', details: expect.objectContaining({ handOverAtArrival: arrival }),
+    }));
+    // An open ticket (the hand-over's close failed) or one never handed over carries nothing.
+    lifecycleMock.emitTicketEvent.mockClear();
+    await ingest.ingestReply(itBox, { ...handed, status: 'Open' }, mail({ from: REQUESTER, to: [IT] }), 'threading_headers', {});
+    await ingest.ingestReply(itBox, { ...handed, handedOverTo: null }, mail({ from: REQUESTER, to: [IT] }), 'threading_headers', {});
+    expect(replyEvents().map(([, , opts]) => opts.extra.handOverAtArrival)).toEqual([undefined, undefined]);
+  });
+
   test('an open ticket, or one never handed over: unchanged even when the team is copied', async () => {
     await ingest.ingestReply(itBox, { ...HANDED_OVER, status: 'Open' }, mail({ cc: [MEMBER] }), 'threading_headers', {});
     expect(lastEntry().isPrivate).toBe(false);

@@ -85,6 +85,34 @@ describe('diffTrackedFields / deriveTicketLifecycleEvents (pure)', () => {
   });
 });
 
+describe('emitTicketLifecycleNotifications — suppressRequesterMail (hand-back give-back, 8 Dec 2026)', () => {
+  test('the assignment still fires ticket.assigned to the workflows (no event dropped); each event carries the flag', async () => {
+    const result = await emitTicketLifecycleNotifications({
+      existingTicket: existing,
+      upsertedTicket: { ...existing, assignedTechId: 7, updatedAt: upsertedAt },
+      source: 'ticketpulse_native',
+      allowNotificationWorkflows: true,
+      suppressRequesterMail: true,
+      handBackAlertTo: 7,
+      actor: { name: 'Ticket Pulse (back from team)', email: null, technicianId: null },
+    });
+    expect(result.events).toContain('ticket.assigned');
+    const [ctx] = contexts('ticket.assigned');
+    expect(ctx.event.extra).toEqual(expect.objectContaining({ suppressRequesterMail: true, handBackAlertTo: 7, source: 'ticketpulse_native' }));
+  });
+
+  test('without the flag nothing is marked', async () => {
+    await emitTicketLifecycleNotifications({
+      existingTicket: existing,
+      upsertedTicket: { ...existing, assignedTechId: 7, updatedAt: upsertedAt },
+      source: 'ticketpulse_native',
+      allowNotificationWorkflows: true,
+    });
+    const [ctx] = contexts('ticket.assigned');
+    expect(ctx.event.extra.suppressRequesterMail).toBeUndefined();
+  });
+});
+
 describe('emitTicketLifecycleNotifications — FS-side field diff (opt-in at the trigger, guarded here)', () => {
   test('a sync-observed priority change dispatches fields_updated with actorKind freshservice + the FS actor name', async () => {
     prismaMock.ticketThreadEntry.findMany.mockResolvedValue([{ actorName: 'Sam Servicedesk', content: 'set Priority as High' }]);

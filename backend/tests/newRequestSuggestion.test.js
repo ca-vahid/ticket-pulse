@@ -284,3 +284,26 @@ describe('the two answers', () => {
     expect(prismaMock.ticketGroupingEvent.findFirst.mock.calls[0][0].where.kind).toBe('new_request');
   });
 });
+
+describe('afterRequesterReply: a hand-back (8 Dec 2026)', () => {
+  const HAND = { teamLabel: 'Example Solutions', handedOverAt: '2026-10-13T10:00:00.000Z' };
+
+  test('read even within a day of the hand-over, said as a hand-back to the model, kept on the row', async () => {
+    const closedToday = { ...BEFORE, status: 'Closed', statusBase: 'Closed', resolvedAt: null, closedAt: new Date('2026-10-13T10:00:00Z') };
+    const out = await run({ before: closedToday, handBack: HAND });
+    expect(out).toMatchObject({ suggested: true });
+    const { userMessage } = gatewayMock.sendJson.mock.calls[0][0];
+    expect(userMessage).toContain('handed over to another team (Example Solutions) and closed here 2026-10-13');
+    expect(prismaMock.ticketGroupingEvent.create.mock.calls[0][0].data.details).toMatchObject({ handBack: { teamLabel: 'Example Solutions' } });
+  });
+
+  test('a FreshService copy that reopened before its reply synced (open when the event read it) is still read', async () => {
+    const out = await run({ before: { ...BEFORE, status: 'Open', statusBase: 'Open', resolvedAt: null }, handBack: HAND });
+    expect(out).toMatchObject({ suggested: true });
+  });
+
+  test('without a hand-back the day rule stands', async () => {
+    const closedToday = { ...BEFORE, status: 'Closed', statusBase: 'Closed', resolvedAt: null, closedAt: new Date('2026-10-13T10:00:00Z') };
+    expect(await run({ before: closedToday })).toMatchObject({ suggested: false, reason: 'resolved_recently' });
+  });
+});

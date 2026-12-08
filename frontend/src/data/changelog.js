@@ -1,6 +1,14 @@
-export const APP_VERSION = '4.4.66-preview';
+export const APP_VERSION = '4.4.67-preview';
 
 export const changelog = [
+  {
+    version: '4.4.67-preview',
+    date: 'December 8, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>Tickets that come back from another team go to a person</strong> &mdash; when a requester writes to IT again on a ticket that was handed over (for example to Digital Solutions), the ticket goes back to whoever handed it over (if they&rsquo;re in and not away) with a Teams or e-mail alert, including &ldquo;looks like a new request&rdquo; when it is one. The header shows &ldquo;Back from &lt;team&gt; &middot; &lt;person&gt; wrote to IT&rdquo;. If they can&rsquo;t take it, the AI assignment picks someone, or the coordinators are told.' },
+      { type: 'fix', html: '<strong>Reopened tickets no longer sit unassigned</strong> &mdash; when a requester&rsquo;s reply reopens a ticket that has no owner, it now goes through assignment instead of waiting quietly in the queue. These runs only pick an owner: they never change the category, priority or type someone already set.' },
+    ],
+  },
   {
     version: '4.4.66-preview',
     date: 'December 8, 2026',

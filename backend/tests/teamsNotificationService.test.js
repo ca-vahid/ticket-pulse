@@ -190,6 +190,18 @@ describe('rules before a card is sent', () => {
     await svc._onTicketEvent(ctx('ticket.note_added', { systemNote: true, byEmail: 'bot@x.io' }));
     expect(svc.pending.size).toBe(0);
   });
+  // 8 Dec 2026: a ticket back from the other team, given back to Adrian, sends
+  // him the back-from-team alert — not a second, generic "assigned" card.
+  test('the give-back after a return: no generic assigned card for the agent who gets the alert', async () => {
+    await svc._onTicketEvent(ctx('ticket.assigned', { handBackAlertTo: 7, suppressRequesterMail: true }));
+    expect(svc.pending.size).toBe(0);
+    expect(prismaMock.teamsDelivery.create).toHaveBeenLastCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'skipped', reason: 'handback_alert', eventKey: 'assigned' }) }));
+    // Any other assignment still gets its card.
+    await svc._onTicketEvent(ctx('ticket.assigned', {}));
+    expect(svc.pending.size).toBe(1);
+    for (const v of svc.pending.values()) clearTimeout(v.timer);
+    svc.pending.clear();
+  });
 });
 
 // QA 11-10 #1: a Ticket Pulse-born ticket carries a Ticket Pulse group (internalGroupId),

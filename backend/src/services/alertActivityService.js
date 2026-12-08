@@ -41,6 +41,9 @@ const KIND_WORDS = Object.freeze({
   assignment: 'assignment alert',
   escalation: 'urgent escalation',
   custom: 'alert',
+  // 8 Dec 2026: a requester wrote to the workspace again on a ticket the agent
+  // had handed over to another team; it came back to them (handBackService).
+  handback: 'back-from-team alert',
 });
 
 /** "e-mail", "e-mail and SMS", "e-mail, SMS and phone call". */
@@ -51,8 +54,13 @@ export function channelWords(channels = []) {
 }
 
 /** Why this person got the alert, in words ("assignee, subscribed to Urgent alerts"). */
-export function alertReason({ kind, threshold = null, escalationType = null, subscriptionLabel = null } = {}) {
+export function alertReason({ kind, threshold = null, escalationType = null, subscriptionLabel = null, audience = null } = {}) {
   if (kind === 'custom') return subscriptionLabel ? `subscribed to the alert "${subscriptionLabel}"` : 'subscribed to this alert';
+  if (kind === 'handback') {
+    return audience === 'coordinator'
+      ? 'coordinator: it came back from the other team and nobody has it yet'
+      : 'they handed the ticket over, and it came back to them';
+  }
   if (kind === 'escalation') {
     if (escalationType === 'self_service') return 'the requester escalated the ticket';
     if (escalationType === 'business_urgency') return 'the requester raised the urgency';
@@ -94,7 +102,7 @@ const FAILED_STATUSES = new Set(['failed', 'failed_permanent']);
  * @returns {Promise<object|null>} the row, or null
  */
 export async function recordAlertActivity({
-  ticketId, kind, priority = null, technicianId = null, technicianName = null, reason = null, deliveries = [], at = null,
+  ticketId, kind, priority = null, technicianId = null, technicianName = null, reason = null, deliveries = [], at = null, extra = null,
 } = {}) {
   const id = Number(ticketId);
   if (!Number.isInteger(id) || id <= 0) return null;
@@ -132,6 +140,8 @@ export async function recordAlertActivity({
         channels: { sent, failed, queued },
         deliveryIds: list.map((d) => d.id).filter((v) => v !== undefined && v !== null),
         ...(fallbackReasons.length ? { fallbackReasons } : {}),
+        // Caller's own keys (the hand-back alert's once-only key).
+        ...(extra && typeof extra === 'object' ? extra : {}),
         actorKind: 'system',
       },
     });

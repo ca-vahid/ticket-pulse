@@ -3,6 +3,9 @@ import { DatabaseError, NotFoundError } from '../utils/errors.js';
 import prisma from './prisma.js';
 import { isFreshServiceBound } from '../utils/workspaceFsBinding.js';
 
+/** app_settings rows that are internal bookkeeping (claims), never settings. */
+export const INTERNAL_KEY_PREFIXES = Object.freeze(['returned_from_team:']);
+
 /**
  * Get FreshService config for a specific workspace by reading the Workspace row
  * and combining with global settings (domain + API key).
@@ -150,8 +153,11 @@ class SettingsRepository {
       // Start with defaults
       const result = { ...DEFAULT_SETTINGS };
 
-      // Override with database values
+      // Override with database values. Internal claim rows (one return per
+      // hand-over, handBackService) are bookkeeping, not settings: never shown
+      // by GET /api/settings, so a Settings save never writes them back.
       settings.forEach(setting => {
+        if (INTERNAL_KEY_PREFIXES.some((prefix) => String(setting.key).startsWith(prefix))) return;
         result[setting.key] = setting.value;
       });
 

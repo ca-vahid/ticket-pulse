@@ -15,7 +15,7 @@ const prismaMock = {
   queueCardConfig: { findUnique: jest.fn() },
   ticketFormConfig: { findUnique: jest.fn() },
   customFieldDefinition: { findMany: jest.fn().mockResolvedValue([]) },
-  ticket: { create: jest.fn(), findFirst: jest.fn(), findUnique: jest.fn(), update: jest.fn(), count: jest.fn(), findMany: jest.fn(), groupBy: jest.fn() },
+  ticket: { create: jest.fn(), findFirst: jest.fn(), findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn(), count: jest.fn(), findMany: jest.fn(), groupBy: jest.fn() },
   competencyCategory: { findFirst: jest.fn(), findMany: jest.fn(), findUnique: jest.fn() },
   group: { findFirst: jest.fn(), findMany: jest.fn() },
   requester: { findUnique: jest.fn() },
@@ -167,6 +167,55 @@ describe('assignTicket — TP-born hand-back', () => {
     await ticketService.assignTicket(501, 1, null, coordinator, { handBack: { code: 'competency' } });
     expect(prismaMock.ticketAssignmentEpisode.updateMany.mock.calls[0][0].data.endMethod).toBe('rejected');
     expect(queueReboundRunMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('8 Dec 2026: the hand-back give-back is a normal assignment (lifecycle fired) marked suppressRequesterMail, with its audit note', async () => {
+    const { default: lifecycle } = await import('../src/services/ticketLifecycleNotificationService.js');
+    prismaMock.ticket.findFirst.mockResolvedValue({ ...tpTicket, assignedTechId: null, assignedTech: null, handedOverTo: null });
+    prismaMock.technician.findFirst.mockResolvedValue({ id: 9, name: 'Jordan Lee', freshserviceId: null, origin: 'local' });
+    prismaMock.ticket.update.mockImplementation(({ data }) => Promise.resolve({ ...tpTicket, ...data, assignedTech: { id: 9, name: 'Jordan Lee', email: null } }));
+    prismaMock.ticketAssignmentEpisode.create.mockResolvedValue({ id: 1 });
+    prismaMock.assignmentPipelineRun.findFirst.mockResolvedValue(null);
+    const actor = { name: 'Ticket Pulse (hand-back)', email: null, role: 'automation', technicianId: null };
+
+    prismaMock.ticket.updateMany.mockResolvedValue({ count: 1 });
+    // After the conditional write the row is read back (with its relations).
+    prismaMock.ticket.findFirst
+      .mockResolvedValueOnce({ ...tpTicket, assignedTechId: null, assignedTech: null, handedOverTo: null })
+      .mockResolvedValueOnce({ ...tpTicket, assignedTechId: 9, assignedTech: { id: 9, name: 'Jordan Lee', email: null } });
+
+    await ticketService.assignTicket(501, 1, 9, actor, {
+      suppressRequesterMail: true, handBackAlertTo: 9, onlyIfUnassigned: true, auditNote: 'Back from Example Solutions: Alex Example wrote to IT',
+    });
+
+    // The WHOLE assignment is the conditional write (nothing can slip in between).
+    expect(prismaMock.ticket.updateMany).toHaveBeenCalledWith({
+      where: { id: 501, assignedTechId: null },
+      data: expect.objectContaining({ assignedTechId: 9, assignedAt: expect.any(Date), assignedBy: 'Ticket Pulse (hand-back)' }),
+    });
+    expect(prismaMock.ticket.update.mock.calls.some(([q]) => 'assignedTechId' in (q.data || {}))).toBe(false);
+    expect(lifecycle.emitTicketLifecycleNotifications).toHaveBeenCalledWith(expect.objectContaining({
+      allowNotificationWorkflows: true, suppressRequesterMail: true, handBackAlertTo: 9, upsertedTicket: expect.objectContaining({ assignedTechId: 9 }),
+    }));
+    expect(ticketActivityCreate).toHaveBeenCalledWith(expect.objectContaining({
+      activityType: 'assigned', details: expect.objectContaining({ toTechId: 9, note: 'Back from Example Solutions: Alex Example wrote to IT' }),
+    }));
+  });
+
+  test('8 Dec 2026: onlyIfUnassigned — someone got the ticket first → nothing written, nothing fired, raced', async () => {
+    const { default: lifecycle } = await import('../src/services/ticketLifecycleNotificationService.js');
+    prismaMock.ticket.findFirst.mockResolvedValue({ ...tpTicket, assignedTechId: null, assignedTech: null, handedOverTo: null });
+    prismaMock.technician.findFirst.mockResolvedValue({ id: 9, name: 'Jordan Lee', freshserviceId: null, origin: 'local' });
+    prismaMock.ticket.updateMany.mockResolvedValue({ count: 0 });
+    const out = await ticketService.assignTicket(501, 1, 9, { name: 'Ticket Pulse (back from team)' }, { onlyIfUnassigned: true });
+    expect(out).toMatchObject({ changed: false, raced: true });
+    expect(prismaMock.ticket.update).not.toHaveBeenCalled();
+    expect(lifecycle.emitTicketLifecycleNotifications).not.toHaveBeenCalled();
+    // Already someone's when read: not even the conditional write.
+    prismaMock.ticket.updateMany.mockClear();
+    prismaMock.ticket.findFirst.mockResolvedValue({ ...tpTicket, assignedTechId: 12, handedOverTo: null });
+    expect(await ticketService.assignTicket(501, 1, 9, { name: 'Ticket Pulse (back from team)' }, { onlyIfUnassigned: true })).toMatchObject({ raced: true });
+    expect(prismaMock.ticket.updateMany).not.toHaveBeenCalled();
   });
 
   test('a bad reason is refused before anything changes', async () => {
@@ -534,6 +583,19 @@ describe('hand-over picker gate (QA 11-30 #5a)', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  test('8 Dec 2026: updateFsTicket onlyIfUnassigned — someone has it → refused before anything is written (here or in FreshService)', async () => {
+    const owned = {
+      ...tpTicket, id: 601, origin: 'freshservice', nativeNumber: null, freshserviceTicketId: BigInt(245373), assignedTechId: 12,
+    };
+    prismaMock.ticket.findFirst.mockResolvedValue({ ...owned });
+    fsClientMock.updateTicketFields.mockClear();
+    prismaMock.ticket.update.mockClear();
+    const out = await ticketService.updateFsTicket(601, 1, { assignedTechId: 9 }, { name: 'Ticket Pulse (back from team)' }, { onlyIfUnassigned: true });
+    expect(out).toMatchObject({ raced: true, skipped: 'already_assigned', assignedTechId: 12, noChanges: true });
+    expect(fsClientMock.updateTicketFields).not.toHaveBeenCalled();
+    expect(prismaMock.ticket.update).not.toHaveBeenCalled();
   });
 
   test('updateFsTicket (FS-born): a fresh pick fails before FreshService is called; a fact keeps the home-group move', async () => {

@@ -43,6 +43,9 @@ const prismaMock = {
   workspace: {
     findUnique: jest.fn(),
   },
+  competencyCategory: {
+    findMany: jest.fn(),
+  },
   assignmentPipelineRun: {
     findUnique: jest.fn(),
   },
@@ -113,6 +116,12 @@ jest.unstable_mockModule('../src/integrations/freshservice.js', () => ({
 
 jest.unstable_mockModule('../src/utils/logger.js', () => ({
   default: loggerMock,
+}));
+
+// The category write's fire-and-forget follow-ups (custom alerts, ticket.categorized).
+jest.unstable_mockModule('../src/services/agentAlertService.js', () => ({ default: { evaluate: jest.fn(async () => null) } }));
+jest.unstable_mockModule('../src/services/ticketLifecycleNotificationService.js', () => ({
+  emitTicketEvent: jest.fn(async () => ({})), default: { emitTicketEvent: jest.fn(async () => ({})) },
 }));
 
 const { default: assignmentPipelineService } = await import('../src/services/assignmentPipelineService.js');
@@ -201,6 +210,82 @@ describe('assignmentPipelineService duplicate-burst toggle', () => {
     expect(duplicateBurstServiceMock.detectBurstDuplicate).toHaveBeenCalledWith(501, 5);
     expect(result).toEqual(expect.objectContaining({ skipped: true, reason: 'duplicate_burst' }));
     expect(assignmentRepositoryMock.createQueuedRun).not.toHaveBeenCalled();
+  });
+
+  test('8 Dec 2026: a requester reopen (an old ticket nobody has) skips the new-ticket guards but still queues by business hours', async () => {
+    const result = await assignmentPipelineService.runPipeline(501, 5, 'requester_reopen');
+
+    expect(duplicateBurstServiceMock.detectBurstDuplicate).not.toHaveBeenCalled();
+    expect(assignmentRepositoryMock.createQueuedRun).toHaveBeenCalledWith(expect.objectContaining({ ticketId: 501, workspaceId: 5, triggerSource: 'requester_reopen' }));
+    expect(result).toEqual(expect.objectContaining({ id: 8801, status: 'queued' }));
+  });
+
+  describe('8 Dec 2026 review: a queued requester-reopen run is never downgraded', () => {
+    const ASSIGNED = { id: 501, workspaceId: 5, origin: 'ticketpulse', status: 'Open', assignedTechId: 7, freshserviceTicketId: null, subject: 'Dock' };
+
+    test('someone took the ticket first → the run is stale (skipped), not turned into a classification run', async () => {
+      assignmentRepositoryMock.getConfig.mockResolvedValue({ isEnabled: true, autoCategorizeEnabled: true });
+      const reopen = await assignmentPipelineService.validateQueuedRun({ id: 1, ticketId: 501, triggerSource: 'requester_reopen', ticket: ASSIGNED }, { liveCheck: false });
+      expect(reopen).toEqual(expect.objectContaining({ valid: false, reason: 'Ticket already assigned to a technician' }));
+      expect(reopen.downgradeTo).toBeUndefined();
+      // A new ticket's queued run still downgrades as before.
+      const poll = await assignmentPipelineService.validateQueuedRun({ id: 2, ticketId: 501, triggerSource: 'poll', ticket: ASSIGNED }, { liveCheck: false });
+      expect(poll).toEqual(expect.objectContaining({ valid: true, downgradeTo: 'classification_only' }));
+    });
+
+    test('the queue drain skips the stale run, and runs a valid one keyed on the trigger it was queued with', async () => {
+      const run = { id: 9, ticketId: 501, triggerSource: 'requester_reopen' };
+      assignmentRepositoryMock.listQueuedRuns = jest.fn().mockResolvedValue([run]);
+      assignmentRepositoryMock.claimQueuedRun = jest.fn().mockResolvedValue(true);
+      assignmentRepositoryMock.markRunSkippedStale = jest.fn().mockResolvedValue({});
+      const clientSpy = jest.spyOn(assignmentPipelineService, '_initializeQueueValidationClient').mockResolvedValue(null);
+      const validateSpy = jest.spyOn(assignmentPipelineService, 'validateQueuedRun').mockResolvedValueOnce({ valid: false, reason: 'Ticket already assigned to a technician' });
+      const executeSpy = jest.spyOn(assignmentPipelineService, '_executeRun').mockResolvedValue({});
+
+      expect(await assignmentPipelineService._drainQueued(5, 1, 1)).toEqual({ processed: 0, skipped: 1 });
+      expect(assignmentRepositoryMock.markRunSkippedStale).toHaveBeenCalledWith(9, 'Ticket already assigned to a technician');
+      expect(executeSpy).not.toHaveBeenCalled();
+
+      validateSpy.mockResolvedValueOnce({ valid: true });
+      expect(await assignmentPipelineService._drainQueued(5, 1, 1)).toEqual({ processed: 1, skipped: 0 });
+      expect(executeSpy).toHaveBeenCalledWith(9, 501, 5, 'requester_reopen', expect.any(Number), expect.any(Function), null, { originalTriggerSource: 'requester_reopen' });
+      clientSpy.mockRestore();
+      validateSpy.mockRestore();
+      executeSpy.mockRestore();
+    });
+
+    test('assignment-only: no priority write-back from a reopen run', async () => {
+      const { priorityWritebackSkipReasonForTrigger } = await import('../src/services/assignmentPipelineService.js');
+      expect(priorityWritebackSkipReasonForTrigger('requester_reopen', {})).toBe('requester_reopen_assignment_only');
+      expect(priorityWritebackSkipReasonForTrigger('poll', {})).toBeNull();
+    });
+  });
+
+  describe('8 Dec 2026: a requester-reopen run never overwrites an existing category', () => {
+    const REC = { internalCategoryId: 11, internalSubcategoryId: null, classificationRationale: 'Software request', categoryFit: 'good', confidence: 'high' };
+    const arm = (prior) => {
+      prismaMock.ticket.findUnique.mockImplementation(async ({ select }) => (select?.triageMode ? { triageMode: null } : prior));
+      prismaMock.competencyCategory.findMany.mockResolvedValue([{ id: 11, parentId: null }]);
+      prismaMock.ticket.update.mockResolvedValue({});
+    };
+
+    test('a category already there (set by a person or the AI — the row cannot tell) is kept', async () => {
+      arm({ internalCategoryId: 4, internalSubcategoryId: 40, internalCategoryFit: 'good' });
+      await assignmentPipelineService._persistInternalClassification(501, 5, REC, { triggerSource: 'requester_reopen' });
+      expect(prismaMock.ticket.update).not.toHaveBeenCalled();
+    });
+
+    test('no category yet → categorised as usual; other triggers keep writing', async () => {
+      arm({ internalCategoryId: null, internalSubcategoryId: null, internalCategoryFit: null });
+      await assignmentPipelineService._persistInternalClassification(501, 5, REC, { triggerSource: 'requester_reopen' });
+      expect(prismaMock.ticket.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ internalCategoryId: 11 }) }));
+
+      prismaMock.ticket.update.mockClear();
+      arm({ internalCategoryId: 4, internalSubcategoryId: 40, internalCategoryFit: 'good' });
+      await assignmentPipelineService._persistInternalClassification(501, 5, REC, { triggerSource: 'poll' });
+      expect(prismaMock.ticket.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ internalCategoryId: 11 }) }));
+      for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r));
+    });
   });
 
   test('manual trigger bypasses the guard regardless of the toggle', async () => {

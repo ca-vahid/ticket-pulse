@@ -153,9 +153,13 @@ class NewRequestSuggestionService {
    *                            { id, workspaceId, status, statusBase, resolvedAt, closedAt }
    * @param {string} [p.replyStamp]
    * @param {object} [p.extra]  the reply event's extra ({ entryId | externalEntryId, ... })
+   * @param {object} [p.handBack] { teamLabel, handedOverAt } when the reply came back on a
+   *                            ticket handed over to another team (8 Dec 2026): read even
+   *                            within a day of the hand-over, and even when a FreshService
+   *                            copy reopened before the reply synced (the hand-over closed it)
    * @param {Date}   [p.now]
    */
-  async afterRequesterReply({ before, replyStamp = null, extra = {}, now = new Date() } = {}) {
+  async afterRequesterReply({ before, replyStamp = null, extra = {}, handBack = null, now = new Date() } = {}) {
     const ticketId = Number(before?.id);
     const workspaceId = Number(before?.workspaceId);
     try {
@@ -164,12 +168,17 @@ class NewRequestSuggestionService {
       if (!rules.suggestNewRequest) return { suggested: false, reason: 'switch_off' };
       if (extra?.isSurveyResponse === true || extra?.senderIsAgent === true || extra?.forwardedBy) return { suggested: false, reason: 'not_a_requester_reply' };
 
-      // It had been resolved, and for more than a day.
-      if (!TERMINAL_BASES.includes(before.statusBase)) return { suggested: false, reason: 'was_not_resolved' };
+      // It had been resolved, and for more than a day. A hand-back (8 Dec
+      // 2026): the hand-over closed it, and anything the requester writes to
+      // us afterwards is worth one look, however soon.
+      const handedBack = Boolean(handBack && String(handBack.teamLabel || '').trim());
+      if (!handedBack && !TERMINAL_BASES.includes(before.statusBase)) return { suggested: false, reason: 'was_not_resolved' };
+      const handedOverAt = handedBack && handBack.handedOverAt ? new Date(handBack.handedOverAt).getTime() : null;
       const resolvedAt = [before.resolvedAt, before.closedAt].filter(Boolean).map((d) => new Date(d).getTime()).filter((t) => Number.isFinite(t)).sort((a, b) => a - b)[0]
+        || (Number.isFinite(handedOverAt) ? handedOverAt : null)
         || await this._resolvedAtFromHistory(ticketId, workspaceId);
-      if (!resolvedAt) return { suggested: false, reason: 'resolved_time_unknown' };
-      if (new Date(now).getTime() - resolvedAt <= MIN_RESOLVED_MS) return { suggested: false, reason: 'resolved_recently' };
+      if (!resolvedAt && !handedBack) return { suggested: false, reason: 'resolved_time_unknown' };
+      if (!handedBack && new Date(now).getTime() - resolvedAt <= MIN_RESOLVED_MS) return { suggested: false, reason: 'resolved_recently' };
 
       const ticket = await prisma.ticket.findFirst({
         where: { id: ticketId, workspaceId },
@@ -209,8 +218,11 @@ class NewRequestSuggestionService {
       if ((prior || []).some((e) => e.state === 'suggested')) return { suggested: false, reason: 'already_suggested' };
       if ((prior || []).some((e) => Number(e.details?.replyEntryId) === entry.id)) return { suggested: false, reason: 'reply_already_read' };
 
+      const closedDay = resolvedAt ? new Date(resolvedAt).toISOString().slice(0, 10) : 'earlier';
       const userMessage = [
-        `Ticket ${ticketDisplayRef(ticket)}, resolved ${new Date(resolvedAt).toISOString().slice(0, 10)}, from ${excerpt(ticket.requester?.name || 'the requester', 80)}.`,
+        handedBack
+          ? `Ticket ${ticketDisplayRef(ticket)}, handed over to another team (${excerpt(handBack.teamLabel, 80)}) and closed here ${closedDay}, from ${excerpt(ticket.requester?.name || 'the requester', 80)}. The requester has now written to this helpdesk again on it.`
+          : `Ticket ${ticketDisplayRef(ticket)}, resolved ${closedDay}, from ${excerpt(ticket.requester?.name || 'the requester', 80)}.`,
         fenced('ticket_subject', excerpt(ticket.subject, 300)),
         fenced('ticket_description', excerpt(ticket.descriptionText, 1500)),
         fenced('how_it_was_resolved', await this._resolution(ticket, entry.occurredAt || now)),
@@ -247,7 +259,8 @@ class NewRequestSuggestionService {
             replyEntryId: entry.id,
             ...(replyStamp ? { replyStamp: String(replyStamp) } : {}),
             previousStatus: before.status || null,
-            resolvedAt: new Date(resolvedAt).toISOString(),
+            resolvedAt: resolvedAt ? new Date(resolvedAt).toISOString() : null,
+            ...(handedBack ? { handBack: { teamLabel: String(handBack.teamLabel) } } : {}),
             suggestedSubject: excerpt(parsed.subject, 120) || null,
             replyExcerpt: excerpt(replyText, 300),
           },
