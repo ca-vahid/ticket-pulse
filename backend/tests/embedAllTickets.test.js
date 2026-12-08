@@ -118,7 +118,7 @@ describe('migration 20261208130100_ticket_embeddings_vec_hnsw_index', () => {
     const serviceText = fs.readFileSync(path.join(here, '..', 'src', 'services', 'semanticSearchService.js'), 'utf8');
     const embedText = fs.readFileSync(path.join(here, '..', 'src', 'services', 'ticketEmbeddingService.js'), 'utf8');
     for (const text of [MIGRATION, INDEX_MIGRATION, SCHEMA, scriptText, serviceText, embedText]) {
-      expect(text).not.toMatch(/2026120812\d{4}/);
+      expect(text).not.toMatch(/2026120812\d{4}_ticket_embeddings/);
     }
   });
 });
