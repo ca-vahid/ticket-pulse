@@ -199,6 +199,14 @@ code {
 }
 
 @layer components {
+  /* 8 Dec 2026: a small control that shows on hover or keyboard focus of its row
+     (.group), and always on touch screens where there is no hover. */
+  .tp-hover-reveal { opacity: 0; transition: opacity 120ms ease-out; }
+  /* Overlay variant: takes no room in the line; sits just after its text. */
+  .tp-hover-reveal-float { position: absolute; left: 100%; top: 50%; transform: translateY(-50%); margin-left: 2px; }
+  .group:hover .tp-hover-reveal, .group:focus-within .tp-hover-reveal, .tp-hover-reveal:focus-within { opacity: 1; }
+  @media (hover: none) { .tp-hover-reveal { opacity: 1; } }
+
 
   /* QA 10-22 #3: drop-down menus and fields blended into the page. A native
      control drawn with border-input gets a firmer border (one class plus the
