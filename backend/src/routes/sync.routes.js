@@ -144,6 +144,20 @@ router.get(
 );
 
 /**
+ * GET /api/sync/fs-raw-archive
+ * FreshService exit A4 part 3: the raw archive (every ticket as FreshService returns
+ * it, plus the account's lists) in private storage. The plan, cursors and totals.
+ */
+router.get(
+  '/fs-raw-archive',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const { default: fsRawArchiveService } = await import('../services/fsRawArchiveService.js');
+    res.json({ success: true, data: await fsRawArchiveService.status() });
+  }),
+);
+
+/**
  * GET /api/sync/logs
  * Get sync logs with pagination, filtering, and total count
  * Query params:

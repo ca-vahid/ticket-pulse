@@ -488,6 +488,13 @@ async function initialize() {
     } catch (e) {
       logger.warn('FS pictures driver failed to start (non-fatal):', e.message);
     }
+    // FreshService exit A4 part 3: the raw archive of everything FreshService holds (7 Dec 2026). Idle until armed.
+    try {
+      const { default: fsRawArchiveService } = await import('./services/fsRawArchiveService.js');
+      fsRawArchiveService.start();
+    } catch (e) {
+      logger.warn('FS raw archive driver failed to start (non-fatal):', e.message);
+    }
 
     // Entra lookup for requesters that sync or the history import created (QA 09-25 #2).
     try {
