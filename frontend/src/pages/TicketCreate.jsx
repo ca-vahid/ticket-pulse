@@ -13,7 +13,7 @@ import StagedFileChip from '../components/tickets/StagedFileChip';
 import TagPicker from '../components/tickets/TagPicker';
 import ImageMarkupModal from '../components/tickets/ImageMarkupModal';
 import AutofillModal, { matchByName } from '../components/tickets/AutofillModal';
-import { PRIORITY_LABELS, SOURCE_OPTIONS, initials } from '../components/tickets/ticketUi';
+import { PRIORITY_LABELS, SOURCE_OPTIONS, initials, isRetiredSource } from '../components/tickets/ticketUi';
 import RequesterTypeahead, { EMAIL_RE, toPickedRequester } from '../components/tickets/RequesterTypeahead';
 import { useTicketTypes } from '../hooks/useTicketTypes';
 import { handOverHidesOtherTeams } from '../utils/handOver';
@@ -437,7 +437,8 @@ export default function TicketCreate() {
     return {
       priority: Number(formFields.get('priority')?.defaultValue) || 2,
       ticketType: formFields.get('type')?.defaultValue || defaultType?.name || null,
-      source: form?.defaultSource ?? 103,
+      // QA 12-08 #4: a retired default (Portal) is never preselected.
+      source: form?.defaultSource != null && !isRetiredSource(form.defaultSource) ? form.defaultSource : 103,
       groupId: groupValue,
       notifyRequester: form?.defaults?.notifyRequester !== false,
       aiClassify: form?.defaults?.aiClassify !== false,

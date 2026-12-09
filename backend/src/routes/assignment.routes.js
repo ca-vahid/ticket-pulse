@@ -44,7 +44,7 @@ import noiseCloseDigestService from '../services/noiseCloseDigestService.js';
 import prisma from '../services/prisma.js';
 import logger from '../utils/logger.js';
 import { resolveApiPublicBase } from '../utils/apiPublicBase.js';
-import { invalidateAiSuggestionSetting } from '../services/aiSuggestionVisibility.js';
+import { invalidateAiSuggestionSetting, isAiVisibilityLevel, levelFromConfig } from '../services/aiSuggestionVisibility.js';
 
 const router = express.Router();
 const ASSIGNMENT_STATS_TIMEZONE = 'America/Vancouver';
@@ -132,7 +132,10 @@ router.get('/config', requireAdmin, asyncHandler(async (req, res) => {
   ]);
   res.json({
     success: true,
-    data: config || {
+    // QA 12-08 #5: the level as it applies today (a row that never chose one
+    // derives it from the old switch), so the radio list shows the truth.
+    data: config ? { ...config, aiVisibilityLevel: levelFromConfig(config) } : {
+      aiVisibilityLevel: levelFromConfig(null),
       isEnabled: false,
       autoAssign: false,
       llmModel: DEFAULT_ANTHROPIC_MODEL,
@@ -196,7 +199,7 @@ router.put('/config', requireAdmin, asyncHandler(async (req, res) => {
     observeCategoryWritebackEnabled,
     dailyReviewEnabled, dailyReviewRunHour, dailyReviewRunMinute, dailyReviewLookbackDays,
     dailyReviewPreheatEnabled, priorityAssessmentEnabled, priorityWritebackEnabled,
-    typeWritebackEnabled, aiSuggestionsForBasic,
+    typeWritebackEnabled, aiSuggestionsForBasic, aiVisibilityLevel,
     priorityAssessmentAfterHoursEnabled,
     afterHoursUrgentEscalationEnabled, afterHoursUrgentEscalationChannels,
     afterHoursUrgentEscalationEmails, afterHoursUrgentEscalationPhones,
@@ -236,7 +239,24 @@ router.put('/config', requireAdmin, asyncHandler(async (req, res) => {
   if (priorityAssessmentEnabled !== undefined) {
     data.priorityAssessmentEnabled = !!priorityAssessmentEnabled;
   }
-  if (aiSuggestionsForBasic !== undefined) data.aiSuggestionsForBasic = !!aiSuggestionsForBasic;
+  // QA 12-08 #5: the level keeps the old switch truthful (level > 0 =
+  // suggestions shown). When a save carries both and they disagree (a stale
+  // tab), the switch wins: OFF → Hidden; ON with Hidden → derived from the
+  // switch again. The old switch alone (an older client) clears the level too.
+  if (aiVisibilityLevel !== undefined && aiVisibilityLevel !== null) {
+    let level = Number(aiVisibilityLevel);
+    if (!isAiVisibilityLevel(level)) {
+      return res.status(400).json({ success: false, message: 'aiVisibilityLevel must be 0, 1, 2 or 3' });
+    }
+    if (aiSuggestionsForBasic !== undefined && !!aiSuggestionsForBasic !== level > 0) {
+      level = aiSuggestionsForBasic ? null : 0;
+    }
+    data.aiVisibilityLevel = level;
+    data.aiSuggestionsForBasic = level === null ? true : level > 0;
+  } else if (aiSuggestionsForBasic !== undefined) {
+    data.aiSuggestionsForBasic = !!aiSuggestionsForBasic;
+    data.aiVisibilityLevel = null;
+  }
   if (priorityWritebackEnabled !== undefined) {
     data.priorityWritebackEnabled = !!priorityWritebackEnabled;
   }
@@ -273,7 +293,7 @@ router.put('/config', requireAdmin, asyncHandler(async (req, res) => {
 
   const config = await assignmentRepository.upsertConfig(req.workspaceId, data);
   // The AI-suggestion switch is cached briefly for ticket reads; a save applies now.
-  if (data.aiSuggestionsForBasic !== undefined) invalidateAiSuggestionSetting(req.workspaceId);
+  if (data.aiSuggestionsForBasic !== undefined || data.aiVisibilityLevel !== undefined) invalidateAiSuggestionSetting(req.workspaceId);
 
   // monitoredMailbox / emailPollingEnabled / emailPollingIntervalSec are still
   // persisted above (retire-don't-delete, MB-1f) but no longer start or stop

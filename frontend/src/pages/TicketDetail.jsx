@@ -79,8 +79,8 @@ import GroupedBanner, { isGroupedCopy as isGroupedCopyOf } from '../components/t
 import MentionNotice from '../components/tickets/MentionNotice';
 import {
   BrandArt, ExternalChip, SolutionMark, MirrorBadge, OriginChip, LinkedText, PersonAvatar, PriorityBadge, ProvenanceChip, SafeHtml, SlaTargetChip, StateChip, StatusBadge, StatusPill, TypeBadge,
-  PRIORITY_LABELS, PRIORITY_STRIP_COLORS, SOURCE_OPTIONS, formatBytes, formatDayTime, formatPhone, isConversationEntry, phoneCopyValue,
-  ticketCategoryLabels, ticketSourceLabel, timeAgo,
+  PRIORITY_LABELS, PRIORITY_STRIP_COLORS, formatBytes, formatDayTime, formatPhone, isConversationEntry, phoneCopyValue,
+  sourcePickerOptions, ticketCategoryLabels, timeAgo,
   freshserviceEnabledFrom, isAdoptedTicket, isImportedTicket,
 } from '../components/tickets/ticketUi';
 import FsProvenanceLine from '../components/tickets/FsProvenanceLine';
@@ -5553,6 +5553,8 @@ export default function TicketDetail() {
                       ticket={ticket}
                       technicians={meta?.technicians || []}
                       canReview={wsRole === 'admin' || wsRole === 'reviewer'}
+                      isAdmin={wsRole === 'admin'}
+                      aiVisibility={ticket.aiVisibility || meta?.aiVisibility || null}
                     />
                   </>
                 )}
@@ -5984,8 +5986,8 @@ export default function TicketDetail() {
                       title={canWrite ? 'How the request arrived' : 'Arrival channel — synced from FreshService'}
                       options={[
                         ...(ticket.source == null ? [{ value: '', label: '—' }] : []),
-                        ...SOURCE_OPTIONS.map((o) => ({ value: o.value, label: o.label })),
-                        ...(ticket.source != null && !SOURCE_OPTIONS.some((o) => o.value === Number(ticket.source)) ? [{ value: ticket.source, label: ticketSourceLabel(ticket.source) }] : []),
+                        // QA 12-08 #4: a retired current value (Portal) shows greyed, not pickable.
+                        ...sourcePickerOptions(ticket.source),
                       ]}
                     />
                   </SidebarField>

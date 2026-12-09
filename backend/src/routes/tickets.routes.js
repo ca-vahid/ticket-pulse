@@ -14,9 +14,12 @@ import { contentDisposition, shownName, withNameFields } from '../services/attac
 import workspaceRepository from '../services/workspaceRepository.js';
 import { heartbeatPresence, leavePresence, presenceSnapshot } from '../services/presenceService.js';
 import prisma from '../services/prisma.js';
+import { TICKET_SOURCE_LABELS, isRetiredInAppSource } from '../utils/ticketOrigin.js';
 import logger from '../utils/logger.js';
 import { scopeMentions } from '../utils/mentionScope.js';
-import { hideAiSuggestionsFor, withoutAiSuggestions, withoutAwaitingApproval } from '../services/aiSuggestionVisibility.js';
+import {
+  aiVisibilityFor, hideAiSuggestionsFor, scrubRunForLevel, ticketWithAiLevel, withoutAwaitingApproval, AI_VISIBILITY,
+} from '../services/aiSuggestionVisibility.js';
 
 // Files one reply / note / forward may carry. QA 11-16 #3: it was 5, and the
 // composer dropped every pasted screenshot after the fifth while the text kept
@@ -415,7 +418,9 @@ router.get('/meta', asyncHandler(async (req, res) => {
   const pinnedNotesEnabled = await import('../services/ticketPinnedNoteService.js')
     .then(({ default: svc }) => svc.isEnabled(req.workspaceId))
     .catch(() => false);
-  res.json({ success: true, data: { ...meta, ...(technicians ? { technicians } : {}), ...(statuses ? { statuses } : {}), resolvedRetired, freshserviceEnabled, freshserviceMode, pinnedNotesEnabled, actor: req.ticketActor, ...(replyGreeting ? { replyGreeting } : {}) } });
+  // QA 12-08 #5: how much of AI assignment this viewer may see ({ level, full }).
+  const aiVisibility = await aiVisibilityFor(req.workspaceId, req.ticketActor);
+  res.json({ success: true, data: { ...meta, ...(technicians ? { technicians } : {}), ...(statuses ? { statuses } : {}), resolvedRetired, freshserviceEnabled, freshserviceMode, pinnedNotesEnabled, actor: req.ticketActor, aiVisibility, ...(replyGreeting ? { replyGreeting } : {}) } });
 }));
 
 // Stat cards: several tabs (and the page + its refresh) asked at the same
@@ -2112,6 +2117,125 @@ router.get('/custom-fields/definitions', asyncHandler(async (req, res) => {
   res.json({ success: true, data: definitions });
 }));
 
+// QA 12-08 #5: the ticket page's "AI runs" card, for every role that reaches
+// tickets (agents included — /assignment sits behind the members-only gate).
+// Reviewers and admins get every field the card shows; everyone else what the
+// workspace's level allows (aiSuggestionVisibility.scrubRunForLevel) — never a
+// score, the transcript or step inputs/outputs. Level 0: 403.
+const TICKET_AI_RUN_SELECT = Object.freeze({
+  id: true, ticketId: true, workspaceId: true, status: true, triggerSource: true, reboundFrom: true,
+  llmProvider: true, llmModel: true, llmFallbackUsed: true, llmFallbackReason: true, llmAttemptCount: true,
+  totalDurationMs: true, totalTokensUsed: true,
+  recommendation: true,
+  decision: true, decidedByEmail: true, decidedAt: true, overrideReason: true, decisionNote: true,
+  errorMessage: true, queuedAt: true, queuedReason: true, claimedAt: true,
+  syncStatus: true, syncedAt: true, syncError: true,
+  priorityWritebackStatus: true, priorityWritebackError: true, priorityWrittenAt: true,
+  ticketTypeWritebackStatus: true, ticketTypeWritebackError: true, ticketTypeWrittenAt: true,
+  createdAt: true,
+  assignedTechId: true,
+  assignedTech: { select: { id: true, name: true, email: true } },
+  steps: {
+    orderBy: { stepNumber: 'asc' },
+    select: { id: true, stepNumber: true, stepName: true, status: true, durationMs: true, tokensUsed: true, errorMessage: true },
+  },
+  corrections: {
+    orderBy: { createdAt: 'asc' },
+    select: {
+      id: true, reason: true, selectionSource: true, recommendationRank: true, createdByEmail: true, createdAt: true,
+      fromTechnician: { select: { id: true, name: true } },
+      toTechnician: { select: { id: true, name: true } },
+    },
+  },
+});
+
+function aiRunsRefused() {
+  return new AuthorizationError('AI assignment details are not shown to your role in this workspace', 'ai_hidden');
+}
+
+router.get('/:id/ai-runs', asyncHandler(async (req, res) => {
+  const ticketId = parseTicketId(req);
+  const view = await aiVisibilityFor(req.workspaceId, req.ticketActor);
+  if (!view.full && view.level < AI_VISIBILITY.TOP3) throw aiRunsRefused();
+  const runs = await prisma.assignmentPipelineRun.findMany({
+    where: { ticketId, workspaceId: req.workspaceId },
+    orderBy: { createdAt: 'desc' },
+    select: TICKET_AI_RUN_SELECT,
+  });
+  const data = view.full ? runs : runs.map((r) => scrubRunForLevel(r, view.level));
+  res.json({ success: true, data, visibility: view });
+}));
+
+// The run page's ticket header — what the ticket page already shows its viewer.
+const AI_RUN_TICKET_HEADER_SELECT = Object.freeze({
+  id: true, freshserviceTicketId: true, subject: true, description: true, descriptionText: true,
+  status: true, priority: true, isNoise: true,
+  assessedPriority: true, assessedPriorityId: true, priorityRationale: true,
+  category: true, ticketCategory: true,
+  internalCategory: { select: { id: true, name: true } },
+  internalSubcategory: { select: { id: true, name: true, parentId: true } },
+  assignedTechId: true, assignedTech: { select: { id: true, name: true } },
+  createdAt: true,
+  requester: { select: { name: true, email: true, department: true } },
+});
+// Reviewers and admins: the run page's fuller ticket block (as Assignment Review reads it).
+const AI_RUN_TICKET_FULL_SELECT = Object.freeze({
+  ...AI_RUN_TICKET_HEADER_SELECT,
+  workspaceId: true, priorityConfidence: true, priorityEvidence: true, priorityAssessedAt: true,
+  ticketType: true, assessedTicketType: true, ticketTypeRationale: true, ticketTypeConfidence: true,
+  lastIngestSource: true, lastIngestedAt: true, lastWebhookIngestedAt: true, webhookIngestCount: true,
+  tpSkill: true, tpSubskill: true, internalCategoryConfidence: true, internalCategoryRationale: true,
+  internalCategoryFit: true, internalSubcategoryFit: true, taxonomyReviewNeeded: true,
+  suggestedInternalCategoryName: true, suggestedInternalSubcategoryName: true, updatedAt: true,
+});
+const PG_INT_MAX = 2147483647;
+
+// The read-only run view (the AI runs card's "Full run" for people who are not
+// workspace admins). A plain read scoped to this ticket and workspace — no
+// stale-run sweep (that write belongs to Assignment Review).
+//   Reviewers and admins: the whole run read-only — steps with their data, the
+//   transcript — but not its notification deliveries or provider attempts.
+//   Everyone else: level 3 only, a lean select (no transcript, no step blobs),
+//   then scrubbed.
+router.get('/:id/ai-runs/:runId', asyncHandler(async (req, res) => {
+  const ticketId = parseTicketId(req);
+  const raw = String(req.params.runId ?? '');
+  const runId = /^\d{1,10}$/.test(raw) ? Number(raw) : NaN;
+  // Not a positive int4 (a typo, an id past the column's range): no such run.
+  if (!Number.isSafeInteger(runId) || runId <= 0 || runId > PG_INT_MAX) throw new NotFoundError('AI run not found on this ticket');
+  const view = await aiVisibilityFor(req.workspaceId, req.ticketActor);
+  if (!view.full && view.level < AI_VISIBILITY.FULL) throw aiRunsRefused();
+  const where = { id: runId, ticketId, workspaceId: req.workspaceId };
+  const run = view.full
+    ? await prisma.assignmentPipelineRun.findFirst({
+      where,
+      include: {
+        steps: { orderBy: { stepNumber: 'asc' } },
+        ticket: { select: AI_RUN_TICKET_FULL_SELECT },
+        assignedTech: { select: { id: true, name: true, email: true } },
+        corrections: {
+          orderBy: { createdAt: 'desc' },
+          include: {
+            fromTechnician: { select: { id: true, name: true, email: true } },
+            toTechnician: { select: { id: true, name: true, email: true } },
+          },
+        },
+      },
+    })
+    : await prisma.assignmentPipelineRun.findFirst({
+      where,
+      select: { ...TICKET_AI_RUN_SELECT, ticket: { select: AI_RUN_TICKET_HEADER_SELECT } },
+    });
+  if (!run) throw new NotFoundError('AI run not found on this ticket');
+  if (view.full) {
+    res.json({ success: true, data: run, visibility: view });
+    return;
+  }
+  const scrubbed = scrubRunForLevel(run, view.level);
+  if (run.ticket) scrubbed.ticket = run.ticket;
+  res.json({ success: true, data: scrubbed, visibility: view });
+}));
+
 router.get('/:id', asyncHandler(async (req, res) => {
   // The peek preview passes ?reconcile=0 to skip the live FreshService check
   // (which otherwise fires a FS API call on every rapid step through tickets).
@@ -2125,12 +2249,15 @@ router.get('/:id', asyncHandler(async (req, res) => {
     // Perf Phase 2D: the page gets the newest messages (threadView 'page') and
     // the counts its closed tabs and header show, so the tab data itself loads
     // only when that tab opens.
-    const [loaded, hideAi] = await Promise.all([
+    // QA 12-08 #5: below reviewer, the workspace's level decides how much of
+    // each run ships (names only → + reasoning → + stages), never a score.
+    const [loaded, aiView] = await Promise.all([
       ticketService.getTicket(ticketId, req.workspaceId, { reconcile, threadView: 'page' }),
-      hideAiSuggestionsFor(req.workspaceId, req.ticketActor),
+      aiVisibilityFor(req.workspaceId, req.ticketActor),
     ]);
     let ticket = loaded;
-    if (ticket && hideAi) ticket = withoutAiSuggestions(ticket);
+    if (ticket && !aiView.full) ticket = ticketWithAiLevel(ticket, aiView.level);
+    if (ticket) ticket.aiVisibility = aiView;
     // The side reads run side by side; each failure only drops its own field.
     //  - counts: the closed tabs' and header's counts (perf Phase 2D).
     //  - zone (QA 10-26 #2): the zone a park wakes in (the assignee's, else
@@ -2235,8 +2362,19 @@ router.get('/:id/intake-runs', asyncHandler(async (req, res) => {
   res.json({ success: true, data: runs });
 }));
 
+// QA 12-08 #4: "Portal" is retired as a choice in the app. A ticket that
+// already carries it keeps it (re-sending its own value is not a new pick);
+// API v1 is unaffected (its own routes, its own list).
+function assertSourcePickable(source, currentSource = null) {
+  if (source === undefined || source === null) return;
+  if (!isRetiredInAppSource(source)) return;
+  if (currentSource !== null && currentSource !== undefined && Number(currentSource) === Number(source)) return;
+  throw new ValidationError(`${TICKET_SOURCE_LABELS[Number(source)] || `Source ${source}`} is retired as a ticket source — pick another channel.`);
+}
+
 router.post('/', requireNativeTicketing, asyncHandler(async (req, res) => {
   const { intakeRunId, ...body } = req.body || {};
+  assertSourcePickable(body.source);
   // AF2: an Autofill run id links the proposal to the ticket it produces.
   // Validated BEFORE the create so a stale/foreign id is a 400, not a ticket
   // with a dangling link.
@@ -2258,8 +2396,13 @@ router.post('/', requireNativeTicketing, asyncHandler(async (req, res) => {
 }));
 
 router.patch('/:id', requireNativeTicketing, asyncHandler(async (req, res) => {
+  const ticketId = parseTicketId(req);
+  if (isRetiredInAppSource(req.body?.source)) {
+    const current = await prisma.ticket.findFirst({ where: { id: ticketId, workspaceId: req.workspaceId }, select: { source: true } });
+    assertSourcePickable(req.body.source, current?.source ?? null);
+  }
   const ticket = await ticketService.updateTicketFields(
-    parseTicketId(req), req.workspaceId, req.body || {}, req.ticketActor,
+    ticketId, req.workspaceId, req.body || {}, req.ticketActor,
   );
   res.json({ success: true, data: ticket });
 }));

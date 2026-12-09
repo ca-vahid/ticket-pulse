@@ -317,6 +317,15 @@ export default function Tickets() {
   // Read inside the stable SSE callback (onTicketChange), which must not re-subscribe.
   const canSeeAiRef = useRef(canSeeAi);
   useEffect(() => { canSeeAiRef.current = canSeeAi; }, [canSeeAi]);
+  // QA 12-08 #5: the live chip's stage label ("matching skills · step 3") is
+  // a pipeline stage — shown to reviewers and admins, and below them only
+  // where the workspace shares stages (level 3). Levels 1–2 see a neutral
+  // "AI working…". The SSE ping is one workspace-wide broadcast (one message,
+  // one replay buffer for every viewer), so the level is honoured here, on the
+  // client that already knows it from meta.
+  const showAiStages = canReview || Number(meta?.aiVisibility?.level ?? 0) >= 3 || meta?.aiVisibility?.full === true;
+  const showAiStagesRef = useRef(showAiStages);
+  useEffect(() => { showAiStagesRef.current = showAiStages; }, [showAiStages]);
   const [metaError, setMetaError] = useState(null);
   const [stats, setStats] = useState(null);
   // Unmatched replies (Phase RL, RL-4): held inbound mail waiting for a
@@ -1167,11 +1176,14 @@ export default function Tickets() {
       const tid = Number(data.ticketId);
       const row = ticketsRef.current.find((t) => t.id === tid);
       if (row) {
-        setAiProgress((current) => {
-          const next = new Map(current);
-          next.set(tid, { step: Number(data.step), tool: data.tool || null });
-          return next;
-        });
+        // Below the stages level the step and tool are never kept.
+        if (showAiStagesRef.current) {
+          setAiProgress((current) => {
+            const next = new Map(current);
+            next.set(tid, { step: Number(data.step), tool: data.tool || null });
+            return next;
+          });
+        }
         if (row.ai?.state === 'analyzing') return;
       }
       // fall through: first sighting of this run — the row is either not yet
@@ -2832,9 +2844,12 @@ export default function Tickets() {
                                   slaCalendarAware: meta?.slaCalendarAware === true,
                                   canReview,
                                   canSeeAi,
+                                  showAiStages,
+                                  isAdmin: wsRole === 'admin',
+                                  aiVisibility: meta?.aiVisibility || null,
                                   fx,
                                   aiLive,
-                                  aiProgress: aiProgress.get(ticket.id),
+                                  aiProgress: showAiStages ? aiProgress.get(ticket.id) : undefined,
                                   isEditable,
                                   fsRowEditable,
                                   removedLike,
@@ -3092,7 +3107,7 @@ export default function Tickets() {
                                               ) : <span className="text-muted-foreground/75">Unassigned</span>}
                                             </span>
                                           )}
-                                          {ticket.aiBypass && <BypassBadge bypass={ticket.aiBypass} />}
+                                          {ticket.aiBypass && <BypassBadge bypass={ticket.aiBypass} ticketId={ticket.id} isAdmin={wsRole === 'admin'} visibility={meta?.aiVisibility || null} />}
                                           <span className="ml-auto flex min-w-0 items-center gap-1.5">
                                             {ticket.isExternal && <ExternalChip />}
                                             <MentionMark mentions={ticket.mentionsOfMe} />

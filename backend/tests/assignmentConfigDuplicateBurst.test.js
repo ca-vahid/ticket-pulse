@@ -167,6 +167,54 @@ describe('assignment config duplicateBurstEnabled', () => {
     expect(assignmentRepositoryMock.upsertConfig).toHaveBeenLastCalledWith(1, { duplicateBurstEnabled: true });
   });
 
+  // QA 12-08 #5: "What non-admins see about AI assignment".
+  test('GET /config reports the AI visibility level as it applies today', async () => {
+    assignmentRepositoryMock.getConfig.mockResolvedValue(null);
+    let res = await request(app).get('/assignment/config');
+    expect(res.body.data.aiVisibilityLevel).toBe(1); // no row: switch default on → Top 3
+    assignmentRepositoryMock.getConfig.mockResolvedValue({ aiSuggestionsForBasic: false, aiVisibilityLevel: null });
+    res = await request(app).get('/assignment/config');
+    expect(res.body.data.aiVisibilityLevel).toBe(0);
+    assignmentRepositoryMock.getConfig.mockResolvedValue({ aiSuggestionsForBasic: true, aiVisibilityLevel: null });
+    res = await request(app).get('/assignment/config');
+    expect(res.body.data.aiVisibilityLevel).toBe(1);
+    assignmentRepositoryMock.getConfig.mockResolvedValue({ aiSuggestionsForBasic: true, aiVisibilityLevel: 3 });
+    res = await request(app).get('/assignment/config');
+    expect(res.body.data.aiVisibilityLevel).toBe(3);
+  });
+
+  test('PUT /config saves a level and keeps the old switch in step', async () => {
+    assignmentRepositoryMock.upsertConfig.mockImplementation(async (_wsId, data) => ({ id: 1, ...data }));
+    await request(app).put('/assignment/config').send({ aiVisibilityLevel: 2, aiSuggestionsForBasic: true }).expect(200);
+    expect(assignmentRepositoryMock.upsertConfig).toHaveBeenLastCalledWith(1, { aiVisibilityLevel: 2, aiSuggestionsForBasic: true });
+    await request(app).put('/assignment/config').send({ aiVisibilityLevel: 3 }).expect(200);
+    expect(assignmentRepositoryMock.upsertConfig).toHaveBeenLastCalledWith(1, { aiVisibilityLevel: 3, aiSuggestionsForBasic: true });
+    await request(app).put('/assignment/config').send({ aiVisibilityLevel: 0 }).expect(200);
+    expect(assignmentRepositoryMock.upsertConfig).toHaveBeenLastCalledWith(1, { aiVisibilityLevel: 0, aiSuggestionsForBasic: false });
+  });
+
+  test('PUT /config: a stale tab whose level and switch disagree — the switch wins', async () => {
+    assignmentRepositoryMock.upsertConfig.mockImplementation(async (_wsId, data) => ({ id: 1, ...data }));
+    // Switch OFF beats a level above Hidden.
+    await request(app).put('/assignment/config').send({ aiVisibilityLevel: 2, aiSuggestionsForBasic: false }).expect(200);
+    expect(assignmentRepositoryMock.upsertConfig).toHaveBeenLastCalledWith(1, { aiVisibilityLevel: 0, aiSuggestionsForBasic: false });
+    // Switch ON beats Hidden: the level is derived from the switch again.
+    await request(app).put('/assignment/config').send({ aiVisibilityLevel: 0, aiSuggestionsForBasic: true }).expect(200);
+    expect(assignmentRepositoryMock.upsertConfig).toHaveBeenLastCalledWith(1, { aiVisibilityLevel: null, aiSuggestionsForBasic: true });
+  });
+
+  test('PUT /config: the old switch alone clears the level (derived again)', async () => {
+    assignmentRepositoryMock.upsertConfig.mockImplementation(async (_wsId, data) => ({ id: 1, ...data }));
+    await request(app).put('/assignment/config').send({ aiSuggestionsForBasic: false }).expect(200);
+    expect(assignmentRepositoryMock.upsertConfig).toHaveBeenLastCalledWith(1, { aiSuggestionsForBasic: false, aiVisibilityLevel: null });
+  });
+
+  test('PUT /config refuses a level outside 0–3', async () => {
+    const res = await request(app).put('/assignment/config').send({ aiVisibilityLevel: 7 });
+    expect(res.status).toBe(400);
+    expect(assignmentRepositoryMock.upsertConfig).not.toHaveBeenCalled();
+  });
+
   test('PUT /config leaves the field untouched when not sent', async () => {
     assignmentRepositoryMock.upsertConfig.mockResolvedValue({ id: 1, autoCloseNoise: true });
 

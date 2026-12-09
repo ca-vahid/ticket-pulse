@@ -4,9 +4,10 @@ import {
   AlertTriangle, ArrowRight, Bot, Building2, Check, ChevronDown, Clock, Cpu,
   ExternalLink, Hand, Loader2, Plus, RotateCcw, Sparkles, UserRound, X, Zap,
 } from 'lucide-react';
-import { assignmentAPI } from '../../services/api';
-import { PersonAvatar, formatDayTime, pipelineRunLabel, pipelineTriggerLabel, timeAgo } from './ticketUi';
+import { ticketsAPI } from '../../services/api';
+import { PersonAvatar, formatDayTime, pipelineTriggerLabel, timeAgo } from './ticketUi';
 import { getRecommendationList } from '../../utils/assignmentRecommendations';
+import { fullRunHref, fullRunLabel } from '../../utils/aiRunLink';
 import RunEscalationLine from '../assignment/RunEscalationLine';
 
 /**
@@ -101,7 +102,20 @@ function Fact({ label, children }) {
   );
 }
 
-function RunCard({ run, techById, expanded, onToggle, returnTo }) {
+// Kept here for older imports; the rule lives in utils/aiRunLink.
+export { fullRunHref };
+
+/**
+ * The card's title says what the run IS; the badge beside it says how it
+ * ended (QA 12-08 UI note: "Pending review" + "PENDING REVIEW" said it twice).
+ */
+export function runKindTitle(run) {
+  if (run?.decision === 'classified_only' || run?.triggerSource === 'classification_only') return 'Category suggestion';
+  if (run?.decision === 'priority_only') return 'Priority & category check';
+  return 'Assignment suggestion';
+}
+
+function RunCard({ run, techById, expanded, onToggle, returnTo, runHref, showRunFacts }) {
   const recs = getRecommendationList(run.recommendation);
   const topScore = typeof recs[0]?.score === 'number' ? Math.round(recs[0].score * 100) : null;
   const rebound = run.reboundFrom || null;
@@ -119,7 +133,7 @@ function RunCard({ run, techById, expanded, onToggle, returnTo }) {
         </span>
         <span className="min-w-0 flex-1">
           <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-            <span className="text-sm font-semibold text-foreground">{pipelineRunLabel(run)}</span>
+            <span className="text-sm font-semibold text-foreground">{runKindTitle(run)}</span>
             <span className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ring-1 ${chipFor(run)}`}>
               {String(run.decision || run.status || '').replace(/_/g, ' ')}
             </span>
@@ -240,16 +254,18 @@ function RunCard({ run, techById, expanded, onToggle, returnTo }) {
             </div>
           )}
 
-          <dl className="grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-3">
-            <Fact label="Model">
-              {run.llmProvider ? `${run.llmProvider}${run.llmModel ? ` · ${run.llmModel}` : ''}${run.llmFallbackUsed ? ' (fallback)' : ''}` : null}
-            </Fact>
-            <Fact label="Run time">{fmtMs(run.totalDurationMs)}</Fact>
-            <Fact label="Tokens">{run.totalTokensUsed ? run.totalTokensUsed.toLocaleString() : null}</Fact>
-            <Fact label="Attempts">{run.llmAttemptCount > 1 ? run.llmAttemptCount : null}</Fact>
-            <Fact label="Decided by">{run.decidedByEmail}</Fact>
-            <Fact label="Decided">{run.decidedAt ? new Date(run.decidedAt).toLocaleString() : null}</Fact>
-          </dl>
+          {showRunFacts && (
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-3">
+              <Fact label="Model">
+                {run.llmProvider ? `${run.llmProvider}${run.llmModel ? ` · ${run.llmModel}` : ''}${run.llmFallbackUsed ? ' (fallback)' : ''}` : null}
+              </Fact>
+              <Fact label="Run time">{fmtMs(run.totalDurationMs)}</Fact>
+              <Fact label="Tokens">{run.totalTokensUsed ? run.totalTokensUsed.toLocaleString() : null}</Fact>
+              <Fact label="Attempts">{run.llmAttemptCount > 1 ? run.llmAttemptCount : null}</Fact>
+              <Fact label="Decided by">{run.decidedByEmail}</Fact>
+              <Fact label="Decided">{run.decidedAt ? new Date(run.decidedAt).toLocaleString() : null}</Fact>
+            </dl>
+          )}
 
           {(run.overrideReason || run.decisionNote) && (
             <p className="rounded-lg border border-border bg-muted/50 px-2.5 py-1.5 text-[11px] leading-relaxed text-muted-foreground">
@@ -267,19 +283,28 @@ function RunCard({ run, techById, expanded, onToggle, returnTo }) {
             </p>
           ))}
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            <WritebackChip label="Assignment sync" status={run.syncStatus} error={run.syncError} at={run.syncedAt} />
-            <WritebackChip label="Priority" status={run.priorityWritebackStatus} error={run.priorityWritebackError} at={run.priorityWrittenAt} />
-            <WritebackChip label="Type" status={run.ticketTypeWritebackStatus} error={run.ticketTypeWritebackError} at={run.ticketTypeWrittenAt} />
-            <Link
-              to={`/assignments/history/${run.id}`}
-              state={{ returnTo: returnTo || null }}
-              className="tp-focus-ring ml-auto inline-flex items-center gap-1 rounded text-[11px] font-semibold text-indigo-600 dark:text-indigo-300 hover:underline"
-            >
-              <Bot className="h-3 w-3" aria-hidden="true" /> Full run in Assignment Review
-              <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
-            </Link>
-          </div>
+          {(showRunFacts || runHref) && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {showRunFacts && (
+                <>
+                  <WritebackChip label="Assignment sync" status={run.syncStatus} error={run.syncError} at={run.syncedAt} />
+                  <WritebackChip label="Priority" status={run.priorityWritebackStatus} error={run.priorityWritebackError} at={run.priorityWrittenAt} />
+                  <WritebackChip label="Type" status={run.ticketTypeWritebackStatus} error={run.ticketTypeWritebackError} at={run.ticketTypeWrittenAt} />
+                </>
+              )}
+              {runHref && (
+                <Link
+                  to={runHref}
+                  state={{ returnTo: returnTo || null }}
+                  data-testid="ai-full-run-link"
+                  className="tp-focus-ring ml-auto inline-flex items-center gap-1 rounded text-[11px] font-semibold text-indigo-600 dark:text-indigo-300 hover:underline"
+                >
+                  <Bot className="h-3 w-3" aria-hidden="true" /> {fullRunLabel(runHref)}
+                  <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
+                </Link>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -299,7 +324,17 @@ const END_METHOD_META = {
   closed: { icon: Check, tone: 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-600 dark:text-emerald-300', verb: 'closed it out' },
 };
 
-export default function TicketAiTab({ ticket, technicians = [], canReview = false }) {
+/**
+ * `aiVisibility` ({ level 0–3, full }) is the server's answer for this viewer
+ * (meta.aiVisibility / ticket.aiVisibility, QA 12-08 #5). Reviewers and admins
+ * are `full`. Below that the server already scrubbed the runs to the level —
+ * names in rank order (no scores), + reasoning, + stages and the run link —
+ * so the cards render what they get and drop the sections that are empty.
+ */
+export default function TicketAiTab({ ticket, technicians = [], canReview = false, isAdmin = false, aiVisibility = null }) {
+  const visibility = aiVisibility || (canReview ? { level: 3, full: true } : { level: 0, full: false });
+  const canSeeRuns = visibility.full || Number(visibility.level) >= 1;
+  const showRunFacts = visibility.full || Number(visibility.level) >= 3;
   const [runs, setRuns] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -312,11 +347,11 @@ export default function TicketAiTab({ ticket, technicians = [], canReview = fals
   }, [technicians]);
 
   useEffect(() => {
-    if (!canReview || !ticket?.id) return undefined;
+    if (!canSeeRuns || !ticket?.id) return undefined;
     let cancelled = false;
     setLoading(true);
     setError(null);
-    assignmentAPI.getTicketRuns(ticket.id)
+    ticketsAPI.getAiRuns(ticket.id)
       .then((res) => {
         if (cancelled) return;
         const data = res?.data || [];
@@ -327,7 +362,7 @@ export default function TicketAiTab({ ticket, technicians = [], canReview = fals
       .catch((err) => { if (!cancelled) setError(err.message || 'Could not load AI runs'); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [canReview, ticket?.id]);
+  }, [canSeeRuns, ticket?.id]);
 
   // ---- Ownership journey: episodes tell who held the ticket and how each
   // hold ended; group changes from the audit trail slot in between. ---------
@@ -438,7 +473,7 @@ export default function TicketAiTab({ ticket, technicians = [], canReview = fals
     [ticket?.assignmentEpisodes],
   );
 
-  const shownRuns = runs ?? (canReview ? [] : ticket?.pipelineRuns || []);
+  const shownRuns = runs ?? [];
 
   return (
     <div className="space-y-4">
@@ -492,10 +527,9 @@ export default function TicketAiTab({ ticket, technicians = [], canReview = fals
           )}
         </div>
 
-        {!canReview ? (
-          <p className="text-sm leading-relaxed text-muted-foreground/75">
+        {!canSeeRuns ? (
+          <p className="text-sm leading-relaxed text-muted-foreground/75" data-testid="ai-runs-hidden">
             AI run details are visible to workspace reviewers and admins.
-            {(ticket?.pipelineRuns || []).length > 0 ? ` ${ticket.pipelineRuns.length} run${ticket.pipelineRuns.length === 1 ? ' has' : 's have'} touched this ticket.` : ''}
           </p>
         ) : loading ? (
           <p className="flex items-center gap-2 text-sm text-muted-foreground/75">
@@ -517,6 +551,8 @@ export default function TicketAiTab({ ticket, technicians = [], canReview = fals
                 expanded={expandedId === run.id}
                 onToggle={() => setExpandedId((cur) => (cur === run.id ? null : run.id))}
                 returnTo={ticket?.id ? `/tickets/${ticket.id}?tab=ai` : null}
+                runHref={fullRunHref(run, { ticketId: ticket?.id, isAdmin, visibility })}
+                showRunFacts={showRunFacts}
               />
             ))}
           </div>
