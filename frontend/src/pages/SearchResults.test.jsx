@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
   act, cleanup, fireEvent, render, screen, waitFor, within,
 } from '@testing-library/react';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import {
+  MemoryRouter, Route, Routes, useLocation, useNavigate,
+} from 'react-router-dom';
 
 // The full search results page (/search): blocks per area in a fixed order,
 // one-area paging, keyboard, roles, excluded areas, empty states, phone tabs.
@@ -87,11 +89,22 @@ function LocationProbe() {
   return <div data-testid="location">{`${location.pathname}${location.search}`}</div>;
 }
 
-function renderPage(url = '/search?q=printer') {
+// Stands in for the header search pushing a new query onto a mounted /search.
+function HeaderPush() {
+  const navigate = useNavigate();
+  return (
+    <>
+      <button type="button" onClick={() => navigate('/search?q=monitor')}>Header search monitor</button>
+      <button type="button" onClick={() => navigate(-1)}>Browser back</button>
+    </>
+  );
+}
+
+function renderPage(url = '/search?q=printer', { before = [] } = {}) {
   return render(
-    <MemoryRouter initialEntries={[url]}>
+    <MemoryRouter initialEntries={[...before, url]} initialIndex={before.length}>
       <Routes>
-        <Route path="/search" element={<><SearchResults /><LocationProbe /></>} />
+        <Route path="/search" element={<><SearchResults /><LocationProbe /><HeaderPush /></>} />
         <Route path="*" element={<LocationProbe />} />
       </Routes>
     </MemoryRouter>,
@@ -271,15 +284,146 @@ describe('SearchResults page', () => {
   });
 
   test('Knowledge gap signal only for the committed query', async () => {
+    const commits = (q) => apiMock.knowledgeAPI.search.mock.calls.filter(([text, o]) => text === q && o?.commit);
     renderPage('/search?q=printer');
-    await waitFor(() => expect(apiMock.knowledgeAPI.search).toHaveBeenCalledWith('printer', expect.objectContaining({ commit: 1, from: 'search' })));
+    // Opened with a query (from the header): committed once.
+    await waitFor(() => expect(commits('printer')).toHaveLength(1));
+    expect(commits('printer')[0][1]).toEqual(expect.objectContaining({ from: 'search', commit: true }));
     const box = screen.getByRole('searchbox', { name: 'Search' });
     fireEvent.change(box, { target: { value: 'printer toner' } });
     await waitFor(() => expect(apiMock.knowledgeAPI.search).toHaveBeenCalledWith('printer toner', expect.anything()));
-    const typed = apiMock.knowledgeAPI.search.mock.calls.find(([q]) => q === 'printer toner');
-    expect(typed[1].commit).toBeFalsy();
-    // Typing replaces the URL; Enter pushes the committed query.
-    expect(params().get('q')).toBe('printer toner');
+    await waitFor(() => expect(params().get('q')).toBe('printer toner')); // typing replaces the URL
+    expect(commits('printer toner')).toHaveLength(0);
+
+    // Enter on the query already fetched while typing still sends the signal.
+    fireEvent.submit(box.closest('form'));
+    await waitFor(() => expect(commits('printer toner')).toHaveLength(1));
+
+    // A new query pushed here from the header is committed too.
+    fireEvent.click(screen.getByRole('button', { name: 'Header search monitor' }));
+    await waitFor(() => expect(commits('monitor')).toHaveLength(1));
+    expect(screen.getByRole('searchbox', { name: 'Search' })).toHaveValue('monitor');
+  });
+
+  test('blocks hold their place until the search settles; the Go to slot is reserved for Knowledge', async () => {
+    let resolveKnowledge;
+    let resolveTasks;
+    apiMock.knowledgeAPI.search.mockImplementation((q, o) => (o?.commit
+      ? Promise.resolve({ success: true, data: [] })
+      : new Promise((r) => { resolveKnowledge = r; })));
+    answer({
+      tickets: section('tickets', [ticket(101, 'Printer jam')]),
+      tasks: () => new Promise((r) => { resolveTasks = r; }),
+    });
+    renderPage('/search?q=printer');
+    await findRow(/Printer jam/);
+    // Agents came back empty but stays mounted (one line) while others are still out.
+    const agents = await screen.findByTestId('search-block-agents');
+    expect(within(agents).getByTestId('search-block-empty')).toHaveTextContent('Nothing in Agents for “printer”.');
+    // Every loading block holds a full block of skeleton rows.
+    const tasks = screen.getByTestId('search-block-tasks');
+    expect(tasks).toHaveAttribute('aria-busy', 'true');
+    expect(tasks.querySelectorAll('.tp-search-skeleton.w-16')).toHaveLength(5);
+    // The Go to band's slot exists before Knowledge answers.
+    const band = screen.getByTestId('search-goto');
+    expect(band).toHaveAttribute('aria-busy', 'true');
+    expect(within(band).getByTestId('search-goto-pending')).toBeInTheDocument();
+    const tickets = screen.getByTestId('search-block-tickets');
+    expect(band.compareDocumentPosition(tickets) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    await act(async () => { resolveKnowledge({ success: true, data: [{ id: 7, title: 'Printer jams — fix steps', score: 0.82, section: { heading: 'Clear the tray' } }] }); });
+    await waitFor(() => expect(within(screen.getByTestId('search-goto')).getByRole('link', { name: /fix steps/ })).toHaveAttribute('href', '/knowledge/articles/7'));
+    expect(screen.getByTestId('search-block-agents')).toBe(agents); // never unmounted
+
+    await act(async () => { resolveTasks(section('tasks', [])); });
+    // Settled: empty areas fold into one line, the band keeps only what it found.
+    await waitFor(() => expect(screen.queryByTestId('search-block-agents')).toBeNull());
+    expect(screen.getByTestId('search-empty-line')).toHaveTextContent(/Nothing in .*Agents/);
+    expect(within(screen.getByTestId('search-goto')).queryByTestId('search-goto-pending')).toBeNull();
+  });
+
+  test('arrow keys walk the area list; Space opens the focused area', async () => {
+    answer({ tickets: section('tickets', [ticket(101, 'Printer jam')]) });
+    renderPage('/search?q=printer');
+    await findRow(/Printer jam/);
+    const nav = screen.getByTestId('search-area-list');
+    const links = within(nav).getAllByRole('link');
+    links[1].focus(); // Tickets
+    fireEvent.keyDown(links[1], { key: 'ArrowDown' });
+    expect(links[2]).toHaveFocus(); // In conversations
+    fireEvent.keyDown(links[2], { key: 'ArrowUp' });
+    expect(links[1]).toHaveFocus();
+    fireEvent.keyDown(links[1], { key: 'ArrowUp' });
+    expect(links[0]).toHaveFocus(); // All results
+    fireEvent.keyDown(links[0], { key: 'ArrowDown' });
+    fireEvent.keyDown(links[1], { key: 'ArrowDown' });
+    fireEvent.keyDown(links[2], { key: ' ' });
+    await waitFor(() => expect(params().get('area')).toBe('conversations'));
+  });
+
+  test('department rows open the Tickets list across every status', async () => {
+    answer({ departments: section('departments', [{ name: 'Finance' }]) });
+    renderPage('/search?q=finance');
+    const row = await findRow(/Finance/);
+    expect(row).toHaveAttribute('href', '/tickets?q=Finance&status=any');
+  });
+
+  test('an agent with an admin workspace role still gets plain agent rows unless granted', async () => {
+    who.user = { id: 9, name: 'Alex Kim', email: 'alex@example.com', role: 'agent' };
+    who.wsRole = 'admin';
+    answer({ agents: section('agents', [{ id: 4, name: 'Sam Okafor' }]) });
+    renderPage('/search?q=sam');
+    expect(await findRow(/Sam Okafor/)).toHaveAttribute('href', '/tickets?assignee=4');
+    cleanup();
+
+    who.wsRole = 'agent';
+    who.grant = true; // Settings → Members → "Can see the Dashboard"
+    renderPage('/search?q=sam');
+    expect(await findRow(/Sam Okafor/)).toHaveAttribute('href', '/technician/4');
+  });
+
+  test('links and buttons are 44 px touch targets on phone', async () => {
+    answer({ tickets: section('tickets', [ticket(101, 'Printer jam')], { total: 9 }) });
+    renderPage('/search?q=printer');
+    const seeAll = await screen.findByRole('link', { name: /See all 9/ });
+    expect(seeAll.className).toMatch(/min-h-\[44px\].*lg:min-h-0/);
+    const line = await screen.findByTestId('search-empty-line');
+    for (const el of [...within(line).getAllByRole('button'), within(line).getByRole('link')]) expect(el.className).toContain('min-h-[44px]');
+    cleanup();
+
+    answer({ tasks: () => Promise.reject(new Error('boom')) });
+    renderPage('/search?q=printer&area=tasks');
+    const retry = await within(await screen.findByTestId('search-area-tasks')).findByRole('button', { name: 'Retry' });
+    expect(retry.className).toContain('min-h-[44px]');
+  });
+
+  test('closing the peek steps Back and returns focus to the row', async () => {
+    answer({ tickets: section('tickets', [ticket(101, 'Printer jam on floor 3'), ticket(102, 'Printer offline')]) });
+    renderPage('/search?q=printer', { before: ['/dashboard'] });
+    await screen.findByText(/jam on floor 3/);
+    fireEvent.keyDown(screen.getByRole('searchbox', { name: 'Search' }), { key: 'ArrowDown' });
+    const rows = screen.getAllByTestId('search-row');
+    fireEvent.keyDown(rows[0], { key: 'ArrowDown' });
+    await waitFor(() => expect(rows[1]).toHaveFocus());
+    fireEvent.keyDown(rows[1], { key: 'Enter' });
+    await screen.findByTestId('ticket-preview');
+    const close = screen.getByRole('button', { name: 'Close preview' });
+    close.focus();
+    fireEvent.click(close);
+    await waitFor(() => expect(screen.queryByTestId('ticket-preview')).toBeNull());
+    expect(locationText()).toBe('/search?q=printer');
+    await waitFor(() => expect(rows[1]).toHaveFocus());
+    // The peek's entry was stepped over, not copied: the next Back leaves the page.
+    fireEvent.click(screen.getByRole('button', { name: 'Browser back' }));
+    await waitFor(() => expect(locationText()).toBe('/dashboard'));
+  });
+
+  test('the open-full-page icon navigates without a reload', async () => {
+    answer({ tickets: section('tickets', [ticket(101, 'Printer jam')]) });
+    renderPage('/search?q=printer');
+    const icon = await screen.findByRole('link', { name: 'Open TP-101 on its own page' });
+    fireEvent.click(icon);
+    await waitFor(() => expect(locationText()).toBe('/tickets/101'));
   });
 
   test('Pages & settings hide On-call when the rotation is off', async () => {

@@ -13,7 +13,7 @@ export function ShortQuery({ recent = [], recentTickets = [], onSearch, onOpenTi
           <ul className="mt-1.5">
             {recent.map((r) => (
               <li key={r}>
-                <button type="button" onClick={() => onSearch(r)} className="tp-focus-ring flex min-h-[44px] w-full items-center gap-2.5 rounded-lg px-2 text-left text-sm text-foreground hover:bg-muted/60 sm:min-h-[36px]">
+                <button type="button" onClick={() => onSearch(r)} className="tp-focus-ring flex min-h-[44px] w-full items-center gap-2.5 rounded-lg px-2 text-left text-sm text-foreground hover:bg-muted/60 lg:min-h-[36px]">
                   <Clock className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                   <span className="min-w-0 truncate">{r}</span>
                 </button>
@@ -31,7 +31,7 @@ export function ShortQuery({ recent = [], recentTickets = [], onSearch, onOpenTi
                 <a
                   href={`/tickets/${t.id}`}
                   onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); onOpenTicket(t.id); }}
-                  className="tp-focus-ring flex min-h-[44px] items-center gap-2.5 rounded-lg px-2 text-sm hover:bg-muted/60 sm:min-h-[36px]"
+                  className="tp-focus-ring flex min-h-[44px] items-center gap-2.5 rounded-lg px-2 text-sm hover:bg-muted/60 lg:min-h-[36px]"
                 >
                   <Ticket className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                   <span className="shrink-0 font-mono text-[12px] font-semibold text-muted-foreground">{t.displayRef || `#${t.id}`}</span>
@@ -47,7 +47,7 @@ export function ShortQuery({ recent = [], recentTickets = [], onSearch, onOpenTi
   );
 }
 
-const widenClass = 'tp-focus-ring inline-flex min-h-[44px] items-center gap-1.5 rounded text-sm font-semibold text-primary hover:underline sm:min-h-0';
+const widenClass = 'tp-focus-ring inline-flex min-h-[44px] items-center gap-1.5 rounded text-sm font-semibold text-primary hover:underline lg:min-h-0';
 
 /** Nothing anywhere: say so plainly, then the widening moves that apply. */
 export function NoResults({ q, recentOnly, canWidenScope, onAllHistory, onAllWorkspaces, similarOff }) {

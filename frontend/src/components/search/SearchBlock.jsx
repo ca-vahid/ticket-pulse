@@ -23,7 +23,7 @@ export function SkeletonRows({ count = 3 }) {
 }
 
 export default function SearchBlock({
-  area, countText = '', hint = '', loading = false, error = null, onRetry, notice = null, seeAll = null, skeleton = 3, children,
+  area, countText = '', hint = '', loading = false, error = null, onRetry, notice = null, seeAll = null, skeleton = 3, emptyText = null, children,
 }) {
   const headingId = `search-block-title-${area.id}`;
   return (
@@ -47,7 +47,7 @@ export default function SearchBlock({
       {loading ? <SkeletonRows count={skeleton} /> : error ? (
         <p className="flex flex-wrap items-center gap-2 px-3 py-3 text-sm text-muted-foreground">
           Couldn’t search {area.title} right now —
-          <button type="button" onClick={onRetry} className="tp-focus-ring inline-flex min-h-[44px] items-center gap-1 rounded font-semibold text-primary hover:underline sm:min-h-0">
+          <button type="button" onClick={onRetry} className="tp-focus-ring inline-flex min-h-[44px] items-center gap-1 rounded font-semibold text-primary hover:underline lg:min-h-0">
             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />Retry
           </button>
         </p>
@@ -55,6 +55,7 @@ export default function SearchBlock({
         <>
           {notice && <p className="px-3 py-2 text-[13px] text-muted-foreground">{notice}</p>}
           {children}
+          {!notice && emptyText && <p data-testid="search-block-empty" className="px-3 py-2 text-[13px] text-muted-foreground">{emptyText}</p>}
         </>
       )}
     </section>

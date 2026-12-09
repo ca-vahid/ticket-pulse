@@ -3,7 +3,7 @@ import {
 } from 'lucide-react';
 import { PersonAvatar, formatDay, timeAgoShort } from '../tickets/ticketUi';
 import { highlightText, snippetText } from './highlight';
-import { rowClick } from './searchItems';
+import { isModifiedClick, rowClick } from './searchItems';
 
 /**
  * One row of the search results page. A real link (`href`) so middle-click,
@@ -195,6 +195,7 @@ export default function SearchRow({ item, index, q, active = false, showWorkspac
       {ticketLike && !item.elsewhere && (
         <a
           href={item.href}
+          onClick={(e) => { if (isModifiedClick(e)) return; e.preventDefault(); item.openPage?.(); }}
           tabIndex={-1}
           aria-label={`Open ${item.row.displayRef || 'the ticket'} on its own page`}
           title="Open the full page"

@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Link, useLocation, useNavigate, useSearchParams,
+  Link, useLocation, useNavigate, useNavigationType, useSearchParams,
 } from 'react-router-dom';
 import { Activity, Search, X } from 'lucide-react';
 import AppHeader from '../components/AppHeader';
 import MobileTabBar from '../components/nav/MobileTabBar';
 import TicketPreview from '../components/tickets/TicketPreview';
 import { countLabel, dedupeSimilar, directRef } from '../components/tickets/TicketSearchBox';
-import { ticketsAPI } from '../services/api';
+import { knowledgeAPI, ticketsAPI } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../contexts/WorkspaceContext';
 import { applyWidth, useLayoutWidth } from '../contexts/LayoutContext';
@@ -23,7 +23,9 @@ import { getRecentSearches, getRecentTickets, rememberSearch } from '../utils/re
 import { SEARCH_AREAS_UI } from '../components/search/searchAreas';
 import { useSearchSettings } from '../components/search/useSearchSettings';
 import useAreaSummaries, { BLOCK_ROWS } from '../components/search/useAreaSummaries';
-import { goToItems, itemsFor } from '../components/search/searchItems';
+import {
+  canOpenTechnicianPage, goToItems, itemsFor, ticketsTextHref,
+} from '../components/search/searchItems';
 import useResultsKeyboard from '../components/search/useResultsKeyboard';
 import SearchAreaNav from '../components/search/SearchAreaNav';
 import SearchBlock from '../components/search/SearchBlock';
@@ -47,6 +49,8 @@ const FULL_WIDTH = new Set(['tickets', 'conversations', 'similar', 'knowledge'])
 const STATUS_TABS = [{ value: 'open', label: 'Open' }, { value: 'closed', label: 'Closed' }, { value: 'any', label: 'Any' }];
 const SOURCE_TABS = [{ value: 'messages', label: 'Replies & notes' }, { value: 'descriptions', label: 'Descriptions' }, { value: 'all', label: 'Both' }];
 const pick = (value, allowed, fallback) => (allowed.includes(value) ? value : fallback);
+// Text links and buttons: a 44 px touch target below the desktop layout.
+const LINK_TARGET = 'tp-focus-ring inline-flex min-h-[44px] items-center rounded text-[13px] font-semibold text-primary hover:underline lg:min-h-0';
 
 export default function SearchResults() {
   const { user } = useAuth();
@@ -60,6 +64,7 @@ export default function SearchResults() {
   const desktop = useMediaQuery('(min-width: 1024px)', { fallback: true });
   const { width: layoutWidth } = useLayoutWidth();
   const navigate = useNavigate();
+  const navigationType = useNavigationType();
   const location = useLocation();
   const [sp, setSp] = useSearchParams();
   const spRef = useRef(sp);
@@ -94,10 +99,16 @@ export default function SearchResults() {
   // ---- the box: live while typing (replace), committed on Enter (push) ------
   const [text, setText] = useState(urlQ);
   const lastWrittenRef = useRef(urlQ);
-  const [committedQ, setCommittedQ] = useState(q); // opened from the header = committed
+  // A committed search (Knowledge gap signal): the query the page opened with,
+  // Enter on the page, or a new query pushed here from the header. `seq` makes
+  // every commit count once, even for the same text.
+  const [committed, setCommitted] = useState(() => ({ q, seq: 1 }));
   useEffect(() => {
-    if (urlQ !== lastWrittenRef.current) { lastWrittenRef.current = urlQ; setText(urlQ); }
-  }, [urlQ]);
+    if (urlQ === lastWrittenRef.current) return;
+    lastWrittenRef.current = urlQ;
+    setText(urlQ);
+    if (navigationType === 'PUSH') setCommitted((c) => ({ q: urlQ.trim(), seq: c.seq + 1 }));
+  }, [urlQ]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (text === lastWrittenRef.current) return undefined;
     const timer = setTimeout(() => { lastWrittenRef.current = text; setParams({ q: text, peek: null }, { push: false }); }, TYPE_DEBOUNCE_MS);
@@ -107,7 +118,7 @@ export default function SearchResults() {
     const v = String(value ?? '').trim();
     lastWrittenRef.current = v;
     setText(v);
-    setCommittedQ(v);
+    setCommitted((c) => ({ q: v, seq: c.seq + 1 }));
     if (v.length >= 2) rememberSearch(v);
     setParams({ q: v, peek: null }, { push: true });
   }, [setParams]);
@@ -130,13 +141,24 @@ export default function SearchResults() {
   }, [settings, user, wsRole, isAgent, scope]);
   const queryOn = useMemo(() => Object.fromEntries(Object.entries(on).map(([k, v]) => [k, v && ready])), [on, ready]);
 
-  const pageList = useMemo(() => buildSearchPages({ user, wsRole, canSeeDashboard: dashboard.canView })
+  // DashboardRoute's exact rule (technician pages and the Dashboard).
+  const canOpenTechnician = canOpenTechnicianPage({ user, opsTier: canViewOps(user, wsRole), dashboardViewOnly: dashboard.viewOnly });
+  const pageList = useMemo(() => buildSearchPages({ user, wsRole, canSeeDashboard: canOpenTechnician })
     .filter((p) => !(p.id === 'oncall' && !urgent.visible) && !(p.id === 'onboarding' && !hr.available)),
-  [user, wsRole, dashboard.canView, urgent.visible, hr.available]);
+  [user, wsRole, canOpenTechnician, urgent.visible, hr.available]);
   const pageMatches = useMemo(() => (ready && on.pages ? matchSearchPages(pageList, q, 200) : []), [ready, on.pages, pageList, q]);
 
   // ---- data -----------------------------------------------------------------
-  const s = useAreaSummaries({ q, scope, history, on: queryOn, commit: q === committedQ });
+  const s = useAreaSummaries({ q, scope, history, on: queryOn });
+  // Knowledge gap signal: one commit=1 request per committed query, sent once
+  // the page's own Knowledge rows are in (so its query embedding is cached on
+  // the server) — rows fetched while typing are cached without it.
+  const commitSentRef = useRef(0);
+  useEffect(() => {
+    if (!queryOn.knowledge || committed.q !== q || commitSentRef.current === committed.seq || s.knowledge.loading) return;
+    commitSentRef.current = committed.seq;
+    knowledgeAPI.search(q, { from: 'search', commit: true, limit: 1 }).catch(() => {});
+  }, [committed, q, queryOn.knowledge, s.knowledge.loading]);
   const results = { ...s, pages: { rows: pageMatches, total: pageMatches.length, loading: false, error: null } };
   const visible = SEARCH_AREAS_UI.filter((a) => on[a.id] && !results[a.id]?.disabled);
   const area = visible.some((a) => a.id === sp.get('area')) ? sp.get('area') : 'all';
@@ -164,14 +186,22 @@ export default function SearchResults() {
   useEffect(() => { if (settled) setElapsed((performance.now() - startRef.current.at) / 1000); else setElapsed(null); }, [settled, searchKey]);
 
   // ---- rows (one flat list, in render order, for the keyboard) --------------
+  const peekReturnRef = useRef(null);
+  const peekPushedRef = useRef(false);
   const ctx = useMemo(() => ({
-    canOpenTechnician: dashboard.canView,
+    canOpenTechnician,
     currentWorkspaceId: currentWorkspace?.id,
-    peek: (id) => setParams({ peek: id }, { push: true }),
+    peek: (id) => {
+      // Remember where the person was, so closing the peek gives focus back.
+      const el = document.activeElement;
+      peekReturnRef.current = { id, el: el?.getAttribute?.('data-testid') === 'search-row' ? el : null };
+      peekPushedRef.current = true;
+      setParams({ peek: id }, { push: true });
+    },
     navigate,
     switchWorkspace,
     from: `${location.pathname}${location.search}`,
-  }), [dashboard.canView, currentWorkspace?.id, setParams, navigate, switchWorkspace, location.pathname, location.search]);
+  }), [canOpenTechnician, currentWorkspace?.id, setParams, navigate, switchWorkspace, location.pathname, location.search]);
 
   // Cheap to rebuild; the keyboard keeps its highlight by row key, not identity.
   const blockRows = {};
@@ -181,9 +211,20 @@ export default function SearchResults() {
       : (results[a.id].rows || []).slice(0, BLOCK_ROWS);
     blockRows[a.id] = itemsFor(a.id, rows, ctx);
   }
+  const ref = directRef(q);
   const gotos = area === 'all'
-    ? goToItems({ ref: directRef(q), tickets: results.tickets.rows, knowledge: results.knowledge.rows, pages: pageMatches }, ctx)
+    ? goToItems({ ref, tickets: results.tickets.rows, knowledge: results.knowledge.rows, pages: pageMatches }, ctx)
     : [];
+  // Until the search settles, a Go-to slot that may still fill (Knowledge, a
+  // typed ref's ticket) holds its place, so the band never lands above rows.
+  const pendingGoto = area === 'all' && ready && !settled
+    ? { ticket: Boolean(ref), knowledge: Boolean(on.knowledge) }
+    : {};
+  const bandEntries = ['ticket', 'knowledge', 'page'].flatMap((kind) => {
+    const hit = gotos.find((g) => g.goto === kind);
+    if (hit) return [hit];
+    return pendingGoto[kind] ? [{ pending: true, key: `pending-${kind}` }] : [];
+  });
   let areaRows = [];
   if (area !== 'all') {
     if (paged) areaRows = itemsFor(area, detail.rows, ctx);
@@ -191,7 +232,11 @@ export default function SearchResults() {
     else areaRows = itemsFor(area, results[area]?.rows || [], ctx);
   }
 
-  const shownBlocks = visible.filter((a) => (results[a.id].loading || results[a.id].error || (a.id === 'similar' && results.similar.unavailable) || blockRows[a.id].length > 0));
+  // Every block stays mounted until the whole search has settled (an empty one
+  // says so in one line); only then do empty areas fold into the line below.
+  const shownBlocks = settled
+    ? visible.filter((a) => (results[a.id].error || (a.id === 'similar' && results.similar.unavailable) || blockRows[a.id].length > 0))
+    : visible;
   const emptyAreas = visible.filter((a) => !shownBlocks.includes(a));
   const items = area === 'all' ? [...gotos, ...shownBlocks.flatMap((a) => blockRows[a.id])] : areaRows;
 
@@ -211,6 +256,22 @@ export default function SearchResults() {
     if (!peek || metaAskedRef.current) return;
     metaAskedRef.current = true;
     ticketsAPI.meta().then((res) => setMeta(res?.data || {})).catch(() => setMeta({}));
+  }, [peek]);
+  // Closing: step Back over the entry the page pushed (so the next Back is a
+  // real one); a peek that came in with the address is replaced instead.
+  const closePeek = useCallback(() => {
+    if (peekPushedRef.current) navigate(-1);
+    else setParams({ peek: null }, { push: false });
+  }, [navigate, setParams]);
+  // However the peek closed (its button, Back, Esc), focus goes back to the row.
+  useEffect(() => {
+    if (peek) return;
+    peekPushedRef.current = false;
+    const back = peekReturnRef.current;
+    if (!back) return;
+    peekReturnRef.current = null;
+    const row = back.el?.isConnected ? back.el : resultsRef.current?.querySelector(`[data-testid="search-row"][href="/tickets/${back.id}"]`);
+    row?.focus();
   }, [peek]);
 
   const navAreas = [
@@ -234,9 +295,10 @@ export default function SearchResults() {
         loading={r.loading}
         error={r.error}
         onRetry={r.retry}
-        skeleton={a.id === 'tickets' || a.id === 'conversations' ? 5 : 3}
+        skeleton={BLOCK_ROWS}
         notice={a.id === 'similar' && r.unavailable ? 'Similar meaning is unavailable right now.' : null}
-        seeAll={totalOf(a.id) > 0 ? <Link to={hrefFor(a.id)} className="tp-focus-ring rounded text-[13px] font-semibold text-primary hover:underline">See all {countOf(a.id)} →</Link> : null}
+        emptyText={rows.length === 0 ? `Nothing in ${a.title} for “${q}”.` : null}
+        seeAll={totalOf(a.id) > 0 ? <Link to={hrefFor(a.id)} className={LINK_TARGET}>See all {countOf(a.id)} →</Link> : null}
       >
         {rows.map((item, i) => (
           <SearchRow key={item.key} item={item} index={start + i} q={q} active={start + i === kb.activeIndex} onFocusRow={kb.onFocusRow} showWorkspace={scope === 'all'} />
@@ -327,7 +389,7 @@ export default function SearchResults() {
                   } : area === 'conversations' ? {
                     label: 'Where', value: source, onPick: (v) => setParams({ in: v === 'all' ? null : v, peek: null }), options: SOURCE_TABS,
                   } : null}
-                  action={area === 'tickets' ? { to: `/tickets?q=${encodeURIComponent(q)}&status=any`, label: 'Filter the Tickets list by this text' }
+                  action={area === 'tickets' ? { to: ticketsTextHref(q), label: 'Filter the Tickets list by this text' }
                     : area === 'knowledge' ? { to: '/knowledge', label: 'Open Knowledge library' } : null}
                   activeIndex={kb.activeIndex}
                   onFocusRow={kb.onFocusRow}
@@ -344,18 +406,18 @@ export default function SearchResults() {
                 />
               ) : (
                 <>
-                  <GoToBand items={gotos} q={q} activeIndex={kb.activeIndex} onFocusRow={kb.onFocusRow} />
+                  <GoToBand entries={bandEntries} q={q} activeIndex={kb.activeIndex} onFocusRow={kb.onFocusRow} />
                   {shownBlocks.filter((a) => FULL_WIDTH.has(a.id)).map(block)}
                   {shownBlocks.some((a) => !FULL_WIDTH.has(a.id)) && (
                     <div className="grid gap-5 xl:grid-cols-2">{shownBlocks.filter((a) => !FULL_WIDTH.has(a.id)).map(block)}</div>
                   )}
                   {settled && emptyAreas.length > 0 && (
-                    <p className="px-1 text-[13px] text-muted-foreground">
-                      Nothing in {emptyAreas.map((a) => a.title).join(', ').replace(/, ([^,]*)$/, ' or $1')} for “{q}”.
-                      {history !== 'all' && <> <button type="button" onClick={() => setParams({ history: 'all' })} className="tp-focus-ring rounded font-semibold text-primary hover:underline">Search all history</button></>}
-                      {canWidenScope && scope !== 'all' && <> · <button type="button" onClick={() => setParams({ scope: 'all' })} className="tp-focus-ring rounded font-semibold text-primary hover:underline">Search all my workspaces</button></>}
-                      {' · '}<Link to={`/tickets?q=${encodeURIComponent(q)}&status=any`} className="tp-focus-ring rounded font-semibold text-primary hover:underline">Filter the Tickets list by this text</Link>
-                    </p>
+                    <div data-testid="search-empty-line" className="flex flex-wrap items-center gap-x-3 px-1 text-[13px] text-muted-foreground">
+                      <span>Nothing in {emptyAreas.map((a) => a.title).join(', ').replace(/, ([^,]*)$/, ' or $1')} for “{q}”.</span>
+                      {history !== 'all' && <button type="button" onClick={() => setParams({ history: 'all' })} className={LINK_TARGET}>Search all history</button>}
+                      {canWidenScope && scope !== 'all' && <button type="button" onClick={() => setParams({ scope: 'all' })} className={LINK_TARGET}>Search all my workspaces</button>}
+                      <Link to={ticketsTextHref(q)} className={LINK_TARGET}>Filter the Tickets list by this text</Link>
+                    </div>
                   )}
                 </>
               )}
@@ -364,7 +426,7 @@ export default function SearchResults() {
         )}
       </main>
       {peek && (
-        <TicketPreview ticketId={peek} meta={meta} metaPending={!meta} onClose={() => setParams({ peek: null }, { push: false })} onChanged={() => {}} />
+        <TicketPreview ticketId={peek} meta={meta} metaPending={!meta} onClose={closePeek} onChanged={() => {}} />
       )}
       <MobileTabBar />
     </div>

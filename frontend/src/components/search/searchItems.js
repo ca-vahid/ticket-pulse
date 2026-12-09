@@ -31,7 +31,29 @@ function ticketItem(kind, row, ticketId, ctx, keyPrefix) {
       if (newTab) { openNewTab(href); return; }
       ctx.peek(ticketId);
     },
+    // The row's "open full page" icon: client-side, no document reload.
+    openPage: () => ctx.navigate(href),
   };
+}
+
+/** The Tickets list filtered by a text, across every status (the count promised is all there). */
+export function ticketsTextHref(text) {
+  return `/tickets?q=${encodeURIComponent(text)}&status=any`;
+}
+
+/**
+ * May this viewer open /technician/:id? Exactly DashboardRoute's rule
+ * (AdminRoute.jsx): a non-agent with view-tier access, or anyone the Dashboard
+ * grant lets in (`viewOnly`). An agent with an admin workspace role is still
+ * bounced unless granted.
+ */
+export function canOpenTechnicianPage({ user, opsTier, dashboardViewOnly }) {
+  return (user?.role !== 'agent' && Boolean(opsTier)) || Boolean(dashboardViewOnly);
+}
+
+/** Modified or middle click: leave it to the browser (new tab / window). */
+export function isModifiedClick(e) {
+  return Boolean(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || (e.button !== undefined && e.button !== 0));
 }
 
 function linkItem(kind, row, key, href, ctx, state = undefined) {
@@ -50,8 +72,7 @@ function linkItem(kind, row, key, href, ctx, state = undefined) {
 /** A row link's click: plain click → item.open(); modified click → the browser's new tab. */
 export function rowClick(item) {
   return (e) => {
-    const modified = e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || (e.button !== undefined && e.button !== 0);
-    if (!item.elsewhere && modified) return;
+    if (!item.elsewhere && isModifiedClick(e)) return;
     e.preventDefault();
     item.open();
   };
@@ -80,7 +101,7 @@ export function itemsFor(areaId, rows, ctx) {
   case 'tasks':
     return list.map((task) => linkItem('task', task, `task-${task.id}`, `/tickets/${task.ticket?.id}?tab=tasks`, ctx));
   case 'departments':
-    return list.map((d) => linkItem('department', d, `d-${d.name}`, `/tickets?q=${encodeURIComponent(d.name)}`, ctx));
+    return list.map((d) => linkItem('department', d, `d-${d.name}`, ticketsTextHref(d.name), ctx));
   case 'pages':
     return list.map((p) => linkItem('page', p, `p-${p.id}`, p.path, ctx));
   default:

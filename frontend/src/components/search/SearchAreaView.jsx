@@ -20,7 +20,7 @@ function FilterTabs({ label, options, value, onPick }) {
             type="button"
             aria-pressed={on}
             onClick={() => onPick(o.value)}
-            className={`tp-focus-ring min-h-[44px] whitespace-nowrap border-b-2 px-3 text-sm sm:min-h-[36px] ${
+            className={`tp-focus-ring min-h-[44px] whitespace-nowrap border-b-2 px-3 text-sm lg:min-h-[36px] ${
               on ? 'border-primary font-semibold text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'
             }`}
           >
@@ -46,7 +46,7 @@ export default function SearchAreaView({
         <span className="hidden flex-1 sm:block" />
         {filters && <FilterTabs {...filters} />}
         {action && (
-          <Link to={action.to} className="tp-focus-ring inline-flex min-h-[44px] items-center rounded text-[13px] font-semibold text-primary hover:underline sm:min-h-0">
+          <Link to={action.to} className="tp-focus-ring inline-flex min-h-[44px] items-center rounded text-[13px] font-semibold text-primary hover:underline lg:min-h-0">
             {action.label} →
           </Link>
         )}
@@ -60,7 +60,7 @@ export default function SearchAreaView({
         {error && (
           <p className="flex flex-wrap items-center gap-2 px-3 py-3 text-sm text-muted-foreground">
             Couldn’t search {area.title} right now —
-            <button type="button" onClick={onRetry} className="tp-focus-ring inline-flex items-center gap-1 rounded font-semibold text-primary hover:underline">
+            <button type="button" onClick={onRetry} className="tp-focus-ring inline-flex min-h-[44px] items-center gap-1 rounded font-semibold text-primary hover:underline lg:min-h-0">
               <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />Retry
             </button>
           </p>

@@ -9,11 +9,33 @@ import { Activity } from 'lucide-react';
  *
  * areas: [{ id, title, short, countText, loading, empty }]
  */
+/**
+ * Arrow keys walk the areas while one has focus (↑/↓ in the list; ←/→ too on
+ * the tab strip); Enter (native) or Space opens the focused area.
+ */
+function areaKeys(nextKeys, prevKeys) {
+  return (e) => {
+    const links = [...e.currentTarget.querySelectorAll('a')];
+    const i = links.indexOf(e.target);
+    if (i < 0) return;
+    if (nextKeys.includes(e.key) || prevKeys.includes(e.key)) {
+      e.preventDefault();
+      const step = nextKeys.includes(e.key) ? 1 : -1;
+      links[(i + step + links.length) % links.length].focus();
+    } else if (e.key === ' ') {
+      e.preventDefault();
+      links[i].click();
+    }
+  };
+}
+const LIST_KEYS = areaKeys(['ArrowDown'], ['ArrowUp']);
+const TAB_KEYS = areaKeys(['ArrowRight', 'ArrowDown'], ['ArrowLeft', 'ArrowUp']);
+
 export default function SearchAreaNav({ areas, active, hrefFor, desktop = true, footnote = null }) {
   if (!desktop) {
     return (
       <nav aria-label="Result areas" data-testid="search-area-tabs" className="-mx-4 overflow-x-auto border-b border-border px-4 settings-scrollbar">
-        <ul className="flex min-w-max gap-5">
+        <ul className="flex min-w-max gap-5" onKeyDown={TAB_KEYS}>
           {areas.map((a) => {
             const on = a.id === active;
             return (
@@ -37,7 +59,7 @@ export default function SearchAreaNav({ areas, active, hrefFor, desktop = true, 
   }
   return (
     <nav aria-label="Result areas" data-testid="search-area-list" className="tp-card sticky top-20 rounded-2xl p-2">
-      <ul className="space-y-0.5">
+      <ul className="space-y-0.5" onKeyDown={LIST_KEYS}>
         {areas.map((a) => {
           const on = a.id === active;
           return (
