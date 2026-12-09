@@ -2166,44 +2166,73 @@ router.get('/:id/ai-runs', asyncHandler(async (req, res) => {
   res.json({ success: true, data, visibility: view });
 }));
 
-// The read-only run view ("Full run in Assignment Review" for people who are
-// not workspace admins). Reviewers and admins: the whole run, read-only here.
-// Everyone else: level 3 only, scrubbed.
+// The run page's ticket header — what the ticket page already shows its viewer.
+const AI_RUN_TICKET_HEADER_SELECT = Object.freeze({
+  id: true, freshserviceTicketId: true, subject: true, description: true, descriptionText: true,
+  status: true, priority: true, isNoise: true,
+  assessedPriority: true, assessedPriorityId: true, priorityRationale: true,
+  category: true, ticketCategory: true,
+  internalCategory: { select: { id: true, name: true } },
+  internalSubcategory: { select: { id: true, name: true, parentId: true } },
+  assignedTechId: true, assignedTech: { select: { id: true, name: true } },
+  createdAt: true,
+  requester: { select: { name: true, email: true, department: true } },
+});
+// Reviewers and admins: the run page's fuller ticket block (as Assignment Review reads it).
+const AI_RUN_TICKET_FULL_SELECT = Object.freeze({
+  ...AI_RUN_TICKET_HEADER_SELECT,
+  workspaceId: true, priorityConfidence: true, priorityEvidence: true, priorityAssessedAt: true,
+  ticketType: true, assessedTicketType: true, ticketTypeRationale: true, ticketTypeConfidence: true,
+  lastIngestSource: true, lastIngestedAt: true, lastWebhookIngestedAt: true, webhookIngestCount: true,
+  tpSkill: true, tpSubskill: true, internalCategoryConfidence: true, internalCategoryRationale: true,
+  internalCategoryFit: true, internalSubcategoryFit: true, taxonomyReviewNeeded: true,
+  suggestedInternalCategoryName: true, suggestedInternalSubcategoryName: true, updatedAt: true,
+});
+const PG_INT_MAX = 2147483647;
+
+// The read-only run view (the AI runs card's "Full run" for people who are not
+// workspace admins). A plain read scoped to this ticket and workspace — no
+// stale-run sweep (that write belongs to Assignment Review).
+//   Reviewers and admins: the whole run read-only — steps with their data, the
+//   transcript — but not its notification deliveries or provider attempts.
+//   Everyone else: level 3 only, a lean select (no transcript, no step blobs),
+//   then scrubbed.
 router.get('/:id/ai-runs/:runId', asyncHandler(async (req, res) => {
   const ticketId = parseTicketId(req);
-  const runId = Number(req.params.runId);
-  if (!Number.isInteger(runId) || runId <= 0) throw new ValidationError('Invalid run id');
+  const raw = String(req.params.runId ?? '');
+  const runId = /^\d{1,10}$/.test(raw) ? Number(raw) : NaN;
+  // Not a positive int4 (a typo, an id past the column's range): no such run.
+  if (!Number.isSafeInteger(runId) || runId <= 0 || runId > PG_INT_MAX) throw new NotFoundError('AI run not found on this ticket');
   const view = await aiVisibilityFor(req.workspaceId, req.ticketActor);
   if (!view.full && view.level < AI_VISIBILITY.FULL) throw aiRunsRefused();
-  const { default: assignmentRepository } = await import('../services/assignmentRepository.js');
-  let run = null;
-  try {
-    run = await assignmentRepository.getPipelineRun(runId);
-  } catch (err) {
-    if (!(err instanceof NotFoundError)) throw err;
-  }
-  if (!run || run.workspaceId !== req.workspaceId || Number(run.ticketId) !== ticketId) {
-    throw new NotFoundError('AI run not found on this ticket');
-  }
+  const where = { id: runId, ticketId, workspaceId: req.workspaceId };
+  const run = view.full
+    ? await prisma.assignmentPipelineRun.findFirst({
+      where,
+      include: {
+        steps: { orderBy: { stepNumber: 'asc' } },
+        ticket: { select: AI_RUN_TICKET_FULL_SELECT },
+        assignedTech: { select: { id: true, name: true, email: true } },
+        corrections: {
+          orderBy: { createdAt: 'desc' },
+          include: {
+            fromTechnician: { select: { id: true, name: true, email: true } },
+            toTechnician: { select: { id: true, name: true, email: true } },
+          },
+        },
+      },
+    })
+    : await prisma.assignmentPipelineRun.findFirst({
+      where,
+      select: { ...TICKET_AI_RUN_SELECT, ticket: { select: AI_RUN_TICKET_HEADER_SELECT } },
+    });
+  if (!run) throw new NotFoundError('AI run not found on this ticket');
   if (view.full) {
     res.json({ success: true, data: run, visibility: view });
     return;
   }
   const scrubbed = scrubRunForLevel(run, view.level);
-  // The run page's ticket header: what the ticket page already shows this viewer.
-  if (run.ticket) {
-    scrubbed.ticket = {
-      id: run.ticket.id, freshserviceTicketId: run.ticket.freshserviceTicketId ?? null,
-      subject: run.ticket.subject, description: run.ticket.description ?? null, descriptionText: run.ticket.descriptionText ?? null,
-      status: run.ticket.status, priority: run.ticket.priority, isNoise: run.ticket.isNoise ?? false,
-      assessedPriority: run.ticket.assessedPriority ?? null, assessedPriorityId: run.ticket.assessedPriorityId ?? null,
-      priorityRationale: run.ticket.priorityRationale ?? null,
-      category: run.ticket.category ?? null, ticketCategory: run.ticket.ticketCategory ?? null,
-      internalCategory: run.ticket.internalCategory ?? null, internalSubcategory: run.ticket.internalSubcategory ?? null,
-      assignedTechId: run.ticket.assignedTechId ?? null, assignedTech: run.ticket.assignedTech ?? null,
-      createdAt: run.ticket.createdAt, requester: run.ticket.requester ?? null,
-    };
-  }
+  if (run.ticket) scrubbed.ticket = run.ticket;
   res.json({ success: true, data: scrubbed, visibility: view });
 }));
 

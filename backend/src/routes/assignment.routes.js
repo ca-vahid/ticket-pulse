@@ -239,16 +239,20 @@ router.put('/config', requireAdmin, asyncHandler(async (req, res) => {
   if (priorityAssessmentEnabled !== undefined) {
     data.priorityAssessmentEnabled = !!priorityAssessmentEnabled;
   }
-  // QA 12-08 #5: the level wins and keeps the old switch truthful (level > 0 =
-  // suggestions shown). The old switch alone (an older client) clears the
-  // level, so it is derived from the switch again.
+  // QA 12-08 #5: the level keeps the old switch truthful (level > 0 =
+  // suggestions shown). When a save carries both and they disagree (a stale
+  // tab), the switch wins: OFF → Hidden; ON with Hidden → derived from the
+  // switch again. The old switch alone (an older client) clears the level too.
   if (aiVisibilityLevel !== undefined && aiVisibilityLevel !== null) {
-    const level = Number(aiVisibilityLevel);
+    let level = Number(aiVisibilityLevel);
     if (!isAiVisibilityLevel(level)) {
       return res.status(400).json({ success: false, message: 'aiVisibilityLevel must be 0, 1, 2 or 3' });
     }
+    if (aiSuggestionsForBasic !== undefined && !!aiSuggestionsForBasic !== level > 0) {
+      level = aiSuggestionsForBasic ? null : 0;
+    }
     data.aiVisibilityLevel = level;
-    data.aiSuggestionsForBasic = level > 0;
+    data.aiSuggestionsForBasic = level === null ? true : level > 0;
   } else if (aiSuggestionsForBasic !== undefined) {
     data.aiSuggestionsForBasic = !!aiSuggestionsForBasic;
     data.aiVisibilityLevel = null;

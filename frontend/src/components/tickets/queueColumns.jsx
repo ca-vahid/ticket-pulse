@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { ArrowRightLeft, ChevronDown, ChevronRight, Columns3, CornerUpRight, GripVertical, Loader2, MoveHorizontal, Repeat, RotateCcw, Sparkles } from 'lucide-react';
 import AssigneePicker from './AssigneePicker';
 import { handedOverOf } from '../../utils/handOver';
+import { fullRunHref } from '../../utils/aiRunLink';
 import StatusPicker from './StatusPicker';
 import {
   AgentFirstName, PersonAvatar, PriorityDot, QueueStatePill, SlaChip, StatusPill, UnassignedBadge,
@@ -61,7 +62,10 @@ export const isModifiedClick = (e) => e.metaKey || e.ctrlKey || e.shiftKey || e.
  * this amber chip flags the FS handoff and links to the assignment-history
  * detail.
  */
-export function BypassBadge({ bypass }) {
+export function BypassBadge({ bypass, ticketId = null, isAdmin = false, visibility = null }) {
+  // QA 12-08 #5: the same rule as the AI runs card — admins open Assignment
+  // Review, others the read-only run on the ticket, nobody a dead link.
+  const href = fullRunHref({ id: bypass.runId }, { ticketId, isAdmin, visibility });
   let title;
   if (bypass.kind === 'reassigned') {
     const bits = [];
@@ -75,13 +79,23 @@ export function BypassBadge({ bypass }) {
     const aiNote = bypass.aiTechName ? ` (AI would have picked ${bypass.aiTechName})` : '';
     title = `Handled in FreshService — ${who} before AI could act${aiNote}. Click for assignment history.`;
   }
+  const badgeClass = 'flex-shrink-0 inline-flex items-center h-5 w-5 rounded-md bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 text-amber-600 dark:text-amber-300';
+  if (!href) {
+    const plain = title.replace(/ Click for assignment history\.$/, '');
+    return (
+      <span title={plain} aria-label={plain} className={badgeClass} data-testid="bypass-badge">
+        <CornerUpRight className="w-3 h-3 m-auto" aria-hidden="true" />
+      </span>
+    );
+  }
   return (
     <Link
-      to={`/assignments/history/${bypass.runId}`}
+      to={href}
       onClick={(e) => e.stopPropagation()}
       title={title}
       aria-label={title}
-      className="tp-focus-ring flex-shrink-0 inline-flex items-center h-5 w-5 rounded-md bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 text-amber-600 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-500/20 transition-colors"
+      data-testid="bypass-badge"
+      className={`tp-focus-ring ${badgeClass} hover:bg-amber-100 dark:hover:bg-amber-500/20 transition-colors`}
     >
       <CornerUpRight className="w-3 h-3 m-auto" aria-hidden="true" />
     </Link>
@@ -239,7 +253,7 @@ function renderAssignee(ticket, ctx) {
         )}
         {/* Provenance badge AFTER the picker so avatars/names align vertically
             across rows (QA 08-03). */}
-        {ticket.aiBypass && <BypassBadge bypass={ticket.aiBypass} />}
+        {ticket.aiBypass && <BypassBadge bypass={ticket.aiBypass} ticketId={ticket.id} isAdmin={ctx.isAdmin === true} visibility={ctx.aiVisibility || null} />}
       </span>
     );
   }
@@ -267,16 +281,22 @@ function renderAssignee(ticket, ctx) {
           </button>
         ) : (
           <span
-            title="AI is choosing the best person for this ticket"
+            title={ctx.showAiStages === false ? 'AI is working on this ticket' : 'AI is choosing the best person for this ticket'}
             className="tp-ai-think flex items-center gap-2 min-w-0 w-full pl-1 pr-2 py-1 rounded-full"
+            data-testid="ai-live-chip"
           >
             <span className="h-6 w-6 rounded-full bg-violet-100 dark:bg-violet-500/20 inline-flex items-center justify-center flex-shrink-0">
               <Sparkles className="w-3 h-3 text-violet-600 dark:text-violet-300 tp-ai-twinkle" aria-hidden="true" />
             </span>
-            <span className="flex flex-col min-w-0 leading-tight">
-              <span className="text-[9px] font-bold uppercase tracking-wider text-violet-600 dark:text-violet-300">AI choosing…</span>
-              <span className="text-xs italic text-muted-foreground/75 truncate">{aiProgressLabel(ctx.aiProgress) || 'best person for this'}</span>
-            </span>
+            {/* QA 12-08 #5: below the stages level, a neutral line — no stage label. */}
+            {ctx.showAiStages === false ? (
+              <span className="text-xs italic text-muted-foreground truncate">AI working…</span>
+            ) : (
+              <span className="flex flex-col min-w-0 leading-tight">
+                <span className="text-[9px] font-bold uppercase tracking-wider text-violet-600 dark:text-violet-300">AI choosing…</span>
+                <span className="text-xs italic text-muted-foreground/75 truncate">{aiProgressLabel(ctx.aiProgress) || 'best person for this'}</span>
+              </span>
+            )}
           </span>
         )
       ) : canSeeAi && ticket.ai?.state === 'suggested' && !ticket.assignedTech ? (

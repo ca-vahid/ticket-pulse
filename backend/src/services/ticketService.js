@@ -38,7 +38,7 @@ import { isFsBornRepliesViaTicketPulseEnabled } from './fsBornReplyLaneService.j
 import { createHash } from 'node:crypto';
 import { handOverClearedOnReopen, HAND_OVER_CLEARED } from '../utils/handOverMarker.js';
 import { handBackFromActivities } from '../utils/handBackMarker.js';
-import { actorAlwaysSeesAiSuggestions, hideAiSuggestionsFor, withoutAiScores } from './aiSuggestionVisibility.js';
+import { actorAlwaysSeesAiSuggestions, hideAiSuggestionsFor, levelFromConfig, withoutAiScores } from './aiSuggestionVisibility.js';
 
 // FS agent id by (workspace, e-mail) for reply attribution — see _fsAgentIdByEmail.
 const FS_AGENT_ID_CACHE = new Map();
@@ -4215,7 +4215,7 @@ class TicketService {
       // approval-manager picker can offer people who are not technicians.
       Promise.resolve().then(() => prisma.workspaceAccess.findMany({ where: { workspaceId }, select: { email: true, role: true } })).catch(() => []),
       // QA 09-15 #1: the per-workspace "show AI suggestions to basic/read-only" switch.
-      Promise.resolve().then(() => prisma.assignmentConfig.findUnique({ where: { workspaceId }, select: { aiSuggestionsForBasic: true } })).catch(() => null),
+      Promise.resolve().then(() => prisma.assignmentConfig.findUnique({ where: { workspaceId }, select: { aiSuggestionsForBasic: true, aiVisibilityLevel: true } })).catch(() => null),
     ]);
 
     // QA 09-25 item 6: assignable-only people (another team — e.g. Digital
@@ -4298,7 +4298,10 @@ class TicketService {
       forwardAvailable,
       // QA 09-15 #8 / #1
       members,
-      aiSuggestionsForBasic: aiCfg ? aiCfg.aiSuggestionsForBasic !== false : true,
+      // QA 12-08 #5: derived from the visibility level (which itself falls back
+      // to the stored switch), so the two can never disagree here. A failed
+      // read keeps today's behaviour (shown); the server gates the data anyway.
+      aiSuggestionsForBasic: aiCfg ? levelFromConfig(aiCfg) > 0 : true,
       // Calendar-aware SLAs (Phase SLA): lets SlaChip/SlaTargetChip explain
       // that live countdowns run on the business-hours clock.
       slaCalendarAware: workspace.slaCalendarAware === true,

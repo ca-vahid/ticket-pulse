@@ -185,10 +185,22 @@ describe('assignment config duplicateBurstEnabled', () => {
 
   test('PUT /config saves a level and keeps the old switch in step', async () => {
     assignmentRepositoryMock.upsertConfig.mockImplementation(async (_wsId, data) => ({ id: 1, ...data }));
-    await request(app).put('/assignment/config').send({ aiVisibilityLevel: 2, aiSuggestionsForBasic: false }).expect(200);
+    await request(app).put('/assignment/config').send({ aiVisibilityLevel: 2, aiSuggestionsForBasic: true }).expect(200);
     expect(assignmentRepositoryMock.upsertConfig).toHaveBeenLastCalledWith(1, { aiVisibilityLevel: 2, aiSuggestionsForBasic: true });
+    await request(app).put('/assignment/config').send({ aiVisibilityLevel: 3 }).expect(200);
+    expect(assignmentRepositoryMock.upsertConfig).toHaveBeenLastCalledWith(1, { aiVisibilityLevel: 3, aiSuggestionsForBasic: true });
     await request(app).put('/assignment/config').send({ aiVisibilityLevel: 0 }).expect(200);
     expect(assignmentRepositoryMock.upsertConfig).toHaveBeenLastCalledWith(1, { aiVisibilityLevel: 0, aiSuggestionsForBasic: false });
+  });
+
+  test('PUT /config: a stale tab whose level and switch disagree — the switch wins', async () => {
+    assignmentRepositoryMock.upsertConfig.mockImplementation(async (_wsId, data) => ({ id: 1, ...data }));
+    // Switch OFF beats a level above Hidden.
+    await request(app).put('/assignment/config').send({ aiVisibilityLevel: 2, aiSuggestionsForBasic: false }).expect(200);
+    expect(assignmentRepositoryMock.upsertConfig).toHaveBeenLastCalledWith(1, { aiVisibilityLevel: 0, aiSuggestionsForBasic: false });
+    // Switch ON beats Hidden: the level is derived from the switch again.
+    await request(app).put('/assignment/config').send({ aiVisibilityLevel: 0, aiSuggestionsForBasic: true }).expect(200);
+    expect(assignmentRepositoryMock.upsertConfig).toHaveBeenLastCalledWith(1, { aiVisibilityLevel: null, aiSuggestionsForBasic: true });
   });
 
   test('PUT /config: the old switch alone clears the level (derived again)', async () => {

@@ -16,12 +16,12 @@ export const AI_VISIBILITY_OPTIONS = Object.freeze([
   {
     level: 1,
     label: 'Top 3 suggestions',
-    example: 'Names in rank order, without scores: 1 Rowan Example, 2 Sam Ortiz, 3 Lee Park.',
+    example: 'Names in rank order, without scores: Agent A, Agent B, Agent C.',
   },
   {
     level: 2,
     label: '+ the AI’s reasoning',
-    example: '“Closed four VPN tickets this month and works from the Vancouver office.”',
+    example: '“Closed four VPN tickets this month and works from the same office.”',
   },
   {
     level: 3,

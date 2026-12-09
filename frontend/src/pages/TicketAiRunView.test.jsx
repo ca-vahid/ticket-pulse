@@ -71,6 +71,15 @@ describe('TicketAiRunView', () => {
     expect(assignmentAPI.getCompetencyTechnicians).not.toHaveBeenCalled();
   });
 
+  test('a noise-closed run points at the ticket instead of promising a reopen button', async () => {
+    const noise = { ...RUN_L3, decision: 'noise_dismissed', recommendation: { recommendations: [] }, ticket: { ...RUN_L3.ticket, isNoise: true } };
+    ticketsAPI.getAiRun.mockResolvedValue({ success: true, data: noise, visibility: { level: 3, full: false } });
+    renderView();
+    await waitFor(() => expect(screen.getByText('This ticket was closed as noise.')).toBeInTheDocument());
+    expect(screen.getByText('If it needed a person, reopen the ticket.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /reopen/i })).toBeNull();
+  });
+
   test('a 403 shows the quiet refusal', async () => {
     const err = Object.assign(new Error('AI assignment details are not shown to your role in this workspace'), { status: 403 });
     ticketsAPI.getAiRun.mockRejectedValue(err);

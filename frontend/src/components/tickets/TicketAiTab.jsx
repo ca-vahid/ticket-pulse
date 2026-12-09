@@ -5,8 +5,9 @@ import {
   ExternalLink, Hand, Loader2, Plus, RotateCcw, Sparkles, UserRound, X, Zap,
 } from 'lucide-react';
 import { ticketsAPI } from '../../services/api';
-import { PersonAvatar, formatDayTime, pipelineRunLabel, pipelineTriggerLabel, timeAgo } from './ticketUi';
+import { PersonAvatar, formatDayTime, pipelineTriggerLabel, timeAgo } from './ticketUi';
 import { getRecommendationList } from '../../utils/assignmentRecommendations';
+import { fullRunHref, fullRunLabel } from '../../utils/aiRunLink';
 import RunEscalationLine from '../assignment/RunEscalationLine';
 
 /**
@@ -101,16 +102,17 @@ function Fact({ label, children }) {
   );
 }
 
+// Kept here for older imports; the rule lives in utils/aiRunLink.
+export { fullRunHref };
+
 /**
- * Where "Full run" goes: workspace admins keep Assignment Review; everyone
- * else who may open it (reviewers, and level 3) gets the read-only run view
- * on the ticket (QA 12-08 #5). null = no link at this level.
+ * The card's title says what the run IS; the badge beside it says how it
+ * ended (QA 12-08 UI note: "Pending review" + "PENDING REVIEW" said it twice).
  */
-export function fullRunHref(run, { ticketId, isAdmin, visibility }) {
-  if (isAdmin) return `/assignments/history/${run.id}`;
-  const level = visibility?.full ? 3 : Number(visibility?.level ?? 0);
-  if (level < 3 || !ticketId) return null;
-  return `/tickets/${ticketId}/ai-run/${run.id}`;
+export function runKindTitle(run) {
+  if (run?.decision === 'classified_only' || run?.triggerSource === 'classification_only') return 'Category suggestion';
+  if (run?.decision === 'priority_only') return 'Priority & category check';
+  return 'Assignment suggestion';
 }
 
 function RunCard({ run, techById, expanded, onToggle, returnTo, runHref, showRunFacts }) {
@@ -131,7 +133,7 @@ function RunCard({ run, techById, expanded, onToggle, returnTo, runHref, showRun
         </span>
         <span className="min-w-0 flex-1">
           <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-            <span className="text-sm font-semibold text-foreground">{pipelineRunLabel(run)}</span>
+            <span className="text-sm font-semibold text-foreground">{runKindTitle(run)}</span>
             <span className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ring-1 ${chipFor(run)}`}>
               {String(run.decision || run.status || '').replace(/_/g, ' ')}
             </span>
@@ -297,7 +299,7 @@ function RunCard({ run, techById, expanded, onToggle, returnTo, runHref, showRun
                   data-testid="ai-full-run-link"
                   className="tp-focus-ring ml-auto inline-flex items-center gap-1 rounded text-[11px] font-semibold text-indigo-600 dark:text-indigo-300 hover:underline"
                 >
-                  <Bot className="h-3 w-3" aria-hidden="true" /> Full run in Assignment Review
+                  <Bot className="h-3 w-3" aria-hidden="true" /> {fullRunLabel(runHref)}
                   <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
                 </Link>
               )}

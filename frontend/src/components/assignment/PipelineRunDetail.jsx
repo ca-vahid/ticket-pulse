@@ -1626,7 +1626,10 @@ export default function PipelineRunDetail({ run, onDecide: onDecideProp, decidin
           <div className="flex-1 min-w-0">
             <p className="text-sm font-semibold text-foreground">This ticket was closed as noise.</p>
             <p className="text-xs text-muted-foreground mt-1">
-              If it needed a person, reopen it: the ticket goes back to Open, the noise flag is cleared so no later run closes it again, and it is routed like a new ticket.
+              {/* QA 12-08 #5: the read-only view has no button here — point at the ticket. */}
+              {readOnly
+                ? 'If it needed a person, reopen the ticket.'
+                : 'If it needed a person, reopen it: the ticket goes back to Open, the noise flag is cleared so no later run closes it again, and it is routed like a new ticket.'}
             </p>
             {canReopen && (
               <button

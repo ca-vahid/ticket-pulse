@@ -75,12 +75,27 @@ describe('TicketAiTab per level', () => {
     expect(screen.queryByText(/%/)).toBeNull();
   });
 
-  test('level 3: + stages and the read-only run link on the ticket', async () => {
+  test('level 3: + stages and the read-only run link on the ticket, labelled plainly "Full run"', async () => {
     renderTab({ run: RUN_L3, visibility: { level: 3, full: false } });
     await loaded();
     expect(screen.getByText('Pipeline stages')).toBeInTheDocument();
-    expect(screen.getByTestId('ai-full-run-link')).toHaveAttribute('href', '/tickets/501/ai-run/77');
+    const link = screen.getByTestId('ai-full-run-link');
+    expect(link).toHaveAttribute('href', '/tickets/501/ai-run/77');
+    expect(link).toHaveTextContent(/^Full run$/);
     expect(screen.queryByText(/%/)).toBeNull();
+  });
+
+  test('the title says what the run is; the badge alone says how it ended', async () => {
+    renderTab({ run: RUN_L1, visibility: { level: 1, full: false } });
+    await loaded();
+    expect(screen.getByText('Assignment suggestion')).toBeInTheDocument();
+    expect(screen.getAllByText(/pending review/i)).toHaveLength(1);
+  });
+
+  test('a classification-only run is a "Category suggestion"', async () => {
+    renderTab({ run: { ...RUN_L1, decision: 'classified_only', triggerSource: 'classification_only' }, visibility: { level: 1, full: false } });
+    await waitFor(() => expect(screen.getByText('Category suggestion')).toBeInTheDocument());
+    expect(screen.getAllByText(/classified only/i)).toHaveLength(1);
   });
 
   test('reviewer: everything, scores included; the link goes to the read-only view', async () => {
@@ -94,6 +109,7 @@ describe('TicketAiTab per level', () => {
     renderTab({ run: RUN_FULL, visibility: { level: 3, full: true }, canReview: true, isAdmin: true });
     await loaded();
     expect(screen.getByTestId('ai-full-run-link')).toHaveAttribute('href', '/assignments/history/77');
+    expect(screen.getByTestId('ai-full-run-link')).toHaveTextContent('Full run in Assignment Review');
   });
 });
 

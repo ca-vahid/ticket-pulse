@@ -18,7 +18,7 @@ const prismaMock = {
   technician: { findFirst: jest.fn(), findMany: jest.fn() },
   workspaceAccess: { findUnique: jest.fn(), findFirst: jest.fn(), findMany: jest.fn() },
   assignmentConfig: { findUnique: jest.fn() },
-  assignmentPipelineRun: { findMany: jest.fn() },
+  assignmentPipelineRun: { findMany: jest.fn(), findFirst: jest.fn() },
   ticket: { findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn() },
   $queryRaw: jest.fn(),
 };
@@ -137,7 +137,11 @@ beforeEach(() => {
   prismaMock.assignmentConfig.findUnique.mockImplementation(() => Promise.resolve(config));
   prismaMock.assignmentPipelineRun.findMany.mockImplementation(() => Promise.resolve([JSON.parse(JSON.stringify(RUN))]));
   ticketServiceMock.getTicket.mockImplementation(() => Promise.resolve(JSON.parse(JSON.stringify(TICKET))));
-  assignmentRepositoryMock.getPipelineRun.mockImplementation(() => Promise.resolve(JSON.parse(JSON.stringify(RUN))));
+  // A scoped read: the run only when id, ticket and workspace all match.
+  prismaMock.assignmentPipelineRun.findFirst.mockImplementation(({ where }) => Promise.resolve(
+    where.id === RUN.id && where.ticketId === RUN.ticketId && where.workspaceId === RUN.workspaceId
+      ? JSON.parse(JSON.stringify(RUN)) : null,
+  ));
 });
 
 const NON_ADMINS = [['Standard', STANDARD], ['Read-only', READONLY], ['Basic access', AGENT]];
@@ -329,7 +333,7 @@ describe('GET /api/tickets/:id/ai-runs/:runId — the read-only run view guard',
       setLevel(level);
       await request(buildApp(user)).get('/api/tickets/501/ai-runs/77').expect(403);
     }
-    expect(assignmentRepositoryMock.getPipelineRun).not.toHaveBeenCalled();
+    expect(prismaMock.assignmentPipelineRun.findFirst).not.toHaveBeenCalled();
   });
 
   test.each(NON_ADMINS)('%s at level 3 reads it scrubbed (no scores, prompts or transcript)', async (_label, user) => {
@@ -341,19 +345,50 @@ describe('GET /api/tickets/:id/ai-runs/:runId — the read-only run view guard',
     expectNoScores(res.body.data);
   });
 
-  test.each(FULL_VIEWERS)('%s reads the whole run at any level', async (_label, user) => {
+  test('the scrubbed path reads lean: no transcript, no step blobs, no deliveries, scoped to ticket + workspace', async () => {
+    setLevel(3);
+    await request(buildApp(STANDARD)).get('/api/tickets/501/ai-runs/77').expect(200);
+    const args = prismaMock.assignmentPipelineRun.findFirst.mock.calls[0][0];
+    expect(args.where).toEqual({ id: 77, ticketId: 501, workspaceId: 7 });
+    expect(args.include).toBeUndefined();
+    expect(args.select).not.toHaveProperty('fullTranscript');
+    expect(args.select).not.toHaveProperty('notificationDeliveries');
+    expect(args.select).not.toHaveProperty('aiProviderAttempts');
+    expect(Object.keys(args.select.steps.select).sort()).toEqual(['durationMs', 'errorMessage', 'id', 'status', 'stepName', 'stepNumber', 'tokensUsed']);
+    expect(args.select.ticket.select).toHaveProperty('subject', true);
+  });
+
+  test.each(FULL_VIEWERS)('%s reads the whole run at any level, without deliveries or provider attempts', async (_label, user) => {
     setLevel(0);
     const res = await request(buildApp(user)).get('/api/tickets/501/ai-runs/77').expect(200);
     expect(res.body.data.fullTranscript).toContain('Transcript');
     expect(res.body.visibility.full).toBe(true);
+    const args = prismaMock.assignmentPipelineRun.findFirst.mock.calls[0][0];
+    expect(args.include.steps).toEqual({ orderBy: { stepNumber: 'asc' } });
+    expect(args.include).not.toHaveProperty('notificationDeliveries');
+    expect(args.include).not.toHaveProperty('aiProviderAttempts');
+  });
+
+  test('no stale-run sweep: the repository is never asked', async () => {
+    setLevel(3);
+    await request(buildApp(REVIEWER)).get('/api/tickets/501/ai-runs/77').expect(200);
+    await request(buildApp(STANDARD)).get('/api/tickets/501/ai-runs/77').expect(200);
+    expect(assignmentRepositoryMock.getPipelineRun).not.toHaveBeenCalled();
   });
 
   test('a run of another ticket or workspace is a 404', async () => {
     setLevel(3);
-    assignmentRepositoryMock.getPipelineRun.mockResolvedValueOnce({ ...RUN, ticketId: 999 });
-    await request(buildApp(REVIEWER)).get('/api/tickets/501/ai-runs/77').expect(404);
-    assignmentRepositoryMock.getPipelineRun.mockResolvedValueOnce({ ...RUN, workspaceId: 8 });
+    await request(buildApp(REVIEWER)).get('/api/tickets/502/ai-runs/77').expect(404);
+    prismaMock.assignmentPipelineRun.findFirst.mockResolvedValueOnce(null);
     await request(buildApp(STANDARD)).get('/api/tickets/501/ai-runs/77').expect(404);
+  });
+
+  test('an out-of-range or malformed run id is a 404, never a 500, and never reaches the database', async () => {
+    setLevel(3);
+    for (const id of ['99999999999999999999', '2147483648', '0', '-4', '7e3', 'abc']) {
+      await request(buildApp(REVIEWER)).get(`/api/tickets/501/ai-runs/${id}`).expect(404);
+    }
+    expect(prismaMock.assignmentPipelineRun.findFirst).not.toHaveBeenCalled();
   });
 });
 

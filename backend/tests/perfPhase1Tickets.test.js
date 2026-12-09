@@ -171,6 +171,24 @@ describe('no technician photos in hot JSON', () => {
     expect(prismaMock.technician.findMany.mock.calls.at(-1)[0].where).toEqual({ workspaceId: 7, photoUrl: { not: null } });
   });
 
+  // QA 12-08 #5 (review): the old switch is derived from the visibility level,
+  // so meta.aiSuggestionsForBasic can never disagree with what the server sends.
+  test('meta.aiSuggestionsForBasic follows the AI visibility level', async () => {
+    const cases = [
+      [null, true], // no config row: default (shown)
+      [{ aiSuggestionsForBasic: true, aiVisibilityLevel: null }, true],
+      [{ aiSuggestionsForBasic: false, aiVisibilityLevel: null }, false],
+      [{ aiSuggestionsForBasic: true, aiVisibilityLevel: 0 }, false], // drifted row: the level wins
+      [{ aiSuggestionsForBasic: false, aiVisibilityLevel: 2 }, true],
+    ];
+    for (const [row, expected] of cases) {
+      prismaMock.assignmentConfig.findUnique.mockResolvedValueOnce(row);
+      const meta = await ticketService.getMeta(7);
+      expect(meta.aiSuggestionsForBasic).toBe(expected);
+    }
+    prismaMock.assignmentConfig.findUnique.mockResolvedValue(null);
+  });
+
   test('hasImpactUrgency is an existence check, not a count', async () => {
     prismaMock.ticket.findFirst.mockResolvedValueOnce({ id: 1 });
     const meta = await ticketService.getMeta(7);
