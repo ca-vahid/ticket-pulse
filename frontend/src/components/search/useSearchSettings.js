@@ -41,6 +41,11 @@ export function resetSearchSettingsCache() {
   inflight.clear();
 }
 
+/** After an admin saves Settings → Search: the next reader refetches. */
+export function clearSearchSettingsCache() {
+  resetSearchSettingsCache();
+}
+
 /** @returns {{ areas: Record<string, boolean>, defaultHistory: 'recent'|'all' } | null} null while loading. */
 export function useSearchSettings(workspaceId) {
   const wsKey = String(workspaceId ?? '');
