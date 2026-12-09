@@ -102,11 +102,11 @@ The product owner handed the how to us ("go with your recommendations"); A is ou
 │ Conversations│   ⚙ Settings › Ticket mailboxes            Page                 │
 │      200+    │                                                                │
 │ Similar    9 │  TICKETS  12                                   See all 12 →     │
-│ Knowledge  4 │   #250960  Email not working on phone   Open · Alex Kim · 2d    │
+│ Knowledge  4 │   TP-15102 Email not working on my phone  Open · Alex Kim · 2d  │
 │ Requesters 1 │   …                                                            │
 │ Agents     0 │  IN CONVERSATIONS  200+                        See all →        │
-│ Tasks      0 │   #212804  "BGC Working Group" email list issues               │
-│ Departments  │     …the BGC Working Group email distribution list does not…   │
+│ Tasks      0 │   TP-14877 "Project team" email list issues                    │
+│ Departments  │     …the project team email distribution list does not…        │
 │ Pages      2 │  SIMILAR MEANING  9  (matched by meaning, not the words)       │
 │              │  KNOWLEDGE  4 · REQUESTERS 1 · PAGES & SETTINGS 2 …            │
 └──────────────┴────────────────────────────────────────────────────────────────┘
@@ -216,7 +216,8 @@ Quick links only list pages the person can open (palette flags, `minRole`).
 
 - `TRACKED_ROUTES` gets `/search`; `search` reserved in both short-link lists; `usageCatalog`
   already counts `/api/search`.
-- Preference key `ui.searchPage` (last area, scope) added to the allowlist.
+- No new preference key: the area and scope live in the URL (a `ui.searchPage` key was planned,
+  never read, and removed in the final review).
 
 ### Testing
 
