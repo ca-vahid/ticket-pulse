@@ -434,8 +434,12 @@ class GlobalSearchService {
     const allowedScopes = (section) => (scopeList || []).filter((ws) => areaOn(ws, section));
     const crossSections = ['conversations', 'tasks', 'similar'];
     const disabled = wanted.filter((section) => {
-      if (!areaOn(workspaceId, section)) return true;
-      return crossSections.includes(section) && scopeList && scopeList.length > 1 && allowedScopes(section).length === 0;
+      // Cross-workspace sections stay when ANY searched workspace allows them;
+      // the others follow the current workspace.
+      if (crossSections.includes(section) && scopeList && (scopeList.length > 1 || scopeList[0] !== Number(workspaceId))) {
+        return allowedScopes(section).length === 0;
+      }
+      return !areaOn(workspaceId, section);
     });
     for (const section of disabled) delete sections[section];
     const active = wanted.filter((section) => !disabled.includes(section));

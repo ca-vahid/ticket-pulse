@@ -29,7 +29,7 @@ export function parseSettings(raw) {
   if (!obj || typeof obj !== 'object') return out;
   if (obj.areas && typeof obj.areas === 'object') {
     for (const area of SEARCH_AREAS) {
-      if (obj.areas[area] !== undefined) out.areas[area] = Boolean(obj.areas[area]);
+      if (typeof obj.areas[area] === 'boolean') out.areas[area] = obj.areas[area];
     }
   }
   if (HISTORY_CHOICES.includes(obj.defaultHistory)) out.defaultHistory = obj.defaultHistory;
@@ -39,7 +39,7 @@ export function parseSettings(raw) {
 export async function getSearchSettings(workspaceId) {
   const key = settingKey(workspaceId);
   const hit = cache.get(key);
-  if (hit && hit.until > Date.now()) return hit.value;
+  if (hit && hit.until > Date.now()) return copyOf(hit.value);
   let value;
   try {
     value = parseSettings(await settingsRepository.get(key));
@@ -48,13 +48,16 @@ export async function getSearchSettings(workspaceId) {
     return defaultSettings();
   }
   cache.set(key, { value, until: Date.now() + CACHE_TTL_MS });
-  return value;
+  return copyOf(value);
 }
+
+const copyOf = (s) => ({ ...s, areas: { ...s.areas } });
 
 export async function setSearchSettings(workspaceId, body = {}, actorEmail = null) {
   // Merge onto what is saved: unknown keys (tickets, anything else) are dropped,
   // booleans coerced.
-  const current = await getSearchSettings(workspaceId);
+  // Strict read: a failed read must fail the save, never reset areas to defaults.
+  const current = parseSettings(await settingsRepository.get(settingKey(workspaceId)));
   const next = parseSettings({
     areas: { ...current.areas, ...(body?.areas && typeof body.areas === 'object' ? body.areas : {}) },
     defaultHistory: body?.defaultHistory ?? current.defaultHistory,

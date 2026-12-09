@@ -84,6 +84,21 @@ describe('search settings', () => {
     expect(JSON.parse(settingsSet.mock.calls[0][1]).areas.tickets).toBeUndefined();
   });
 
+  test('a failed read makes the save fail and writes nothing', async () => {
+    settingsGet.mockRejectedValue(new Error('db down'));
+    await expect(setSearchSettings(1, { areas: { tasks: false } }, 'alex@example.com')).rejects.toThrow();
+    expect(settingsSet).not.toHaveBeenCalled();
+  });
+
+  test('only real booleans are coerced and the cache is not shared', async () => {
+    const saved = await setSearchSettings(1, { areas: { tasks: 'false', agents: false } }, 'alex@example.com');
+    expect(saved.areas.tasks).toBe(true);
+    expect(saved.areas.agents).toBe(false);
+    const a = await getSearchSettings(1);
+    a.areas.tasks = false;
+    expect((await getSearchSettings(1)).areas.tasks).toBe(true);
+  });
+
   test('set clears the cache', async () => {
     await getSearchSettings(1);
     settingsGet.mockResolvedValue(stored({ areas: { tasks: false } }));
@@ -129,6 +144,16 @@ describe('search() honours settings', () => {
     expect(res.disabled).toEqual(['conversations']);
     expect(res.sections.conversations).toBeUndefined();
     expect(res.sections.tickets).toEqual([]);
+    spy.mockRestore();
+  });
+
+  test('current workspace off but another on under scope All: section stays, other rows only', async () => {
+    settingsGet.mockImplementation(async (key) => (key === 'search_settings_ws1' ? stored({ areas: { tasks: false } }) : null));
+    const spy = jest.spyOn(globalSearchService, '_tasks').mockImplementation(async (ws) => ({ rows: [{ id: ws * 10, rank: 1 }], total: 2 }));
+    const res = await globalSearchService.search(1, { q: 'vpn', types: 'tasks', workspaceIds: [1, 2] });
+    expect(spy.mock.calls.map((c) => c[0])).toEqual([2]);
+    expect(res.sections.tasks.map((r) => r.workspaceId)).toEqual([2]);
+    expect(res.disabled).toEqual([]);
     spy.mockRestore();
   });
 
