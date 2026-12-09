@@ -1817,7 +1817,11 @@ export const knowledgeAPI = {
   steward: () => api.get('/knowledge/steward'),
   runSteward: () => apiLongTimeout.post('/knowledge/steward/run', {}, { timeout: 120000 }),
   calibration: () => api.get('/knowledge/calibration'),
-  search: (q, params = {}) => api.get('/knowledge/search', { params: { ...params, q } }),
+  // Search results page passes { limit, from: 'search', commit: 1, signal }.
+  search: (q, { signal, commit, ...params } = {}) => api.get('/knowledge/search', {
+    params: { ...params, ...(commit ? { commit: 1 } : {}), q },
+    ...(signal ? { signal } : {}),
+  }),
   listPlaybooks: () => api.get('/knowledge/playbooks'),
   getPlaybook: (id) => api.get(`/knowledge/playbooks/${id}`),
   createPlaybook: (data) => api.post('/knowledge/playbooks', data),
@@ -1919,6 +1923,25 @@ export const searchAPI = {
       ...(signal ? { signal } : {}),
     });
   },
+  // Search results page: ONE section per request (`types` is a single area),
+  // paged with offset/limit (limit <= 50, offset <= 1000).
+  area: async ({ q, types, scope, history, offset, limit, ticketStatus, conversationSource } = {}, { signal } = {}) => {
+    return await api.get('/search', {
+      params: {
+        q,
+        types,
+        ...(scope === 'all' ? { scope: 'all' } : {}),
+        ...(history === 'all' ? { history: 'all' } : {}),
+        ...(offset ? { offset } : {}),
+        ...(limit ? { limit } : {}),
+        ...(ticketStatus ? { ticketStatus } : {}),
+        ...(conversationSource ? { conversationSource } : {}),
+      },
+      ...(signal ? { signal } : {}),
+    });
+  },
+  getSettings: async () => await api.get('/search/settings'),
+  updateSettings: async (body) => await api.put('/search/settings', body),
 };
 
 /**
