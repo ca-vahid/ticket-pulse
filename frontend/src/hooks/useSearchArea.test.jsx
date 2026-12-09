@@ -159,4 +159,11 @@ describe('useSearchArea', () => {
     await waitFor(() => expect(result.current.rows).toHaveLength(1));
     expect(result.current.error).toBeNull();
   });
+
+  test('reports an area the server switched off', async () => {
+    searchAPI.area.mockResolvedValue({ success: true, data: { sections: {}, totals: {}, totalsCapped: {}, hasMore: {}, disabled: ['agents'] } });
+    const { result } = renderHook(() => useSearchArea({ area: 'agents', q: 'sam' }));
+    await waitFor(() => expect(result.current.disabled).toBe(true));
+    expect(result.current.rows).toEqual([]);
+  });
 });

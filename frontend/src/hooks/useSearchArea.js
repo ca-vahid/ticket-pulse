@@ -10,7 +10,7 @@ export function clearSearchAreaCache() {
   cache.clear();
 }
 
-const EMPTY = { rows: [], total: 0, totalCapped: false, hasMore: false, unavailable: false };
+const EMPTY = { rows: [], total: 0, totalCapped: false, hasMore: false, unavailable: false, disabled: false };
 
 const MAX_ENTRIES = 300;
 
@@ -60,6 +60,8 @@ async function fetchPage({ source, area, apiType, q, scope, history, ticketStatu
     totalCapped: !!d.totalsCapped?.[area],
     hasMore: !!d.hasMore?.[area],
     unavailable: !!d.unavailable?.[area],
+    // Switched off in every searched workspace (Settings → Search).
+    disabled: Array.isArray(d.disabled) && d.disabled.includes(apiType || area),
   };
 }
 
@@ -68,7 +70,8 @@ async function fetchPage({ source, area, apiType, q, scope, history, ticketStatu
  * superseded request and a stale-response guard.
  *
  * Args: `{ area, q, scope, history, offset = 0, limit, ticketStatus, conversationSource = 'all', commit, enabled = true }`.
- * Returns: `{ rows, total, totalCapped, hasMore, loading, error, unavailable, retry, loadMore }`.
+ * Returns: `{ rows, total, totalCapped, hasMore, loading, error, unavailable, disabled, retry, loadMore }`
+ * (`disabled`: the server says the area is switched off in every searched workspace).
  *
  * - `area: 'pages'` is local: the hook never requests and returns nothing.
  * - `area: 'knowledge'` goes to knowledgeAPI.search (from=search); a 403 gives
@@ -160,6 +163,7 @@ export function useSearchArea({
     loading: !!missingKey && !error,
     error,
     unavailable: last ? last.unavailable : false,
+    disabled: last ? !!last.disabled : false,
     retry,
     loadMore,
   };

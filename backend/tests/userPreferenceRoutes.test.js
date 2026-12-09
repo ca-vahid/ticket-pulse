@@ -235,6 +235,16 @@ describe('PUT /api/tickets/preferences/:key', () => {
     expect(prismaMock.userPreference.upsert).toHaveBeenCalledTimes(4);
   });
 
+  test('ui.searchPage takes { area, scope } with known values only (search results page)', async () => {
+    for (const value of [{ area: 'tickets', scope: 'all' }, { area: 'all' }, { scope: 'ws' }]) {
+      await request(buildApp()).put('/api/tickets/preferences/ui.searchPage').send({ value }).expect(200);
+    }
+    for (const value of [{ area: 'nope' }, { scope: 'everywhere' }, { area: 'tickets', extra: 1 }, ['tickets'], 'tickets']) {
+      await request(buildApp()).put('/api/tickets/preferences/ui.searchPage').send({ value }).expect(400);
+    }
+    expect(prismaMock.userPreference.upsert).toHaveBeenCalledTimes(3);
+  });
+
   test('the validator is per key — queue.columns still takes arbitrary JSON', async () => {
     await request(buildApp()).put('/api/tickets/preferences/queue.columns').send({ value: 'sepia' }).expect(200);
     expect(prismaMock.userPreference.upsert).toHaveBeenCalledTimes(1);

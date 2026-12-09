@@ -14,7 +14,7 @@ import {
   PublicTicketStatus, PublicTicketEscalation, PublicTicketUrgency, PublicTicketFeedback,
   MyCompetencies, Notifications, ProfilePage, Tickets, TicketCreate, MailReview,
   TicketDetail, TicketAiRunView, TicketShortLink, ApprovalsInbox, Knowledge, Onboarding, Availability, OnCall,
-  PublicApprovalDecision, PublicApprovalReply, RequesterDetail,
+  PublicApprovalDecision, PublicApprovalReply, RequesterDetail, SearchResults,
 } from './routes/lazyPages';
 import { looksLikeTicketRef, RESERVED_FIRST_SEGMENTS } from './utils/ticketShortLink';
 import RouteFallback from './components/nav/RouteFallback';
@@ -407,6 +407,16 @@ function App() {
                         element={
                           <TicketsRoute>
                             <RequesterDetail />
+                          </TicketsRoute>
+                        }
+                      />
+
+                      {/* Search results page (Dec 2026): every area search finds; same guard as Tickets. */}
+                      <Route
+                        path="/search"
+                        element={
+                          <TicketsRoute>
+                            <SearchResults />
                           </TicketsRoute>
                         }
                       />

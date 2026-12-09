@@ -10,7 +10,7 @@ const REF_RE = /^(?:tp[-\s]?|#)?\d{1,12}$/i;
 export const RESERVED_FIRST_SEGMENTS = new Set([
   'login', 'auth', 'workspace', 'workspaces', 'dashboard', 'tickets', 'technician', 'timeline', 'analytics',
   'assignments', 'settings', 'visuals', 'knowledge', 'approval', 'approval-reply', 'approvals', 'availability', 'vacation-pulse',
-  'onboarding', 'on-call', 'profile', 'mail-alerts', 'notifications', 'my-competencies', 'requesters',
+  'onboarding', 'on-call', 'profile', 'mail-alerts', 'notifications', 'my-competencies', 'requesters', 'search',
   'workflows', 'feedback', 'summit', 'summit-taxonomy', 'ticket-status', 'ticket-escalation', 'ticket-urgency',
   'api', 'health', 'assets', 'brand', 'branding-mockups', 'demo-avatars', 'downloads', 'feedback-themes',
 ]);

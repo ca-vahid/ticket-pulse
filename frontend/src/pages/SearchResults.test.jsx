@@ -1,0 +1,333 @@
+/** @vitest-environment jsdom */
+import '@testing-library/jest-dom/vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import {
+  act, cleanup, fireEvent, render, screen, waitFor, within,
+} from '@testing-library/react';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+
+// The full search results page (/search): blocks per area in a fixed order,
+// one-area paging, keyboard, roles, excluded areas, empty states, phone tabs.
+
+const apiMock = vi.hoisted(() => ({
+  searchAPI: { area: vi.fn(), getSettings: vi.fn(), global: vi.fn() },
+  knowledgeAPI: { search: vi.fn() },
+  ticketsAPI: { meta: vi.fn(), requesterPhoto: vi.fn() },
+  uiPreferencesAPI: { get: vi.fn(), set: vi.fn() },
+  getWorkspaceId: vi.fn(() => 1),
+}));
+vi.mock('../services/api', () => apiMock);
+
+const who = vi.hoisted(() => ({
+  user: { id: 1, name: 'Dana Whitfield', email: 'dana@example.com', role: 'user' },
+  wsRole: 'admin',
+  grant: false,
+  onCall: true,
+  hr: true,
+}));
+vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ user: who.user }) }));
+const wsMock = vi.hoisted(() => ({ switchWorkspace: vi.fn() }));
+vi.mock('../contexts/WorkspaceContext', () => ({
+  useWorkspace: () => ({
+    currentWorkspace: { id: 1, name: 'IT' },
+    availableWorkspaces: [{ id: 1, name: 'IT', role: who.wsRole }, { id: 2, name: 'Accounting', role: 'viewer' }],
+    switchWorkspace: wsMock.switchWorkspace,
+  }),
+}));
+vi.mock('../hooks/useDashboardViewAccess', () => ({ useDashboardViewAccess: () => ({ viewer: who.grant, loading: false }) }));
+vi.mock('../hooks/useUrgentResponseStatus', () => ({ useUrgentResponseStatus: () => ({ visible: who.onCall, loading: false }) }));
+vi.mock('../hooks/useHrLifecycleStatus', () => ({ useHrLifecycleStatus: () => ({ available: who.hr, loading: false }) }));
+vi.mock('../components/AppHeader', () => ({ default: () => <div data-testid="app-header" /> }));
+vi.mock('../components/nav/MobileTabBar', () => ({ default: () => null }));
+vi.mock('../components/tickets/TicketPreview', () => ({
+  default: ({ ticketId, onClose }) => (
+    <div data-testid="ticket-preview">
+      Preview {ticketId}
+      <button type="button" onClick={onClose}>Close preview</button>
+    </div>
+  ),
+}));
+
+import SearchResults from './SearchResults';
+import { clearSearchAreaCache } from '../hooks/useSearchArea';
+import { resetSearchSettingsCache } from '../components/search/useSearchSettings';
+
+const ALL_ON = {
+  conversations: true, similar: true, knowledge: true, pages: true, requesters: true, agents: true, tasks: true, departments: true,
+};
+
+function section(area, rows, { total = rows.length, hasMore = false, capped = false, extra = {} } = {}) {
+  return {
+    success: true,
+    data: {
+      sections: { [area]: rows },
+      totals: { [area]: total },
+      totalsCapped: capped ? { [area]: true } : {},
+      hasMore: { [area]: hasMore },
+      disabled: [],
+      ...extra,
+    },
+  };
+}
+
+const ticket = (id, subject, extra = {}) => ({ id, displayRef: `TP-${id}`, subject, status: 'Open', requesterName: 'Priya Nair', assigneeName: 'Sam Okafor', createdAt: '2026-12-01T10:00:00Z', ...extra });
+
+/** Answers per area; anything not listed comes back empty. */
+function answer(map) {
+  apiMock.searchAPI.area.mockImplementation((params) => {
+    const fn = map[params.types];
+    if (typeof fn === 'function') return fn(params);
+    if (fn) return Promise.resolve(fn);
+    return Promise.resolve(section(params.types, []));
+  });
+}
+
+function LocationProbe() {
+  const location = useLocation();
+  return <div data-testid="location">{`${location.pathname}${location.search}`}</div>;
+}
+
+function renderPage(url = '/search?q=printer') {
+  return render(
+    <MemoryRouter initialEntries={[url]}>
+      <Routes>
+        <Route path="/search" element={<><SearchResults /><LocationProbe /></>} />
+        <Route path="*" element={<LocationProbe />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+// Highlighting splits a subject into marks, so rows are found by their whole text.
+const findRow = (re) => waitFor(() => {
+  const row = screen.queryAllByTestId('search-row').find((r) => re.test(r.textContent));
+  if (!row) throw new Error(`no row matching ${re}`);
+  return row;
+});
+const locationText = () => screen.getByTestId('location').textContent;
+const params = () => new URLSearchParams(locationText().split('?')[1] || '');
+
+function setMatchMedia(desktop) {
+  window.matchMedia = vi.fn((query) => ({
+    matches: /min-width:\s*1024px/.test(query) ? desktop : false,
+    media: query,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+  }));
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  clearSearchAreaCache();
+  resetSearchSettingsCache();
+  try { localStorage.clear(); } catch { /* no-op */ }
+  who.user = { id: 1, name: 'Dana Whitfield', email: 'dana@example.com', role: 'user' };
+  who.wsRole = 'admin';
+  who.grant = false;
+  who.onCall = true;
+  who.hr = true;
+  setMatchMedia(true);
+  apiMock.searchAPI.getSettings.mockResolvedValue({ success: true, data: { areas: { ...ALL_ON }, defaultHistory: 'recent' } });
+  apiMock.knowledgeAPI.search.mockResolvedValue({ success: true, data: [] });
+  apiMock.ticketsAPI.meta.mockResolvedValue({ success: true, data: { statuses: [] } });
+  apiMock.ticketsAPI.requesterPhoto.mockResolvedValue({ data: { photo: null } });
+  apiMock.uiPreferencesAPI.get.mockResolvedValue({ data: null });
+  apiMock.uiPreferencesAPI.set.mockResolvedValue({});
+  answer({});
+});
+
+afterEach(() => { cleanup(); });
+
+describe('SearchResults page', () => {
+  test('renders blocks in fixed order as areas resolve', async () => {
+    let resolveTickets;
+    let resolveSimilar;
+    answer({
+      tickets: () => new Promise((r) => { resolveTickets = r; }),
+      similar: () => new Promise((r) => { resolveSimilar = r; }),
+    });
+    renderPage('/search?q=printer');
+    await waitFor(() => expect(resolveTickets).toBeDefined());
+    await waitFor(() => expect(resolveSimilar).toBeDefined());
+
+    await act(async () => { resolveSimilar(section('similar', [{ ...ticket(90, 'Toner smudges on prints'), score: 0.74 }])); });
+    const similarBlock = await screen.findByTestId('search-block-similar');
+    expect(within(similarBlock).getByText('Toner smudges on prints')).toBeInTheDocument();
+    // Tickets is still loading: its block holds its place (skeleton) above Similar.
+    const ticketsBlock = screen.getByTestId('search-block-tickets');
+    expect(ticketsBlock).toHaveAttribute('aria-busy', 'true');
+    expect(ticketsBlock.compareDocumentPosition(similarBlock) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    await act(async () => { resolveTickets(section('tickets', [ticket(101, 'Printer jam on floor 3')])); });
+    await waitFor(() => expect(screen.getByTestId('search-block-tickets')).toHaveAttribute('aria-busy', 'false'));
+    const tickets = screen.getByTestId('search-block-tickets');
+    expect(within(tickets).getByText(/jam on floor 3/)).toBeInTheDocument();
+    expect(tickets.compareDocumentPosition(screen.getByTestId('search-block-similar')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  test('See all switches area and pages with Show 25 more', async () => {
+    const many = Array.from({ length: 60 }, (_, i) => ticket(1000 + i, `Printer issue ${i}`));
+    answer({
+      tickets: ({ offset = 0, limit }) => Promise.resolve(section('tickets', many.slice(offset, offset + limit), { total: 60, hasMore: offset + limit < 60 })),
+    });
+    renderPage('/search?q=printer');
+    const seeAll = await screen.findByRole('link', { name: /See all 60/ });
+    fireEvent.click(seeAll);
+    await waitFor(() => expect(params().get('area')).toBe('tickets'));
+
+    await waitFor(() => expect(screen.getAllByTestId('search-row')).toHaveLength(25));
+    expect(apiMock.searchAPI.area).toHaveBeenCalledWith(expect.objectContaining({ types: 'tickets', limit: 25 }), expect.anything());
+    fireEvent.click(screen.getByRole('button', { name: /Show 25 more/ }));
+    await waitFor(() => expect(screen.getAllByTestId('search-row')).toHaveLength(50));
+    expect(apiMock.searchAPI.area).toHaveBeenCalledWith(expect.objectContaining({ types: 'tickets', limit: 25, offset: 25 }), expect.anything());
+    expect(screen.getByText(/Showing 50 of 60/)).toBeInTheDocument();
+  });
+
+  test('Enter on a highlighted ticket opens peek', async () => {
+    answer({ tickets: section('tickets', [ticket(101, 'Printer jam on floor 3'), ticket(102, 'Printer offline')]) });
+    renderPage('/search?q=printer');
+    await screen.findByText(/jam on floor 3/);
+    const box = screen.getByRole('searchbox', { name: 'Search' });
+    fireEvent.keyDown(box, { key: 'ArrowDown' });
+    const rows = screen.getAllByTestId('search-row');
+    await waitFor(() => expect(rows[0]).toHaveFocus());
+    expect(rows[0]).toHaveAttribute('data-active', 'true');
+    fireEvent.keyDown(rows[0], { key: 'ArrowDown' });
+    await waitFor(() => expect(rows[1]).toHaveFocus());
+    fireEvent.keyDown(rows[1], { key: 'Enter' });
+    await waitFor(() => expect(params().get('peek')).toBe('102'));
+    expect(await screen.findByTestId('ticket-preview')).toHaveTextContent('Preview 102');
+    expect(apiMock.ticketsAPI.meta).toHaveBeenCalledTimes(1);
+  });
+
+  test('agent sees agent rows as plain rows', async () => {
+    who.user = { id: 9, name: 'Alex Kim', email: 'alex@example.com', role: 'agent' };
+    who.wsRole = 'agent';
+    answer({ agents: section('agents', [{ id: 4, name: 'Sam Okafor', location: 'Calgary' }]) });
+    renderPage('/search?q=sam');
+    const block = await screen.findByTestId('search-block-agents');
+    const row = await within(block).findByRole('link', { name: /Tickets assigned to Sam Okafor/ });
+    expect(row).toHaveAttribute('href', '/tickets?assignee=4');
+    expect(document.querySelector('a[href^="/technician/"]')).toBeNull();
+  });
+
+  test('admin gets the technician page for agent rows', async () => {
+    answer({ agents: section('agents', [{ id: 4, name: 'Sam Okafor', location: 'Calgary' }]) });
+    renderPage('/search?q=sam');
+    const block = await screen.findByTestId('search-block-agents');
+    await waitFor(() => expect(within(block).getByRole('link', { name: /Sam Okafor/ })).toHaveAttribute('href', '/technician/4'));
+  });
+
+  test('Standard role has no Knowledge area', async () => {
+    who.wsRole = 'viewer';
+    answer({ tickets: section('tickets', [ticket(101, 'Printer jam')]) });
+    renderPage('/search?q=printer');
+    await findRow(/Printer jam/);
+    const nav = screen.getByTestId('search-area-list');
+    expect(within(nav).queryByText('Knowledge')).toBeNull();
+    expect(screen.queryByTestId('search-block-knowledge')).toBeNull();
+    expect(apiMock.knowledgeAPI.search).not.toHaveBeenCalled();
+  });
+
+  test('disabled area is absent from list and blocks', async () => {
+    apiMock.searchAPI.getSettings.mockResolvedValue({ success: true, data: { areas: { ...ALL_ON, requesters: false }, defaultHistory: 'recent' } });
+    answer({ tickets: section('tickets', [ticket(101, 'Printer jam')]) });
+    renderPage('/search?q=printer');
+    await findRow(/Printer jam/);
+    const nav = screen.getByTestId('search-area-list');
+    expect(within(nav).getByText('Tickets')).toBeInTheDocument();
+    expect(within(nav).queryByText('Requesters')).toBeNull();
+    expect(screen.queryByTestId('search-block-requesters')).toBeNull();
+    expect(apiMock.searchAPI.area.mock.calls.some(([p]) => p.types === 'requesters')).toBe(false);
+  });
+
+  test('no results offers Search all history', async () => {
+    renderPage('/search?q=zzqx');
+    const widen = await screen.findByRole('button', { name: 'Search all history' });
+    expect(screen.getByText(/No results for/)).toBeInTheDocument();
+    fireEvent.click(widen);
+    await waitFor(() => expect(params().get('history')).toBe('all'));
+  });
+
+  test('phone width shows tab strip', async () => {
+    setMatchMedia(false);
+    answer({ tickets: section('tickets', [ticket(101, 'Printer jam')]) });
+    renderPage('/search?q=printer');
+    const tabs = await screen.findByTestId('search-area-tabs');
+    expect(screen.queryByTestId('search-area-list')).toBeNull();
+    const all = within(tabs).getByRole('link', { name: /All/ });
+    expect(all).toHaveAttribute('aria-current', 'page');
+    fireEvent.click(within(tabs).getByRole('link', { name: /Tickets/ }));
+    await waitFor(() => expect(params().get('area')).toBe('tickets'));
+  });
+
+  test('starts on the workspace default history when the URL has none', async () => {
+    apiMock.searchAPI.getSettings.mockResolvedValue({ success: true, data: { areas: { ...ALL_ON }, defaultHistory: 'all' } });
+    renderPage('/search?q=printer');
+    await waitFor(() => expect(apiMock.searchAPI.area).toHaveBeenCalled());
+    expect(apiMock.searchAPI.area.mock.calls.every(([p]) => p.history === 'all')).toBe(true);
+  });
+
+  test('Knowledge gap signal only for the committed query', async () => {
+    renderPage('/search?q=printer');
+    await waitFor(() => expect(apiMock.knowledgeAPI.search).toHaveBeenCalledWith('printer', expect.objectContaining({ commit: 1, from: 'search' })));
+    const box = screen.getByRole('searchbox', { name: 'Search' });
+    fireEvent.change(box, { target: { value: 'printer toner' } });
+    await waitFor(() => expect(apiMock.knowledgeAPI.search).toHaveBeenCalledWith('printer toner', expect.anything()));
+    const typed = apiMock.knowledgeAPI.search.mock.calls.find(([q]) => q === 'printer toner');
+    expect(typed[1].commit).toBeFalsy();
+    // Typing replaces the URL; Enter pushes the committed query.
+    expect(params().get('q')).toBe('printer toner');
+  });
+
+  test('Pages & settings hide On-call when the rotation is off', async () => {
+    renderPage('/search?q=on-call');
+    const block = await screen.findByTestId('search-block-pages');
+    expect(within(block).getByRole('link', { name: /^On-call/ })).toHaveAttribute('href', '/on-call');
+    cleanup();
+
+    who.onCall = false;
+    renderPage('/search?q=on-call');
+    await waitFor(() => expect(screen.getByTestId('search-live')).toHaveTextContent(/result/));
+    expect(screen.queryByRole('link', { name: /^On-call/ })).toBeNull();
+  });
+
+  test('under 2 characters asks for more', async () => {
+    renderPage('/search?q=p');
+    expect(await screen.findByText('Type at least 2 characters')).toBeInTheDocument();
+    expect(apiMock.searchAPI.area).not.toHaveBeenCalled();
+  });
+
+  test('conversation snippets show markup as text and mark the matches', async () => {
+    answer({
+      conversations: section('conversations', [{
+        id: 5, ticketId: 101, displayRef: 'TP-101', subject: 'Printer jam', where: 'conversation', authorName: 'Alex Kim', snippet: '<img src=x onerror=alert(1)> the [[printer]] is jammed',
+      }]),
+    });
+    renderPage('/search?q=printer');
+    const block = await screen.findByTestId('search-block-conversations');
+    await waitFor(() => expect(within(block).getByText(/onerror=alert/)).toBeInTheDocument());
+    expect(block.querySelector('img')).toBeNull();
+    const marks = [...block.querySelectorAll('mark.tp-search-mark')].map((m) => m.textContent);
+    expect(marks).toContain('printer');
+  });
+
+  test('an area failing offers Retry while the rest stand', async () => {
+    let fail = true;
+    answer({
+      tickets: section('tickets', [ticket(101, 'Printer jam')]),
+      tasks: () => (fail ? Promise.reject(new Error('boom')) : Promise.resolve(section('tasks', [{ id: 3, title: 'Replace printer toner', status: 'open', ticket: { id: 101, displayRef: 'TP-101' } }]))),
+    });
+    renderPage('/search?q=printer');
+    const block = await screen.findByTestId('search-block-tasks');
+    await within(block).findByText(/Couldn.t search Tasks right now/);
+    expect(await findRow(/Printer jam/)).toBeInTheDocument();
+    fail = false;
+    fireEvent.click(within(block).getByRole('button', { name: 'Retry' }));
+    const row = await findRow(/Replace printer toner/);
+    expect(screen.getByTestId('search-block-tasks')).toContainElement(row);
+    expect(row).toHaveAttribute('href', '/tickets/101?tab=tasks');
+  });
+});

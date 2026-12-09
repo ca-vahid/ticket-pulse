@@ -30,6 +30,7 @@ export const TRACKED_ROUTES = [
   { path: '/approvals/:tab', key: 'approvals', label: 'Approvals' },
   { path: '/approvals', key: 'approvals', label: 'Approvals' },
   { path: '/requesters/:id', key: 'requesters.detail', label: 'Requester' },
+  { path: '/search', key: 'search', label: 'Search' },
   { path: '/knowledge/:tab/:itemId', key: 'knowledge', label: 'Knowledge' },
   { path: '/knowledge/:tab', key: 'knowledge', label: 'Knowledge' },
   { path: '/knowledge', key: 'knowledge', label: 'Knowledge' },
