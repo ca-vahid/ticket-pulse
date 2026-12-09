@@ -96,6 +96,22 @@ export const NOT_GROUPED_COPY = Object.freeze({
  * leading '#' people copy from FreshService must not defeat the match). [] when
  * the text is not a bare ticket number.
  */
+// The words of an in-app search: split on whitespace, punctuation trimmed off
+// the ends, empties dropped, deduped (case-insensitively), at most 8.
+function searchWords(q) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of String(q || '').split(/\s+/)) {
+    const w = raw.replace(/^["'.,;:!?()]+|["'.,;:!?()]+$/g, '');
+    const key = w.toLowerCase();
+    if (!w || seen.has(key)) continue;
+    seen.add(key);
+    out.push(w);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
 export function ticketRefClauses(text) {
   const q = String(text ?? '').trim();
   // native_number is a 32-bit int: a longer number can only be a FreshService id.
@@ -2407,8 +2423,15 @@ class TicketService {
       const preIds = Array.isArray(internal.qRequesterIds)
         ? internal.qRequesterIds.map(Number).filter((n) => Number.isInteger(n) && n > 0)
         : null;
+      // In-app search (`qWords: true`, a real boolean a query string cannot
+      // carry; the public API never sets it): every typed word must appear in
+      // the subject, in any order. One word (or none left) = today's clause.
+      const words = query.qWords === true ? searchWords(q) : [];
+      const subjectClause = words.length > 1
+        ? { AND: words.map((w) => ({ subject: { contains: w, mode: 'insensitive' } })) }
+        : { subject: { contains: q, mode: 'insensitive' } };
       const or = [
-        { subject: { contains: q, mode: 'insensitive' } },
+        subjectClause,
         ...(preIds
           ? (preIds.length ? [{ requesterId: { in: preIds } }] : [])
           : [

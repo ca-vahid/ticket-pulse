@@ -76,7 +76,7 @@ describe('tickets paging', () => {
 
   test('without offset/limit the dropdown call is unchanged (no page key, 7 rows)', async () => {
     await globalSearchService.search(1, { q: 'vpn', types: 'tickets' });
-    expect(listTicketsMock.mock.calls[0][1]).toEqual({ q: 'vpn', pageSize: 7, exactRefAnyState: true, createdWithin: '365d' });
+    expect(listTicketsMock.mock.calls[0][1]).toEqual({ q: 'vpn', pageSize: 7, exactRefAnyState: true, qWords: true, createdWithin: '365d' });
   });
 
   test('ticketStatus open filters to the open status names', async () => {

@@ -651,7 +651,7 @@ class GlobalSearchService {
     // role differs, so no single actor would be right here anyway.
     // Perf Phase 1: open work + the last 12 months unless "Search all
     // history" (D1); requester match by pre-resolved ids; count capped.
-    const query = { q, pageSize: limit, exactRefAnyState: true };
+    const query = { q, pageSize: limit, exactRefAnyState: true, qWords: true };
     if (offset > 0) query.page = Math.floor(offset / limit) + 1;
     if (!allHistory) query.createdWithin = RECENT_HISTORY_WINDOW;
     if (ticketStatus !== 'any') query.status = await statusNamesFor(workspaceId, ticketStatus);
