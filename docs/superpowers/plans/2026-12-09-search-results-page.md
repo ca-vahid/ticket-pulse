@@ -14,7 +14,7 @@
 
 - Worktree `C:\Cursor\tp-c1124`, branch `cursor/search-page`. Never `git add .`; stage explicit paths. Public repo: invented names only (Alex Kim, Priya Nair, Sam Okafor, Dana Whitfield), `example.com`.
 - Dark mode: tokens (`bg-card`, `text-foreground`, `text-muted-foreground`, `border-border`, `bg-muted`, `text-primary`); `dark:` twins only for accent tints. `npm run lint:dark --prefix frontend` must pass.
-- No pills (Vahid's taste): areas are a quiet list (desktop) / underline tabs (phone); counts are plain text.
+- No pills (the product owner's taste): areas are a quiet list (desktop) / underline tabs (phone); counts are plain text.
 - Team-safe: agents listed by name match only, never ranked by numbers.
 - Motion: `animate-fadeIn` 0.25 s, respects the app motion preference; loading icon is lucide `Activity` spinning.
 - Limits: `limit` ≤ 50; dropdown default 7, All-results blocks 5, one-area pages 25. Counts cap at `COUNT_CAP` (200, shown "200+").

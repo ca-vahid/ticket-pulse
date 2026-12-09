@@ -9,7 +9,7 @@ whatever filters the queue already had. With "Created: 7 days" on, a search that
 answered with 200+ conversation matches, a requester and meaning matches lands on "No tickets match
 these filters". The dropdown's work never reaches a page.
 
-Vahid wants a full search results page that shows everything search finds — tickets, conversations,
+The product owner wants a full search results page that shows everything search finds — tickets, conversations,
 meaning matches, Knowledge articles, people, tasks, departments, and quick links to app pages and
 settings — so it **sends each person to the right place** and **showcases the new search system**.
 His bar: comprehensive, beautiful, useful, snappy, smooth, complete. Admins can switch areas off per
@@ -41,7 +41,7 @@ workspace.
 - Rows that lead to a page the person is bounced from (agents to Knowledge or technician pages).
 - A people "leaderboard" look for agents (team-safe rule): agents are listed by name match only,
   never ranked by numbers.
-- Pills everywhere (Vahid's taste): areas are a quiet left list / underline tabs, not chip rows.
+- Pills everywhere (the product owner's taste): areas are a quiet left list / underline tabs, not chip rows.
 
 ## Constraints (from the code)
 
@@ -72,7 +72,7 @@ workspace.
 | B | One new aggregate endpoint returning every area in one response. | Simple client, but the page waits for the slowest area (meaning search, Knowledge embedding) — fails "snappy". |
 | C | A larger overlay instead of a page. | No URL, Back button or sharing; poor on phones. |
 
-Vahid handed the how to us ("go with your recommendations"); A is our call.
+The product owner handed the how to us ("go with your recommendations"); A is our call.
 
 ## The design
 
@@ -227,7 +227,7 @@ Quick links only list pages the person can open (palette flags, `minRole`).
   dark-token lint; a phone-width render.
 - Visual check: screenshots light/dark, 1440 and 390 px, against real prod-shaped data.
 
-## Calls settled after the builder check (ours; Vahid can overrule)
+## Calls settled after the builder check (ours; the product owner can overrule)
 
 1. **Word matching applies to every in-app `q`** (header dropdown, results page, AND the Tickets
    list's `?q=` filter), so "View all N" and "Filter the Tickets list by this text" still show
@@ -257,7 +257,7 @@ Quick links only list pages the person can open (palette flags, `minRole`).
 - The count query shapes, and whether word matching uses `ILIKE ALL` or the trigram index.
 - Copy details within the voice rules (plain, verdict-first).
 
-## Decisions for Vahid (open)
+## Decisions for the product owner (open)
 
 1. Should Knowledge results also show to Reviewer / Standard (and agents)? Today they cannot open
    articles, so the design hides the area for them.
