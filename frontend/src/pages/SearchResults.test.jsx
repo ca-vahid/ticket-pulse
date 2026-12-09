@@ -297,6 +297,55 @@ describe('SearchResults page', () => {
     await waitFor(() => expect(params().get('area')).toBe('tickets'));
   });
 
+  test('phone tab strip fades at the right while more tabs are off-screen and scrolls the active tab into view', async () => {
+    setMatchMedia(false);
+    answer({ tickets: section('tickets', [ticket(101, 'Printer jam')]) });
+    renderPage('/search?q=printer');
+    const nav = await screen.findByTestId('search-area-tabs');
+    // jsdom has no layout: a 390 px strip holding 900 px of tabs.
+    Object.defineProperty(nav, 'clientWidth', { configurable: true, value: 390 });
+    Object.defineProperty(nav, 'scrollWidth', { configurable: true, value: 900 });
+    Object.defineProperty(nav, 'scrollLeft', { configurable: true, writable: true, value: 0 });
+    fireEvent.scroll(nav);
+    expect(await screen.findByTestId('search-area-tabs-fade')).toHaveClass('from-background');
+
+    const tasks = within(nav).getByRole('link', { name: /Tasks/ });
+    Object.defineProperty(tasks, 'offsetLeft', { configurable: true, value: 600 });
+    Object.defineProperty(tasks, 'offsetWidth', { configurable: true, value: 80 });
+    fireEvent.click(tasks);
+    await waitFor(() => expect(params().get('area')).toBe('tasks'));
+    await waitFor(() => expect(nav.scrollLeft).toBe(600 + 80 - 390 + 16));
+
+    // Scrolled to the end: nothing more to the right, no fade.
+    nav.scrollLeft = 510;
+    fireEvent.scroll(nav);
+    await waitFor(() => expect(screen.queryByTestId('search-area-tabs-fade')).toBeNull());
+  });
+
+  test('phone: the scope and history choices each take a full row below sm, full labels kept', async () => {
+    setMatchMedia(false);
+    renderPage('/search?q=printer');
+    for (const name of ['Workspaces', 'History']) {
+      const select = await screen.findByRole('combobox', { name });
+      expect(select.className).toMatch(/(^| )basis-full( |$)/);
+      expect(select.className).toContain('sm:basis-auto');
+    }
+    expect(screen.getByRole('option', { name: 'Open + last 12 months' })).toBeInTheDocument();
+  });
+
+  test('a Knowledge flag sits outside the truncated snippet', async () => {
+    answer({});
+    apiMock.knowledgeAPI.search.mockResolvedValue({
+      success: true,
+      data: [{ id: 7, title: 'Printer setup', score: 0.4, needsReview: true, snippet: 'A very long snippet that a phone row cuts off well before its end…', section: { heading: 'Drivers' } }],
+    });
+    renderPage('/search?q=printer');
+    const flag = await within(await screen.findByTestId('search-block-knowledge')).findByTestId('knowledge-flag');
+    expect(flag).toHaveTextContent('Needs review');
+    expect(flag.closest('.truncate')).toBeNull();
+    expect(flag.className).toContain('shrink-0');
+  });
+
   test('starts on the workspace default history when the URL has none', async () => {
     apiMock.searchAPI.getSettings.mockResolvedValue({ success: true, data: { areas: { ...ALL_ON }, defaultHistory: 'all' } });
     renderPage('/search?q=printer');

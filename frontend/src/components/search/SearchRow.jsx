@@ -84,10 +84,11 @@ function KnowledgeBody({ item, q }) {
       <Glyph icon={BookOpen} />
       <span className="min-w-0 flex-1">
         <Title>{highlightText(a.title, q)}</Title>
-        <Sub>
-          {dotted(join(heading, a.snippet || a.section?.text))}
-          {flag && <span className="font-medium text-amber-700 dark:text-amber-300"> · {flag}</span>}
-        </Sub>
+        {/* The flag sits outside the truncated snippet, so a narrow row never cuts it off. */}
+        <span className="mt-0.5 flex min-w-0 items-baseline gap-1.5 text-[13px]">
+          <span className="min-w-0 truncate text-muted-foreground">{dotted(join(heading, a.snippet || a.section?.text))}</span>
+          {flag && <span data-testid="knowledge-flag" className="shrink-0 whitespace-nowrap font-medium text-amber-700 dark:text-amber-300">· {flag}</span>}
+        </span>
       </span>
       <Meta>{Number.isFinite(Number(a.score)) ? `fit ${Math.round(Number(a.score) * 100)}%` : ''}</Meta>
     </>

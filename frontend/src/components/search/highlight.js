@@ -18,12 +18,17 @@ export function queryWords(q) {
   return [...new Set(words)].sort((a, b) => b.length - a.length);
 }
 
-/** `text` with every query word (any order, case-insensitive) wrapped in <mark>. */
+/**
+ * `text` with every query word (any order, case-insensitive) wrapped in
+ * <mark> where it STARTS a word: "not" marks "will not send", never the
+ * "not" inside "Cannot". Unicode-aware: a word starts after anything that is
+ * not a letter or digit in any script (or at the start of the text).
+ */
 export function highlightText(text, q) {
   const value = String(text ?? '');
   const words = queryWords(q);
   if (!value || !words.length) return value;
-  const re = new RegExp(`(${words.map(escapeRegExp).join('|')})`, 'ig');
+  const re = new RegExp(`(?<![\\p{L}\\p{N}])(${words.map(escapeRegExp).join('|')})`, 'giu');
   const parts = value.split(re);
   if (parts.length === 1) return value;
   return parts.map((part, i) => (i % 2 === 1

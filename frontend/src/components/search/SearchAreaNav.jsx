@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Activity } from 'lucide-react';
 
@@ -32,10 +33,40 @@ function areaKeys(nextKeys, prevKeys) {
 const LIST_KEYS = areaKeys(['ArrowDown'], ['ArrowUp']);
 const TAB_KEYS = areaKeys(['ArrowRight', 'ArrowDown'], ['ArrowLeft', 'ArrowUp']);
 
-export default function SearchAreaNav({ areas, active, hrefFor, desktop = true, footnote = null }) {
-  if (!desktop) {
-    return (
-      <nav aria-label="Result areas" data-testid="search-area-tabs" className="-mx-4 overflow-x-auto border-b border-border px-4 settings-scrollbar">
+const EDGE = 16; // px of breathing room when the active tab is scrolled into view
+
+/**
+ * Phone tab strip. It scrolls sideways on its own; while more tabs sit past
+ * the right edge a fade in the page's own background colour (token, so dark
+ * mode follows) says so, and the active tab is scrolled into view whenever
+ * it changes.
+ */
+function AreaTabs({ areas, active, hrefFor }) {
+  const navRef = useRef(null);
+  const [moreRight, setMoreRight] = useState(false);
+  const measure = useCallback(() => {
+    const nav = navRef.current;
+    if (!nav) return;
+    setMoreRight(nav.scrollLeft + nav.clientWidth < nav.scrollWidth - 1);
+  }, []);
+  useEffect(() => {
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [measure, areas]);
+  useEffect(() => {
+    const nav = navRef.current;
+    const tab = nav?.querySelector('a[aria-current="page"]');
+    if (!nav || !tab) return;
+    const left = tab.offsetLeft;
+    const right = left + tab.offsetWidth;
+    if (left < nav.scrollLeft) nav.scrollLeft = Math.max(0, left - EDGE);
+    else if (right > nav.scrollLeft + nav.clientWidth) nav.scrollLeft = right - nav.clientWidth + EDGE;
+    measure();
+  }, [active, measure]);
+  return (
+    <div className="relative -mx-4 border-b border-border">
+      <nav ref={navRef} onScroll={measure} aria-label="Result areas" data-testid="search-area-tabs" className="relative overflow-x-auto px-4 settings-scrollbar">
         <ul className="flex min-w-max gap-5" onKeyDown={TAB_KEYS}>
           {areas.map((a) => {
             const on = a.id === active;
@@ -58,8 +89,15 @@ export default function SearchAreaNav({ areas, active, hrefFor, desktop = true, 
           })}
         </ul>
       </nav>
-    );
-  }
+      {moreRight && (
+        <span aria-hidden="true" data-testid="search-area-tabs-fade" className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-background to-background/0" />
+      )}
+    </div>
+  );
+}
+
+export default function SearchAreaNav({ areas, active, hrefFor, desktop = true, footnote = null }) {
+  if (!desktop) return <AreaTabs areas={areas} active={active} hrefFor={hrefFor} />;
   return (
     <nav aria-label="Result areas" data-testid="search-area-list" className="tp-card sticky top-20 rounded-2xl p-2">
       <ul className="space-y-0.5" onKeyDown={LIST_KEYS}>

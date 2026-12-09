@@ -1,5 +1,9 @@
 import { Activity, Search, X } from 'lucide-react';
 
+// Phone (< 640 px): each choice gets its own full-width row, so no label is
+// cut ("Open + last 12 months"); from sm up they sit beside the box.
+const SELECT = 'tp-focus-ring h-11 w-full min-w-0 basis-full rounded-xl border border-input bg-card px-3 text-sm font-medium text-foreground/85 sm:w-auto sm:basis-auto sm:flex-none';
+
 /**
  * The top of the search results page: the box (Enter submits = a committed
  * search), the scope and history choices, the results line with its key hint,
@@ -36,12 +40,12 @@ export default function SearchBar({
           )}
         </div>
         {canWidenScope && (
-          <select aria-label="Workspaces" value={scope} onChange={(e) => onScope(e.target.value)} className="tp-focus-ring h-11 min-w-0 flex-1 rounded-xl border border-input bg-card px-3 text-sm font-medium text-foreground/85 sm:flex-none">
+          <select aria-label="Workspaces" value={scope} onChange={(e) => onScope(e.target.value)} className={SELECT}>
             <option value="ws">This workspace</option>
             <option value="all">All my workspaces</option>
           </select>
         )}
-        <select aria-label="History" value={history} onChange={(e) => onHistory(e.target.value)} className="tp-focus-ring h-11 min-w-0 flex-1 rounded-xl border border-input bg-card px-3 text-sm font-medium text-foreground/85 sm:flex-none">
+        <select aria-label="History" value={history} onChange={(e) => onHistory(e.target.value)} className={SELECT}>
           <option value="recent">Open + last 12 months</option>
           <option value="all">All history</option>
         </select>
