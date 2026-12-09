@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Link, useLocation, useNavigate, useNavigationType, useSearchParams,
+  useLocation, useNavigate, useNavigationType, useSearchParams,
 } from 'react-router-dom';
-import { Activity, Search, X } from 'lucide-react';
+import { Activity } from 'lucide-react';
 import AppHeader from '../components/AppHeader';
 import MobileTabBar from '../components/nav/MobileTabBar';
 import TicketPreview from '../components/tickets/TicketPreview';
@@ -28,10 +28,9 @@ import {
 } from '../components/search/searchItems';
 import useResultsKeyboard from '../components/search/useResultsKeyboard';
 import SearchAreaNav from '../components/search/SearchAreaNav';
-import SearchBlock from '../components/search/SearchBlock';
-import SearchRow from '../components/search/SearchRow';
-import GoToBand from '../components/search/GoToBand';
 import SearchAreaView from '../components/search/SearchAreaView';
+import SearchBar from '../components/search/SearchBar';
+import SearchAllView from '../components/search/SearchAllView';
 import { NoResults, ShortQuery } from '../components/search/SearchEmptyState';
 
 /**
@@ -45,12 +44,9 @@ import { NoResults, ShortQuery } from '../components/search/SearchEmptyState';
 const TYPE_DEBOUNCE_MS = 250;
 const PAGE_ROWS = 25;
 const PAGED = new Set(['tickets', 'conversations', 'requesters', 'agents', 'tasks', 'departments']);
-const FULL_WIDTH = new Set(['tickets', 'conversations', 'similar', 'knowledge']);
 const STATUS_TABS = [{ value: 'open', label: 'Open' }, { value: 'closed', label: 'Closed' }, { value: 'any', label: 'Any' }];
 const SOURCE_TABS = [{ value: 'messages', label: 'Replies & notes' }, { value: 'descriptions', label: 'Descriptions' }, { value: 'all', label: 'Both' }];
 const pick = (value, allowed, fallback) => (allowed.includes(value) ? value : fallback);
-// Text links and buttons: a 44 px touch target below the desktop layout.
-const LINK_TARGET = 'tp-focus-ring inline-flex min-h-[44px] items-center rounded text-[13px] font-semibold text-primary hover:underline lg:min-h-0';
 
 export default function SearchResults() {
   const { user } = useAuth();
@@ -280,77 +276,29 @@ export default function SearchResults() {
   ];
   const noResults = settled && totalAll === 0 && !gotos.length && !visible.some((a) => results[a.id].error);
   const historyNote = history === 'all' ? 'in all history' : 'in open + last 12 months';
-  let index = gotos.length;
-  const block = (a) => {
-    const r = results[a.id];
-    const rows = blockRows[a.id];
-    const start = index;
-    index += rows.length;
-    return (
-      <SearchBlock
-        key={a.id}
-        area={a}
-        countText={countOf(a.id)}
-        hint={a.hint}
-        loading={r.loading}
-        error={r.error}
-        onRetry={r.retry}
-        skeleton={BLOCK_ROWS}
-        notice={a.id === 'similar' && r.unavailable ? 'Similar meaning is unavailable right now.' : null}
-        emptyText={rows.length === 0 ? `Nothing in ${a.title} for “${q}”.` : null}
-        seeAll={totalOf(a.id) > 0 ? <Link to={hrefFor(a.id)} className={LINK_TARGET}>See all {countOf(a.id)} →</Link> : null}
-      >
-        {rows.map((item, i) => (
-          <SearchRow key={item.key} item={item} index={start + i} q={q} active={start + i === kb.activeIndex} onFocusRow={kb.onFocusRow} showWorkspace={scope === 'all'} />
-        ))}
-      </SearchBlock>
-    );
-  };
-
   return (
     <div className="tp-tickets-backdrop min-h-screen md:pl-[58px]">
       <AppHeader activePage="search" />
       <main className={applyWidth('max-w-7xl mx-auto px-4 pt-5 pb-24 sm:px-6 lg:pb-10', layoutWidth)}>
-        <form role="search" onSubmit={(e) => { e.preventDefault(); commit(text); }} className="flex flex-wrap items-center gap-3">
-          <label htmlFor="search-page-q" className="sr-only">Search</label>
-          <div className="relative min-w-0 flex-[1_1_28rem]">
-            <Search className="pointer-events-none absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-            <input
-              id="search-page-q"
-              ref={inputRef}
-              type="search"
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={kb.onInputKeyDown}
-              onFocus={kb.clearActive}
-              placeholder="Search tickets, conversations, Knowledge, people, pages…"
-              autoComplete="off"
-              enterKeyHint="search"
-              className="tp-focus-ring h-12 w-full rounded-2xl border-2 border-primary/70 bg-card pl-12 pr-12 text-base font-medium text-foreground shadow-soft placeholder:font-normal placeholder:text-muted-foreground/75 sm:h-[52px] sm:text-lg [&::-webkit-search-cancel-button]:hidden"
-            />
-            {text && (
-              <button type="button" aria-label="Clear search" onClick={() => { setText(''); inputRef.current?.focus(); }} className="tp-focus-ring absolute right-2 top-1/2 inline-flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-xl text-muted-foreground hover:text-foreground">
-                <X className="h-4 w-4" aria-hidden="true" />
-              </button>
-            )}
-          </div>
-          {canWidenScope && (
-            <select aria-label="Workspaces" value={scope} onChange={(e) => setParams({ scope: e.target.value === 'all' ? 'all' : null, peek: null })} className="tp-focus-ring h-11 min-w-0 flex-1 rounded-xl border border-input bg-card px-3 text-sm font-medium text-foreground/85 sm:flex-none">
-              <option value="ws">This workspace</option>
-              <option value="all">All my workspaces</option>
-            </select>
-          )}
-          <select aria-label="History" value={history} onChange={(e) => setParams({ history: e.target.value, peek: null })} className="tp-focus-ring h-11 min-w-0 flex-1 rounded-xl border border-input bg-card px-3 text-sm font-medium text-foreground/85 sm:flex-none">
-            <option value="recent">Open + last 12 months</option>
-            <option value="all">All history</option>
-          </select>
-        </form>
-        <p className="mt-3 flex flex-wrap items-center gap-x-1.5 px-1 text-[13px] text-muted-foreground">
-          {ready && !settled && <Activity className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
-          {ready && <span>About <b className="font-semibold text-foreground">{totalAll}{allCapped ? '+' : ''} results</b> across {visible.length} areas{elapsed !== null ? ` · ${elapsed.toFixed(1)} s` : ''}</span>}
-          {desktop && <span className="text-muted-foreground/75">· ↑↓ move · Enter open · Ctrl+Enter new tab · [ ] switch area · / search</span>}
-        </p>
-        <p data-testid="search-live" className="sr-only" role="status" aria-live="polite">{settled ? `${totalAll}${allCapped ? '+' : ''} result${totalAll === 1 ? '' : 's'}` : ''}</p>
+        <SearchBar
+          inputRef={inputRef}
+          text={text}
+          onText={setText}
+          onSubmit={() => commit(text)}
+          onInputKeyDown={kb.onInputKeyDown}
+          onInputFocus={kb.clearActive}
+          canWidenScope={canWidenScope}
+          scope={scope}
+          onScope={(v) => setParams({ scope: v === 'all' ? 'all' : null, peek: null })}
+          history={history}
+          onHistory={(v) => setParams({ history: v, peek: null })}
+          ready={ready}
+          settled={settled}
+          totalText={`${totalAll}${allCapped ? '+' : ''}`}
+          areaCount={visible.length}
+          elapsed={elapsed}
+          desktop={desktop}
+        />
 
         {q.length < 2 ? (
           <div className="mt-6 max-w-3xl">
@@ -405,21 +353,22 @@ export default function SearchResults() {
                   similarOff={adminHere && settings.areas.similar === false}
                 />
               ) : (
-                <>
-                  <GoToBand entries={bandEntries} q={q} activeIndex={kb.activeIndex} onFocusRow={kb.onFocusRow} />
-                  {shownBlocks.filter((a) => FULL_WIDTH.has(a.id)).map(block)}
-                  {shownBlocks.some((a) => !FULL_WIDTH.has(a.id)) && (
-                    <div className="grid gap-5 xl:grid-cols-2">{shownBlocks.filter((a) => !FULL_WIDTH.has(a.id)).map(block)}</div>
-                  )}
-                  {settled && emptyAreas.length > 0 && (
-                    <div data-testid="search-empty-line" className="flex flex-wrap items-center gap-x-3 px-1 text-[13px] text-muted-foreground">
-                      <span>Nothing in {emptyAreas.map((a) => a.title).join(', ').replace(/, ([^,]*)$/, ' or $1')} for “{q}”.</span>
-                      {history !== 'all' && <button type="button" onClick={() => setParams({ history: 'all' })} className={LINK_TARGET}>Search all history</button>}
-                      {canWidenScope && scope !== 'all' && <button type="button" onClick={() => setParams({ scope: 'all' })} className={LINK_TARGET}>Search all my workspaces</button>}
-                      <Link to={ticketsTextHref(q)} className={LINK_TARGET}>Filter the Tickets list by this text</Link>
-                    </div>
-                  )}
-                </>
+                <SearchAllView
+                  q={q}
+                  bandEntries={bandEntries}
+                  gotoCount={gotos.length}
+                  blocks={shownBlocks.map((a) => ({ area: a, result: results[a.id], items: blockRows[a.id], countText: countOf(a.id), hasAny: totalOf(a.id) > 0 }))}
+                  hrefFor={hrefFor}
+                  activeIndex={kb.activeIndex}
+                  onFocusRow={kb.onFocusRow}
+                  showWorkspace={scope === 'all'}
+                  settled={settled}
+                  emptyAreas={emptyAreas}
+                  recentOnly={history !== 'all'}
+                  canWidenScope={canWidenScope && scope !== 'all'}
+                  onAllHistory={() => setParams({ history: 'all' })}
+                  onAllWorkspaces={() => setParams({ scope: 'all' })}
+                />
               )}
             </div>
           </div>
