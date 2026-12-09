@@ -30,6 +30,12 @@ import logger from '../utils/logger.js';
 import { NotFoundError, ValidationError } from '../utils/errors.js';
 import { EMAIL_SANITIZE_OPTIONS } from './notificationWorkflowSignatureService.js';
 import { cosineSimilarity, embedQueryTexts, isEmbeddingConfigured } from './ticketEmbeddingService.js';
+
+// Typing the same query again (search page, dropdown) must not pay for a second
+// embedding: per (workspace, text), 10 minutes, 500 entries, oldest out first.
+const QUERY_VECTOR_TTL_MS = 10 * 60 * 1000;
+const QUERY_VECTOR_MAX = 500;
+const QUERY_VECTOR_CACHE = new Map();
 import { containsWord } from '../utils/wordMatch.js';
 import { htmlToText, splitArticleSections } from '../utils/articleSections.js';
 
@@ -989,7 +995,18 @@ class KnowledgeArticleService {
     let queryVec = Array.isArray(queryVector) && queryVector.length ? queryVector : null;
     if (queryVector === undefined && isEmbeddingConfigured()) {
       try {
-        [queryVec] = (await embedQueryTexts([text])) || [];
+        const key = `${ws}:${text}`;
+        const hit = QUERY_VECTOR_CACHE.get(key);
+        if (hit && hit.at > Date.now() - QUERY_VECTOR_TTL_MS) {
+          queryVec = hit.vec;
+        } else {
+          [queryVec] = (await embedQueryTexts([text])) || [];
+          if (Array.isArray(queryVec) && queryVec.length) {
+            QUERY_VECTOR_CACHE.delete(key);
+            QUERY_VECTOR_CACHE.set(key, { vec: queryVec, at: Date.now() });
+            while (QUERY_VECTOR_CACHE.size > QUERY_VECTOR_MAX) QUERY_VECTOR_CACHE.delete(QUERY_VECTOR_CACHE.keys().next().value);
+          }
+        }
       } catch (err) {
         logger.warn(`Knowledge query embedding failed - keyword only (${err.message})`);
         queryVec = null;
