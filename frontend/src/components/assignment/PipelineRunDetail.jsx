@@ -1182,7 +1182,16 @@ function TranscriptSection({ transcript }) {
   );
 }
 
-export default function PipelineRunDetail({ run, onDecide, deciding, onSyncComplete, isAdmin = false, workspaceTimezone = 'America/Vancouver' }) {
+/**
+ * `readOnly` (QA 12-08 #5): the ticket's read-only run view for people who are
+ * not workspace admins. No decide / re-run / reassign / reopen controls, and no
+ * admin-only side reads (FreshService domain, live freshness, handoff strip).
+ * The server already scrubbed the run to what the viewer may see; empty
+ * sections (transcript, step details) drop out instead of saying "none".
+ */
+export default function PipelineRunDetail({ run, onDecide: onDecideProp, deciding, onSyncComplete, isAdmin: isAdminProp = false, workspaceTimezone = 'America/Vancouver', readOnly = false }) {
+  const isAdmin = isAdminProp && !readOnly;
+  const onDecide = readOnly ? null : onDecideProp;
   const location = useLocation();
   const navigate = useNavigate();
   const mountedRef = useRef(true);
@@ -1200,19 +1209,20 @@ export default function PipelineRunDetail({ run, onDecide, deciding, onSyncCompl
   const [showReassignModal, setShowReassignModal] = useState(false);
 
   useEffect(() => {
+    if (readOnly) return;
     assignmentAPI.getFreshServiceDomain().then(res => setFsDomain(res?.domain)).catch(() => {});
-  }, []);
+  }, [readOnly]);
 
   const isPending = run?.decision === 'pending_review' && run?.status === 'completed';
 
   useEffect(() => {
-    if (!run?.id || !isPending) return;
+    if (!run?.id || !isPending || readOnly) return;
     setFreshnessLoading(true);
     assignmentAPI.getRunFreshness(run.id)
       .then((res) => setFreshness(res?.data || null))
       .catch(() => setFreshness(null))
       .finally(() => setFreshnessLoading(false));
-  }, [run?.id, isPending]);
+  }, [run?.id, isPending, readOnly]);
 
   if (!run) return null;
 
@@ -1843,7 +1853,8 @@ export default function PipelineRunDetail({ run, onDecide, deciding, onSyncCompl
       </div>
 
       {/* Public note preview — exactly what gets posted to FreshService for the assignee. */}
-      {normalizedRecommendation && (run.decision === 'auto_assigned' || run.decision === 'pending_review' || run.decision === 'approved' || run.decision === 'modified' || run.decision === 'noise_dismissed') && (
+      {normalizedRecommendation && (run.decision === 'auto_assigned' || run.decision === 'pending_review' || run.decision === 'approved' || run.decision === 'modified' || run.decision === 'noise_dismissed')
+        && (!readOnly || normalizedRecommendation.agentBriefingHtml || normalizedRecommendation.closureNoticeHtml) && (
         <>
           <NonActionableBadge recommendation={normalizedRecommendation} className="mb-4" />
           <AgentBriefingCard recommendation={normalizedRecommendation} decision={run.decision} />
@@ -1851,7 +1862,7 @@ export default function PipelineRunDetail({ run, onDecide, deciding, onSyncCompl
       )}
 
       {/* Handoff history strip — shows every pickup/rejection/reassignment for this ticket */}
-      {ticket?.id && (
+      {ticket?.id && !readOnly && (
         <HandoffHistoryStrip
           ticketId={ticket.id}
           freshserviceTicketId={ticket.freshserviceTicketId}
@@ -1860,7 +1871,7 @@ export default function PipelineRunDetail({ run, onDecide, deciding, onSyncCompl
       )}
 
       {/* Deleted ticket banner */}
-      {String(ticket?.status || '').toLowerCase() === 'deleted' && isPending && (
+      {String(ticket?.status || '').toLowerCase() === 'deleted' && isPending && !readOnly && (
         <div className="bg-red-50 dark:bg-red-500/15 border border-red-200 dark:border-red-500/30 rounded-lg p-3 flex items-start gap-2.5">
           <AlertCircle className="w-5 h-5 text-red-500 flex-shrink-0 mt-0.5" />
           <div className="flex-1">
@@ -1936,7 +1947,7 @@ export default function PipelineRunDetail({ run, onDecide, deciding, onSyncCompl
       )}
 
       {/* Fallback local staleness banner (while freshness loads or if check unavailable) */}
-      {isTicketStale && isPending && String(ticket?.status || '').toLowerCase() !== 'deleted' && (
+      {isTicketStale && isPending && !readOnly && String(ticket?.status || '').toLowerCase() !== 'deleted' && (
         <div className="bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 rounded-lg p-3 flex items-start gap-2.5">
           <AlertCircle className="w-5 h-5 text-amber-500 flex-shrink-0 mt-0.5" />
           <div className="flex-1">
@@ -1985,6 +1996,7 @@ export default function PipelineRunDetail({ run, onDecide, deciding, onSyncCompl
           decision={run.decision}
           currentAssignedTechId={currentAssignedTechId}
           originalAssignedTechId={originalAssignedTechId}
+          loadDirectory={!readOnly}
         />
       )}
 
@@ -2038,16 +2050,19 @@ export default function PipelineRunDetail({ run, onDecide, deciding, onSyncCompl
         </div>
       )}
 
-      {/* Full Conversation */}
-      <TranscriptSection transcript={run.fullTranscript} />
+      {/* Full Conversation (reviewers and admins; the read-only view for
+          everyone else never carries the transcript) */}
+      {(!readOnly || run.fullTranscript) && <TranscriptSection transcript={run.fullTranscript} />}
 
       {/* Pipeline Steps */}
-      <div>
-        <h4 className="text-sm font-semibold text-foreground/85 mb-2">Pipeline Steps</h4>
-        {run.steps?.map((step) => (
-          <StepCard key={step.id} step={step} />
-        ))}
-      </div>
+      {(!readOnly || (run.steps || []).length > 0) && (
+        <div>
+          <h4 className="text-sm font-semibold text-foreground/85 mb-2">Pipeline Steps</h4>
+          {run.steps?.map((step) => (
+            <StepCard key={step.id} step={step} />
+          ))}
+        </div>
+      )}
 
       {/* Error */}
       {run.errorMessage && (

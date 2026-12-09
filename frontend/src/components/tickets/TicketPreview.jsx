@@ -792,7 +792,8 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
                       <dd className="min-w-0 truncate">
                         {lead ? (
                           <Link
-                            to={`/assignments/history/${lead.id}`}
+                            // QA 12-08 #5: Assignment Review is admin-only; a reviewer opens the read-only run view.
+                            to={wsRole === 'admin' ? `/assignments/history/${lead.id}` : `/tickets/${ticket.id}/ai-run/${lead.id}`}
                             className="tp-focus-ring inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-300 hover:underline rounded"
                             title={`via ${pipelineTriggerLabel(lead.triggerSource)}`}
                           >

@@ -7,6 +7,7 @@ import { useWorkspace } from '../contexts/WorkspaceContext';
 import { useAuth } from '../contexts/AuthContext';
 import AppShell from '../components/AppShell';
 import PipelineRunDetail from '../components/assignment/PipelineRunDetail';
+import AiVisibilitySetting from '../components/assignment/AiVisibilitySetting';
 import CompetencyManager from '../components/assignment/CompetencyManager';
 import CompetencyRequestsTab from '../components/assignment/CompetencyRequestsTab';
 import DailyReviewManager from '../components/assignment/DailyReviewManager';
@@ -4749,11 +4750,10 @@ export function AssignmentConfigPanel({ workspaceTimezone = 'America/Vancouver' 
           checked={config.duplicateBurstEnabled !== false}
           onChange={() => setConfig({ ...config, duplicateBurstEnabled: config.duplicateBurstEnabled === false })}
         />
-        <ConfigToggle
-          label="Show AI suggestions to Standard, Read-only and Basic members"
-          description="When off, only reviewers and admins see the suggested assignee and AI runs, in the list, the preview and the ticket page. Everyone else sees the ticket as plainly Unassigned."
-          checked={config.aiSuggestionsForBasic !== false}
-          onChange={() => setConfig({ ...config, aiSuggestionsForBasic: config.aiSuggestionsForBasic === false })}
+        {/* QA 12-08 #5: levels replace the 4.4.43 on/off switch (Hidden = off). */}
+        <AiVisibilitySetting
+          value={config.aiVisibilityLevel ?? (config.aiSuggestionsForBasic === false ? 0 : 1)}
+          onChange={(level) => setConfig({ ...config, aiVisibilityLevel: level, aiSuggestionsForBasic: level > 0 })}
         />
         <ConfigToggle
           label="Learn Competencies From Closed Tickets"

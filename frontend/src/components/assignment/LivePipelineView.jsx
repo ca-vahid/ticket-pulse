@@ -121,6 +121,9 @@ export function RecommendationCards({
   // When present and the chosen tech isn't them, approving is a *reassignment* —
   // the primary button reflects that (amber "Reassign — X") instead of green Approve.
   reassignWarnName = null,
+  // QA 12-08 #5: the read-only run view (non-admins) skips the admin-only
+  // technician directory read (photos and locations).
+  loadDirectory = true,
 }) {
   const [selectedTechId, setSelectedTechId] = useState(null);
   const [decisionNote, setDecisionNote] = useState('');
@@ -131,8 +134,9 @@ export function RecommendationCards({
   const [showReasoning, setShowReasoning] = useState(false);
 
   useEffect(() => {
+    if (!loadDirectory) return;
     assignmentAPI.getCompetencyTechnicians().then(res => setAllTechs(res?.data || [])).catch(() => {});
-  }, []);
+  }, [loadDirectory]);
 
   const techMap = {};
   for (const t of allTechs) techMap[t.id] = t;

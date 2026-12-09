@@ -1,6 +1,6 @@
 import prisma from './prisma.js';
 import { ValidationError } from '../utils/errors.js';
-import { AGENT_SELECTABLE_SOURCES, TICKET_SOURCE } from '../utils/ticketOrigin.js';
+import { AGENT_SELECTABLE_SOURCES, TICKET_SOURCE, isRetiredInAppSource } from '../utils/ticketOrigin.js';
 
 /**
  * Admin-editable new-ticket form per workspace (Mega 08-23 Phase TF).
@@ -170,7 +170,10 @@ class TicketFormConfigService {
       fields = defaultFields();
       defaults = { ...DEFAULT_FORM_DEFAULTS };
     }
+    // QA 12-08 #4: a retired channel (Portal) saved as the default is no longer
+    // offered — new tickets fall back to Agent.
     const defaultSource = AGENT_SELECTABLE_SOURCES.includes(Number(config?.defaultSource))
+      && !isRetiredInAppSource(config.defaultSource)
       ? Number(config.defaultSource)
       : TICKET_SOURCE.AGENT;
     // Composer group preselect: a configured FS group wins; otherwise SURFACE
@@ -226,8 +229,9 @@ class TicketFormConfigService {
       if (body.defaultSource === null) data.defaultSource = null;
       else {
         const src = Number(body.defaultSource);
-        if (!AGENT_SELECTABLE_SOURCES.includes(src)) {
-          throw new ValidationError(`defaultSource must be one of the selectable arrival channels (${AGENT_SELECTABLE_SOURCES.join(', ')})`);
+        if (!AGENT_SELECTABLE_SOURCES.includes(src) || isRetiredInAppSource(src)) {
+          const allowed = AGENT_SELECTABLE_SOURCES.filter((s) => !isRetiredInAppSource(s));
+          throw new ValidationError(`defaultSource must be one of the selectable arrival channels (${allowed.join(', ')})`);
         }
         data.defaultSource = src;
       }

@@ -13,7 +13,7 @@ import {
   AssignmentReview, Analytics, WorkflowsPage, SummitTaxonomyWorkshop, SummitVote, SummitReport,
   PublicTicketStatus, PublicTicketEscalation, PublicTicketUrgency, PublicTicketFeedback,
   MyCompetencies, Notifications, ProfilePage, Tickets, TicketCreate, MailReview,
-  TicketDetail, TicketShortLink, ApprovalsInbox, Knowledge, Onboarding, Availability, OnCall,
+  TicketDetail, TicketAiRunView, TicketShortLink, ApprovalsInbox, Knowledge, Onboarding, Availability, OnCall,
   PublicApprovalDecision, PublicApprovalReply, RequesterDetail,
 } from './routes/lazyPages';
 import { looksLikeTicketRef, RESERVED_FIRST_SEGMENTS } from './utils/ticketShortLink';
@@ -307,6 +307,15 @@ function App() {
                         element={
                           <TicketsRoute>
                             <TicketDetail />
+                          </TicketsRoute>
+                        }
+                      />
+                      {/* QA 12-08 #5: read-only AI run (the server gates it by role and workspace level). */}
+                      <Route
+                        path="/tickets/:id/ai-run/:runId"
+                        element={
+                          <TicketsRoute>
+                            <TicketAiRunView />
                           </TicketsRoute>
                         }
                       />

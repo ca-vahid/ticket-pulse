@@ -1019,6 +1019,11 @@ export const ticketsAPI = {
   // FreshService switch: "Adopt to edit" an imported FreshService ticket.
   adopt: async (id) => await api.post(`/tickets/${id}/adopt`),
 
+  // QA 12-08 #5: the AI runs card and the read-only run view, scrubbed by the
+  // server to the viewer's level ({ success, data, visibility: { level, full } }).
+  getAiRuns: async (id) => await api.get(`/tickets/${id}/ai-runs`),
+  getAiRun: async (id, runId) => await api.get(`/tickets/${id}/ai-runs/${runId}`),
+
   // QA 11-24 #1: job class → department table (defaults + admin override), read-only.
   getDepartmentMap: async () => {
     return await api.get('/tickets/department-map');

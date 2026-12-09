@@ -2546,7 +2546,11 @@ model AssignmentConfig {
   // QA 09-15 #1: show AI assignment suggestions to basic-access (technician-only)
   // and read-only members. Reviewers/admins always see them. Default on = today.
   aiSuggestionsForBasic               Boolean   @default(true) @map("ai_suggestions_for_basic")
-  priorityWritebackEnabled            Boolean   @default(true) @map("priority_writeback_enabled")
+  // QA 12-08 #5: how much of AI assignment non-reviewers see — 0 hidden,
+  // 1 top 3 names, 2 + reasoning, 3 + stages and the read-only run view.
+  // NULL = not chosen yet: derived from aiSuggestionsForBasic (off → 0, on → 1).
+  aiVisibilityLevel                   Int?      @map("ai_visibility_level")
+  priorityWritebackEnabled           Boolean   @default(true) @map("priority_writeback_enabled")
   priorityAssessmentAfterHoursEnabled Boolean   @default(false) @map("priority_assessment_after_hours_enabled")
   afterHoursUrgentEscalationEnabled   Boolean   @default(false) @map("after_hours_urgent_escalation_enabled")
   afterHoursUrgentEscalationChannels  String[]  @default([]) @map("after_hours_urgent_escalation_channels")

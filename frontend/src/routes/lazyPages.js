@@ -35,6 +35,8 @@ export const Tickets = lazyRoute(() => import('../pages/Tickets'));
 export const TicketCreate = lazyRoute(() => import('../pages/TicketCreate'));
 export const MailReview = lazyRoute(() => import('../pages/MailReview'));
 export const TicketDetail = lazyRoute(() => import('../pages/TicketDetail'));
+// QA 12-08 #5: the read-only AI run view for people who are not workspace admins.
+export const TicketAiRunView = lazyRoute(() => import('../pages/TicketAiRunView'));
 export const TicketShortLink = lazyRoute(() => import('../pages/TicketShortLink'));
 export const ApprovalsInbox = lazyRoute(() => import('../pages/ApprovalsInbox'));
 export const Knowledge = lazyRoute(() => import('../pages/Knowledge'));
@@ -73,6 +75,7 @@ const ROUTE_PAGES = [
   ['/profile', ProfilePage],
   ['/tickets/new', TicketCreate],
   ['/tickets/mail-review', MailReview],
+  ['/tickets/:id/ai-run/:runId', TicketAiRunView],
   ['/tickets/:id', TicketDetail],
   ['/tickets', Tickets],
   ['/approvals/*', ApprovalsInbox],

@@ -14,9 +14,12 @@ import { contentDisposition, shownName, withNameFields } from '../services/attac
 import workspaceRepository from '../services/workspaceRepository.js';
 import { heartbeatPresence, leavePresence, presenceSnapshot } from '../services/presenceService.js';
 import prisma from '../services/prisma.js';
+import { TICKET_SOURCE_LABELS, isRetiredInAppSource } from '../utils/ticketOrigin.js';
 import logger from '../utils/logger.js';
 import { scopeMentions } from '../utils/mentionScope.js';
-import { hideAiSuggestionsFor, withoutAiSuggestions, withoutAwaitingApproval } from '../services/aiSuggestionVisibility.js';
+import {
+  aiVisibilityFor, hideAiSuggestionsFor, scrubRunForLevel, ticketWithAiLevel, withoutAwaitingApproval, AI_VISIBILITY,
+} from '../services/aiSuggestionVisibility.js';
 
 // Files one reply / note / forward may carry. QA 11-16 #3: it was 5, and the
 // composer dropped every pasted screenshot after the fifth while the text kept
@@ -415,7 +418,9 @@ router.get('/meta', asyncHandler(async (req, res) => {
   const pinnedNotesEnabled = await import('../services/ticketPinnedNoteService.js')
     .then(({ default: svc }) => svc.isEnabled(req.workspaceId))
     .catch(() => false);
-  res.json({ success: true, data: { ...meta, ...(technicians ? { technicians } : {}), ...(statuses ? { statuses } : {}), resolvedRetired, freshserviceEnabled, freshserviceMode, pinnedNotesEnabled, actor: req.ticketActor, ...(replyGreeting ? { replyGreeting } : {}) } });
+  // QA 12-08 #5: how much of AI assignment this viewer may see ({ level, full }).
+  const aiVisibility = await aiVisibilityFor(req.workspaceId, req.ticketActor);
+  res.json({ success: true, data: { ...meta, ...(technicians ? { technicians } : {}), ...(statuses ? { statuses } : {}), resolvedRetired, freshserviceEnabled, freshserviceMode, pinnedNotesEnabled, actor: req.ticketActor, aiVisibility, ...(replyGreeting ? { replyGreeting } : {}) } });
 }));
 
 // Stat cards: several tabs (and the page + its refresh) asked at the same
@@ -2112,6 +2117,96 @@ router.get('/custom-fields/definitions', asyncHandler(async (req, res) => {
   res.json({ success: true, data: definitions });
 }));
 
+// QA 12-08 #5: the ticket page's "AI runs" card, for every role that reaches
+// tickets (agents included — /assignment sits behind the members-only gate).
+// Reviewers and admins get every field the card shows; everyone else what the
+// workspace's level allows (aiSuggestionVisibility.scrubRunForLevel) — never a
+// score, the transcript or step inputs/outputs. Level 0: 403.
+const TICKET_AI_RUN_SELECT = Object.freeze({
+  id: true, ticketId: true, workspaceId: true, status: true, triggerSource: true, reboundFrom: true,
+  llmProvider: true, llmModel: true, llmFallbackUsed: true, llmFallbackReason: true, llmAttemptCount: true,
+  totalDurationMs: true, totalTokensUsed: true,
+  recommendation: true,
+  decision: true, decidedByEmail: true, decidedAt: true, overrideReason: true, decisionNote: true,
+  errorMessage: true, queuedAt: true, queuedReason: true, claimedAt: true,
+  syncStatus: true, syncedAt: true, syncError: true,
+  priorityWritebackStatus: true, priorityWritebackError: true, priorityWrittenAt: true,
+  ticketTypeWritebackStatus: true, ticketTypeWritebackError: true, ticketTypeWrittenAt: true,
+  createdAt: true,
+  assignedTechId: true,
+  assignedTech: { select: { id: true, name: true, email: true } },
+  steps: {
+    orderBy: { stepNumber: 'asc' },
+    select: { id: true, stepNumber: true, stepName: true, status: true, durationMs: true, tokensUsed: true, errorMessage: true },
+  },
+  corrections: {
+    orderBy: { createdAt: 'asc' },
+    select: {
+      id: true, reason: true, selectionSource: true, recommendationRank: true, createdByEmail: true, createdAt: true,
+      fromTechnician: { select: { id: true, name: true } },
+      toTechnician: { select: { id: true, name: true } },
+    },
+  },
+});
+
+function aiRunsRefused() {
+  return new AuthorizationError('AI assignment details are not shown to your role in this workspace', 'ai_hidden');
+}
+
+router.get('/:id/ai-runs', asyncHandler(async (req, res) => {
+  const ticketId = parseTicketId(req);
+  const view = await aiVisibilityFor(req.workspaceId, req.ticketActor);
+  if (!view.full && view.level < AI_VISIBILITY.TOP3) throw aiRunsRefused();
+  const runs = await prisma.assignmentPipelineRun.findMany({
+    where: { ticketId, workspaceId: req.workspaceId },
+    orderBy: { createdAt: 'desc' },
+    select: TICKET_AI_RUN_SELECT,
+  });
+  const data = view.full ? runs : runs.map((r) => scrubRunForLevel(r, view.level));
+  res.json({ success: true, data, visibility: view });
+}));
+
+// The read-only run view ("Full run in Assignment Review" for people who are
+// not workspace admins). Reviewers and admins: the whole run, read-only here.
+// Everyone else: level 3 only, scrubbed.
+router.get('/:id/ai-runs/:runId', asyncHandler(async (req, res) => {
+  const ticketId = parseTicketId(req);
+  const runId = Number(req.params.runId);
+  if (!Number.isInteger(runId) || runId <= 0) throw new ValidationError('Invalid run id');
+  const view = await aiVisibilityFor(req.workspaceId, req.ticketActor);
+  if (!view.full && view.level < AI_VISIBILITY.FULL) throw aiRunsRefused();
+  const { default: assignmentRepository } = await import('../services/assignmentRepository.js');
+  let run = null;
+  try {
+    run = await assignmentRepository.getPipelineRun(runId);
+  } catch (err) {
+    if (!(err instanceof NotFoundError)) throw err;
+  }
+  if (!run || run.workspaceId !== req.workspaceId || Number(run.ticketId) !== ticketId) {
+    throw new NotFoundError('AI run not found on this ticket');
+  }
+  if (view.full) {
+    res.json({ success: true, data: run, visibility: view });
+    return;
+  }
+  const scrubbed = scrubRunForLevel(run, view.level);
+  // The run page's ticket header: what the ticket page already shows this viewer.
+  if (run.ticket) {
+    scrubbed.ticket = {
+      id: run.ticket.id, freshserviceTicketId: run.ticket.freshserviceTicketId ?? null,
+      subject: run.ticket.subject, description: run.ticket.description ?? null, descriptionText: run.ticket.descriptionText ?? null,
+      status: run.ticket.status, priority: run.ticket.priority, isNoise: run.ticket.isNoise ?? false,
+      assessedPriority: run.ticket.assessedPriority ?? null, assessedPriorityId: run.ticket.assessedPriorityId ?? null,
+      priorityRationale: run.ticket.priorityRationale ?? null,
+      category: run.ticket.category ?? null, ticketCategory: run.ticket.ticketCategory ?? null,
+      internalCategory: run.ticket.internalCategory ?? null, internalSubcategory: run.ticket.internalSubcategory ?? null,
+      assignedTechId: run.ticket.assignedTechId ?? null, assignedTech: run.ticket.assignedTech ?? null,
+      createdAt: run.ticket.createdAt, requester: run.ticket.requester ?? null,
+    };
+  }
+  res.json({ success: true, data: scrubbed, visibility: view });
+}));
+
 router.get('/:id', asyncHandler(async (req, res) => {
   // The peek preview passes ?reconcile=0 to skip the live FreshService check
   // (which otherwise fires a FS API call on every rapid step through tickets).
@@ -2125,12 +2220,15 @@ router.get('/:id', asyncHandler(async (req, res) => {
     // Perf Phase 2D: the page gets the newest messages (threadView 'page') and
     // the counts its closed tabs and header show, so the tab data itself loads
     // only when that tab opens.
-    const [loaded, hideAi] = await Promise.all([
+    // QA 12-08 #5: below reviewer, the workspace's level decides how much of
+    // each run ships (names only → + reasoning → + stages), never a score.
+    const [loaded, aiView] = await Promise.all([
       ticketService.getTicket(ticketId, req.workspaceId, { reconcile, threadView: 'page' }),
-      hideAiSuggestionsFor(req.workspaceId, req.ticketActor),
+      aiVisibilityFor(req.workspaceId, req.ticketActor),
     ]);
     let ticket = loaded;
-    if (ticket && hideAi) ticket = withoutAiSuggestions(ticket);
+    if (ticket && !aiView.full) ticket = ticketWithAiLevel(ticket, aiView.level);
+    if (ticket) ticket.aiVisibility = aiView;
     // The side reads run side by side; each failure only drops its own field.
     //  - counts: the closed tabs' and header's counts (perf Phase 2D).
     //  - zone (QA 10-26 #2): the zone a park wakes in (the assignee's, else
@@ -2235,8 +2333,19 @@ router.get('/:id/intake-runs', asyncHandler(async (req, res) => {
   res.json({ success: true, data: runs });
 }));
 
+// QA 12-08 #4: "Portal" is retired as a choice in the app. A ticket that
+// already carries it keeps it (re-sending its own value is not a new pick);
+// API v1 is unaffected (its own routes, its own list).
+function assertSourcePickable(source, currentSource = null) {
+  if (source === undefined || source === null) return;
+  if (!isRetiredInAppSource(source)) return;
+  if (currentSource !== null && currentSource !== undefined && Number(currentSource) === Number(source)) return;
+  throw new ValidationError(`${TICKET_SOURCE_LABELS[Number(source)] || `Source ${source}`} is retired as a ticket source — pick another channel.`);
+}
+
 router.post('/', requireNativeTicketing, asyncHandler(async (req, res) => {
   const { intakeRunId, ...body } = req.body || {};
+  assertSourcePickable(body.source);
   // AF2: an Autofill run id links the proposal to the ticket it produces.
   // Validated BEFORE the create so a stale/foreign id is a 400, not a ticket
   // with a dangling link.
@@ -2258,8 +2367,13 @@ router.post('/', requireNativeTicketing, asyncHandler(async (req, res) => {
 }));
 
 router.patch('/:id', requireNativeTicketing, asyncHandler(async (req, res) => {
+  const ticketId = parseTicketId(req);
+  if (isRetiredInAppSource(req.body?.source)) {
+    const current = await prisma.ticket.findFirst({ where: { id: ticketId, workspaceId: req.workspaceId }, select: { source: true } });
+    assertSourcePickable(req.body.source, current?.source ?? null);
+  }
   const ticket = await ticketService.updateTicketFields(
-    parseTicketId(req), req.workspaceId, req.body || {}, req.ticketActor,
+    ticketId, req.workspaceId, req.body || {}, req.ticketActor,
   );
   res.json({ success: true, data: ticket });
 }));

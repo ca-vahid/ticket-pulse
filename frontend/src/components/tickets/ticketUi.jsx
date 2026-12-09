@@ -74,14 +74,37 @@ export function ticketSourceLabel(source) {
   if (source === null || source === undefined) return null;
   return TICKET_SOURCE_LABELS[Number(source)] || `Source ${source}`;
 }
+// QA 12-08 #4: Portal (2) is retired as a choice. Retire, don't delete:
+// tickets that carry it keep showing "Portal", filters and Analytics still
+// count it; only a NEW pick loses it (the server refuses one too).
+export const RETIRED_SOURCE_CODES = Object.freeze([2]);
+export function isRetiredSource(source) {
+  return source !== null && source !== undefined && source !== '' && RETIRED_SOURCE_CODES.includes(Number(source));
+}
 export const SOURCE_OPTIONS = [
   { value: 103, label: 'Agent (logged in app)' },
   { value: 1, label: 'Email' },
   { value: 3, label: 'Phone' },
   { value: 9, label: 'Walk-up' },
   { value: 102, label: 'MS Teams' },
-  { value: 2, label: 'Portal' },
 ];
+/**
+ * The Source picker's options for a ticket whose current value is `current`:
+ * the pickable channels, plus the current value when it is not one of them —
+ * greyed and not selectable when it is a retired channel (Portal).
+ */
+export function sourcePickerOptions(current) {
+  const options = SOURCE_OPTIONS.map((o) => ({ value: o.value, label: o.label }));
+  if (current === null || current === undefined || current === '') return options;
+  if (options.some((o) => o.value === Number(current))) return options;
+  const label = ticketSourceLabel(current);
+  return [
+    ...options,
+    isRetiredSource(current)
+      ? { value: Number(current), label, disabled: true, retired: true, hint: `${label} is retired as a ticket source. This ticket keeps it; pick another channel to change it.` }
+      : { value: current, label },
+  ];
+}
 
 // Email bodies reference inline images by `cid:` (Content-ID) — those can
 // never resolve in a browser and render as broken-image icons. Drop them; the

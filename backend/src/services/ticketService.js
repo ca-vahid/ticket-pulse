@@ -38,7 +38,7 @@ import { isFsBornRepliesViaTicketPulseEnabled } from './fsBornReplyLaneService.j
 import { createHash } from 'node:crypto';
 import { handOverClearedOnReopen, HAND_OVER_CLEARED } from '../utils/handOverMarker.js';
 import { handBackFromActivities } from '../utils/handBackMarker.js';
-import { hideAiSuggestionsFor } from './aiSuggestionVisibility.js';
+import { actorAlwaysSeesAiSuggestions, hideAiSuggestionsFor, withoutAiScores } from './aiSuggestionVisibility.js';
 
 // FS agent id by (workspace, e-mail) for reply attribution — see _fsAgentIdByEmail.
 const FS_AGENT_ID_CACHE = new Map();
@@ -2443,6 +2443,11 @@ class TicketService {
     // "awaiting AI approval" filter is dropped too (it would list exactly the
     // tickets with a suggestion), so ?aiState=suggested reads as the plain list.
     const hideAi = await this._hideAiSuggestionsFor(workspaceId, actor);
+    // QA 12-08 #5 (team-safe): below reviewer the row keeps the suggested
+    // names in rank order but never a match score.
+    const aiRow = !hideAi && actor && !actorAlwaysSeesAiSuggestions(actor)
+      ? (block) => withoutAiScores(block)
+      : (block) => block;
     let query = rawQuery || {};
     if (hideAi && query.aiState !== undefined) {
       query = { ...query };
@@ -2500,7 +2505,7 @@ class TicketService {
           isExternal: isExternalRequester(t.requester?.email, internalDomains),
           stateChip: deriveStateChip(t, incoming.get(t.id) === true, statusSets),
           state: deriveQueueState(t, incoming.get(t.id) === true, statusSets, { lastAgentReplyAt: incoming.lastAgentReplyAt?.get(t.id) }),
-          ai: hideAi ? null : (ai.get(t.id) || null), aiBypass: hideAi ? null : (bypass.get(t.id) || null),
+          ai: hideAi ? null : aiRow(ai.get(t.id) || null), aiBypass: hideAi ? null : (bypass.get(t.id) || null),
           hasProposedReply: proposed.has(t.id),
           approvalState: approvals.get(t.id) || null,
         })),
@@ -2599,7 +2604,7 @@ class TicketService {
         stateChip: deriveStateChip(t, incomingByTicket.get(t.id) === true, statusSets),
         // Queue "State" (Phase QX): FS-style "who acts next" — see deriveQueueState.
         state: deriveQueueState(t, incomingByTicket.get(t.id) === true, statusSets, { lastAgentReplyAt: incomingByTicket.lastAgentReplyAt?.get(t.id) }),
-        ai: hideAi ? null : (aiByTicket.get(t.id) || null),
+        ai: hideAi ? null : aiRow(aiByTicket.get(t.id) || null),
         aiBypass: hideAi ? null : (bypassByTicket.get(t.id) || null),
         // A workflow-drafted reply is waiting for a human (QA 07-07 #4:
         // drafts sat unseen unless someone opened the ticket).

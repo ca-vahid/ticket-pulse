@@ -24,6 +24,7 @@ import { APP_VERSION } from '../data/appVersion';
 export const TRACKED_ROUTES = [
   { path: '/tickets/new', key: 'tickets.new', label: 'New ticket' },
   { path: '/tickets/mail-review', key: 'tickets.mail-review', label: 'Mail review' },
+  { path: '/tickets/:id/ai-run/:runId', key: 'tickets.ai-run', label: 'Ticket AI run (read-only)' },
   { path: '/tickets/:id', key: 'tickets.detail', label: 'Ticket' },
   { path: '/tickets', key: 'tickets.list', label: 'Tickets list' },
   { path: '/approvals/:tab', key: 'approvals', label: 'Approvals' },
