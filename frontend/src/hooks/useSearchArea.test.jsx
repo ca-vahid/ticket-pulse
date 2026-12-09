@@ -103,6 +103,54 @@ describe('useSearchArea', () => {
     expect(result.current.hasMore).toBe(false);
   });
 
+  test('refetches after the TTL expires on a mounted hook', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      searchAPI.area.mockResolvedValue(ticketsPage([{ id: 1 }]));
+      const { result, rerender } = renderHook(() => useSearchArea({ area: 'tickets', q: 'printer' }));
+      await waitFor(() => expect(result.current.rows).toHaveLength(1));
+      await act(async () => { vi.advanceTimersByTime(5 * 60 * 1000 + 1000); });
+      rerender();
+      await waitFor(() => expect(searchAPI.area).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(result.current.loading).toBe(false));
+      expect(result.current.rows).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('double loadMore loads each page once', async () => {
+    searchAPI.area.mockImplementation(({ offset }) => Promise.resolve(
+      ticketsPage([{ id: offset + 1 }, { id: offset + 2 }], { hasMore: { tickets: true } }),
+    ));
+    const { result } = renderHook(() => useSearchArea({ area: 'tickets', q: 'printer', limit: 2 }));
+    await waitFor(() => expect(result.current.rows).toHaveLength(2));
+    act(() => { result.current.loadMore(); result.current.loadMore(); });
+    await waitFor(() => expect(result.current.rows).toHaveLength(4));
+    expect(searchAPI.area.mock.calls.map((c) => c[0].offset)).toEqual([0, 2]);
+    expect(result.current.loading).toBe(false);
+  });
+
+  test('loadMore from a previous key is a no-op', async () => {
+    searchAPI.area.mockResolvedValue(ticketsPage([{ id: 1 }], { hasMore: { tickets: true } }));
+    const { result, rerender } = renderHook(({ q }) => useSearchArea({ area: 'tickets', q, limit: 1 }), { initialProps: { q: 'printer' } });
+    await waitFor(() => expect(result.current.rows).toHaveLength(1));
+    const staleLoadMore = result.current.loadMore;
+    rerender({ q: 'monitor' });
+    act(() => { staleLoadMore(); });
+    await waitFor(() => expect(result.current.rows).toHaveLength(1));
+    expect(searchAPI.area.mock.calls.every((c) => c[0].offset === 0)).toBe(true);
+  });
+
+  test('conversationSource is part of the key and forwarded', async () => {
+    searchAPI.area.mockResolvedValue({ success: true, data: { sections: { conversations: [{ id: 1 }] }, totals: { conversations: 1 } } });
+    const { result, rerender } = renderHook(({ cs }) => useSearchArea({ area: 'conversations', q: 'printer', conversationSource: cs }), { initialProps: { cs: 'messages' } });
+    await waitFor(() => expect(result.current.rows).toHaveLength(1));
+    rerender({ cs: 'descriptions' });
+    await waitFor(() => expect(searchAPI.area).toHaveBeenCalledTimes(2));
+    expect(searchAPI.area.mock.calls.map((c) => c[0].conversationSource)).toEqual(['messages', 'descriptions']);
+  });
+
   test('a request error is reported and retry refetches', async () => {
     searchAPI.area.mockRejectedValueOnce(new Error('boom')).mockResolvedValueOnce(ticketsPage([{ id: 1 }]));
     const { result } = renderHook(() => useSearchArea({ area: 'tickets', q: 'printer' }));
