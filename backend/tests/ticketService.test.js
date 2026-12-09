@@ -1412,6 +1412,41 @@ describe('ticketService.deriveQueueState (Phase QX)', () => {
       invalidateAiSuggestionSetting();
     }
   });
+
+  // QA 12-08 #5 (team-safe): below reviewer the row keeps the suggested names
+  // in rank order but never a score; a reviewer keeps the scores.
+  test('listTickets: a Standard member gets the suggestion without scores; a reviewer keeps them', async () => {
+    const { invalidateAiSuggestionSetting } = await import('../src/services/aiSuggestionVisibility.js');
+    invalidateAiSuggestionSetting();
+    jest.clearAllMocks();
+    prismaMock.workspace.findUnique.mockResolvedValue({ id: 1, internalDomains: [] });
+    prismaMock.ticket.count.mockResolvedValue(1);
+    prismaMock.ticket.findMany.mockResolvedValue([
+      { id: 1, origin: 'ticketpulse', status: 'Open', assignedTechId: null, requester: null, tagLinks: [] },
+    ]);
+    prismaMock.$queryRaw.mockResolvedValue([]);
+    prismaMock.assignmentPipelineRun.findMany = jest.fn().mockImplementation(({ select }) => Promise.resolve(select?.recommendation ? [{
+      id: 77, ticketId: 1, status: 'completed', decision: 'pending_review', createdAt: new Date(),
+      recommendation: { recommendations: [{ techId: 4, techName: 'Rowan Example', score: 0.94 }, { techId: 5, techName: 'Sam Ortiz', score: 0.81 }] },
+    }] : []));
+    prismaMock.ticketProposedReply = { findMany: jest.fn().mockResolvedValue([]) };
+    prismaMock.ticketAssignmentEpisode.findMany = jest.fn().mockResolvedValue([]);
+    const savedConfig = prismaMock.assignmentConfig;
+    prismaMock.assignmentConfig = { findUnique: jest.fn().mockResolvedValue({ aiSuggestionsForBasic: true, aiVisibilityLevel: 1 }) };
+    try {
+      const standard = { kind: 'member', role: 'viewer', workspaceRole: 'viewer', email: 'stan@example.com' };
+      const { items } = await ticketService.listTickets(1, {}, { actor: standard });
+      expect(items[0].ai).toMatchObject({ state: 'suggested', techName: 'Rowan Example', score: null });
+      expect(items[0].ai.candidates.map((c) => [c.techName, c.score])).toEqual([['Rowan Example', null], ['Sam Ortiz', null]]);
+
+      const reviewer = { kind: 'member', role: 'viewer', workspaceRole: 'reviewer', email: 'rae@example.com' };
+      const { items: reviewed } = await ticketService.listTickets(1, {}, { actor: reviewer });
+      expect(reviewed[0].ai.score).toBe(0.94);
+    } finally {
+      prismaMock.assignmentConfig = savedConfig;
+      invalidateAiSuggestionSetting();
+    }
+  });
 });
 
 describe('ticketService.buildListWhere q matching', () => {

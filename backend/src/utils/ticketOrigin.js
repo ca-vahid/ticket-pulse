@@ -65,6 +65,19 @@ export const AGENT_SELECTABLE_SOURCES = [
   TICKET_SOURCE.MONITORING_ALERT,
 ];
 
+// QA 12-08 #4: arrival channels RETIRED as a choice in the app (every
+// workspace). Retire, don't delete: tickets that carry one keep it and show its
+// label, filters and Analytics still count it, and API v1 still accepts and
+// returns it (AGENT_SELECTABLE_SOURCES is v1's list and stays as it was).
+// Only a NEW pick in the app — the composer, the ticket's Source field, the
+// form's default — is refused.
+export const IN_APP_RETIRED_SOURCES = Object.freeze([TICKET_SOURCE.PORTAL]);
+
+export function isRetiredInAppSource(source) {
+  return source !== null && source !== undefined && source !== ''
+    && IN_APP_RETIRED_SOURCES.includes(Number(source));
+}
+
 export function ticketSourceLabel(source) {
   if (source === null || source === undefined) return null;
   return TICKET_SOURCE_LABELS[Number(source)] || `Source ${source}`;

@@ -1,6 +1,16 @@
-export const APP_VERSION = '4.4.68-preview';
+export const APP_VERSION = '4.4.69-preview';
 
 export const changelog = [
+  {
+    version: '4.4.69-preview',
+    date: 'December 8, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>Offboarding: one account task when the departure is planned</strong> &mdash; when HR tells us before the last day, the account work is one task (disable on the last day, decommission a week later) with a reminder note on the last day; closing it early adds a dated Phase II so the decommission can&rsquo;t be forgotten. When HR tells us after the exit, only Phase II (decommission) is created, its subject says so, and it waits for HR to confirm the timing, with a weekly reminder.' },
+      { type: 'improved', html: '<strong>Offboarding keeps its owners when the date moves</strong> &mdash; when the contract end date changes, each ticket stays with the same person unless they&rsquo;re away on the new date in Vacation Pulse, or the new date is more than two weeks out. A note on each ticket says which happened.' },
+      { type: 'changed', html: '<strong>&ldquo;Portal&rdquo; is retired as a ticket source</strong> &mdash; it can no longer be picked when creating or editing a ticket. Older tickets still show it, and filters and Analytics still count them.' },
+      { type: 'feature', html: '<strong>Choose how much of the AI&rsquo;s assignment thinking members see</strong> &mdash; Settings &rarr; AI &amp; Routing has a new choice per workspace: hidden, the top 3 suggestions, plus the AI&rsquo;s reasoning, or plus a read-only view of the full run. Members never see match scores; reviewers and admins see everything. Existing workspaces start at &ldquo;top 3 suggestions&rdquo;.' },
+    ],
+  },
   {
     version: '4.4.68-preview',
     date: 'December 8, 2026',
