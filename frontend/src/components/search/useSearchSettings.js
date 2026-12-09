@@ -27,7 +27,7 @@ function normalize(data) {
 
 function load(wsKey) {
   if (!inflight.has(wsKey)) {
-    inflight.set(wsKey, searchAPI.getSettings()
+    inflight.set(wsKey, Promise.resolve().then(() => searchAPI.getSettings())
       .then((res) => normalize(res?.data))
       .catch(() => normalize(null))
       .then((value) => { cache.set(wsKey, value); inflight.delete(wsKey); return value; }));

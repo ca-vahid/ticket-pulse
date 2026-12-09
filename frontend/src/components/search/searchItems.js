@@ -41,6 +41,15 @@ export function ticketsTextHref(text) {
   return `/tickets?q=${encodeURIComponent(text)}&status=any`;
 }
 
+/** The results page for a text, on the scope the header dropdown showed ({ scope: 'all'|'ws', history: 'all'|'recent' }). */
+export function searchPageHref(text, { scope, history } = {}) {
+  const params = new URLSearchParams();
+  params.set('q', String(text || '').trim());
+  if (scope === 'all') params.set('scope', 'all');
+  if (history === 'all') params.set('history', 'all');
+  return `/search?${params.toString()}`;
+}
+
 /**
  * May this viewer open /technician/:id? Exactly DashboardRoute's rule
  * (AdminRoute.jsx): a non-agent with view-tier access, or anyone the Dashboard

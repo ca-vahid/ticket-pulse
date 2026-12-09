@@ -2,13 +2,13 @@
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { useState } from 'react';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 // Search v2 — the tickets-page search box: recents on focus, results as you
 // type after the idle delay, direct refs, keyboard, row actions.
 
 const apiMock = vi.hoisted(() => ({
-  searchAPI: { global: vi.fn() },
+  searchAPI: { global: vi.fn(), getSettings: vi.fn() },
   uiPreferencesAPI: { get: vi.fn(), set: vi.fn() },
   ticketsAPI: { requesterPhoto: vi.fn().mockResolvedValue({ data: { photo: null } }) },
 }));
@@ -19,6 +19,7 @@ vi.mock('../../contexts/WorkspaceContext', () => ({ useWorkspace: () => ({ curre
 import TicketSearchBox, {
   SEARCH_IDLE_MS, dedupeSimilar, directRef, listSearchText, viewAllSearch,
 } from './TicketSearchBox';
+import { resetSearchSettingsCache } from '../search/useSearchSettings';
 import { RECENT_SEARCHES_KEY, RECENT_TICKETS_KEY } from '../../utils/recentSearches';
 
 const sections = {
@@ -44,6 +45,8 @@ describe('TicketSearchBox', () => {
   beforeEach(() => {
     localStorage.clear();
     apiMock.searchAPI.global.mockReset();
+    apiMock.searchAPI.getSettings.mockReset().mockRejectedValue(new Error('none')); // fails open: every area on
+    resetSearchSettingsCache();
     apiMock.uiPreferencesAPI.get.mockReset().mockResolvedValue({ data: { value: null } });
     apiMock.uiPreferencesAPI.set.mockReset().mockResolvedValue({});
   });
@@ -643,5 +646,93 @@ describe('TicketSearchBox', () => {
     expect(listSearchText('#7')).toBe('#7');
     expect(listSearchText('tp-12')).toBe('tp-12');
     expect(listSearchText('')).toBe('');
+  });
+
+  describe('Enter opens the results page (Dec 2026)', () => {
+    const typeAndSettle = async (props, text = 'printer') => {
+      apiMock.searchAPI.global.mockResolvedValue({ data: { sections, totals: { tickets: 2 } } });
+      render(<Harness {...props} />);
+      const box = screen.getByRole('combobox', { name: 'Search tickets' });
+      fireEvent.change(box, { target: { value: text } });
+      await screen.findAllByText(/Corrective Action Over Due/, {}, { timeout: 2000 });
+      return box;
+    };
+
+    test('Enter with no highlight runs onSeeAll with the dropdown scope; no apply', async () => {
+      const onSeeAll = vi.fn(); const onApply = vi.fn();
+      const box = await typeAndSettle({ onSeeAll, onApply });
+      fireEvent.keyDown(box, { key: 'Enter' });
+      expect(onSeeAll).toHaveBeenCalledWith('printer', { scope: 'ws', history: 'recent' });
+      expect(onApply).not.toHaveBeenCalled();
+    });
+
+    test('Enter carries "All my workspaces" and "Search all history"', async () => {
+      const onSeeAll = vi.fn();
+      const box = await typeAndSettle({ onSeeAll });
+      fireEvent.click(screen.getByLabelText(/All my workspaces/));
+      fireEvent.click(screen.getByTestId('search-scope-link'));
+      await waitFor(() => expect(apiMock.searchAPI.global).toHaveBeenCalledWith('printer', undefined, expect.objectContaining({ scope: 'all', history: 'all' })), { timeout: 2500 });
+      fireEvent.keyDown(box, { key: 'Enter' });
+      expect(onSeeAll).toHaveBeenCalledWith('printer', { scope: 'all', history: 'all' });
+    });
+
+    test('a direct ref still opens the ticket', async () => {
+      apiMock.searchAPI.global.mockResolvedValue({ data: { sections: { tickets: [{ id: 21787, displayRef: '#242054', subject: 'DNS support', status: 'Open' }] }, totals: { tickets: 1 } } });
+      const onSeeAll = vi.fn(); const onOpenTicket = vi.fn();
+      render(<Harness onSeeAll={onSeeAll} onOpenTicket={onOpenTicket} />);
+      const box = screen.getByRole('combobox', { name: 'Search tickets' });
+      fireEvent.change(box, { target: { value: '#242054' } });
+      await screen.findAllByText(/DNS support/, {}, { timeout: 2000 });
+      fireEvent.keyDown(box, { key: 'Enter' });
+      expect(onOpenTicket).toHaveBeenCalledWith(21787, { newTab: false });
+      expect(onSeeAll).not.toHaveBeenCalled();
+    });
+
+    test('a highlighted row still wins over the see-all hand-off', async () => {
+      const onSeeAll = vi.fn(); const onOpenTicket = vi.fn();
+      const box = await typeAndSettle({ onSeeAll, onOpenTicket });
+      fireEvent.keyDown(box, { key: 'ArrowDown' });
+      fireEvent.keyDown(box, { key: 'Enter' });
+      expect(onOpenTicket).toHaveBeenCalledWith(153877, { newTab: false });
+      expect(onSeeAll).not.toHaveBeenCalled();
+    });
+
+    test('"See all results" is the last result row and runs onSeeAll', async () => {
+      const onSeeAll = vi.fn();
+      await typeAndSettle({ onSeeAll });
+      const panel = screen.getByRole('listbox', { name: 'Search results' });
+      const options = resultOptions(panel);
+      const last = options[options.length - 1];
+      expect(last).toHaveTextContent('See all results for “printer”');
+      fireEvent.click(last);
+      expect(onSeeAll).toHaveBeenCalledWith('printer', { scope: 'ws', history: 'recent' });
+    });
+
+    test('no "See all results" row without onSeeAll or under two letters', async () => {
+      await typeAndSettle({});
+      expect(screen.queryByText(/See all results for/)).toBeNull();
+      cleanup();
+      render(<Harness onSeeAll={vi.fn()} />);
+      fireEvent.change(screen.getByRole('combobox', { name: 'Search tickets' }), { target: { value: 'p' } });
+      expect(screen.queryByText(/See all results for/)).toBeNull();
+    });
+
+    test('sections the workspace settings switch off are not requested and not shown', async () => {
+      resetSearchSettingsCache();
+      apiMock.searchAPI.getSettings.mockResolvedValue({ data: { areas: { conversations: false, similar: false, requesters: false, agents: true, tasks: true, departments: false }, defaultHistory: 'recent' } });
+      apiMock.searchAPI.global.mockResolvedValue({ data: { sections: { tickets: sections.tickets, requesters: sections.requesters, agents: sections.agents, departments: sections.departments }, totals: { tickets: 2 } } });
+      render(<Harness withSimilar />);
+      await waitFor(() => expect(apiMock.searchAPI.getSettings).toHaveBeenCalled());
+      await act(async () => { await Promise.resolve(); });
+      fireEvent.change(screen.getByRole('combobox', { name: 'Search tickets' }), { target: { value: 'sabina' } });
+      await waitFor(() => expect(apiMock.searchAPI.global).toHaveBeenCalledWith('sabina', 'tickets,agents,tasks', expect.anything()), { timeout: 2500 });
+      await screen.findByText('agent →', {}, { timeout: 2000 });
+      // Rows for an off area never paint, even if a server sent them.
+      expect(screen.queryByText('12 tickets →')).toBeNull();
+      expect(screen.queryByText('filter the list →')).toBeNull();
+      const types = apiMock.searchAPI.global.mock.calls.map((c) => c[1]);
+      expect(types).not.toContain('conversations');
+      expect(types).not.toContain('similar');
+    });
   });
 });

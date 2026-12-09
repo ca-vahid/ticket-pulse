@@ -16,6 +16,7 @@ import TicketFilterRail, { ActiveFilterBar } from '../components/tickets/TicketF
 import CreatedWindowControl from '../components/tickets/CreatedWindowControl';
 import { WINDOW_PREF_KEY, isWindowKey, readStoredWindow, resolveCreatedWindow, storeWindow, windowChoice } from '../components/tickets/createdWindow';
 import TicketSearchBox, { directRef, viewAllSearch } from '../components/tickets/TicketSearchBox';
+import { searchPageHref } from '../components/search/searchItems';
 import { listSearchText } from '../components/tickets/listSearch';
 import CombinedIntoMark from '../components/tickets/CombinedIntoMark';
 import MentionMark from '../components/tickets/MentionMark';
@@ -2368,6 +2369,7 @@ export default function Tickets() {
                     value={search}
                     onChange={setSearch}
                     onApply={(q) => { setSearch(q); setParams({ q: q || null }); }}
+                    onSeeAll={(q, opts) => navigate(searchPageHref(q, opts), { state: { commit: Date.now() } })}
                     onViewAll={(q, opts) => { setSearch(q); setSearchParams(new URLSearchParams(viewAllSearch(q, opts))); }}
                     onOpenTicket={(id, { newTab } = {}) => { if (newTab) openTicket(id); else openPreview(id); }}
                     onOpenRequester={(r) => navigate(`/requesters/${r.id}`, { state: { from: `${location.pathname}${location.search}` } })}

@@ -103,8 +103,22 @@ export default function SearchResults() {
     if (urlQ === lastWrittenRef.current) return;
     lastWrittenRef.current = urlQ;
     setText(urlQ);
-    if (navigationType === 'PUSH') setCommitted((c) => ({ q: urlQ.trim(), seq: c.seq + 1 }));
+    if (navigationType === 'PUSH') {
+      seenStampRef.current = location.state?.commit ?? null; // counted here, not again below
+      setCommitted((c) => ({ q: urlQ.trim(), seq: c.seq + 1 }));
+    }
   }, [urlQ]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The header box on this very page with the same text: no new q, so no
+  // change above — it pushes with state.commit (a timestamp) instead, and each
+  // new stamp on a PUSH is one more commit. The stamp present on arrival was
+  // already counted by the initial commit.
+  const commitStamp = location.state?.commit ?? null;
+  const seenStampRef = useRef(commitStamp);
+  useEffect(() => {
+    if (commitStamp === seenStampRef.current) return;
+    seenStampRef.current = commitStamp;
+    if (commitStamp !== null && navigationType === 'PUSH') setCommitted((c) => ({ q: urlQ.trim(), seq: c.seq + 1 }));
+  }, [commitStamp]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (text === lastWrittenRef.current) return undefined;
     const timer = setTimeout(() => { lastWrittenRef.current = text; setParams({ q: text, peek: null }, { push: false }); }, TYPE_DEBOUNCE_MS);

@@ -95,6 +95,7 @@ function HeaderPush() {
   return (
     <>
       <button type="button" onClick={() => navigate('/search?q=monitor')}>Header search monitor</button>
+      <button type="button" onClick={() => navigate('/search?q=printer', { state: { commit: Date.now() } })}>Header search printer again</button>
       <button type="button" onClick={() => navigate(-1)}>Browser back</button>
     </>
   );
@@ -303,6 +304,14 @@ describe('SearchResults page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Header search monitor' }));
     await waitFor(() => expect(commits('monitor')).toHaveLength(1));
     expect(screen.getByRole('searchbox', { name: 'Search' })).toHaveValue('monitor');
+  });
+
+  test('Enter in the header with the identical query counts as a new commit', async () => {
+    const commits = (q) => apiMock.knowledgeAPI.search.mock.calls.filter(([text, o]) => text === q && o?.commit);
+    renderPage('/search?q=printer');
+    await waitFor(() => expect(commits('printer')).toHaveLength(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Header search printer again' }));
+    await waitFor(() => expect(commits('printer')).toHaveLength(2));
   });
 
   test('blocks hold their place until the search settles; the Go to slot is reserved for Knowledge', async () => {
