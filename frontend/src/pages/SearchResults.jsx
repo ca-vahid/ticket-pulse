@@ -22,7 +22,7 @@ import { buildSearchPages, matchSearchPages } from '../utils/searchPages';
 import { getRecentSearches, getRecentTickets, rememberSearch } from '../utils/recentSearches';
 import { SEARCH_AREAS_UI } from '../components/search/searchAreas';
 import { useSearchSettings } from '../components/search/useSearchSettings';
-import useAreaSummaries, { BLOCK_ROWS } from '../components/search/useAreaSummaries';
+import useAreaSummaries, { BLOCK_ROWS, TEXT_MIN_QUERY } from '../components/search/useAreaSummaries';
 import {
   canOpenTechnicianPage, goToItems, itemsFor, ticketsTextHref,
 } from '../components/search/searchItems';
@@ -44,6 +44,12 @@ import { NoResults, ShortQuery } from '../components/search/SearchEmptyState';
 const TYPE_DEBOUNCE_MS = 250;
 const PAGE_ROWS = 25;
 const PAGED = new Set(['tickets', 'conversations', 'requesters', 'agents', 'tasks', 'departments']);
+// The areas the server runs across every searched workspace (globalSearchService crossSections).
+const CROSS_WORKSPACE_AREAS = new Set(['conversations', 'tasks', 'similar']);
+// Message text and meaning are searched from 3 characters: under that they are
+// listed as not searched yet, never as searched and empty.
+const TEXT_AREAS = new Set(['conversations', 'similar']);
+const FROM_3 = `from ${TEXT_MIN_QUERY} characters`;
 const STATUS_TABS = [{ value: 'open', label: 'Open' }, { value: 'closed', label: 'Closed' }, { value: 'any', label: 'Any' }];
 const SOURCE_TABS = [{ value: 'messages', label: 'Replies & notes' }, { value: 'descriptions', label: 'Descriptions' }, { value: 'all', label: 'Both' }];
 const pick = (value, allowed, fallback) => (allowed.includes(value) ? value : fallback);
@@ -95,10 +101,15 @@ export default function SearchResults() {
   // ---- the box: live while typing (replace), committed on Enter (push) ------
   const [text, setText] = useState(urlQ);
   const lastWrittenRef = useRef(urlQ);
-  // A committed search (Knowledge gap signal): the query the page opened with,
-  // Enter on the page, or a new query pushed here from the header. `seq` makes
-  // every commit count once, even for the same text.
-  const [committed, setCommitted] = useState(() => ({ q, seq: 1 }));
+  // A committed search (Knowledge gap signal): the query the page opened with
+  // when the header (or the phone box) handed it over — a PUSH carrying
+  // state.commit —, Enter on the page, or a new query pushed here from the
+  // header. Back, Forward, a reload or a shared link (POP) open the page
+  // uncommitted (seq 0 is never sent). `seq` makes every commit count once,
+  // even for the same text.
+  const [committed, setCommitted] = useState(() => ({
+    q, seq: navigationType === 'PUSH' && location.state?.commit != null ? 1 : 0,
+  }));
   useEffect(() => {
     if (urlQ === lastWrittenRef.current) return;
     lastWrittenRef.current = urlQ;
@@ -144,8 +155,11 @@ export default function SearchResults() {
       if (a.id === 'tickets') map[a.id] = true;
       else if (a.id === 'knowledge') map[a.id] = canViewOps(user, wsRole) && !isAgent && areas.knowledge !== false;
       else if (a.id === 'pages') map[a.id] = areas.pages !== false;
-      // Across workspaces each workspace's own switches apply on the server.
-      else map[a.id] = scope === 'all' ? true : areas[a.id] !== false;
+      // Across workspaces the cross-workspace areas (the server's
+      // conversations / tasks / similar) follow each workspace's own switch on
+      // the server; the others search this workspace only, so its switch
+      // decides here too (never asked, never shown and then withdrawn).
+      else map[a.id] = scope === 'all' && CROSS_WORKSPACE_AREAS.has(a.id) ? true : areas[a.id] !== false;
     }
     return map;
   }, [settings, user, wsRole, isAgent, scope]);
@@ -174,8 +188,9 @@ export default function SearchResults() {
   const area = visible.some((a) => a.id === sp.get('area')) ? sp.get('area') : 'all';
   const areaDef = visible.find((a) => a.id === area) || null;
   const paged = PAGED.has(area);
+  const notYet = (id) => q.length < TEXT_MIN_QUERY && TEXT_AREAS.has(id);
   const detail = useSearchArea({
-    area: paged ? area : 'tickets', q, scope, history, limit: PAGE_ROWS, ticketStatus: area === 'tickets' ? status : undefined, conversationSource: area === 'conversations' ? source : 'all', enabled: ready && paged,
+    area: paged ? area : 'tickets', q, scope, history, limit: PAGE_ROWS, ticketStatus: area === 'tickets' ? status : undefined, conversationSource: area === 'conversations' ? source : 'all', enabled: ready && paged && !notYet(area),
   });
   const openCount = useSearchArea({ area: 'tickets', q, scope, history, limit: 1, ticketStatus: 'open', enabled: ready && area === 'tickets' });
   const closedCount = useSearchArea({ area: 'tickets', q, scope, history, limit: 1, ticketStatus: 'closed', enabled: ready && area === 'tickets' });
@@ -211,7 +226,8 @@ export default function SearchResults() {
     navigate,
     switchWorkspace,
     from: `${location.pathname}${location.search}`,
-  }), [canOpenTechnician, currentWorkspace?.id, setParams, navigate, switchWorkspace, location.pathname, location.search]);
+    history,
+  }), [canOpenTechnician, currentWorkspace?.id, setParams, navigate, switchWorkspace, location.pathname, location.search, history]);
 
   // Cheap to rebuild; the keyboard keeps its highlight by row key, not identity.
   const blockRows = {};
@@ -244,10 +260,14 @@ export default function SearchResults() {
 
   // Every block stays mounted until the whole search has settled (an empty one
   // says so in one line); only then do empty areas fold into the line below.
+  // Areas not searched at this length (message text, meaning) get neither: one
+  // line says when they start.
+  const searched = visible.filter((a) => !notYet(a.id));
+  const waitingAreas = visible.filter((a) => notYet(a.id));
   const shownBlocks = settled
-    ? visible.filter((a) => (results[a.id].error || (a.id === 'similar' && results.similar.unavailable) || blockRows[a.id].length > 0))
-    : visible;
-  const emptyAreas = visible.filter((a) => !shownBlocks.includes(a));
+    ? searched.filter((a) => (results[a.id].error || (a.id === 'similar' && results.similar.unavailable) || blockRows[a.id].length > 0))
+    : searched;
+  const emptyAreas = searched.filter((a) => !shownBlocks.includes(a));
   const items = area === 'all' ? [...gotos, ...shownBlocks.flatMap((a) => blockRows[a.id])] : areaRows;
 
   const inputRef = useRef(null);
@@ -286,7 +306,9 @@ export default function SearchResults() {
 
   const navAreas = [
     { id: 'all', title: 'All results', short: 'All', countText: `${totalAll}${allCapped ? '+' : ''}`, loading: ready && !settled, empty: settled && totalAll === 0 },
-    ...visible.map((a) => ({ id: a.id, title: a.title, short: a.short, countText: countOf(a.id), loading: Boolean(results[a.id].loading), empty: !results[a.id].loading && totalOf(a.id) === 0 })),
+    ...visible.map((a) => (notYet(a.id)
+      ? { id: a.id, title: a.title, short: a.short, countText: '', note: FROM_3, loading: false, empty: true }
+      : { id: a.id, title: a.title, short: a.short, countText: countOf(a.id), loading: Boolean(results[a.id].loading), empty: !results[a.id].loading && totalOf(a.id) === 0 })),
   ];
   const noResults = settled && totalAll === 0 && !gotos.length && !visible.some((a) => results[a.id].error);
   const historyNote = history === 'all' ? 'in all history' : 'in open + last 12 months';
@@ -335,12 +357,12 @@ export default function SearchResults() {
                   area={areaDef}
                   items={areaRows}
                   q={q}
-                  countText={countLabel(paged ? detail.total : totalOf(area), paged ? detail.totalCapped : Boolean(results[area]?.totalCapped))}
+                  countText={notYet(area) ? '' : countLabel(paged ? detail.total : totalOf(area), paged ? detail.totalCapped : Boolean(results[area]?.totalCapped))}
                   scopeNote={area === 'tickets' || area === 'conversations' || area === 'similar' ? historyNote : ''}
                   loading={paged ? detail.loading : Boolean(results[area]?.loading)}
                   error={paged ? detail.error : results[area]?.error}
                   onRetry={paged ? detail.retry : results[area]?.retry}
-                  notice={area === 'similar' && results.similar.unavailable ? 'Similar meaning is unavailable right now.' : (area === 'similar' ? 'Matched by meaning, not by the words typed.' : null)}
+                  notice={notYet(area) ? `${areaDef.title} is searched ${FROM_3}.` : area === 'similar' && results.similar.unavailable ? 'Similar meaning is unavailable right now.' : (area === 'similar' ? 'Matched by meaning, not by the words typed.' : null)}
                   hasMore={paged ? detail.hasMore : area === 'pages' && pageMatches.length > pagesShown}
                   onMore={paged ? detail.loadMore : () => setPagesShown((n) => n + PAGE_ROWS)}
                   filters={area === 'tickets' ? {
@@ -351,7 +373,7 @@ export default function SearchResults() {
                   } : area === 'conversations' ? {
                     label: 'Where', value: source, onPick: (v) => setParams({ in: v === 'all' ? null : v, peek: null }), options: SOURCE_TABS,
                   } : null}
-                  action={area === 'tickets' ? { to: ticketsTextHref(q), label: 'Filter the Tickets list by this text' }
+                  action={area === 'tickets' ? { to: ticketsTextHref(q, { history }), label: 'Filter the Tickets list by this text' }
                     : area === 'knowledge' ? { to: '/knowledge', label: 'Open Knowledge library' } : null}
                   activeIndex={kb.activeIndex}
                   onFocusRow={kb.onFocusRow}
@@ -378,6 +400,9 @@ export default function SearchResults() {
                   showWorkspace={scope === 'all'}
                   settled={settled}
                   emptyAreas={emptyAreas}
+                  waitingAreas={waitingAreas}
+                  waitingNote={FROM_3}
+                  history={history}
                   recentOnly={history !== 'all'}
                   canWidenScope={canWidenScope && scope !== 'all'}
                   onAllHistory={() => setParams({ history: 'all' })}

@@ -6,8 +6,9 @@
  * switches first, then opens the ticket).
  *
  * ctx: { canOpenTechnician, currentWorkspaceId, peek(ticketId), navigate(path, opts),
- *        switchWorkspace(id, { landOn }), from }
+ *        switchWorkspace(id, { landOn }), from, history }
  */
+import { viewAllSearch } from '../tickets/TicketSearchBox';
 
 function openNewTab(href) {
   window.open(href, '_blank', 'noopener');
@@ -36,9 +37,14 @@ function ticketItem(kind, row, ticketId, ctx, keyPrefix) {
   };
 }
 
-/** The Tickets list filtered by a text, across every status (the count promised is all there). */
-export function ticketsTextHref(text) {
-  return `/tickets?q=${encodeURIComponent(text)}&status=any`;
+/**
+ * The Tickets list filtered by a text on the search's own scope: every status
+ * and the same created window the search counted (the last 12 months, or All
+ * time for `history: 'all'`) — so the person's stored list window (7 / 90 days)
+ * never hides rows the search promised.
+ */
+export function ticketsTextHref(text, { history } = {}) {
+  return `/tickets?${viewAllSearch(text, { allTime: history === 'all' })}`;
 }
 
 /** The results page for a text, on the scope the header dropdown showed ({ scope: 'all'|'ws', history: 'all'|'recent' }). */
@@ -110,7 +116,7 @@ export function itemsFor(areaId, rows, ctx) {
   case 'tasks':
     return list.map((task) => linkItem('task', task, `task-${task.id}`, `/tickets/${task.ticket?.id}?tab=tasks`, ctx));
   case 'departments':
-    return list.map((d) => linkItem('department', d, `d-${d.name}`, ticketsTextHref(d.name), ctx));
+    return list.map((d) => linkItem('department', d, `d-${d.name}`, ticketsTextHref(d.name, { history: ctx.history }), ctx));
   case 'pages':
     return list.map((p) => linkItem('page', p, `p-${p.id}`, p.path, ctx));
   default:

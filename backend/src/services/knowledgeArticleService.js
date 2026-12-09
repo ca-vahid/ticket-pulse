@@ -30,14 +30,14 @@ import logger from '../utils/logger.js';
 import { NotFoundError, ValidationError } from '../utils/errors.js';
 import { EMAIL_SANITIZE_OPTIONS } from './notificationWorkflowSignatureService.js';
 import { cosineSimilarity, embedQueryTexts, isEmbeddingConfigured } from './ticketEmbeddingService.js';
+import { containsWord } from '../utils/wordMatch.js';
+import { htmlToText, splitArticleSections } from '../utils/articleSections.js';
 
 // Typing the same query again (search page, dropdown) must not pay for a second
 // embedding: per (workspace, text), 10 minutes, 500 entries, oldest out first.
 const QUERY_VECTOR_TTL_MS = 10 * 60 * 1000;
 const QUERY_VECTOR_MAX = 500;
 const QUERY_VECTOR_CACHE = new Map();
-import { containsWord } from '../utils/wordMatch.js';
-import { htmlToText, splitArticleSections } from '../utils/articleSections.js';
 
 export const ARTICLE_STATUSES = Object.freeze(['draft', 'published', 'archived']);
 export const ARTICLE_SOURCES = Object.freeze(['tp', 'fs_solution', 'verified_ticket', 'confluence']);

@@ -97,6 +97,18 @@ describe('tickets paging', () => {
     expect(listTicketsMock.mock.calls[2][1].status).toBeUndefined();
   });
 
+  test('no "more" at the offset clamp: the next page would repeat this one', async () => {
+    listTicketsMock.mockResolvedValue({ items: Array.from({ length: 7 }, (_, i) => ticketRow(i + 1, '2026-12-01T00:00:00Z')), total: 200, totalCapped: true });
+    // 1000 rounds down to 994 (a multiple of 7); 994 + 7 is past the clamp.
+    const res = await globalSearchService.search(1, { q: 'vpn', types: 'tickets', offset: 1000, limit: 7 });
+    expect(listTicketsMock.mock.calls[0][1].page).toBe(994 / 7 + 1);
+    expect(res.hasMore.tickets).toBe(false);
+    // 950 + 50 lands exactly on the clamp: that next page is real.
+    listTicketsMock.mockResolvedValue({ items: Array.from({ length: 50 }, (_, i) => ticketRow(i + 1, '2026-12-01T00:00:00Z')), total: 200, totalCapped: true });
+    const ok = await globalSearchService.search(1, { q: 'vpn', types: 'tickets', offset: 950, limit: 50 });
+    expect(ok.hasMore.tickets).toBe(true);
+  });
+
   test('caps q at 200 chars', async () => {
     const res = await globalSearchService.search(1, { q: `${'a'.repeat(250)}`, types: 'tickets' });
     expect(res.query).toHaveLength(200);
@@ -109,11 +121,22 @@ describe('totals for tasks, agents and departments', () => {
     const task = (id) => ({ id, title: `Task ${id}`, status: 'open', dueAt: null, assignedTech: null, ticket: { id: 9, subject: 's', origin: 'ticketpulse', nativeNumber: 1, freshserviceTicketId: null } });
     prismaMock.ticketTask.findMany.mockResolvedValue(Array.from({ length: 7 }, (_, i) => task(i + 1)));
     prismaMock.ticketTask.count.mockResolvedValue(201);
-    const res = await globalSearchService.search(1, { q: 'toner', types: 'tasks' });
+    const res = await globalSearchService.search(1, { q: 'toner', types: 'tasks', offset: 0, limit: 7 });
     expect(prismaMock.ticketTask.count.mock.calls[0][0].take).toBe(201);
     expect(res.totals.tasks).toBe(200);
     expect(res.totalsCapped).toEqual({ tasks: true });
     expect(res.hasMore.tasks).toBe(true);
+  });
+
+  test('the dropdown (not paged) runs no count for tasks or agents', async () => {
+    const task = (id) => ({ id, title: `Task ${id}`, status: 'open', dueAt: null, assignedTech: null, ticket: { id: 9, subject: 's', origin: 'ticketpulse', nativeNumber: 1, freshserviceTicketId: null } });
+    prismaMock.ticketTask.findMany.mockResolvedValue(Array.from({ length: 7 }, (_, i) => task(i + 1)));
+    prismaMock.technician.findMany.mockResolvedValue(Array.from({ length: 7 }, (_, i) => ({ id: i + 1, name: `Agent ${i}`, email: null, photoUrl: null, location: null })));
+    const res = await globalSearchService.search(1, { q: 'toner', types: 'tasks,agents' });
+    expect(prismaMock.ticketTask.count).not.toHaveBeenCalled();
+    expect(prismaMock.technician.count).not.toHaveBeenCalled();
+    expect(res.sections.tasks).toHaveLength(7);
+    expect(res.sections.agents).toHaveLength(7);
   });
 
   test('tasks: offset becomes skip, a short page needs no count', async () => {
@@ -225,6 +248,12 @@ describe('conversations', () => {
     expect(all).toContain(DESCRIPTION_HALF);
   });
 
+  test('ties on rank and time end on ticket and entry ids, in the pick and the final order', () => {
+    const text = sqlText(buildConversationSql({ workspaceId: 1, q: 'password', offset: 25, limit: 25 })).replace(/\s+/g, ' ');
+    expect(text).toContain('SELECT * FROM visible ORDER BY rank DESC, occurred_at DESC, ticket_id DESC, entry_id DESC NULLS LAST LIMIT ?');
+    expect(text).toMatch(/ORDER BY th\.rank DESC, th\.occurred_at DESC, th\.ticket_id DESC, th\.entry_id DESC NULLS LAST\s*$/);
+  });
+
   test('search passes offset, limit and source to the query', async () => {
     await globalSearchService.search(1, { q: 'password', types: 'conversations', offset: 25, limit: 25, conversationSource: 'messages' });
     const sql = prismaMock.$queryRaw.mock.calls[0][0];
@@ -287,6 +316,23 @@ describe('across workspaces', () => {
   test('per-workspace fetch is capped at 100 rows', async () => {
     await globalSearchService.search(1, { q: 'vpn', types: 'tickets', workspaceIds: [1, 2], offset: 200, limit: 50 });
     for (const [, q] of listTicketsMock.mock.calls) expect(q.pageSize).toBe(100);
+  });
+
+  test('R1: paging across workspaces stops at the 100-row cap (no skipped rows behind "more")', async () => {
+    // 150 rows in each workspace, interleaved by time: the merged list has 300,
+    // but only its first 100 are exact (each workspace was cut at 100).
+    const many = (ws) => Array.from({ length: 150 }, (_, i) => ticketRow(ws * 1000 + i, new Date(Date.UTC(2026, 11, 1) - (i * 2 + ws) * 60_000).toISOString()));
+    const rowsOf = { 1: many(1), 2: many(2) };
+    listTicketsMock.mockImplementation(async (ws, query) => ({ items: rowsOf[ws].slice(0, query.pageSize), total: 150 }));
+    const before = await globalSearchService.search(1, { q: 'vpn', types: 'tickets', workspaceIds: [1, 2], offset: 50, limit: 25 });
+    expect(before.hasMore.tickets).toBe(true);
+    const last = await globalSearchService.search(1, { q: 'vpn', types: 'tickets', workspaceIds: [1, 2], offset: 75, limit: 25 });
+    expect(last.sections.tickets).toHaveLength(25);
+    expect(last.hasMore.tickets).toBe(false);
+    // A page that straddles the cap shows only the rows before it.
+    const straddle = await globalSearchService.search(1, { q: 'vpn', types: 'tickets', workspaceIds: [1, 2], offset: 98, limit: 7 });
+    expect(straddle.sections.tickets).toHaveLength(2);
+    expect(straddle.hasMore.tickets).toBe(false);
   });
 
   test('the dropdown call across workspaces keeps its old shape: 7 per workspace, up to 14', async () => {

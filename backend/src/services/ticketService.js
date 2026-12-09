@@ -90,12 +90,6 @@ export const NOT_GROUPED_COPY = Object.freeze({
   OR: [{ noiseRuleMatched: null }, { NOT: { noiseRuleMatched: { startsWith: 'Grouped:' } } }],
 });
 
-/**
- * The ticket-number clauses a search text stands for: "TP-1042" / "tp1042" →
- * the TP number; "1042", "#232558" → the TP number or the FreshService id (the
- * leading '#' people copy from FreshService must not defeat the match). [] when
- * the text is not a bare ticket number.
- */
 // The words of an in-app search: split on whitespace, punctuation trimmed off
 // the ends, empties dropped, deduped (case-insensitively), at most 8.
 function searchWords(q) {
@@ -112,6 +106,12 @@ function searchWords(q) {
   return out;
 }
 
+/**
+ * The ticket-number clauses a search text stands for: "TP-1042" / "tp1042" →
+ * the TP number; "1042", "#232558" → the TP number or the FreshService id (the
+ * leading '#' people copy from FreshService must not defeat the match). [] when
+ * the text is not a bare ticket number.
+ */
 export function ticketRefClauses(text) {
   const q = String(text ?? '').trim();
   // native_number is a 32-bit int: a longer number can only be a FreshService id.

@@ -202,6 +202,12 @@ describe('usageActionCapture', () => {
     expect(actionKeyFor('GET', '/api/search/')).toBe('GET /api/search/');
     expect(actionKeyFor('GET', '/api/tickets/')).toBeNull();
   });
+
+  test('search settings: reading them is not a search, saving them is a named action', () => {
+    expect(actionKeyFor('GET', '/api/search/settings')).toBeNull();
+    expect(actionKeyFor('PUT', '/api/search/settings')).toBe('PUT /api/search/settings');
+    expect(actionLabel('PUT /api/search/settings')).toBe('Search: save settings');
+  });
 });
 
 describe('recordSignIn', () => {

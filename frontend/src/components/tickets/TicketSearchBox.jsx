@@ -150,7 +150,7 @@ export default function TicketSearchBox({
   onOpenRequester,  // (requester) => navigate
   onOpenAgent,      // (agent) => navigate
   onOpenTask,       // (task) => navigate
-  onFilterDepartment, // (name) => list filter
+  onFilterDepartment, // (name, { allTime }) => the list filtered by the name, on the dropdown's scope
   placeholder = 'Search subject, requester, TP-1042 or #12345…',
   inputRef: externalRef = null,
   className = '',
@@ -369,7 +369,7 @@ export default function TicketSearchBox({
     }
     if (areaOn('requesters')) for (const r of (s.requesters || [])) out.push({ key: `r-${r.id}`, kind: 'requester', requester: r, run: () => { setRecent(rememberSearch(q)); onOpenRequester?.(r); setOpen(false); } });
     if (areaOn('agents')) for (const a of (s.agents || [])) out.push({ key: `a-${a.id}`, kind: 'agent', agent: a, run: () => { onOpenAgent?.(a); setOpen(false); } });
-    if (areaOn('departments')) for (const d of (s.departments || [])) out.push({ key: `d-${d.name}`, kind: 'department', department: d, run: () => { onFilterDepartment?.(d.name); setOpen(false); } });
+    if (areaOn('departments')) for (const d of (s.departments || [])) out.push({ key: `d-${d.name}`, kind: 'department', department: d, run: () => { onFilterDepartment?.(d.name, { allTime: allHistory }); setOpen(false); } });
     if (areaOn('tasks')) for (const task of (s.tasks || [])) out.push({ key: `k-${task.id}`, kind: 'task', task, run: () => { onOpenTask?.(task); setOpen(false); } });
     // Last, under every keyword section: meaning matches the keywords missed.
     // Appended after the other rows so their arrival (it is the slowest

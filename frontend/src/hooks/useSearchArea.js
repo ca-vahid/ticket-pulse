@@ -80,7 +80,8 @@ async function fetchPage({ source, area, apiType, q, scope, history, ticketStatu
  * - `loadMore()` fetches the next page (offset + limit) and APPENDS it to `rows`;
  *   each page is cached by its own offset. Any change of workspace, area, q,
  *   scope, history, status or limit resets paging back to `offset`.
- * - `hasMore`, `total` and `totalCapped` come from the latest loaded page.
+ * - `hasMore`, `total` and `totalCapped` come from the latest loaded page (an
+ *   empty later page keeps the previous page's total and totalCapped).
  */
 export function useSearchArea({
   area, q = '', scope, history, offset = 0, limit = 25, ticketStatus, conversationSource = 'all', commit, enabled = true,
@@ -104,6 +105,10 @@ export function useSearchArea({
   // `fresh()` drops expired entries, so any re-render after the TTL notices.
   let rows = [];
   let last = null;
+  // The count to show: the latest page's, except an empty later page (past the
+  // end: conversations read their count off the rows, so it comes back 0) —
+  // then the previous page's count stands.
+  let counted = null;
   let missingOffset = null;
   for (let i = 0; i <= n; i += 1) {
     const off = offset + i * limit;
@@ -111,6 +116,7 @@ export function useSearchArea({
     if (!hit) { if (missingOffset === null) missingOffset = off; continue; }
     rows = rows.concat(hit.rows);
     last = hit;
+    if (!counted || (hit.rows || []).length > 0) counted = hit;
   }
   const missingKey = active && missingOffset !== null ? pageKey(base, missingOffset) : null;
   const baseRef = useRef(base);
@@ -157,8 +163,8 @@ export function useSearchArea({
   const error = errState && errState.key === missingKey ? errState.error : null;
   return {
     rows,
-    total: last ? last.total : 0,
-    totalCapped: last ? last.totalCapped : false,
+    total: counted ? counted.total : 0,
+    totalCapped: counted ? counted.totalCapped : false,
     hasMore: last && !missingKey ? last.hasMore : false,
     loading: !!missingKey && !error,
     error,

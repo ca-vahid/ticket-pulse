@@ -16,20 +16,38 @@ export default function HeaderSearch({ className = '', inputRef = null }) {
   const navigate = useNavigate();
   const location = useLocation();
   const onQueue = /^\/tickets\/?$/.test(location.pathname);
-  const onSearchPage = /^\/search\/?$/.test(location.pathname);
-  const urlQ = (onQueue || onSearchPage) ? (new URLSearchParams(location.search).get('q') || '') : '';
+  // Only the queue's text is mirrored. The results page has its own box: a
+  // header copy of its text would run every search a second time (the box
+  // searches whenever its value changes), so on /search the header starts
+  // empty and is there for a new search.
+  const urlQ = onQueue ? (new URLSearchParams(location.search).get('q') || '') : '';
   const [value, setValue] = useState(urlQ);
-  // The queue's (or the results page's) own URL wins whenever it changes (a
-  // chip removed, a view picked, typing on the page).
+  // The queue's own URL wins whenever it changes (a chip removed, a view picked).
   useEffect(() => { setValue(urlQ); }, [urlQ]);
 
   // Enter opens the results page (Dec 2026) — a PUSH, so Back walks the
   // searches. `state.commit` lets a mounted /search count the same text again.
+  // The text moves into the page's box, so the header one empties.
   const seeAll = (q, opts) => {
     const text = String(q || '').trim();
-    if (text) navigate(searchPageHref(text, opts), { state: { commit: Date.now() } });
+    if (!text) return;
+    navigate(searchPageHref(text, opts), { state: { commit: Date.now() } });
+    setValue('');
   };
-  const applyQuery = (q) => seeAll(q, {});
+  const applyQuery = (q) => {
+    const text = String(q || '').trim();
+    // The × on the queue clears the queue's own text filter (as before the
+    // results page), in place.
+    if (!text && onQueue) {
+      const next = new URLSearchParams(location.search);
+      if (!next.has('q')) return;
+      next.delete('q');
+      next.delete('page');
+      navigate(`/tickets?${next.toString()}`, { replace: true });
+      return;
+    }
+    seeAll(text, {});
+  };
   const viewAll = (q, opts) => navigate(`/tickets?${viewAllSearch(q, opts)}`);
   const openTicket = (id, { newTab } = {}) => {
     const path = `/tickets/${id}`;
@@ -54,8 +72,8 @@ export default function HeaderSearch({ className = '', inputRef = null }) {
       onOpenRequester={(r) => navigate(`/requesters/${r.id}`, { state: { from: `${location.pathname}${location.search}` } })}
       onOpenAgent={(a) => navigate(`/technician/${a.id}`)}
       onOpenTask={(task) => { if (task?.ticket?.id) navigate(`/tickets/${task.ticket.id}?tab=tasks`); }}
-      // Same place as the page's "Filter the Tickets list by this text".
-      onFilterDepartment={(name) => navigate(ticketsTextHref(name))}
+      // Same place as the page's "Filter the Tickets list by this text", on the dropdown's scope.
+      onFilterDepartment={(name, opts) => navigate(ticketsTextHref(name, { history: opts?.allTime ? 'all' : 'recent' }))}
     />
   );
 }

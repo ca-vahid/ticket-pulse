@@ -2375,7 +2375,10 @@ export default function Tickets() {
                     onOpenRequester={(r) => navigate(`/requesters/${r.id}`, { state: { from: `${location.pathname}${location.search}` } })}
                     onOpenAgent={(a) => navigate(`/technician/${a.id}`)}
                     onOpenTask={(task) => { if (task?.ticket?.id) openTicket(`${task.ticket.id}?tab=tasks`); }}
-                    onFilterDepartment={(name) => { setSearch(name); setParams({ q: name }); }}
+                    // A department row lists every ticket mentioning it on the
+                    // dropdown's scope (all statuses, its created window) — the
+                    // same place the page and the header send it.
+                    onFilterDepartment={(name, opts) => { setSearch(name); setSearchParams(new URLSearchParams(viewAllSearch(name, opts))); }}
                   />
                   {/* View — two list densities plus the drag-drop board
                       (Open / Pending / Closed columns, QA 07-27 #3). Roomy was

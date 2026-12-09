@@ -7,7 +7,8 @@ import { Activity } from 'lucide-react';
  * sideways on its own (the page never does). Counts are plain text; an area
  * with nothing is dimmed but stays listed, so people learn it exists.
  *
- * areas: [{ id, title, short, countText, loading, empty }]
+ * areas: [{ id, title, short, countText, loading, empty, note? }] — `note`
+ * (e.g. "from 3 characters") stands in for the count of an area not searched.
  */
 /**
  * Arrow keys walk the areas while one has focus (↑/↓ in the list; ←/→ too on
@@ -48,7 +49,9 @@ export default function SearchAreaNav({ areas, active, hrefFor, desktop = true, 
                   }`}
                 >
                   <span>{a.short}</span>
-                  {a.loading ? <Activity className="h-3 w-3 animate-spin" aria-hidden="true" /> : <span className="tabular-nums text-muted-foreground">{a.countText}</span>}
+                  {a.note
+                    ? <span className="text-[11px] text-muted-foreground/75">{a.note}</span>
+                    : a.loading ? <Activity className="h-3 w-3 animate-spin" aria-hidden="true" /> : <span className="tabular-nums text-muted-foreground">{a.countText}</span>}
                 </Link>
               </li>
             );
@@ -73,8 +76,12 @@ export default function SearchAreaNav({ areas, active, hrefFor, desktop = true, 
                     : `${a.empty ? 'text-muted-foreground/60' : 'text-foreground/85'} hover:bg-muted/60 hover:text-foreground`
                 }`}
               >
-                <span>{a.title}</span>
-                {a.loading
+                {/* Not searched at this length: the note sits under the title, no count. */}
+                <span className="py-1.5">
+                  {a.title}
+                  {a.note && <span className="block text-[11px] font-normal text-muted-foreground/75">{a.note}</span>}
+                </span>
+                {a.note ? null : a.loading
                   ? <Activity className="h-3.5 w-3.5 animate-spin text-muted-foreground" aria-hidden="true" />
                   : <span className={`text-[12px] font-semibold tabular-nums ${on ? '' : 'text-muted-foreground'}`}>{a.countText}</span>}
               </Link>

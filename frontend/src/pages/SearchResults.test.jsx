@@ -101,6 +101,12 @@ function HeaderPush() {
   );
 }
 
+// Another page's header search handing a query to /search (a PUSH with state.commit).
+function HandOff({ to }) {
+  const navigate = useNavigate();
+  return <button type="button" onClick={() => navigate(to, { state: { commit: Date.now() } })}>Hand off</button>;
+}
+
 function renderPage(url = '/search?q=printer', { before = [] } = {}) {
   return render(
     <MemoryRouter initialEntries={[...before, url]} initialIndex={before.length}>
@@ -110,6 +116,20 @@ function renderPage(url = '/search?q=printer', { before = [] } = {}) {
       </Routes>
     </MemoryRouter>,
   );
+}
+
+/** /search opened the way the header opens it: from another page, a PUSH carrying state.commit. */
+function renderFromHeader(url = '/search?q=printer') {
+  const out = render(
+    <MemoryRouter initialEntries={['/dashboard']}>
+      <Routes>
+        <Route path="/search" element={<><SearchResults /><LocationProbe /><HeaderPush /></>} />
+        <Route path="*" element={<><LocationProbe /><HandOff to={url} /></>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Hand off' }));
+  return out;
 }
 
 // Highlighting splits a subject into marks, so rows are found by their whole text.
@@ -286,7 +306,7 @@ describe('SearchResults page', () => {
 
   test('Knowledge gap signal only for the committed query', async () => {
     const commits = (q) => apiMock.knowledgeAPI.search.mock.calls.filter(([text, o]) => text === q && o?.commit);
-    renderPage('/search?q=printer');
+    renderFromHeader('/search?q=printer');
     // Opened with a query (from the header): committed once.
     await waitFor(() => expect(commits('printer')).toHaveLength(1));
     expect(commits('printer')[0][1]).toEqual(expect.objectContaining({ from: 'search', commit: true }));
@@ -308,10 +328,30 @@ describe('SearchResults page', () => {
 
   test('Enter in the header with the identical query counts as a new commit', async () => {
     const commits = (q) => apiMock.knowledgeAPI.search.mock.calls.filter(([text, o]) => text === q && o?.commit);
-    renderPage('/search?q=printer');
+    renderFromHeader('/search?q=printer');
     await waitFor(() => expect(commits('printer')).toHaveLength(1));
     fireEvent.click(screen.getByRole('button', { name: 'Header search printer again' }));
     await waitFor(() => expect(commits('printer')).toHaveLength(2));
+  });
+
+  test('a shared link, a reload or Back (POP) is not a committed search', async () => {
+    const commits = (q) => apiMock.knowledgeAPI.search.mock.calls.filter(([text, o]) => text === q && o?.commit);
+    // Opened straight from an address (initial POP): the rows load, no gap signal.
+    renderPage('/search?q=printer');
+    await waitFor(() => expect(apiMock.knowledgeAPI.search).toHaveBeenCalledWith('printer', expect.anything()));
+    await waitFor(() => expect(apiMock.searchAPI.area).toHaveBeenCalled());
+    await new Promise((r) => { setTimeout(r, 50); });
+    expect(commits('printer')).toHaveLength(0);
+    // Enter on the page is a commit.
+    fireEvent.submit(screen.getByRole('searchbox', { name: 'Search' }).closest('form'));
+    await waitFor(() => expect(commits('printer')).toHaveLength(1));
+    // A new query from the header, then Back to this one: Back does not count again.
+    fireEvent.click(screen.getByRole('button', { name: 'Header search monitor' }));
+    await waitFor(() => expect(commits('monitor')).toHaveLength(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Browser back' }));
+    await waitFor(() => expect(screen.getByRole('searchbox', { name: 'Search' })).toHaveValue('printer'));
+    await new Promise((r) => { setTimeout(r, 50); });
+    expect(commits('printer')).toHaveLength(1);
   });
 
   test('blocks hold their place until the search settles; the Go to slot is reserved for Knowledge', async () => {
@@ -370,11 +410,61 @@ describe('SearchResults page', () => {
     await waitFor(() => expect(params().get('area')).toBe('conversations'));
   });
 
-  test('department rows open the Tickets list across every status', async () => {
+  test('department rows open the Tickets list across every status, on the search\'s created window', async () => {
     answer({ departments: section('departments', [{ name: 'Finance' }]) });
     renderPage('/search?q=finance');
     const row = await findRow(/Finance/);
-    expect(row).toHaveAttribute('href', '/tickets?q=Finance&status=any');
+    expect(row).toHaveAttribute('href', '/tickets?q=Finance&status=any&created=365d');
+    cleanup();
+
+    renderPage('/search?q=finance&history=all');
+    expect(await findRow(/Finance/)).toHaveAttribute('href', '/tickets?q=Finance&status=any&created=all');
+  });
+
+  test('"Filter the Tickets list by this text" carries the created window, so the stored list window never hides rows', async () => {
+    answer({ tickets: section('tickets', [ticket(101, 'Printer jam')]) });
+    renderPage('/search?q=printer&area=tickets');
+    expect(await screen.findByRole('link', { name: /Filter the Tickets list by this text/ })).toHaveAttribute('href', '/tickets?q=printer&status=any&created=365d');
+    cleanup();
+
+    renderPage('/search?q=printer&area=tickets&history=all');
+    expect(await screen.findByRole('link', { name: /Filter the Tickets list by this text/ })).toHaveAttribute('href', '/tickets?q=printer&status=any&created=all');
+  });
+
+  test('scope All: an area switched off here that searches only this workspace is never asked for', async () => {
+    apiMock.searchAPI.getSettings.mockResolvedValue({ success: true, data: { areas: { ...ALL_ON, requesters: false, agents: false, conversations: false }, defaultHistory: 'recent' } });
+    answer({ tickets: section('tickets', [ticket(101, 'Printer jam')]) });
+    renderPage('/search?q=printer&scope=all');
+    await findRow(/Printer jam/);
+    const asked = apiMock.searchAPI.area.mock.calls.map(([p]) => p.types);
+    expect(asked).not.toContain('requesters');
+    expect(asked).not.toContain('agents');
+    // Conversations run across workspaces: another workspace may allow them.
+    expect(asked).toContain('conversations');
+    const nav = screen.getByTestId('search-area-list');
+    expect(within(nav).queryByText('Requesters')).toBeNull();
+  });
+
+  test('a 2-character query lists message text and meaning as "from 3 characters", not as empty', async () => {
+    answer({ tickets: section('tickets', [ticket(101, 'PR approval stuck')]) });
+    renderPage('/search?q=pr');
+    await findRow(/approval stuck/);
+    const nav = screen.getByTestId('search-area-list');
+    const conv = within(nav).getByRole('link', { name: /In conversations/ });
+    expect(conv).toHaveTextContent('from 3 characters');
+    expect(within(nav).getByRole('link', { name: /Similar/ })).toHaveTextContent('from 3 characters');
+    expect(screen.queryByTestId('search-block-conversations')).toBeNull();
+    expect(screen.queryByTestId('search-block-similar')).toBeNull();
+    expect(screen.getByTestId('search-waiting-line')).toHaveTextContent(/In conversations and Similar meaning are searched from 3 characters/);
+    await waitFor(() => expect(screen.getByTestId('search-empty-line')).toBeInTheDocument());
+    expect(screen.getByTestId('search-empty-line')).not.toHaveTextContent(/conversations|Similar/);
+    expect(apiMock.searchAPI.area.mock.calls.some(([p]) => p.types === 'conversations' || p.types === 'similar')).toBe(false);
+
+    // The one-area view says the same, and asks nothing.
+    fireEvent.click(conv);
+    const view = await screen.findByTestId('search-area-conversations');
+    expect(view).toHaveTextContent('In conversations is searched from 3 characters.');
+    expect(apiMock.searchAPI.area.mock.calls.some(([p]) => p.types === 'conversations')).toBe(false);
   });
 
   test('an agent with an admin workspace role still gets plain agent rows unless granted', async () => {

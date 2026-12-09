@@ -554,9 +554,7 @@ const PREFERENCE_KEYS = new Set(['queue.columns', 'queue.columnWidths', 'queue.c
   // forgotten on reload.
   'composer.singleKeys', 'composer.sendStatus', 'composer.undoSend', 'composer.editor', 'composer.completion', 'composer.ai',
   // QA 11-12 #1: the morning held e-mail digest, per person per workspace ('off' = leave me out).
-  'mail.heldDigest',
-  // Search results page (Dec 2026): the last area and workspace scope the person used.
-  'ui.searchPage']);
+  'mail.heldDigest']);
 // Closed-vocabulary keys get a value validator (Phase DM-A: 'ui.theme' is one
 // of three strings — the cross-device seed for the theme choice).
 const PREFERENCE_VALIDATORS = {
@@ -586,11 +584,6 @@ const PREFERENCE_VALIDATORS = {
   'queue.createdWindow': (v) => ['7d', '30d', '90d', 'all'].includes(v),
   // The six quick filter cards or one slim line of counts (QA 10-21 #3).
   'queue.cards': (v) => ['cards', 'line'].includes(v),
-  // { area?: one area id or 'all', scope?: 'ws' | 'all' } — nothing else.
-  'ui.searchPage': (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
-    && Object.keys(v).every((k) => k === 'area' || k === 'scope')
-    && (v.area === undefined || ['all', 'tickets', 'conversations', 'similar', 'knowledge', 'requesters', 'agents', 'tasks', 'departments', 'pages'].includes(v.area))
-    && (v.scope === undefined || ['ws', 'all'].includes(v.scope)),
 };
 const PREFERENCE_VALUE_MAX_BYTES = 8 * 1024;
 

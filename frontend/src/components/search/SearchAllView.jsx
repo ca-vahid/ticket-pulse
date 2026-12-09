@@ -19,8 +19,9 @@ const FULL_WIDTH = new Set(['tickets', 'conversations', 'similar', 'knowledge'])
  */
 export default function SearchAllView({
   q, bandEntries, gotoCount, blocks, hrefFor, activeIndex, onFocusRow, showWorkspace,
-  settled, emptyAreas, recentOnly, canWidenScope, onAllHistory, onAllWorkspaces,
+  settled, emptyAreas, waitingAreas = [], waitingNote = '', history = 'recent', recentOnly, canWidenScope, onAllHistory, onAllWorkspaces,
 }) {
+  const titles = (list) => list.map((a) => a.title).join(', ').replace(/, ([^,]*)$/, ' and $1');
   let index = gotoCount;
   const block = ({ area: a, result: r, items, countText, hasAny }) => {
     const start = index;
@@ -57,8 +58,14 @@ export default function SearchAllView({
           <span>Nothing in {emptyAreas.map((a) => a.title).join(', ').replace(/, ([^,]*)$/, ' or $1')} for “{q}”.</span>
           {recentOnly && <button type="button" onClick={onAllHistory} className={LINK_TARGET}>Search all history</button>}
           {canWidenScope && <button type="button" onClick={onAllWorkspaces} className={LINK_TARGET}>Search all my workspaces</button>}
-          <Link to={ticketsTextHref(q)} className={LINK_TARGET}>Filter the Tickets list by this text</Link>
+          <Link to={ticketsTextHref(q, { history })} className={LINK_TARGET}>Filter the Tickets list by this text</Link>
         </div>
+      )}
+      {/* Not searched at this length — said once, never counted as empty. */}
+      {waitingAreas.length > 0 && (
+        <p data-testid="search-waiting-line" className="px-1 text-[13px] text-muted-foreground/75">
+          {titles(waitingAreas)} {waitingAreas.length === 1 ? 'is' : 'are'} searched {waitingNote}.
+        </p>
       )}
     </>
   );

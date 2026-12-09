@@ -77,8 +77,9 @@ class TicketFilterReliefService {
         where: await ticketService.buildListWhere(workspaceId, partial),
       });
 
-      // The text query alone — "everything that matches what you typed".
-      const textOnly = { ...(q ? { q } : {}) };
+      // The text query alone — "everything that matches what you typed",
+      // matched the same way the list matched it (word-by-word when qWords).
+      const textOnly = { ...(q ? { q } : {}), ...(query.qWords === true ? { qWords: true } : {}) };
 
       const [current, withoutFilters] = await Promise.all([
         countFor(query),

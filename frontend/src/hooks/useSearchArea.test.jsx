@@ -103,6 +103,21 @@ describe('useSearchArea', () => {
     expect(result.current.hasMore).toBe(false);
   });
 
+  test('a page past the end keeps the previous count (conversations read it off the rows)', async () => {
+    searchAPI.area.mockImplementation(({ offset }) => Promise.resolve(offset === 0
+      ? { success: true, data: { sections: { conversations: [{ id: 1 }, { id: 2 }] }, totals: { conversations: 200 }, totalsCapped: { conversations: true }, hasMore: { conversations: true } } }
+      : { success: true, data: { sections: { conversations: [] }, totals: { conversations: 0 }, totalsCapped: {}, hasMore: { conversations: false } } }));
+    const { result } = renderHook(() => useSearchArea({ area: 'conversations', q: 'printer', limit: 2 }));
+    await waitFor(() => expect(result.current.rows).toHaveLength(2));
+    act(() => { result.current.loadMore(); });
+    await waitFor(() => expect(searchAPI.area).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.rows).toHaveLength(2);
+    expect(result.current.total).toBe(200);
+    expect(result.current.totalCapped).toBe(true);
+    expect(result.current.hasMore).toBe(false);
+  });
+
   test('refetches after the TTL expires on a mounted hook', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
