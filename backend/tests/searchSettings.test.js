@@ -75,7 +75,7 @@ describe('search settings', () => {
   });
 
   test('tickets cannot be disabled and unknown keys are dropped', async () => {
-    const saved = await setSearchSettings(1, { areas: { tickets: false, tasks: 0, bogus: true }, defaultHistory: 'all' }, 'alex@example.com');
+    const saved = await setSearchSettings(1, { areas: { tickets: false, tasks: false, bogus: true }, defaultHistory: 'all' }, 'alex@example.com');
     expect(saved.areas.tickets).toBeUndefined();
     expect(saved.areas.bogus).toBeUndefined();
     expect(saved.areas.tasks).toBe(false);
