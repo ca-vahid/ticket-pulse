@@ -48,6 +48,22 @@ let trigramAvailable = null; // null = unknown, false = extension missing (check
 
 const SECTION_TAKE = 7;
 const MIN_QUERY_LENGTH = 2;
+const MAX_QUERY_LENGTH = 200;
+// R3: requesters are ranked in memory over this many candidates (page = a slice).
+const REQUESTER_CANDIDATES = 200;
+// listTickets' pageSize ceiling: across workspaces each one is asked for
+// offset + limit rows, never more than this (rows past it are not reachable).
+const ACROSS_FETCH_CAP = 100;
+
+const clampInt = (value, min, max, fallback) => {
+  const n = Math.floor(Number(value));
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+};
+const timeOf = (v) => { const t = new Date(v).getTime(); return Number.isFinite(t) ? t : 0; };
+// Cross-workspace merge orders (each ends on ids so a page boundary is stable).
+const byNewestTicket = (a, b) => (timeOf(b.createdAt) - timeOf(a.createdAt)) || (Number(b.id) - Number(a.id)) || (a.workspaceId - b.workspaceId);
+const byNewestId = (a, b) => (Number(b.id) - Number(a.id)) || (a.workspaceId - b.workspaceId);
+const byBestMatch = (a, b) => ((b.rank || 0) - (a.rank || 0)) || (timeOf(b.at) - timeOf(a.at)) || (Number(b.id) - Number(a.id)) || (a.workspaceId - b.workspaceId);
 // Perf Phase 1 (D3, 6 Dec 2026): message-text search only from 3 characters —
 // two letters match half the conversations and say nothing.
 export const CONVERSATION_MIN_LENGTH = 3;
@@ -175,13 +191,15 @@ export async function descriptionSearchTableOn(now = Date.now()) {
 }
 
 /** Raw conversation-search rows → the section's { total, totalCapped?, rows } (same for both queries). */
-function shapeConversationRows(rows) {
+function shapeConversationRows(rows, { keepRank = false } = {}) {
   const counted = rows.length ? Number(rows[0].total) : 0;
   const total = Math.min(counted, COUNT_CAP);
   return {
     total,
     ...(counted > COUNT_CAP ? { totalCapped: true } : {}),
     rows: rows.map((r) => ({
+      // Only for the cross-workspace merge, which strips it again.
+      ...(keepRank ? { rank: Number(r.rank) } : {}),
       id: r.entry_id === null ? `t-${r.ticket_id}` : Number(r.entry_id),
       entryId: r.entry_id === null ? null : Number(r.entry_id),
       ticketId: Number(r.ticket_id),
@@ -204,14 +222,36 @@ function shapeConversationRows(rows) {
  * falls back to the canonical names; the catch is belt and braces.
  */
 async function conversationWindow(workspaceId) {
-  let openNames;
-  try {
-    openNames = await statusService.statusNamesForBase(workspaceId, ['Open', 'Pending']);
-  } catch {
-    openNames = null;
+  return { start: createdWindowStart(RECENT_HISTORY_WINDOW), openNames: await statusNamesFor(workspaceId, 'open') };
+}
+
+/**
+ * { total, totalCapped? } for a page of `rowsLength` rows. A short page is the
+ * end of the list, so the total is exact without counting; a full page asks
+ * `countFn` for a count read to at most COUNT_CAP + 1 (no count function, or a
+ * failing one, leaves the floor "at least what was seen").
+ */
+async function pagedTotal(rowsLength, { offset, limit }, countFn) {
+  let counted = offset + rowsLength;
+  if (rowsLength >= limit) {
+    try {
+      const n = Number(await countFn());
+      if (Number.isFinite(n)) counted = Math.max(counted, n);
+    } catch { /* the floor stands */ }
   }
-  if (!Array.isArray(openNames) || !openNames.length) openNames = ['Open', 'Pending'];
-  return { start: createdWindowStart(RECENT_HISTORY_WINDOW), openNames };
+  return counted > COUNT_CAP ? { total: COUNT_CAP, totalCapped: true } : { total: counted };
+}
+
+/** The workspace's status names for "open" (Open + Pending bases) or "closed" (Resolved + Closed); canonical names when the registry fails. */
+async function statusNamesFor(workspaceId, which) {
+  const bases = which === 'closed' ? ['Resolved', 'Closed'] : ['Open', 'Pending'];
+  let names;
+  try {
+    names = await statusService.statusNamesForBase(workspaceId, bases);
+  } catch {
+    names = null;
+  }
+  return Array.isArray(names) && names.length ? names : bases;
 }
 
 /**
@@ -260,6 +300,7 @@ async function conversationWindow(workspaceId) {
  */
 export function buildConversationSql({
   workspaceId, q, recent = null, source = 'entries', descriptionSource = 'tickets',
+  offset = 0, limit = SECTION_TAKE, conversationSource = 'all',
 }) {
   const tsq = Prisma.sql`plainto_tsquery('english', ${q})`;
   const hasOpen = Boolean(recent?.openNames?.length);
@@ -309,11 +350,16 @@ export function buildConversationSql({
   // Postgres materialises it once for both the top-7 pick and the count.
   // A person's request that grouping combined into another ticket stays
   // findable by its words (QA 11-09 #5); alert repeats and noise do not.
+  // conversationSource narrows the UNION to one half (the results page's
+  // "Messages" / "Descriptions" filter); 'all' keeps both.
+  let allHits = Prisma.sql`${messageHits}
+          UNION ALL
+          ${descriptionHits}`;
+  if (conversationSource === 'messages') allHits = messageHits;
+  else if (conversationSource === 'descriptions') allHits = descriptionHits;
   return Prisma.sql`
         WITH hits AS (
-          ${messageHits}
-          UNION ALL
-          ${descriptionHits}
+          ${allHits}
         ),
         visible AS (
           SELECT h.entry_id, h.ticket_id, h.occurred_at, h.rank
@@ -321,7 +367,7 @@ export function buildConversationSql({
           WHERE (t.is_noise = false OR t.noise_rule_matched LIKE 'Grouped: same request%')
         ),
         top_hits AS (
-          SELECT * FROM visible ORDER BY rank DESC, occurred_at DESC LIMIT ${SECTION_TAKE}
+          SELECT * FROM visible ORDER BY rank DESC, occurred_at DESC LIMIT ${limit} ${offset > 0 ? Prisma.sql`OFFSET ${offset}` : Prisma.empty}
         )
         SELECT th.entry_id, th.ticket_id, e.actor_name, th.occurred_at,
                CASE WHEN th.entry_id IS NULL THEN 'description' ELSE e.event_type END AS event_type,
@@ -362,14 +408,29 @@ class GlobalSearchService {
    *   scope switch) runs the ticket / conversation / task sections across every
    *   workspace the caller may see, tagging rows with their workspace.
    */
-  async search(workspaceId, { q, types, workspaceIds = null, history = 'recent', userKey = null } = {}) {
-    const query = String(q || '').trim();
+  async search(workspaceId, {
+    q, types, workspaceIds = null, history = 'recent', userKey = null,
+    offset, limit, ticketStatus = 'any', conversationSource = 'all',
+  } = {}) {
+    // q is cut at 200 characters: nobody searches for more, and it bounds the SQL.
+    const query = String(q || '').trim().slice(0, MAX_QUERY_LENGTH);
     const wanted = parseSearchTypes(types);
     const sections = {};
     for (const section of wanted) sections[section] = [];
     const allHistory = String(history || '') === 'all';
     const scopeInfo = { history: allHistory ? 'all' : 'recent' };
-    if (query.length < MIN_QUERY_LENGTH) return { query, sections, totals: {}, totalsCapped: {}, ...scopeInfo };
+    if (query.length < MIN_QUERY_LENGTH) return { query, sections, totals: {}, totalsCapped: {}, hasMore: {}, ...scopeInfo };
+
+    // Paging: limit 1..50 (default 7, the dropdown), offset 0..1000 rounded down
+    // to a multiple of the limit (the ticket list pages by page number).
+    // `paged` = the caller asked for a page; the dropdown sends neither and
+    // keeps its exact old behaviour.
+    const paged = offset !== undefined || limit !== undefined;
+    const take = clampInt(limit, 1, 50, SECTION_TAKE);
+    const skip = clampInt(offset, 0, 1000, 0) - (clampInt(offset, 0, 1000, 0) % take);
+    const status = ['open', 'closed'].includes(ticketStatus) ? ticketStatus : 'any';
+    const source = ['messages', 'descriptions'].includes(conversationSource) ? conversationSource : 'all';
+    const page = { offset: skip, limit: take, paged };
 
     const scopes = Array.isArray(workspaceIds) && workspaceIds.length ? [...new Set(workspaceIds.map(Number).filter(Number.isFinite))] : null;
     const across = scopes && (scopes.length > 1 || scopes[0] !== Number(workspaceId));
@@ -378,37 +439,47 @@ class GlobalSearchService {
     let requesterIdsPromise = null;
     const searchedWorkspaces = across ? scopes : [Number(workspaceId)];
     const requesterIds = () => { requesterIdsPromise ||= this._matchingRequesterIds(query, searchedWorkspaces); return requesterIdsPromise; };
-    const ticketOpts = { allHistory, requesterIds };
+    const ticketOpts = { allHistory, requesterIds, ticketStatus: status };
+    // Every runner returns { rows, total, totalCapped?, hasMore? }.
     const runners = {
-      tickets: () => (across ? this._acrossWorkspaces(scopes, (ws) => this._tickets(ws, query, ticketOpts)) : this._tickets(workspaceId, query, ticketOpts)),
-      tasks: () => (across ? this._acrossWorkspaces(scopes, (ws) => this._tasks(ws, query)) : this._tasks(workspaceId, query)),
-      agents: () => this._agents(workspaceId, query),
-      requesters: () => this._requesters(query, workspaceId),
-      departments: () => this._departments(workspaceId, query),
+      tickets: () => (across
+        ? this._acrossWorkspaces(scopes, (ws, p) => this._tickets(ws, query, { ...ticketOpts, ...p }), { ...page, sortKey: byNewestTicket })
+        : this._tickets(workspaceId, query, { ...ticketOpts, offset: skip, limit: take })),
+      tasks: () => (across
+        ? this._acrossWorkspaces(scopes, (ws, p) => this._tasks(ws, query, p), { ...page, sortKey: byNewestId })
+        : this._tasks(workspaceId, query, { offset: skip, limit: take })),
+      agents: () => this._agents(workspaceId, query, { offset: skip, limit: take }),
+      requesters: () => this._requesters(query, workspaceId, { offset: skip, limit: take, paged }),
+      departments: () => this._departments(workspaceId, query, { offset: skip, limit: take }),
       // D3: no message-text search under 3 characters.
       conversations: () => {
         if (query.length < CONVERSATION_MIN_LENGTH) return { rows: [], total: 0 };
-        const opts = { allHistory };
-        return across ? this._acrossWorkspaces(scopes, (ws) => this._conversations(ws, query, opts)) : this._conversations(workspaceId, query, opts);
+        const opts = { allHistory, conversationSource: source };
+        return across
+          ? this._acrossWorkspaces(scopes, (ws, p) => this._conversations(ws, query, { ...opts, ...p, keepRank: true }), { ...page, sortKey: byBestMatch })
+          : this._conversations(workspaceId, query, { ...opts, offset: skip, limit: take });
       },
+      // Similar meaning ignores offset/limit: one list of up to 25 candidates.
       similar: () => this._similar(workspaceId, query, { allHistory, workspaceIds: across ? scopes : null, userKey }),
     };
     const results = await Promise.all(wanted.map((section) => runners[section]()));
     const totals = {};
     const totalsCapped = {};
+    const hasMore = {};
     const unavailable = {};
     wanted.forEach((section, i) => {
-      const r = results[i];
-      // Sections may return { rows, total } (tickets) or a bare array.
-      if (r && !Array.isArray(r) && Array.isArray(r.rows)) {
-        sections[section] = r.rows;
-        totals[section] = r.total;
-        // The count stopped at COUNT_CAP: the UI reads it as "200+".
-        if (r.totalCapped) totalsCapped[section] = true;
-        if (r.unavailable) unavailable[section] = true;
-      } else sections[section] = r;
+      const r = results[i] || {};
+      const rows = Array.isArray(r.rows) ? r.rows : [];
+      sections[section] = rows;
+      totals[section] = Number.isFinite(Number(r.total)) ? Number(r.total) : rows.length;
+      // The count stopped at COUNT_CAP: the UI reads it as "200+".
+      if (r.totalCapped) totalsCapped[section] = true;
+      if (r.unavailable) unavailable[section] = true;
+      if (section === 'similar') hasMore[section] = false;
+      else if (typeof r.hasMore === 'boolean') hasMore[section] = r.hasMore;
+      else hasMore[section] = skip + rows.length < totals[section] || (Boolean(r.totalCapped) && rows.length >= take);
     });
-    return { query, sections, totals, totalsCapped, ...(Object.keys(unavailable).length ? { unavailable } : {}), ...scopeInfo };
+    return { query, sections, totals, totalsCapped, hasMore, ...(Object.keys(unavailable).length ? { unavailable } : {}), ...scopeInfo };
   }
 
   /**
@@ -445,21 +516,33 @@ class GlobalSearchService {
   }
 
   /** Run a per-workspace section across several workspaces; rows carry workspaceId/workspaceName. */
-  async _acrossWorkspaces(workspaceIds, run) {
+  async _acrossWorkspaces(workspaceIds, run, { offset = 0, limit = SECTION_TAKE, sortKey = null, paged = false } = {}) {
     const names = new Map((await prisma.workspace.findMany({ where: { id: { in: workspaceIds } }, select: { id: true, name: true } }).catch(() => [])).map((w) => [w.id, w.name]));
+    // Paged: every workspace gives its first offset + limit rows (R1: at most
+    // ACROSS_FETCH_CAP), merged in one order, then sliced — so pages neither
+    // repeat nor skip rows. Not paged (the dropdown): SECTION_TAKE per
+    // workspace, kept in workspace order, at most twice SECTION_TAKE in all.
+    const fetchLimit = paged ? Math.min(offset + limit, ACROSS_FETCH_CAP) : limit;
     const results = await Promise.all(workspaceIds.map(async (ws) => {
-      try { return [ws, await run(ws)]; } catch { return [ws, []]; }
+      try { return [ws, await run(ws, { offset: 0, limit: fetchLimit })]; } catch { return [ws, { rows: [], total: 0 }]; }
     }));
-    let rows = []; let total = 0; let hasTotal = false; let totalCapped = false;
+    let rows = []; let total = 0; let totalCapped = false;
     for (const [ws, r] of results) {
-      const list = Array.isArray(r) ? r : (r?.rows || []);
-      if (r && !Array.isArray(r) && Number.isFinite(r.total)) { total += r.total; hasTotal = true; }
+      total += Number.isFinite(r?.total) ? r.total : (r?.rows || []).length;
       if (r?.totalCapped) totalCapped = true;
-      rows.push(...list.map((row) => ({ ...row, workspaceId: ws, workspaceName: names.get(ws) || null })));
+      rows.push(...(r?.rows || []).map((row) => ({ ...row, workspaceId: ws, workspaceName: names.get(ws) || null })));
     }
-    rows = rows.slice(0, SECTION_TAKE * 2);
-    if (!hasTotal) return rows;
-    return totalCapped ? { rows, total, totalCapped } : { rows, total };
+    // The merge key (rank) is not part of the response.
+    const withoutRank = (list) => list.map((row) => { const copy = { ...row }; delete copy.rank; return copy; });
+    if (!paged) {
+      rows = withoutRank(rows.slice(0, SECTION_TAKE * 2));
+      return totalCapped ? { rows, total, totalCapped } : { rows, total };
+    }
+    if (sortKey) rows.sort(sortKey);
+    const hasMore = rows.length > offset + limit;
+    rows = withoutRank(rows.slice(offset, offset + limit));
+    if (total > COUNT_CAP) { total = COUNT_CAP; totalCapped = true; }
+    return { rows, total, hasMore, ...(totalCapped ? { totalCapped: true } : {}) };
   }
 
   /**
@@ -480,10 +563,13 @@ class GlobalSearchService {
    * index is valid (each half decides on its own index). If the query using
    * either table fails, the old query (both halves re-parsing) answers.
    */
-  async _conversations(workspaceId, q, { allHistory = false } = {}) {
+  async _conversations(workspaceId, q, {
+    allHistory = false, offset = 0, limit = SECTION_TAKE, conversationSource = 'all', keepRank = false,
+  } = {}) {
     if (typeof prisma.$queryRaw !== 'function') return { rows: [], total: 0 };
     const recent = allHistory ? null : await conversationWindow(workspaceId);
     const tables = await searchTablesOn();
+    const paging = { offset, limit, conversationSource };
     if (tables.messages || tables.descriptions) {
       try {
         return shapeConversationRows(await prisma.$queryRaw(buildConversationSql({
@@ -492,7 +578,8 @@ class GlobalSearchService {
           recent,
           source: tables.messages ? 'table' : 'entries',
           descriptionSource: tables.descriptions ? 'table' : 'tickets',
-        })));
+          ...paging,
+        })), { keepRank });
       } catch (err) {
         // One line a minute at most: the header search runs on every pause in typing.
         if (Date.now() - lastThreadSearchWarnAt > 60_000) {
@@ -503,7 +590,7 @@ class GlobalSearchService {
       }
     }
     try {
-      return shapeConversationRows(await prisma.$queryRaw(buildConversationSql({ workspaceId, q, recent, source: 'entries', descriptionSource: 'tickets' })));
+      return shapeConversationRows(await prisma.$queryRaw(buildConversationSql({ workspaceId, q, recent, source: 'entries', descriptionSource: 'tickets', ...paging })), { keepRank });
     } catch (err) {
       // Index/extension not there yet, or a query the parser rejects — the
       // section is empty rather than the whole search failing.
@@ -531,13 +618,13 @@ class GlobalSearchService {
    * Search v3 — trigram similarity fallback for people. Only runs when the
    * exact "contains" match found nothing; a missing extension turns it off.
    */
-  async _fuzzyPeople(table, q, extraWhere = '') {
+  async _fuzzyPeople(table, q, extraWhere = '', limit = SECTION_TAKE) {
     if (trigramAvailable === false || typeof prisma.$queryRawUnsafe !== 'function') return [];
     try {
       const sql = `SELECT id, name, email, similarity(lower(name), lower($1)) AS sim FROM ${table}
         WHERE ${extraWhere ? `${extraWhere} AND ` : ''}(lower(name) % lower($1) OR lower(coalesce(email, '')) % lower($1))
           AND similarity(lower(name), lower($1)) >= ${FUZZY_MIN_SIMILARITY}
-        ORDER BY sim DESC LIMIT ${SECTION_TAKE}`;
+        ORDER BY sim DESC LIMIT ${Number(limit)}`;
       const rows = await prisma.$queryRawUnsafe(sql, q);
       trigramAvailable = true;
       return rows;
@@ -552,7 +639,9 @@ class GlobalSearchService {
    * Search v2 (16 Sep 2026): rows carry status / priority / assignee / date
    * for the richer dropdown, and `total` feeds "View all (N)".
    */
-  async _tickets(workspaceId, q, { allHistory = false, requesterIds = null } = {}) {
+  async _tickets(workspaceId, q, {
+    allHistory = false, requesterIds = null, offset = 0, limit = SECTION_TAKE, ticketStatus = 'any',
+  } = {}) {
     // QA 11-09 #5: "TP-11639" must find TP-11639 even when grouping closed it
     // into another ticket (a grouped copy carries is_noise) — exactRefAnyState
     // lets a bare ticket number past the noise / Deleted / window defaults.
@@ -562,8 +651,10 @@ class GlobalSearchService {
     // role differs, so no single actor would be right here anyway.
     // Perf Phase 1: open work + the last 12 months unless "Search all
     // history" (D1); requester match by pre-resolved ids; count capped.
-    const query = { q, pageSize: SECTION_TAKE, exactRefAnyState: true };
+    const query = { q, pageSize: limit, exactRefAnyState: true };
+    if (offset > 0) query.page = Math.floor(offset / limit) + 1;
     if (!allHistory) query.createdWithin = RECENT_HISTORY_WINDOW;
+    if (ticketStatus !== 'any') query.status = await statusNamesFor(workspaceId, ticketStatus);
     const people = typeof requesterIds === 'function' ? await requesterIds() : await this._matchingRequesterIds(q, [workspaceId]);
     const { items, total, totalCapped: countCapped } = await ticketService.listTickets(workspaceId, query, { qRequesterIds: people.ids, countCap: COUNT_CAP });
     // More matching people than the cap: some of their tickets were left out, so the count is a floor.
@@ -588,14 +679,15 @@ class GlobalSearchService {
     };
   }
 
-  async _tasks(workspaceId, q) {
-    const rows = await prisma.ticketTask.findMany({
-      where: {
-        workspaceId,
-        title: { contains: q, mode: 'insensitive' },
-        // Redundant with the denormalized column by design (see module doc).
-        ticket: { is: { workspaceId } },
-      },
+  async _tasks(workspaceId, q, { offset = 0, limit = SECTION_TAKE } = {}) {
+    const where = {
+      workspaceId,
+      title: { contains: q, mode: 'insensitive' },
+      // Redundant with the denormalized column by design (see module doc).
+      ticket: { is: { workspaceId } },
+    };
+    const found = await prisma.ticketTask.findMany({
+      where,
       select: {
         id: true, title: true, status: true, dueAt: true,
         assignedTech: { select: { id: true, name: true } },
@@ -607,9 +699,10 @@ class GlobalSearchService {
         },
       },
       orderBy: { id: 'desc' },
-      take: SECTION_TAKE,
+      take: limit,
+      ...(offset > 0 ? { skip: offset } : {}),
     });
-    return rows.map((task) => ({
+    const rows = found.map((task) => ({
       id: task.id,
       title: task.title,
       status: task.status,
@@ -621,33 +714,39 @@ class GlobalSearchService {
         subject: task.ticket.subject,
       },
     }));
+    return { rows, ...(await pagedTotal(rows.length, { offset, limit }, () => prisma.ticketTask.count?.({ where, take: COUNT_CAP + 1 }))) };
   }
 
-  async _agents(workspaceId, q) {
+  async _agents(workspaceId, q, { offset = 0, limit = SECTION_TAKE } = {}) {
+    const where = {
+      workspaceId,
+      isActive: true,
+      OR: [
+        { name: { contains: q, mode: 'insensitive' } },
+        { email: { contains: q, mode: 'insensitive' } },
+      ],
+    };
     const rows = await prisma.technician.findMany({
-      where: {
-        workspaceId,
-        isActive: true,
-        OR: [
-          { name: { contains: q, mode: 'insensitive' } },
-          { email: { contains: q, mode: 'insensitive' } },
-        ],
-      },
+      where,
       select: { id: true, name: true, email: true, photoUrl: true, location: true },
       orderBy: { name: 'asc' },
-      take: SECTION_TAKE,
+      take: limit,
+      ...(offset > 0 ? { skip: offset } : {}),
     });
-    if (rows.length === 0 && q.length >= 3) {
-      const fuzzy = await this._fuzzyPeople('technicians', q, `workspace_id = ${Number(workspaceId)} AND is_active = true`);
+    // Fuzzy only on the first page: a later page with no rows just means the exact matches ran out.
+    if (rows.length === 0 && offset === 0 && q.length >= 3) {
+      const fuzzy = await this._fuzzyPeople('technicians', q, `workspace_id = ${Number(workspaceId)} AND is_active = true`, limit);
       if (fuzzy.length) {
         const full = await prisma.technician.findMany({ where: { id: { in: fuzzy.map((f) => Number(f.id)) } }, select: { id: true, name: true, email: true, photoUrl: true, location: true } });
         const order = new Map(fuzzy.map((f, i) => [Number(f.id), i]));
-        return full.sort((a, b) => order.get(a.id) - order.get(b.id)).map((t) => ({ id: t.id, name: t.name, email: t.email, photoUrl: t.photoUrl || null, location: t.location || null, fuzzy: true }));
+        const fuzzyRows = full.sort((a, b) => order.get(a.id) - order.get(b.id)).map((t) => ({ id: t.id, name: t.name, email: t.email, photoUrl: t.photoUrl || null, location: t.location || null, fuzzy: true }));
+        return { rows: fuzzyRows, total: fuzzyRows.length };
       }
     }
-    return rows.map((t) => ({
+    const shaped = rows.map((t) => ({
       id: t.id, name: t.name, email: t.email, photoUrl: t.photoUrl || null, location: t.location || null,
     }));
+    return { rows: shaped, ...(await pagedTotal(shaped.length, { offset, limit }, () => prisma.technician.count?.({ where, take: COUNT_CAP + 1 }))) };
   }
 
   /**
@@ -656,7 +755,11 @@ class GlobalSearchService {
    * each row carries the person's ticket count in this workspace (people with
    * history first — that is who the agent is usually looking for).
    */
-  async _requesters(q, workspaceId = null) {
+  async _requesters(q, workspaceId = null, { offset = 0, limit = SECTION_TAKE, paged = false } = {}) {
+    // Ranking is in memory (name-prefix, then ticket count), so a page is a slice
+    // of up to REQUESTER_CANDIDATES ranked candidates. The dropdown keeps its
+    // small over-fetch (3 pages' worth of the first alphabetical matches).
+    const candidateTake = paged ? REQUESTER_CANDIDATES : SECTION_TAKE * 3;
     let rows = await prisma.requester.findMany({
       where: {
         isActive: true,
@@ -667,11 +770,11 @@ class GlobalSearchService {
       },
       select: { id: true, name: true, email: true, department: true, entraDepartment: true, entraCity: true, entraOfficeLocation: true, jobTitle: true, entraJobTitle: true },
       orderBy: { name: 'asc' },
-      take: SECTION_TAKE * 3,
+      take: candidateTake,
     });
     let fuzzyIds = null;
     if (rows.length === 0 && q.length >= 3) {
-      const fuzzy = await this._fuzzyPeople('requesters', q, 'is_active = true');
+      const fuzzy = await this._fuzzyPeople('requesters', q, 'is_active = true', paged ? REQUESTER_CANDIDATES : SECTION_TAKE);
       if (fuzzy.length) {
         fuzzyIds = new Map(fuzzy.map((f, i) => [Number(f.id), i]));
         rows = await prisma.requester.findMany({ where: { id: { in: [...fuzzyIds.keys()] } }, select: { id: true, name: true, email: true, department: true, entraDepartment: true, entraCity: true, entraOfficeLocation: true, jobTitle: true, entraJobTitle: true } });
@@ -701,7 +804,7 @@ class GlobalSearchService {
     // FreshService office (a city here), so it no longer stands in for the
     // department; the job class from Entra does, without its level.
     const departmentMap = await getDepartmentMap();
-    return rows
+    const ranked = rows
       .map((r) => ({
         id: r.id,
         name: r.name,
@@ -712,20 +815,27 @@ class GlobalSearchService {
         ticketCount: counts.get(r.id) || 0,
         ...(fuzzyIds ? { fuzzy: true } : {}),
       }))
-      .sort((a, b) => (rank(a) - rank(b)) || (b.ticketCount - a.ticketCount) || String(a.name || '').localeCompare(String(b.name || '')))
-      .slice(0, SECTION_TAKE);
+      .sort((a, b) => (rank(a) - rank(b)) || (b.ticketCount - a.ticketCount) || String(a.name || '').localeCompare(String(b.name || '')));
+    // The total is the candidate count; at the candidate cap it is a floor ("200+").
+    return {
+      rows: ranked.slice(offset, offset + limit),
+      total: ranked.length,
+      ...(paged && ranked.length >= REQUESTER_CANDIDATES ? { totalCapped: true } : {}),
+    };
   }
 
-  async _departments(workspaceId, q) {
+  async _departments(workspaceId, q, { offset = 0, limit = SECTION_TAKE } = {}) {
     // Perf Phase 1: each keystroke used to scan the workspace's tickets twice
     // (EXISTS per requester, per column). The distinct list is small and
     // changes slowly, so it is loaded once per workspace (5 min) and filtered here.
     const names = await this._departmentNames(workspaceId);
     const lq = q.toLowerCase();
-    return names
-      .filter((name) => name.toLowerCase().includes(lq))
-      .slice(0, SECTION_TAKE)
-      .map((name) => ({ name }));
+    const matching = names.filter((name) => name.toLowerCase().includes(lq));
+    return {
+      rows: matching.slice(offset, offset + limit).map((name) => ({ name })),
+      total: Math.min(matching.length, COUNT_CAP),
+      ...(matching.length > COUNT_CAP ? { totalCapped: true } : {}),
+    };
   }
 
   /** Every distinct department name of requesters with a ticket here, sorted. Cached per workspace. */

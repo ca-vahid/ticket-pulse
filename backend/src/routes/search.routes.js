@@ -60,11 +60,26 @@ router.get('/', asyncHandler(async (req, res) => {
   }
   // Perf Phase 1 (D1): tickets default to open work + the last 12 months;
   // ?history=all is the results panel's "Search all history".
+  // Results page paging: ?offset= (0..1000), ?limit= (1..50), ?ticketStatus=
+  // open|closed|any. Sent only when present — the header dropdown sends none of
+  // them and keeps its exact old behaviour. q is cut at 200 characters.
+  const clamp = (raw, min, max) => {
+    const n = Math.floor(Number(raw));
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : undefined;
+  };
+  const offset = req.query.offset === undefined ? undefined : clamp(req.query.offset, 0, 1000);
+  const limit = req.query.limit === undefined ? undefined : clamp(req.query.limit, 1, 50);
+  const ticketStatus = ['open', 'closed'].includes(String(req.query.ticketStatus || '')) ? String(req.query.ticketStatus) : undefined;
+  const conversationSource = ['messages', 'descriptions'].includes(String(req.query.conversationSource || '')) ? String(req.query.conversationSource) : undefined;
   const result = await globalSearchService.search(req.workspaceId, {
-    q: req.query.q,
+    q: String(req.query.q ?? '').trim().slice(0, 200),
     types: req.query.types,
     history: String(req.query.history || '') === 'all' ? 'all' : 'recent',
     ...(workspaceIds ? { workspaceIds } : {}),
+    ...(offset !== undefined ? { offset } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+    ...(ticketStatus ? { ticketStatus } : {}),
+    ...(conversationSource ? { conversationSource } : {}),
     // Semantic search: the per-person rate limit on query embeddings.
     userKey: String((req.session?.user ?? req.user)?.email || '').toLowerCase() || null,
   });
