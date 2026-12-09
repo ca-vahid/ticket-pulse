@@ -114,6 +114,13 @@ const DECOMMISSION_STEP = 'retrieve licenses, remove from groups, and complete t
 // more than this many days after the change (nobody knows who is in by then).
 export const OWNER_KEEP_WINDOW_DAYS = 14;
 
+// Phase II creation by the sweep / a switch: one run at a time (a claim older
+// than this may be taken over) and a cap on tries, then it is left for a person.
+const PHASE2_CLAIM_MS = 10 * 60e3;
+export const PHASE2_MAX_TRIES = 6;
+// The parent of an after-the-fact family keeps its due date (QA 12-08 review: no pushes).
+const PARENT_WAITS_TEXT = 'This ticket closes after Phase II; its due date is left as it is, so move it by hand if HR takes longer.';
+
 const isoDayGap = (from, to) => Math.round((new Date(`${to}T00:00:00Z`) - new Date(`${from}T00:00:00Z`)) / 86400e3);
 
 /**
@@ -437,7 +444,7 @@ export function childDescription({ key, title, familyKind, c = {}, effectiveDate
     facts = `<p>${esc(c.person || '')}${c.office ? ` — ${esc(c.office)}` : ''}${effectiveDate ? ` — last day ${esc(fmtDay(effectiveDate))}` : ''}${afterTheFact ? ' (after the fact)' : ''}</p>`;
   }
   // QA 12-08 #1: the combined account task lists its steps in order, with their dates.
-  const stepList = Array.isArray(steps) && steps.length ? `<ol>${steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>` : '';
+  const stepList = Array.isArray(steps) && steps.length ? stepListHtml(steps) : '';
   return [
     `<p>${esc(intro)}</p>`,
     facts,
@@ -446,6 +453,12 @@ export function childDescription({ key, title, familyKind, c = {}, effectiveDate
     body ? `<p>From the HR notice ${esc(ticketDisplayRef(notice))}:</p><p>${esc(body).replace(/\n/g, '<br>')}</p>` : '',
   ].join('');
 }
+
+/** The combined task's step list, and the pattern that finds exactly the list as this service wrote it. */
+export function stepListHtml(steps) {
+  return `<ol>${steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>`;
+}
+const STEP_LIST_RE = /<ol><li>Disable the account — [^<]*<\/li><li>Then decommission it \(Phase II\): [^<]*<\/li><\/ol>/;
 
 /** QA 12-08 #1: why Phase II waits (description, its note and the parent's note). */
 export const PHASE2_HOLD_TEXT = 'After-the-fact exit: the account was already disabled outside Ticket Pulse. Do Phase II only when HR confirms the timing (for a dismissal HR says when). It has no due date until then: set one when HR confirms.';
@@ -2206,7 +2219,7 @@ class HrLifecycleService {
       holdForHr: true,
       subject: `Child Ticket - ${PHASE2_TITLE} — ${person} — ${PHASE2_SUBJECT_TAIL} - ${ticket.subject}`.slice(0, 500),
     });
-    return { plan: 'phase2', note: PHASE2_HOLD_TEXT };
+    return { plan: 'phase2', note: `${PHASE2_HOLD_TEXT} ${PARENT_WAITS_TEXT}` };
   }
 
   async _record(workspaceId, { ticket, c, plan, mode, outcome, summary, familyId = null, details = {}, actor = null }) {
@@ -2371,7 +2384,7 @@ class HrLifecycleService {
             await this._applyCategory({ id: child.adoptTicketId, workspaceId: ws, origin: child.adoptOrigin, nativeNumber: null, freshserviceTicketId: null }, child, out);
           }
           // QA 12-08 review: an existing Decommission ticket taken in as Phase II waits for HR too.
-          if (child.holdForHr && !child.adoptClosed) await this._holdAdoptedPhase2(child, ws, out);
+          if (child.holdForHr && !child.adoptClosed) await this._holdPhase2(child.adoptTicketId, ws, out);
           out.adopted.push({ ticketId: child.adoptTicketId, ref: child.adoptRef, key: child.key, title: child.title });
           lines.push(`<li>${esc(child.adoptRef)} — ${esc(child.title)} (already existed${child.adoptClosed ? ', closed' : ''})</li>`);
         } catch (err) {
@@ -2410,14 +2423,16 @@ class HrLifecycleService {
   }
 
   /**
-   * Organise now took in an existing Decommission ticket as Phase II after the
-   * fact: a TP-born one loses its due date (it waits for HR); a FreshService
+   * An existing ticket becomes the after-the-fact Phase II (organise now took
+   * in a Decommission ticket, or a switch found a dated Phase II from an early
+   * close): a TP-born one loses its due date (it waits for HR); a FreshService
    * one must keep a date (FreshService refuses none), so its note says to move
    * it once HR confirms. Never throws.
    */
-  async _holdAdoptedPhase2(child, ws, out) {
-    const t = await this._loadTicket(child.adoptTicketId, ws);
+  async _holdPhase2(ticketId, ws, out, lead = '') {
+    const t = await this._loadTicket(ticketId, ws);
     if (!t) return;
+    const ref = ticketDisplayRef(t);
     let tail = '';
     if (this._isNative(t)) {
       if (t.dueBy) {
@@ -2427,13 +2442,13 @@ class HrLifecycleService {
           t.dueBy = null;
           tail = ' Its due date was cleared.';
         } catch (err) {
-          out.warnings.push(`${child.adoptRef}: due date not cleared (${err.message})`);
+          out.warnings.push(`${ref}: due date not cleared (${err.message})`);
         }
       }
     } else {
       tail = ' FreshService keeps a due date on every ticket: move it to the day HR confirms.';
     }
-    await this._note(t, `<p><strong>Offboarding — Phase II:</strong> ${esc(PHASE2_HOLD_TEXT)}${esc(tail)}</p>`, out);
+    await this._note(t, `<p><strong>Offboarding — Phase II:</strong> ${lead ? `${esc(lead)} ` : ''}${esc(PHASE2_HOLD_TEXT)}${esc(tail)}</p>`, out);
   }
 
   /**
@@ -2443,10 +2458,16 @@ class HrLifecycleService {
    * date — one a workspace SLA stamped is cleared — and a note saying why.
    * Returns { id, ref }; throws when the ticket could not be created.
    */
-  async _makeChild(family, notice, c, child, { familyKind, effectiveDate = null, afterTheFact = false, defer = null, body = plainBody(notice), tz }, out) {
+  async _makeChild(family, notice, c, child, { familyKind, effectiveDate = null, afterTheFact = false, defer = null, body = plainBody(notice), tz, reuseOrphan = false }, out) {
     const ws = family.workspaceId;
     const svc = await this._ticketService();
-    const links = await this._linkService();
+    // A retried creation (sweep / switch) first takes the ticket an earlier try
+    // made but never recorded (created, then the member row failed): same
+    // subject, made since the family, and in no family. Never a second ticket.
+    if (reuseOrphan) {
+      const orphan = await this._orphanChild(family, child.subject);
+      if (orphan) return this._recordChild(family, notice, c, child, orphan, { familyKind, effectiveDate, afterTheFact }, out);
+    }
     const html = childDescription({
       key: child.key, title: child.title, familyKind, c, effectiveDate, afterTheFact, notice, body, steps: child.steps || null, holdForHr: child.holdForHr === true,
     });
@@ -2493,6 +2514,31 @@ class HrLifecycleService {
       }
     }
     if (input.internalCategoryId) await this._markTemplateCategory(created.id);
+    return this._recordChild(family, notice, c, child, created, { familyKind, effectiveDate, afterTheFact }, out);
+  }
+
+  /** A TP-born ticket with this subject made since the family began, in no family (a creation whose record failed), or null. */
+  async _orphanChild(family, subject) {
+    const since = family.createdAt ? new Date(family.createdAt) : new Date(Date.now() - 30 * 86400e3);
+    const rows = await soft(() => prisma.ticket.findMany({
+      where: { workspaceId: family.workspaceId, origin: 'ticketpulse', subject, createdAt: { gte: since } },
+      select: { id: true, workspaceId: true, origin: true, nativeNumber: true, freshserviceTicketId: true, subject: true, dueBy: true },
+      orderBy: { id: 'asc' },
+      take: 5,
+    }), []) || [];
+    for (const t of rows) {
+      if (t.subject !== subject) continue;
+      const held = await soft(() => prisma.hrLifecycleFamilyMember.findFirst({ where: { ticketId: t.id }, select: { id: true } }));
+      if (!held) return t;
+    }
+    return null;
+  }
+
+  /** The member row, the parent link and the first steps of a child ticket that exists (_makeChild). */
+  async _recordChild(family, notice, c, child, created, { familyKind, effectiveDate = null, afterTheFact = false }, out) {
+    const ws = family.workspaceId;
+    const svc = await this._ticketService();
+    const links = await this._linkService();
     await prisma.hrLifecycleFamilyMember.create({
       data: { familyId: family.id, workspaceId: ws, ticketId: created.id, role: 'child', templateKey: child.key, title: child.title, dueOffsetDays: child.dueOffsetDays ?? 0 },
     });
@@ -2762,7 +2808,8 @@ class HrLifecycleService {
       }
       await this._note(t, note(mv ? `${dueText}${sleep}${ownerLine ? ` ${ownerLine}` : ''}` : ''), out);
     }
-    if (out.avoid && Object.keys(out.avoid).length) await this._patchFamilyDetails(family.id, (d) => ({ ...d, avoid: { ...(d.avoid || {}), ...out.avoid } }));
+    // One details key per ticket ("avoid:<ticketId>"), merged in one statement.
+    if (out.avoid && Object.keys(out.avoid).length) await this._mergeDetails(family.id, out.avoid);
     await soft(() => prisma.hrLifecycleFamily.update({
       where: { id: family.id },
       data: {
@@ -2772,38 +2819,64 @@ class HrLifecycleService {
     }));
   }
 
-  /** Read-modify-write of family.details (fn gets the current object, returns the new one). Never throws. */
-  async _patchFamilyDetails(familyId, fn) {
-    return soft(async () => {
-      const row = await prisma.hrLifecycleFamily.findUnique({ where: { id: Number(familyId) }, select: { details: true } });
-      if (!row) return null;
-      const next = fn(row.details && typeof row.details === 'object' ? { ...row.details } : {});
-      return prisma.hrLifecycleFamily.update({ where: { id: Number(familyId) }, data: { details: next } });
-    });
+  /**
+   * QA 12-08: family.details is written by one atomic statement per change, so
+   * the sweep, a switch and a date move never overwrite each other's keys.
+   * _mergeDetails sets top-level keys (jsonb ||). Returns true when a row changed. Never throws.
+   */
+  async _mergeDetails(familyId, patch) {
+    const n = await soft(() => prisma.$executeRawUnsafe(
+      'UPDATE hr_lifecycle_families SET details = COALESCE(details, \'{}\'::jsonb) || $2::text::jsonb, updated_at = NOW() WHERE id = $1::int',
+      Number(familyId), JSON.stringify(patch),
+    ), 0);
+    return Number(n) > 0;
+  }
+
+  /**
+   * Claim one top-level details key: set it to `value` only when it is unset,
+   * or (mode 'lt') its current text sorts before `threshold` (an ISO date or
+   * instant: a stale claim / an older stamp), or (mode 'ne') it differs from
+   * `value`. One statement, so of two runs only one wins. Returns true when
+   * this run won. A failed write counts as lost (nothing is done twice).
+   */
+  async _claimDetail(familyId, key, value, { mode = 'absent', threshold = null } = {}) {
+    // Every parameter is cast: jsonb ->> has a text and an integer form.
+    const cond = {
+      absent: 'details->>($2::text) IS NULL',
+      lt: '(details->>($2::text) IS NULL OR details->>($2::text) < $4::text)',
+      ne: '(details->>($2::text) IS DISTINCT FROM $3::text)',
+    }[mode];
+    // Only the parameters the statement uses (Postgres cannot type an unused one).
+    const params = [Number(familyId), String(key), String(value), ...(mode === 'lt' ? [String(threshold)] : [])];
+    const n = await soft(() => prisma.$executeRawUnsafe(
+      `UPDATE hr_lifecycle_families SET details = jsonb_set(COALESCE(details, '{}'::jsonb), ARRAY[$2::text], to_jsonb($3::text), true), updated_at = NOW() WHERE id = $1::int AND ${cond}`,
+      ...params,
+    ), 0);
+    return Number(n) > 0;
   }
 
   /**
    * QA 12-08 review: the combined account task's description lists its two
-   * steps with their dates; when the last day moves, the list is written again
-   * (TP-born, and only while the body is still the one this service wrote).
+   * steps with their dates; when the last day moves, ONLY that list is
+   * written again — the exact <ol> block this service wrote. When it is not
+   * there as written (an agent edited it, or the editor reshaped it), the
+   * body is left alone. TP-born only.
    */
   async _refreshAccountSteps(family, t, lastDay, decommissionDue, tz, out) {
     if (!this._isNative(t)) return;
     const ws = family.workspaceId;
     const full = await this._loadTicket(t.id, ws);
-    if (!full || !String(full.description || '').includes(esc(CHILD_INTRO[ACCOUNT_KEY].offboarding))) return;
-    const notice = family.parentTicketId ? await this._loadTicket(family.parentTicketId, ws) : null;
-    if (!notice) return;
-    const read = this.classify(notice, tz) || {};
-    const c = { ...read, person: read.person || family.personName, office: read.office || family.office };
+    const body = String(full?.description || '');
+    const ours = body.match(STEP_LIST_RE);
+    if (!ours || body.match(new RegExp(STEP_LIST_RE.source, 'g')).length !== 1) return;
     const offs = family.details?.accountOffsets || { disable: 0, decommission: 0 };
     const calendar = await this._calendarFor(ws, 'offboarding');
     const disableDue = familyDueDate({
       kind: 'offboarding', role: 'child', offsetDays: offs.disable, date: lastDay, noticeDate: this._noticeDateOf(family, tz), calendar, floor: localDate(new Date(), tz),
     });
     const steps = accountSteps({ disableDue, disableOffsetDays: offs.disable, decommissionDue, decommissionOffsetDays: offs.decommission });
-    const description = childDescription({ key: ACCOUNT_KEY, title: ACCOUNT_TITLE, familyKind: 'offboarding', c, effectiveDate: lastDay, notice, steps });
-    if (description === full.description) return;
+    const description = body.replace(STEP_LIST_RE, stepListHtml(steps));
+    if (description === body) return;
     const svc = await this._ticketService();
     await svc.updateTicketFields(t.id, ws, { description }, HR_LIFECYCLE_ACTOR, { emitEvent: false })
       .catch((err) => out.warnings.push(`Steps on ${ticketDisplayRef(t)} not refreshed: ${err.message}`));
@@ -2876,7 +2949,7 @@ class HrLifecycleService {
     const dates = [ctx.to, mv.dueDate].filter(Boolean);
     // QA 12-08 review: whoever picks this child later (its wake, the safety net) skips the away owner on those days.
     if (mv.role === 'child' && decision.why === 'away' && before.id) {
-      out.avoid = { ...(out.avoid || {}), [t.id]: { techId: before.id, until: [...dates].sort().at(-1) } };
+      out.avoid = { ...(out.avoid || {}), [`avoid:${t.id}`]: { techId: before.id, until: [...dates].sort().at(-1) } };
     }
 
     if (mv.role === 'parent') {
@@ -2910,7 +2983,7 @@ class HrLifecycleService {
     }
     if (r.action === 'ai') {
       record('reassigned', { to: null, ai: true });
-      return `${head}; reassigned because ${because}: nobody else is set for this ticket, so AI routing picks the owner${decision.why === 'away' ? ` (not ${who})` : ''}.`;
+      return `${head}; reassigned because ${because}: nobody else is set for this ticket, so AI routing picks the owner.`;
     }
     if (r.action === 'group') {
       record('reassigned', { to: null, group: true });
@@ -3228,7 +3301,7 @@ class HrLifecycleService {
     const item = this._templateItem(cfg, family, member.templateKey);
     // QA 12-08 review: an owner taken off this ticket because they are away on
     // the family's dates is never given it back before those dates have passed.
-    const avoid = family.details?.avoid?.[t.id];
+    const avoid = family.details?.[`avoid:${t.id}`];
     const skip = avoid && avoid.until && avoid.until >= localDate(new Date(), tz) ? Number(avoid.techId) : null;
     const own = (item ? assigneeIds(item) : []).filter((id) => id !== skip);
     let techId = null;
@@ -3306,51 +3379,71 @@ class HrLifecycleService {
   // ------------------------------------------------------------ account work on the clock (QA 12-08)
 
   /**
-   * Run from the park sweep (every ~10 minutes), Live workspaces only, open
-   * offboarding families made under QA 12-08 (details.accountPlan):
-   *  1. a switch to after the fact that stopped half-way is finished (_finishSwitch);
-   *  2. combined task, from its disable day: one note "Step 1 today: disable the
-   *     account. Step 2 (decommission) on <date>." (again if the date moves);
-   *  3. combined task closed BEFORE its decommission date: the work is not over —
-   *     a dated Phase II child (same owner, due the decommission date) carries on;
-   *  4. Phase II waiting for HR with no due date: a reminder note every 7 days;
-   *  5. while Phase II waits, the parent's due date is kept ahead of it, so the
-   *     parent is never overdue because of HR (it closes after Phase II).
+   * Started by the park sweep (every ~10 minutes) without holding it up: its
+   * own lock, its own error handling. Live workspaces only, open offboarding
+   * families made under QA 12-08 (details.accountPlan), newest first:
+   *  1. a switch to after the fact that stopped half-way is finished
+   *     (_finishSwitch), with a note on the parent and an event;
+   *  2. combined task, from its disable day: one note "Step 1 today: disable
+   *     the account. Step 2 (decommission) on <date>." (again if the date moves);
+   *  3. combined task closed BEFORE its decommission date (judged once, when
+   *     first seen closed): a dated Phase II child (same owner, due the
+   *     decommission date) carries on — never when the parent is closed;
+   *  4. Phase II waiting for HR with no due date: a reminder note every 7 days.
+   * Every note is posted only after its stamp was claimed in one statement
+   * (_claimDetail), so two runs never post it twice. The parent's due date is
+   * never moved (QA 12-08 review: its creation / switch note says it waits).
    * Never throws. Returns counts.
    */
   async accountSweep({ now = new Date() } = {}) {
-    const done = { finished: 0, stepNotes: 0, phase2: 0, reminders: 0, parentMoved: 0 };
-    for (const ws of availableWorkspaceIds()) {
-      try {
-        if ((await this.getMode(ws)) !== 'live') continue;
-        const families = (await soft(() => prisma.hrLifecycleFamily.findMany({
-          where: { workspaceId: ws, kind: 'offboarding', status: 'open' }, orderBy: { id: 'asc' }, take: 300,
-        }), []) || []).filter((f) => ['combined', 'phase2'].includes(f.details?.accountPlan));
-        if (!families.length) continue;
-        const tz = await this._timeZone(ws);
-        const ctx = { today: localDate(now, tz), tz, now, settings: null, calendar: await this._calendarFor(ws, 'offboarding') };
-        ctx.cfg = async () => (ctx.settings = ctx.settings || await this.getSettings(ws, { withTechs: false }));
-        for (const family of families) {
-          const out = { warnings: [], created: [] };
-          try {
-            if (family.details.accountPlan === 'combined' && family.afterTheFact) {
-              const r = await this._finishSwitch(family, await ctx.cfg(), out);
-              if (r.phase2 || r.closed.length) done.finished += 1;
-            } else if (family.details.accountPlan === 'combined') {
-              await this._sweepCombined(family, ctx, out, done);
-            } else {
-              await this._sweepPhase2(family, ctx, out, done);
+    const done = { finished: 0, stepNotes: 0, phase2: 0, reminders: 0 };
+    if (this._accountSweeping) return done;
+    this._accountSweeping = true;
+    try {
+      for (const ws of availableWorkspaceIds()) {
+        try {
+          if ((await this.getMode(ws)) !== 'live') continue;
+          const families = (await soft(() => prisma.hrLifecycleFamily.findMany({
+            where: { workspaceId: ws, kind: 'offboarding', status: 'open' }, orderBy: { id: 'desc' }, take: 300,
+          }), []) || []).filter((f) => ['combined', 'phase2'].includes(f.details?.accountPlan));
+          if (!families.length) continue;
+          const tz = await this._timeZone(ws);
+          const ctx = { today: localDate(now, tz), tz, now, settings: null, calendar: await this._calendarFor(ws, 'offboarding') };
+          ctx.cfg = async () => (ctx.settings = ctx.settings || await this.getSettings(ws, { withTechs: false }));
+          for (const family of families) {
+            const out = { warnings: [], created: [] };
+            try {
+              if (family.details.accountPlan === 'combined' && family.afterTheFact) await this._sweepSwitch(family, ctx, out, done);
+              else if (family.details.accountPlan === 'combined') await this._sweepCombined(family, ctx, out, done);
+              else await this._sweepPhase2(family, ctx, out, done);
+            } catch (err) {
+              out.warnings.push(err.message);
             }
-          } catch (err) {
-            out.warnings.push(err.message);
+            if (out.warnings.length) logger.warn(`HR lifecycle account sweep, family ${family.id}: ${out.warnings.join('; ')}`);
           }
-          if (out.warnings.length) logger.warn(`HR lifecycle account sweep, family ${family.id}: ${out.warnings.join('; ')}`);
+        } catch (err) {
+          logger.warn(`HR lifecycle account sweep ws ${ws} failed: ${err.message}`);
         }
-      } catch (err) {
-        logger.warn(`HR lifecycle account sweep ws ${ws} failed: ${err.message}`);
       }
+    } finally {
+      this._accountSweeping = false;
     }
     return done;
+  }
+
+  /** accountSweep 1: finish a switch that stopped half-way; when it completes, say so on the parent and in the log. */
+  async _sweepSwitch(family, ctx, out, done) {
+    const r = await this._finishSwitch(family, await ctx.cfg(), out);
+    if (r.pending) return;
+    done.finished += 1;
+    const fam = await this._familyTickets(family);
+    if (fam.parent) await this._note(fam.parent, this._switchNote('Ticket Pulse (finishing the switch)', r.closed, r), out);
+    await this._record(family.workspaceId, {
+      ticket: fam.parent, c: null, plan: { decision: 'switch_after_the_fact', familyId: family.id, noticeType: 'manual' },
+      mode: 'manual', outcome: 'done', familyId: family.id,
+      summary: `${family.personName}: the switch to after the fact was finished by Ticket Pulse${r.phase2 ? `; ${r.phase2.ref} Phase II created, waiting for HR` : ''}${r.held ? `; ${r.held.ref} now waits for HR` : ''}`,
+      details: { closed: r.closed, ...(r.phase2 ? { created: [r.phase2] } : {}), ...(r.held ? { held: r.held } : {}), warnings: out.warnings, person: family.personName, finishedBy: 'account sweep' },
+    });
   }
 
   /** accountSweep 2 + 3 for one family with a combined account task. */
@@ -3363,81 +3456,82 @@ class HrLifecycleService {
     if (!acct) return;
     const offs = family.details.accountOffsets || { disable: 0, decommission: 0 };
     const disableDay = addDays(lastDay, offs.disable);
-    const decomDay = addDays(lastDay, offs.decommission);
+    // The task's real decommission date: its own due date (it carries the decommission), else the family rule.
+    const decomDay = acct.ticket.dueBy
+      ? localDate(acct.ticket.dueBy, ctx.tz)
+      : familyDueDate({ kind: 'offboarding', role: 'child', offsetDays: offs.decommission, date: lastDay, noticeDate: this._noticeDateOf(family, ctx.tz), calendar: ctx.calendar });
 
     if (!acct.terminal) {
-      if (ctx.today >= disableDay && ctx.today <= decomDay && family.details.stepNoted?.[acct.ticket.id] !== lastDay) {
-        const when = ctx.today === disableDay ? 'Step 1 today' : `Step 1 (due ${fmtDay(disableDay)})`;
-        await this._note(acct.ticket, `<p><strong>Offboarding — account:</strong> ${esc(when)}: disable the account. Step 2 (decommission) on ${esc(fmtDay(decomDay))}.</p>`, out);
-        await this._patchFamilyDetails(family.id, (d) => ({ ...d, stepNoted: { ...(d.stepNoted || {}), [acct.ticket.id]: lastDay } }));
-        done.stepNotes += 1;
-      }
+      if (ctx.today < disableDay || ctx.today > decomDay) return;
+      if (!(await this._claimDetail(family.id, `stepNoted:${acct.ticket.id}`, lastDay, { mode: 'ne' }))) return;
+      const when = ctx.today === disableDay ? 'Step 1 today' : `Step 1 (due ${fmtDay(disableDay)})`;
+      await this._note(acct.ticket, `<p><strong>Offboarding — account:</strong> ${esc(when)}: disable the account. Step 2 (decommission) on ${esc(fmtDay(decomDay))}.</p>`, out);
+      done.stepNotes += 1;
       return;
     }
-    // Closed: before its decommission date the work goes on in a dated Phase II child.
     if (['Deleted', 'Spam'].includes(acct.ticket.status)) return;
+    // Closed: judged ONCE, the first time it is seen closed (a reopen and re-close never re-judges).
+    const key = `closedVerdict:${acct.ticket.id}`;
+    let verdict = family.details[key] || null;
+    if (!verdict) {
+      const merged = await soft(() => prisma.ticketLink.findFirst({ where: { ticketId: acct.ticket.id, kind: 'merged_into' }, select: { id: true } }));
+      const row = await soft(() => prisma.ticket.findFirst({ where: { id: acct.ticket.id, workspaceId: ws }, select: { closedAt: true, resolvedAt: true } }));
+      const at = [row?.resolvedAt, row?.closedAt].filter(Boolean).map((d) => new Date(d)).sort((a, b) => a - b)[0] || ctx.now;
+      const closedOn = localDate(at, ctx.tz);
+      verdict = merged ? 'merged' : (closedOn >= decomDay ? 'done' : `early:${closedOn}`);
+      if (!(await this._claimDetail(family.id, key, verdict))) return; // judged by another run: next pass reads it
+    }
+    if (!verdict.startsWith('early')) return;
+    if (!fam.parent || fam.parentTerminal) return; // the family is closing: no new ticket
     if (fam.members.some((m) => m.member.role === 'child' && m.member.templateKey === PHASE2_KEY)) return;
-    const row = await soft(() => prisma.ticket.findFirst({ where: { id: acct.ticket.id, workspaceId: ws }, select: { closedAt: true, resolvedAt: true } }));
-    const closedOn = localDate(row?.closedAt || row?.resolvedAt || ctx.now, ctx.tz);
-    if (closedOn >= decomDay) return; // closed on/after the decommission date: the work is done
-    const notice = family.parentTicketId ? await this._loadTicket(family.parentTicketId, ws) : null;
-    if (!notice) return;
-    const read = this.classify(notice, ctx.tz) || {};
-    const c = { ...read, person: read.person || family.personName, office: read.office || family.office };
-    const item = this._templateItem(await ctx.cfg(), family, PHASE2_KEY) || {};
-    const due = familyDueDate({ kind: 'offboarding', role: 'child', offsetDays: offs.decommission, date: lastDay, noticeDate: this._noticeDateOf(family, ctx.tz), calendar: ctx.calendar, floor: ctx.today });
-    const child = {
-      key: PHASE2_KEY, title: PHASE2_TITLE, dueOffsetDays: offs.decommission, dueDate: due,
-      assigneeTechId: acct.ticket.assignedTechId || null,
-      groupId: item.groupId || null, categoryId: item.categoryId || null, subcategoryId: item.categoryId ? item.subcategoryId || null : null,
-      subject: `Child Ticket - ${PHASE2_TITLE} — ${c.person} - ${notice.subject}`.slice(0, 500),
-    };
-    const made = await this._makeChild(family, notice, c, child, { familyKind: 'offboarding', effectiveDate: lastDay, afterTheFact: false, tz: ctx.tz }, out);
-    const ref = ticketDisplayRef(acct.ticket);
-    await this._note({ id: made.id, workspaceId: ws, origin: 'ticketpulse' }, `<p><strong>Offboarding — Phase II:</strong> step 1 (disable the account) was closed on ${esc(fmtDay(closedOn))} in ${esc(ref)}. This ticket is step 2: decommission the account, due ${esc(fmtDay(due))}.</p>`, out);
-    await this._note(acct.ticket, `<p><strong>Offboarding — account:</strong> closed before the decommission date (${esc(fmtDay(decomDay))}), so step 2 carries on in ${esc(made.ref)}, due ${esc(fmtDay(due))}.</p>`, out);
-    if (fam.parent && !fam.parentTerminal) await this._note(fam.parent, `<p><strong>Offboarding — account:</strong> ${esc(ref)} was closed after step 1; Phase II (decommission) carries on in ${esc(made.ref)}, due ${esc(fmtDay(due))}.</p>`, out);
-    done.phase2 += 1;
+    const closedOn = verdict.slice('early:'.length) || ctx.today;
+    const r = await this._withPhase2Claim(family, out, async (fresh) => {
+      if (fresh.members.some((m) => m.member.role === 'child' && m.member.templateKey === PHASE2_KEY)) return 'exists';
+      return this._addDatedPhase2(family, acct, { lastDay, decomDay, offs, closedOn, fam: fresh }, ctx, out);
+    });
+    if (r.status === 'done' && r.result && typeof r.result === 'object') done.phase2 += 1;
   }
 
-  /** accountSweep 4 + 5 for one family whose Phase II waits for HR. */
+  /** accountSweep 3: the dated Phase II child after an early close. Returns { ticketId, ref } or null (failed). */
+  async _addDatedPhase2(family, acct, { lastDay, decomDay, offs, closedOn, fam }, ctx, out) {
+    const ws = family.workspaceId;
+    try {
+      const notice = family.parentTicketId ? await this._loadTicket(family.parentTicketId, ws) : null;
+      if (!notice) throw new Error('the parent ticket is gone');
+      const read = this.classify(notice, ctx.tz) || {};
+      const c = { ...read, person: read.person || family.personName, office: read.office || family.office };
+      const item = this._templateItem(await ctx.cfg(), family, PHASE2_KEY) || {};
+      const due = decomDay > ctx.today ? decomDay : businessCalendarService.nextBusinessDate(ctx.today, ctx.calendar);
+      const child = {
+        key: PHASE2_KEY, title: PHASE2_TITLE, dueOffsetDays: offs.decommission, dueDate: due,
+        assigneeTechId: acct.ticket.assignedTechId || null,
+        groupId: item.groupId || null, categoryId: item.categoryId || null, subcategoryId: item.categoryId ? item.subcategoryId || null : null,
+        subject: `Child Ticket - ${PHASE2_TITLE} — ${c.person} - ${notice.subject}`.slice(0, 500),
+      };
+      const made = await this._makeChild(family, notice, c, child, { familyKind: 'offboarding', effectiveDate: lastDay, afterTheFact: false, tz: ctx.tz, reuseOrphan: true }, out);
+      const ref = ticketDisplayRef(acct.ticket);
+      await this._note({ id: made.id, workspaceId: ws, origin: 'ticketpulse' }, `<p><strong>Offboarding — Phase II:</strong> step 1 (disable the account) was closed on ${esc(fmtDay(closedOn))} in ${esc(ref)}. This ticket is step 2: decommission the account, due ${esc(fmtDay(due))}.</p>`, out);
+      await this._note(acct.ticket, `<p><strong>Offboarding — account:</strong> closed before the decommission date (${esc(fmtDay(decomDay))}), so step 2 carries on in ${esc(made.ref)}, due ${esc(fmtDay(due))}.</p>`, out);
+      if (fam.parent && !fam.parentTerminal) await this._note(fam.parent, `<p><strong>Offboarding — account:</strong> ${esc(ref)} was closed after step 1; Phase II (decommission) carries on in ${esc(made.ref)}, due ${esc(fmtDay(due))}.</p>`, out);
+      return { ticketId: made.id, ref: made.ref };
+    } catch (err) {
+      out.warnings.push(`Phase II not created: ${err.message}`);
+      return null;
+    }
+  }
+
+  /** accountSweep 4: a reminder every 7 days on a Phase II that still has no due date. */
   async _sweepPhase2(family, ctx, out, done) {
     const fam = await this._familyTickets(family);
-    const open = fam.members.filter((m) => m.member.role === 'child' && m.member.templateKey === PHASE2_KEY && !m.terminal);
-    if (!open.length) return;
-    const reminded = family.details.phase2Reminded || {};
-    const stamp = {};
-    for (const m of open) {
-      if (m.ticket.dueBy) continue;
-      const last = reminded[m.ticket.id] || localDate(m.member.createdAt || ctx.now, ctx.tz);
-      if (isoDayGap(last, ctx.today) < 7) continue;
+    for (const m of fam.members) {
+      if (m.member.role !== 'child' || m.member.templateKey !== PHASE2_KEY || m.terminal || m.ticket.dueBy) continue;
+      const key = `phase2Reminded:${m.ticket.id}`;
+      // The first reminder a week after the ticket was made, then weekly.
+      if (!family.details[key] && isoDayGap(localDate(m.member.createdAt || ctx.now, ctx.tz), ctx.today) < 7) continue;
+      if (!(await this._claimDetail(family.id, key, ctx.today, { mode: 'lt', threshold: addDays(ctx.today, -6) }))) continue;
       await this._note(m.ticket, '<p><strong>Offboarding — Phase II reminder:</strong> this still waits for HR to confirm the timing. Ask HR when the account can be decommissioned, then set the due date.</p>', out);
-      stamp[m.ticket.id] = ctx.today;
       done.reminders += 1;
     }
-    if (Object.keys(stamp).length) await this._patchFamilyDetails(family.id, (d) => ({ ...d, phase2Reminded: { ...(d.phase2Reminded || {}), ...stamp } }));
-    // The parent closes after Phase II: keep its due date ahead of it.
-    const parent = fam.parent;
-    if (!parent || fam.parentTerminal || !parent.dueBy) return;
-    const parentDay = localDate(parent.dueBy, ctx.tz);
-    const dated = open.filter((m) => m.ticket.dueBy).map((m) => localDate(m.ticket.dueBy, ctx.tz)).sort();
-    let target = null;
-    let why = '';
-    if (dated.length === open.length) {
-      const latest = dated.at(-1);
-      if (parentDay <= latest) {
-        target = businessCalendarService.nextBusinessDate(latest, ctx.calendar);
-        why = `Phase II is due ${fmtDay(latest)}`;
-      }
-    } else if (parentDay <= businessCalendarService.nextBusinessDate(ctx.today, ctx.calendar)) {
-      target = businessCalendarService.addBusinessDays(ctx.today, 5, ctx.calendar);
-      why = 'Phase II still waits for HR to confirm the timing';
-    }
-    if (!target || target === parentDay) return;
-    const tz = ctx.tz;
-    await this._setDue(parent, target, tz, out);
-    await this._note(parent, `<p><strong>Offboarding:</strong> due date moved to ${esc(fmtDay(target))}: this ticket closes after Phase II, and ${esc(why)}.</p>`, out);
-    done.parentMoved += 1;
   }
 
   // ------------------------------------------------------------ park until needed
@@ -3587,10 +3681,13 @@ class HrLifecycleService {
   /**
    * The open children a switch to after the fact would close: the ones the
    * after-the-fact list does not have. Empty = the switch has nothing to do
-   * (the page then hides it, QA 10-09 #1).
+   * (the page then hides it, QA 10-09 #1). QA 12-08: in a family made under
+   * the new account plan, Phase II is never an extra (a dated Phase II from an
+   * early close becomes the HR hold instead, _finishSwitch).
    */
-  _afterTheFactExtras(fam, settings) {
+  _afterTheFactExtras(fam, settings, family = null) {
     const keep = new Set((settings.templates?.offboarding_after_fact || []).map((i) => i.key));
+    if (family?.details?.accountPlan) keep.add(PHASE2_KEY);
     return fam.members.filter((m) => m.member.role === 'child' && !m.terminal && !keep.has(m.member.templateKey));
   }
 
@@ -3602,14 +3699,16 @@ class HrLifecycleService {
     if (family.kind !== 'offboarding') throw new ValidationError('Only an offboarding family can switch to after the fact');
     if (family.status !== 'open') throw new ConflictError('This family is no longer open');
     if (family.afterTheFact) throw new ConflictError('This family is already after the fact');
+    // Everything that can throw on a read happens before the claim, so a failed
+    // read never leaves a half switch the page no longer offers.
+    const settings = await this.getSettings(ws);
+    const fam = await this._familyTickets(family);
     // QA 12-08 review: one switch only (a double click loses the race here and changes nothing).
     const claimed = await prisma.hrLifecycleFamily.updateMany({
       where: { id: family.id, workspaceId: ws, afterTheFact: false, status: 'open' },
       data: { afterTheFact: true, template: 'offboarding_after_fact' },
     });
     if (!claimed.count) throw new ConflictError('This family is already after the fact');
-    const settings = await this.getSettings(ws);
-    const fam = await this._familyTickets(family);
     const out = { warnings: [], created: [] };
     const who = actor?.name || actor?.email || 'an admin';
     const closed = [];
@@ -3618,7 +3717,7 @@ class HrLifecycleService {
     // (_finishSwitch: Phase II first, then the account task closes, then the
     // marker flips; the account sweep finishes a switch that stopped half-way).
     const combined = family.details?.accountPlan === 'combined';
-    for (const m of this._afterTheFactExtras(fam, settings)) {
+    for (const m of this._afterTheFactExtras(fam, settings, family)) {
       if (combined && m.member.templateKey === ACCOUNT_KEY) continue;
       try {
         const svc = await this._ticketService();
@@ -3626,18 +3725,13 @@ class HrLifecycleService {
       } catch (err) { out.warnings.push(`Note on ${ticketDisplayRef(m.ticket)} failed: ${err.message}`); }
       if (await this._close(m.ticket, out)) closed.push({ ticketId: m.ticket.id, ref: ticketDisplayRef(m.ticket), title: m.member.title });
     }
-    let phase2 = null;
+    let done = null;
     if (combined) {
-      const done = await this._finishSwitch({ ...family, afterTheFact: true, template: 'offboarding_after_fact' }, settings, out, { who, by });
-      phase2 = done.phase2;
+      done = await this._finishSwitch({ ...family, afterTheFact: true, template: 'offboarding_after_fact' }, settings, out, { who, by });
       closed.push(...done.closed);
     }
-    if (fam.parent) {
-      await this._note(fam.parent, [
-        `<p><strong>Switched to after the fact</strong> by ${esc(who)}. Closed: ${closed.length ? esc(closed.map((x) => `${x.ref} (${x.title})`).join(', ')) : 'nothing — no extra children were open'}.</p>`,
-        phase2 ? `<p><strong>Account:</strong> ${esc(phase2.ref)} — ${esc(PHASE2_TITLE)}, no due date. ${esc(PHASE2_HOLD_TEXT)}</p>` : '',
-      ].join(''), out);
-    }
+    const phase2 = done?.phase2 || null;
+    if (fam.parent) await this._note(fam.parent, this._switchNote(who, closed, done), out);
     await this._record(ws, {
       ticket: fam.parent,
       c: null,
@@ -3645,44 +3739,107 @@ class HrLifecycleService {
       mode: 'manual',
       outcome: 'done',
       familyId: family.id,
-      summary: `${family.personName}: switched to after the fact by ${who}; closed ${closed.length} ${closed.length === 1 ? 'child' : 'children'}${phase2 ? `; ${phase2.ref} Phase II created, waiting for HR` : ''}`,
-      details: { closed, ...(phase2 ? { created: [phase2] } : {}), warnings: out.warnings, person: family.personName },
+      summary: `${family.personName}: switched to after the fact by ${who}; closed ${closed.length} ${closed.length === 1 ? 'child' : 'children'}${phase2 ? `; ${phase2.ref} Phase II created, waiting for HR` : ''}${done?.pending ? '; the account part is finished by Ticket Pulse shortly' : ''}`,
+      details: { closed, ...(phase2 ? { created: [phase2] } : {}), ...(done?.held ? { held: done.held } : {}), warnings: out.warnings, person: family.personName },
       actor: actor?.email || who,
     });
-    return { familyId: family.id, closed, ...(phase2 ? { created: [phase2] } : {}), warnings: out.warnings };
+    return { familyId: family.id, closed, ...(phase2 ? { created: [phase2] } : {}), ...(done?.held ? { held: done.held } : {}), ...(done?.pending ? { pending: true } : {}), warnings: out.warnings };
+  }
+
+  /** The parent's note for a switch (by a person, or finished by the sweep). */
+  _switchNote(who, closed, done) {
+    const lines = [`<p><strong>Switched to after the fact</strong> by ${esc(who)}. Closed: ${closed.length ? esc(closed.map((x) => `${x.ref} (${x.title})`).join(', ')) : 'nothing — no extra children were open'}.</p>`];
+    if (done?.phase2) lines.push(`<p><strong>Account:</strong> ${esc(done.phase2.ref)} — ${esc(PHASE2_TITLE)}, no due date. ${esc(PHASE2_HOLD_TEXT)} ${esc(PARENT_WAITS_TEXT)}</p>`);
+    if (done?.held) lines.push(`<p><strong>Account:</strong> ${esc(done.held.ref)} (${esc(PHASE2_TITLE)}) now waits for HR to confirm the timing. ${esc(PARENT_WAITS_TEXT)}</p>`);
+    if (done?.pending) lines.push('<p><strong>Account:</strong> Phase II is not ready yet; Ticket Pulse finishes this part shortly and notes it here.</p>');
+    return lines.join('');
   }
 
   /**
    * QA 12-08 — the account part of a switch to after the fact, safe to run
-   * again: (1) Phase II exists — created unless the family already has one
-   * (even when the combined task was closed already); (2) only then the open
-   * combined task is closed with a note; (3) only then the plan marker flips
-   * to 'phase2'. A run that stops early leaves the marker at 'combined' with
-   * afterTheFact set, and accountSweep runs this again.
-   * Returns { phase2: { ticketId, ref, title } | null, closed: [...] }.
+   * again and by two runs at once:
+   *   1. Phase II exists: created under the family's Phase II claim unless the
+   *      family has one (even when the combined task was closed already; not
+   *      when the parent is closed). A dated Phase II left by an early close is
+   *      turned into the HR hold (no due date, hold note), once.
+   *   2. Only then the open combined task is closed with a note.
+   *   3. Only when every close worked does the plan marker flip to 'phase2'.
+   * A run that stops early (claim held elsewhere, creation failed, a close
+   * failed) leaves the marker at 'combined' with afterTheFact set, and
+   * accountSweep runs this again. Returns { phase2, held, closed, pending }.
    */
   async _finishSwitch(family, settings, out, { who = 'Ticket Pulse', by = HR_LIFECYCLE_ACTOR } = {}) {
     const ws = family.workspaceId;
-    const fam = await this._familyTickets(family);
+    let fam = await this._familyTickets(family);
     const closed = [];
-    const has = fam.members.find((m) => m.member.role === 'child' && m.member.templateKey === PHASE2_KEY);
+    const phase2Of = (f) => f.members.find((m) => m.member.role === 'child' && m.member.templateKey === PHASE2_KEY) || null;
     let phase2 = null;
-    if (!has) {
-      phase2 = await this._addPhase2(family, settings, out);
-      if (phase2 === null) return { phase2: null, closed }; // failed: the sweep tries again
-      if (phase2 === false) phase2 = null; // no account row to make it from
+    let held = null;
+    let gaveUp = false;
+    const existing = phase2Of(fam);
+    if (existing) {
+      if (!existing.terminal && await this._claimDetail(family.id, `phase2Held:${existing.ticket.id}`, localDate(new Date(), await this._timeZone(ws)))) {
+        await this._holdPhase2(existing.ticket.id, ws, out, 'Switched to after the fact: this Phase II no longer has a fixed date.');
+        held = { ticketId: existing.ticket.id, ref: ticketDisplayRef(existing.ticket) };
+      }
+    } else if (fam.parent && !fam.parentTerminal) {
+      const r = await this._withPhase2Claim(family, out, async (fresh) => {
+        fam = fresh;
+        return phase2Of(fresh) ? 'exists' : this._addPhase2(family, settings, out);
+      });
+      if (r.status === 'busy') return { phase2: null, held, closed, pending: true };
+      if (r.status === 'gave_up') gaveUp = true;
+      else if (r.result === null) return { phase2: null, held, closed, pending: true }; // failed: tried again later
+      else if (r.result && typeof r.result === 'object') phase2 = r.result;
     }
-    for (const m of fam.members) {
-      if (m.member.role !== 'child' || m.member.templateKey !== ACCOUNT_KEY || m.terminal) continue;
-      const next = phase2 ? `${phase2.ref} (Phase II) replaces it and waits for HR to confirm the timing.` : 'Phase II carries on in its own ticket.';
-      try {
-        const svc = await this._ticketService();
-        await svc.addPrivateNote(m.ticket.id, ws, { bodyHtml: `<p><strong>Switched to after the fact</strong> by ${esc(who)}: the account was disabled outside Ticket Pulse, so this task is closed; ${esc(next)} Closed by Ticket Pulse.</p>` }, by);
-      } catch (err) { out.warnings.push(`Note on ${ticketDisplayRef(m.ticket)} failed: ${err.message}`); }
-      if (await this._close(m.ticket, out)) closed.push({ ticketId: m.ticket.id, ref: ticketDisplayRef(m.ticket), title: m.member.title });
+    // Phase II could not be made after every try: the combined task stays open as the account's only ticket.
+    let allClosed = true;
+    if (!gaveUp) {
+      for (const m of fam.members) {
+        if (m.member.role !== 'child' || m.member.templateKey !== ACCOUNT_KEY || m.terminal) continue;
+        const next = phase2 ? `${phase2.ref} (Phase II) replaces it and waits for HR to confirm the timing.` : 'Phase II carries on in its own ticket.';
+        if (!(await this._claimDetail(family.id, `switchNoted:${m.ticket.id}`, '1'))) { /* noted by an earlier run */ } else {
+          try {
+            const svc = await this._ticketService();
+            await svc.addPrivateNote(m.ticket.id, ws, { bodyHtml: `<p><strong>Switched to after the fact</strong> by ${esc(who)}: the account was disabled outside Ticket Pulse, so this task is closed; ${esc(next)} Closed by Ticket Pulse.</p>` }, by);
+          } catch (err) { out.warnings.push(`Note on ${ticketDisplayRef(m.ticket)} failed: ${err.message}`); }
+        }
+        if (await this._close(m.ticket, out)) closed.push({ ticketId: m.ticket.id, ref: ticketDisplayRef(m.ticket), title: m.member.title });
+        else allClosed = false;
+      }
     }
-    await this._patchFamilyDetails(family.id, (d) => ({ ...d, accountPlan: 'phase2' }));
-    return { phase2, closed };
+    if (!allClosed) return { phase2, held, closed, pending: true }; // the close is tried again; the marker waits
+    await this._mergeDetails(family.id, { accountPlan: 'phase2' });
+    return { phase2, held, closed, pending: false };
+  }
+
+  /**
+   * Create Phase II at most once at a time across runs and instances
+   * (details.phase2Claim, an ISO instant; stale after 10 minutes, then the
+   * next run may try again) and at most PHASE2_MAX_TRIES times in all
+   * (details.phase2Tries). `create(freshFam)` runs only while holding the
+   * claim, with the members read again after it was won. Returns
+   * { status: 'busy' } | { status: 'gave_up' } | { status: 'done', result }.
+   * At the cap: one warning and one parent note, ever.
+   */
+  async _withPhase2Claim(family, out, create) {
+    const row = await soft(() => prisma.hrLifecycleFamily.findUnique({ where: { id: family.id }, select: { details: true } }));
+    const tries = Number(row?.details?.phase2Tries) || 0;
+    const now = new Date();
+    if (tries >= PHASE2_MAX_TRIES) {
+      if (await this._claimDetail(family.id, 'phase2GaveUp', now.toISOString())) {
+        out.warnings.push(`Phase II not created after ${tries} tries: left for a person`);
+        logger.warn(`HR lifecycle: family ${family.id} Phase II not created after ${tries} tries; left for a person`);
+        const parent = family.parentTicketId ? await this._loadTicket(family.parentTicketId, family.workspaceId) : null;
+        if (parent) await this._note(parent, `<p><strong>Offboarding — account:</strong> Ticket Pulse could not create the Phase II (decommission) ticket after ${tries} tries. Please create it by hand.</p>`, out);
+      }
+      return { status: 'gave_up' };
+    }
+    const won = await this._claimDetail(family.id, 'phase2Claim', now.toISOString(), { mode: 'lt', threshold: new Date(now.getTime() - PHASE2_CLAIM_MS).toISOString() });
+    if (!won) return { status: 'busy' };
+    await this._mergeDetails(family.id, { phase2Tries: tries + 1 });
+    const fresh = await this._familyTickets(family);
+    return { status: 'done', result: await create(fresh) };
   }
 
   /** QA 12-08 #1: create the Phase II task of a family switched to after the fact. Returns { ticketId, ref, title }, null (failed) or false (no account row). */
@@ -3708,7 +3865,7 @@ class HrLifecycleService {
         return false; // nothing to create, ever (not a failure to retry)
       }
       const made = await this._makeChild({ ...family, details: { ...(family.details || {}), accountPlan: 'phase2' } }, notice, c, child, {
-        familyKind: 'offboarding', effectiveDate: dateOnly(family.effectiveDate), afterTheFact: true, tz,
+        familyKind: 'offboarding', effectiveDate: dateOnly(family.effectiveDate), afterTheFact: true, tz, reuseOrphan: true,
       }, out);
       return { ticketId: made.id, ref: made.ref, title: child.title };
     } catch (err) {
@@ -3901,7 +4058,7 @@ class HrLifecycleService {
       officeList: f.kind === 'onboarding' ? (this._officeRule(settings, f.office)?.label || 'Any other office') : null,
       // What "Switch to after the fact" would close right now ([] = nothing to switch).
       afterTheFactCloses: canSwitch
-        ? this._afterTheFactExtras(fam, settings).map((m) => ({ ticketId: m.ticket.id, ref: ticketDisplayRef(m.ticket), title: m.member.title }))
+        ? this._afterTheFactExtras(fam, settings, f).map((m) => ({ ticketId: m.ticket.id, ref: ticketDisplayRef(m.ticket), title: m.member.title }))
         : [],
       parent: this._ticketCard(fam.parent),
       members: fam.members.map((m) => ({

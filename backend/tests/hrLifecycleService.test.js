@@ -108,6 +108,21 @@ const prismaMock = {
   },
   workspace: { findUnique: jest.fn(async () => ({ defaultTimezone: 'America/Vancouver' })) },
   $transaction: jest.fn(async (ops) => Promise.all(ops)),
+  // The two details statements of hrLifecycleService (_mergeDetails / _claimDetail), as Postgres runs them.
+  $executeRawUnsafe: jest.fn(async (sql, id, key, value, threshold) => {
+    const f = db.families.find((r) => r.id === id);
+    if (!f) return 0;
+    if (sql.includes('|| $2')) { f.details = { ...(f.details || {}), ...JSON.parse(key) }; return 1; }
+    const cur = f.details?.[key];
+    const text = cur === undefined || cur === null ? null : (typeof cur === 'string' ? cur : JSON.stringify(cur));
+    let ok;
+    if (sql.includes('IS DISTINCT FROM')) ok = text !== value;
+    else if (sql.includes('< $4')) ok = text === null || text < threshold;
+    else ok = text === null;
+    if (!ok) return 0;
+    f.details = { ...(f.details || {}), [key]: value };
+    return 1;
+  }),
 };
 
 // ---------------------------------------------------------------- ticket services
@@ -165,7 +180,7 @@ jest.unstable_mockModule('../src/services/statusService.js', () => ({
   default: { baseStatusOf: jest.fn(async (_ws, s) => ({ Open: 'Open', Pending: 'Pending', Resolved: 'Resolved', Closed: 'Closed' }[s] ?? null)) },
 }));
 
-const { default: hr, dueInstant, addDays, familyDueDate, localInstant, planLeaveNotice, isLeaveChange, ownerOnDateMove } = await import('../src/services/hrLifecycleService.js');
+const { default: hr, HrLifecycleService, dueInstant, addDays, familyDueDate, localInstant, planLeaveNotice, isLeaveChange, ownerOnDateMove } = await import('../src/services/hrLifecycleService.js');
 const { default: awaySvc } = await import('../src/services/assigneeAwayService.js');
 const { default: cal } = await import('../src/services/businessCalendarService.js');
 const { hrWakeDate } = await import('../src/utils/hrNoticeDates.js');
@@ -2096,10 +2111,10 @@ describe('QA 12-08 #2: owners when the contract end date moves', () => {
     expect(ticketSvc.assignTicket).toHaveBeenCalledWith(account.id, 1, null, expect.anything());
     expect(ticketSvc._startAiTriage).toHaveBeenCalledWith(account.id, 1);
     expect(account.assignedTechId).toBeNull();
-    expect(notesOn(account.id)).toContain(`reassigned because Muhammad Shahidullah is away on ${fmt(to)}: nobody else is set for this ticket, so AI routing picks the owner (not Muhammad Shahidullah).`);
+    expect(notesOn(account.id)).toContain(`reassigned because Muhammad Shahidullah is away on ${fmt(to)}: nobody else is set for this ticket, so AI routing picks the owner.`);
     expect(db.events.some((e) => e.ticketId === account.id && e.decision === 'assign_due')).toBe(true);
     // QA 12-08 review: the wake / safety net never hands it back to the away owner before the dates pass.
-    expect(db.families[0].details.avoid[account.id]).toEqual({ techId: 2, until: addDays(to, 7) });
+    expect(db.families[0].details[`avoid:${account.id}`]).toEqual({ techId: 2, until: addDays(to, 7) });
     jest.clearAllMocks();
     await hr.onTicketAwake(account.id, 1, { reason: 'unparked' });
     expect(account.assignedTechId).toBeNull();
@@ -2138,7 +2153,6 @@ describe('QA 12-08 #2: owners when the contract end date moves', () => {
 });
 
 describe('QA 12-08 review', () => {
-  const localToday = (at = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Vancouver' }).format(at);
   const accountOf = (children) => children.find((t) => /disable and decommission/.test(t.subject));
   const phase2Calls = () => ticketSvc.createTicket.mock.calls.filter((c) => /Phase II/.test(c[1].subject));
 
@@ -2151,9 +2165,15 @@ describe('QA 12-08 review', () => {
     expect(notesOn(account.id)).toContain(`Step 1 today: disable the account. Step 2 (decommission) on ${fmt(addDays(last, 7))}.`);
     expect((await hr.accountSweep({ now })).stepNotes).toBe(0);
     // Before the last day: nothing.
+    expect(db.families[0].details[`stepNoted:${account.id}`]).toBe(last);
     jest.clearAllMocks();
-    db.families[0].details.stepNoted = {};
+    delete db.families[0].details[`stepNoted:${account.id}`];
     expect((await hr.accountSweep({ now: new Date(`${day(5)}T20:00:00Z`) })).stepNotes).toBe(0);
+    // A failed stamp write posts nothing (never twice): the next pass does it.
+    prismaMock.$executeRawUnsafe.mockRejectedValueOnce(new Error('db blip'));
+    expect((await hr.accountSweep({ now })).stepNotes).toBe(0);
+    expect(notesOn(account.id)).toBe('');
+    expect((await hr.accountSweep({ now })).stepNotes).toBe(1);
   });
 
   test('closed BEFORE the decommission date: a dated Phase II child carries on (same owner), once', async () => {
@@ -2199,7 +2219,13 @@ describe('QA 12-08 review', () => {
     expect(notes).toContain(`Contract end date moved from ${fmt(day(12))} to ${fmt(day(13))}; kept Muhammad Shahidullah.`);
     expect(account.description).toContain(`Disable the account — on the last day, ${fmt(day(13))}.`);
     expect(account.description).toContain(`7 days after the last day, ${fmt(addDays(day(13), 7))}.`);
-    expect(account.description).not.toContain(fmt(day(10)));
+    // Only the step list is rewritten (the rest of the body is never touched).
+    expect(account.description.match(/<ol>.*<\/ol>/)[0]).not.toContain(fmt(day(10)));
+    // An agent's edit inside the list is never overwritten.
+    account.description = account.description.replace('Disable the account — ', 'Disable the account (done by Kim) — ');
+    const edited = account.description;
+    await hr.onTicketCreated(contractEnd('Jamie Gill', day(13), day(14)).id, 1);
+    expect(account.description).toBe(edited);
   });
 
   test('far out (more than the lead time): the combined task sleeps with no owner', async () => {
@@ -2276,7 +2302,12 @@ describe('QA 12-08 review', () => {
     expect(account.status).toBe('Open');
     expect(db.families[0]).toMatchObject({ afterTheFact: true });
     expect(db.families[0].details.accountPlan).toBe('combined');
+    // The failed try still holds the claim: nothing until it is stale (10 minutes).
+    expect((await hr.accountSweep()).finished).toBe(0);
+    db.families[0].details.phase2Claim = new Date(Date.now() - 11 * 60e3).toISOString();
     expect((await hr.accountSweep()).finished).toBe(1);
+    expect(notesOn(db.families[0].parentTicketId)).toContain('Switched to after the fact</strong> by Ticket Pulse (finishing the switch)');
+    expect(db.events.at(-1)).toMatchObject({ decision: 'switch_after_the_fact', summary: expect.stringMatching(/finished by Ticket Pulse/) });
     expect(phase2Calls()).toHaveLength(2); // the failed try + the sweep's
     expect(account.status).toBe('Closed');
     expect(db.families[0].details.accountPlan).toBe('phase2');
@@ -2319,20 +2350,23 @@ describe('QA 12-08 review', () => {
     expect(notesOn(p2.id)).not.toContain('still has no due date');
   });
 
-  test('Phase II waiting for HR: a weekly reminder, and the parent never goes overdue because of it', async () => {
+  test('Phase II waiting for HR: a weekly reminder; the parent says once that it waits and keeps its due date', async () => {
     await setMode('live');
     const parent = departure('Kai Lo', day(-3));
     await hr.onTicketCreated(parent.id, 1);
+    expect(notesOn(parent.id)).toContain('This ticket closes after Phase II; its due date is left as it is');
+    const parentDue = new Date(parent.dueBy).toISOString();
     const p2 = db.tickets.find((t) => /Phase II/.test(t.subject));
     jest.clearAllMocks();
+    expect((await hr.accountSweep({ now: new Date(Date.now() + 3 * 86400e3) })).reminders).toBe(0); // not a week yet
     const now = new Date(Date.now() + 8 * 86400e3);
-    const r = await hr.accountSweep({ now });
-    expect(r).toMatchObject({ reminders: 1, parentMoved: 1 });
+    expect((await hr.accountSweep({ now })).reminders).toBe(1);
     expect(notesOn(p2.id)).toMatch(/Phase II reminder:<\/strong> this still waits for HR to confirm the timing/);
-    const target = cal.addBusinessDays(localToday(now), 5, null);
-    expect(new Date(parent.dueBy).toISOString()).toBe(dueInstant(target));
-    expect(notesOn(parent.id)).toContain(`due date moved to ${fmt(target)}: this ticket closes after Phase II, and Phase II still waits for HR to confirm the timing.`);
-    expect(await hr.accountSweep({ now })).toMatchObject({ reminders: 0, parentMoved: 0 });
+    expect((await hr.accountSweep({ now })).reminders).toBe(0);
+    expect((await hr.accountSweep({ now: new Date(Date.now() + 15 * 86400e3) })).reminders).toBe(1);
+    // The parent is never pushed and gets no further notes from the sweep.
+    expect(new Date(parent.dueBy).toISOString()).toBe(parentDue);
+    expect(notesOn(parent.id)).toBe('');
   });
 
   test('a family with no last day, then a date: the notes say "moved to", never "from no date"', async () => {
@@ -2347,5 +2381,127 @@ describe('QA 12-08 review', () => {
     expect(notes).toContain(`HR set the date to ${fmt(to)}.`);
     expect(notes).toContain(`Contract end date moved to ${fmt(to)}; kept Muhammad Shahidullah.`);
     expect(notes).not.toMatch(/no date/);
+  });
+});
+
+describe('QA 12-08 second review: the account sweep is safe to run twice', () => {
+  const accountOf = (children) => children.find((t) => /disable and decommission/.test(t.subject));
+  const phase2Calls = () => ticketSvc.createTicket.mock.calls.filter((c) => /Phase II/.test(c[1].subject));
+  const stale = () => { db.families[0].details.phase2Claim = new Date(Date.now() - 11 * 60e3).toISOString(); };
+
+  test('race: a switch finishing while the sweep runs makes exactly one Phase II', async () => {
+    await liveFamily('Jamie Gill', day(10));
+    const family = db.families[0];
+    Object.assign(family, { afterTheFact: true, template: 'offboarding_after_fact' }); // claimed by a switch, account part not done yet
+    const settings = await hr.getSettings(1);
+    await Promise.all([
+      hr._finishSwitch({ ...family }, settings, { warnings: [], created: [] }),
+      hr.accountSweep(),
+      new HrLifecycleService().accountSweep(), // a second instance
+    ]);
+    expect(phase2Calls()).toHaveLength(1);
+    expect(db.members.filter((m) => m.templateKey === 'decommission_account')).toHaveLength(1);
+  });
+
+  test('race: two instances never both create the dated Phase II after an early close', async () => {
+    const { children } = await liveFamily('Jamie Gill', day(10));
+    const account = accountOf(children);
+    account.status = 'Closed';
+    account.closedAt = new Date();
+    await Promise.all([hr.accountSweep(), new HrLifecycleService().accountSweep(), new HrLifecycleService().accountSweep()]);
+    expect(phase2Calls()).toHaveLength(1);
+    expect(db.families[0].details[`closedVerdict:${account.id}`]).toMatch(/^early:/);
+  });
+
+  test('closed early is judged once: a reopen and a later close do not change the verdict', async () => {
+    const last = day(10);
+    const { children } = await liveFamily('Jamie Gill', last);
+    const account = accountOf(children);
+    account.status = 'Closed';
+    account.closedAt = new Date(`${addDays(last, 9)}T20:00:00Z`); // on/after the decommission date: done
+    await hr.accountSweep({ now: new Date(`${addDays(last, 9)}T21:00:00Z`) });
+    expect(db.families[0].details[`closedVerdict:${account.id}`]).toBe('done');
+    account.closedAt = new Date();
+    await hr.accountSweep();
+    expect(phase2Calls()).toHaveLength(0);
+  });
+
+  test('no Phase II once the parent is closed', async () => {
+    const { parent, children } = await liveFamily('Jamie Gill', day(10));
+    accountOf(children).status = 'Closed';
+    parent.status = 'Closed';
+    await hr.accountSweep();
+    expect(phase2Calls()).toHaveLength(0);
+  });
+
+  test('a switch after an early close turns the dated Phase II into the HR hold (never closes it, never makes another)', async () => {
+    const { children } = await liveFamily('Jamie Gill', day(10));
+    const account = accountOf(children);
+    account.status = 'Closed';
+    account.closedAt = new Date();
+    await hr.accountSweep();
+    const p2 = db.tickets.find((t) => t.subject === phase2Calls()[0][1].subject);
+    expect(p2.dueBy).toBeTruthy();
+    expect((await hr.getFamily(db.families[0].id, 1)).afterTheFactCloses).toEqual([]);
+    jest.clearAllMocks();
+    const out = await hr.switchToAfterTheFact(db.families[0].id, 1, { email: 'vahid@x.ca', name: 'Vahid Haeri' });
+    expect(out.held).toMatchObject({ ticketId: p2.id });
+    expect(out.closed).toEqual([]);
+    expect(p2.status).toBe('Open');
+    expect(p2.dueBy).toBeNull();
+    expect(ticketSvc.createTicket).not.toHaveBeenCalled();
+    expect(notesOn(p2.id)).toMatch(/Switched to after the fact: this Phase II no longer has a fixed date\. After-the-fact exit/);
+    expect(db.families[0].details.accountPlan).toBe('phase2');
+  });
+
+  test('the switch does not flip the plan while the account task could not be closed; the sweep closes it later', async () => {
+    const { children } = await liveFamily('Jamie Gill', day(10));
+    const account = accountOf(children);
+    ticketSvc.changeStatus.mockImplementationOnce(async () => { throw new Error('locked'); });
+    const out = await hr.switchToAfterTheFact(db.families[0].id, 1, { email: 'vahid@x.ca' });
+    expect(out.pending).toBe(true);
+    expect(account.status).toBe('Open');
+    expect(db.families[0].details.accountPlan).toBe('combined');
+    expect((await hr.accountSweep()).finished).toBe(1);
+    expect(account.status).toBe('Closed');
+    expect(phase2Calls()).toHaveLength(1); // made once, by the switch
+    expect(db.families[0].details.accountPlan).toBe('phase2');
+    // The close note was written once, by the first run.
+    expect(ticketSvc.addPrivateNote.mock.calls.filter((c) => c[0] === account.id && /account was disabled outside Ticket Pulse/.test(c[2].bodyHtml))).toHaveLength(1);
+  });
+
+  test('retry cap: after 6 failed tries Phase II is left for a person — one warning, one parent note', async () => {
+    const { parent, children } = await liveFamily('Jamie Gill', day(10));
+    const account = accountOf(children);
+    account.status = 'Closed';
+    account.closedAt = new Date();
+    const make = ticketSvc.createTicket.getMockImplementation();
+    ticketSvc.createTicket.mockImplementation(async (ws, input) => { if (/Phase II/.test(input.subject)) throw new Error('store down'); return make(ws, input); });
+    try {
+      for (let i = 0; i < 6; i += 1) { await hr.accountSweep(); stale(); }
+      expect(db.families[0].details.phase2Tries).toBe(6);
+      expect(phase2Calls()).toHaveLength(6);
+      await hr.accountSweep();
+      await hr.accountSweep();
+      expect(phase2Calls()).toHaveLength(6);
+      expect(ticketSvc.addPrivateNote.mock.calls.filter((c) => c[0] === parent.id && /could not create the Phase II/.test(c[2].bodyHtml))).toHaveLength(1);
+    } finally {
+      ticketSvc.createTicket.mockImplementation(make);
+    }
+  });
+
+  test('idempotent: a ticket created by a try whose record failed is taken on the next try, never made twice', async () => {
+    const { children } = await liveFamily('Jamie Gill', day(10));
+    const account = accountOf(children);
+    account.status = 'Closed';
+    account.closedAt = new Date();
+    prismaMock.hrLifecycleFamilyMember.create.mockImplementationOnce(async () => { throw new Error('db blip'); });
+    expect((await hr.accountSweep()).phase2).toBe(0);
+    expect(phase2Calls()).toHaveLength(1);
+    const orphan = db.tickets.find((t) => /Phase II/.test(t.subject));
+    stale();
+    expect((await hr.accountSweep()).phase2).toBe(1);
+    expect(phase2Calls()).toHaveLength(1);
+    expect(db.members.find((m) => m.templateKey === 'decommission_account')).toMatchObject({ ticketId: orphan.id });
   });
 });
