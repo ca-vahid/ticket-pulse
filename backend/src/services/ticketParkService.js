@@ -603,6 +603,9 @@ class TicketParkService {
           const { default: hrLifecycleService } = await import('./hrLifecycleService.js');
           const settled = await hrLifecycleService.assignDue();
           if (settled) out.familyAssigned = settled;
+          // QA 12-08: the account steps of offboardings (step notes, Phase II, reminders).
+          const account = await hrLifecycleService.accountSweep();
+          if (Object.values(account || {}).some(Boolean)) out.familyAccount = account;
         } catch (err) {
           logger.warn(`Park sweep: family assignment pass failed: ${err.message}`);
         }
