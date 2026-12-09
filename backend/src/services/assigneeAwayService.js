@@ -159,6 +159,46 @@ class AssigneeAwayService {
     const map = await this.forWorkspace(workspaceId, opts);
     return map.get(Number(technicianId)) || null;
   }
+
+  /**
+   * QA 12-08 #2 (offboarding date moves): which of these people are away on
+   * which of these days ('yyyy-MM-dd'), by the same rule as above — an
+   * approved FULL-DAY leave of category OFF. Returns technicianId → Set of the
+   * days they are off (people with none are absent from the map). Not cached.
+   * Never throws (an empty map).
+   */
+  async offOnDates(workspaceId, technicianIds, dates) {
+    const ids = [...new Set((technicianIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    const days = [...new Set((dates || []).map(String).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))];
+    const out = new Map();
+    if (!ids.length || !days.length) return out;
+    try {
+      const rows = await prisma.technicianLeave.findMany({
+        where: {
+          workspaceId: Number(workspaceId),
+          technicianId: { in: ids },
+          status: 'APPROVED',
+          category: 'OFF',
+          leaveDate: { in: days.map((d) => new Date(`${d}T00:00:00Z`)) },
+        },
+        select: { technicianId: true, leaveDate: true, isFullDay: true, status: true, category: true },
+        take: 1000,
+      });
+      const wanted = new Set(days);
+      for (const r of rows || []) {
+        if (r.isFullDay === false || !r.leaveDate) continue;
+        if ((r.status && r.status !== 'APPROVED') || (r.category && r.category !== 'OFF')) continue;
+        const day = new Date(r.leaveDate).toISOString().slice(0, 10);
+        if (!wanted.has(day)) continue;
+        const id = Number(r.technicianId);
+        if (!out.has(id)) out.set(id, new Set());
+        out.get(id).add(day);
+      }
+    } catch (err) {
+      logger.warn(`Away-on-dates lookup for workspace ${workspaceId} skipped (non-fatal): ${err.message}`);
+    }
+    return out;
+  }
 }
 
 export default new AssigneeAwayService();

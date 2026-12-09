@@ -2,6 +2,7 @@ import prisma from './prisma.js';
 import logger from '../utils/logger.js';
 import statusService from './statusService.js';
 import businessCalendarService from './businessCalendarService.js';
+import assigneeAwayService from './assigneeAwayService.js';
 import { ConflictError, NotFoundError, ValidationError } from '../utils/errors.js';
 import { ticketDisplayRef } from '../utils/ticketOrigin.js';
 import {
@@ -87,6 +88,55 @@ const DEFAULT_TEMPLATES = Object.freeze({
 // and NH Workstation are both the hardware setup).
 const NH_CHILD_KEY = 'workstation';
 const DEFAULT_PARENT_HINT = 'Vahid Haeri';
+
+// QA 12-08 #1 — the account work of a departure.
+//   Planned (HR's notice arrives BEFORE the last day): ONE account task covers
+//   disabling (on the last day, as the Disable Account child was) and then
+//   decommissioning (Phase II). It is built from the two template rows
+//   (disable_account for its people, category, due date and sleep;
+//   decommission_account for the Phase II offset) and stored under its own
+//   key, so the Settings lists stay as they are.
+//   After the fact (on or after the last day, or "effective immediately"):
+//   the account was disabled outside Ticket Pulse already, so only Phase II is
+//   created. It has NO due date: it waits for HR to say when (firings). Its
+//   people and category come from the decommission row of the standard list.
+// family.details.accountPlan ('combined' | 'phase2') marks the families made
+// this way; families made before it keep their two account children as they are.
+export const ACCOUNT_KEY = 'account';
+export const PHASE2_KEY = 'decommission_account';
+export const ACCOUNT_TITLE = 'Account: disable and decommission';
+export const PHASE2_TITLE = 'Phase II (decommission)';
+const PHASE2_SUBJECT_TAIL = 'after-the-fact exit, confirm timing with HR';
+const DECOMMISSION_STEP = 'retrieve licenses, remove from groups, and complete the other offboarding actions';
+
+// QA 12-08 #2 — a departure date that moves keeps each owner, unless the owner
+// is away on the new date (or the ticket's new due date), or the new date is
+// more than this many days after the change (nobody knows who is in by then).
+export const OWNER_KEEP_WINDOW_DAYS = 14;
+
+const isoDayGap = (from, to) => Math.round((new Date(`${to}T00:00:00Z`) - new Date(`${from}T00:00:00Z`)) / 86400e3);
+
+/**
+ * QA 12-08 #2 — what a moved departure date does to one ticket's owner. Pure.
+ *   assigneeId  the owner now (none → 'none': unassigned tickets behave as before)
+ *   changeDate  the local date of the change (the change notice's day)
+ *   newDate     the new last day / contract end date
+ *   dueDate     the ticket's new due date
+ *   offDates    the days (yyyy-MM-dd) the owner has an approved full-day leave
+ * Returns { action: 'none' } | { action: 'keep' }
+ *       | { action: 'reassign', why: 'away', awayOn } | { action: 'reassign', why: 'far', days }.
+ */
+export function ownerOnDateMove({ assigneeId = null, changeDate = null, newDate = null, dueDate = null, offDates = null } = {}) {
+  if (!assigneeId) return { action: 'none' };
+  const off = offDates instanceof Set ? offDates : new Set(offDates || []);
+  const awayOn = [newDate, dueDate].filter(Boolean).find((d) => off.has(d)) || null;
+  if (awayOn) return { action: 'reassign', why: 'away', awayOn };
+  if (newDate && changeDate) {
+    const days = isoDayGap(changeDate, newDate);
+    if (days > OWNER_KEEP_WINDOW_DAYS) return { action: 'reassign', why: 'far', days };
+  }
+  return { action: 'keep' };
+}
 
 // QA 11-05b #1 (product decision): the parent (master) of an offboarding is due THREE
 // BUSINESS days after the last day (after the fact: after the notice), on the
@@ -174,6 +224,7 @@ const CHILD_INTRO = {
   ipad: { offboarding: 'Please take the necessary steps to retrieve the iPad from the following user.', onboarding: 'Please set up an iPad for the following new hire.' },
   disable_account: { offboarding: 'Please proceed with disabling the account of the following user.' },
   decommission_account: { offboarding: 'Please proceed with the decommissioning of the following user by retrieving licenses, removing from groups, and completing other necessary offboarding actions.' },
+  [ACCOUNT_KEY]: { offboarding: 'Please disable the account of the following user, then decommission it (Phase II), in this order.' },
   workstation: { onboarding: 'Please set up the laptop and the workstation for the following new hire. Contact the admin team to get the desk number.' },
 };
 
@@ -361,8 +412,10 @@ const changesText = (changes = []) => changes.map((x) => `${x.label} ${x.from} �
  * fields one per line (name, employee #, position, office, …) so the account
  * can be made without opening the parent; the notice follows, passwords out.
  */
-export function childDescription({ key, title, familyKind, c = {}, effectiveDate = null, afterTheFact = false, notice, body = plainBody(notice) }) {
-  const intro = CHILD_INTRO[key]?.[familyKind] || `${title} for the following ${familyKind === 'onboarding' ? 'new hire' : 'user'}.`;
+export function childDescription({ key, title, familyKind, c = {}, effectiveDate = null, afterTheFact = false, notice, body = plainBody(notice), steps = null, holdForHr = false }) {
+  const intro = holdForHr
+    ? `Phase II: please decommission the account of the following user — ${DECOMMISSION_STEP}.`
+    : (CHILD_INTRO[key]?.[familyKind] || `${title} for the following ${familyKind === 'onboarding' ? 'new hire' : 'user'}.`);
   let facts;
   if (familyKind === 'onboarding') {
     const raw = notice?.descriptionText || String(notice?.description || '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li|tr|td)>/gi, '\n').replace(/<[^>]+>/g, ' ');
@@ -383,11 +436,32 @@ export function childDescription({ key, title, familyKind, c = {}, effectiveDate
   } else {
     facts = `<p>${esc(c.person || '')}${c.office ? ` — ${esc(c.office)}` : ''}${effectiveDate ? ` — last day ${esc(fmtDay(effectiveDate))}` : ''}${afterTheFact ? ' (after the fact)' : ''}</p>`;
   }
+  // QA 12-08 #1: the combined account task lists its steps in order, with their dates.
+  const stepList = Array.isArray(steps) && steps.length ? `<ol>${steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>` : '';
   return [
     `<p>${esc(intro)}</p>`,
     facts,
+    stepList,
+    holdForHr ? `<p><strong>${esc(PHASE2_HOLD_TEXT)}</strong></p>` : '',
     body ? `<p>From the HR notice ${esc(ticketDisplayRef(notice))}:</p><p>${esc(body).replace(/\n/g, '<br>')}</p>` : '',
   ].join('');
+}
+
+/** QA 12-08 #1: why Phase II waits (description, its note and the parent's note). */
+export const PHASE2_HOLD_TEXT = 'After-the-fact exit: the account was already disabled outside Ticket Pulse. Do Phase II only when HR confirms the timing (for a dismissal HR says when). It has no due date until then: set one when HR confirms.';
+
+/** QA 12-08 #1: the steps of the combined account task, in order, with their dates when the notice gives the last day. */
+export function accountSteps({ disableDue = null, disableOffsetDays = 0, decommissionDue = null, decommissionOffsetDays = 0 } = {}) {
+  const when = (v) => {
+    const n = Number(v) || 0;
+    if (!n) return 'on the last day';
+    return `${Math.abs(n)} ${Math.abs(n) === 1 ? 'day' : 'days'} ${n > 0 ? 'after' : 'before'} the last day`;
+  };
+  const noDate = disableDue || decommissionDue ? '' : ' (the notice gives no last day)';
+  return [
+    `Disable the account — ${when(disableOffsetDays)}${disableDue ? `, ${fmtDay(disableDue)}` : noDate}.`,
+    `Then decommission it (Phase II): ${DECOMMISSION_STEP} — ${when(decommissionOffsetDays)}${decommissionDue ? `, ${fmtDay(decommissionDue)}` : noDate}.`,
+  ];
 }
 
 /** A short, password-free quote of a notice for notes. */
@@ -1002,12 +1076,12 @@ class HrLifecycleService {
     return {
       senders: [...HR_SENDERS],
       rules: DETECTION_RULES.map(({ type, label, sender, subject, example, action }) => ({ type, label, sender, pattern: subject, example, action })),
-      afterTheFact: 'A departure is after the fact when the notice arrives on or after the last day, or says "effective immediately".',
+      afterTheFact: 'A departure is after the fact when the notice arrives on or after the last day (workspace time), or says "effective immediately"; a notice with no last day counts as planned. Planned: one account task covers disabling the account and then decommissioning it (Phase II). After the fact the account is already disabled outside Ticket Pulse, so only Phase II is created, with no due date: it waits for HR to confirm the timing.',
       matching: 'A person is matched by their BambooHR employee id first, then by their normalised name.',
       recency: `Only tickets created in the last ${RECENT_DAYS} days are handled (history backfills never start a family).`,
       passwords: 'Lines that carry a password are removed from anything written into child descriptions or notes.',
       sharing: 'A child with several people goes to one of them: they take turns, and anyone off that day is skipped.',
-      parking: 'Children sleep with no owner until the lead time before the date (new hire: 21 days unless Settings → When onboarding wakes says otherwise, per job title and child; departure: 14 days). When they wake, the owner is chosen from who is here that day: the people of the ticket, the office team, or AI routing. A date change from HR moves the due dates and the parks together; a cancellation closes the family.',
+      parking: 'Children sleep with no owner until the lead time before the date (new hire: 21 days unless Settings → When onboarding wakes says otherwise, per job title and child; departure: 14 days). When they wake, the owner is chosen from who is here that day: the people of the ticket, the office team, or AI routing. A date change from HR moves the due dates and the parks together; on a departure each ticket keeps its owner, unless the owner is away on the new date (or the ticket\'s new due date) or the new date is more than two weeks away. A cancellation closes the family.',
       offices: 'A new hire\'s children with no default assignee go to one person from the list of the hire\'s office (both to the same person, in turn); an office with no list uses "Any other office"; no list at all means AI routing.',
     };
   }
@@ -1057,8 +1131,10 @@ class HrLifecycleService {
   /** A child's category from its template (settings), else the built-in default for that key. */
   _categoryForKey(settings, familyKind, key, template = null) {
     const names = template ? [template] : (familyKind === 'onboarding' ? ['onboarding'] : ['offboarding_standard', 'offboarding_after_fact']);
+    // QA 12-08 #1: the combined account task is filed like Disable Account.
+    const lookup = key === ACCOUNT_KEY ? 'disable_account' : key;
     for (const name of names) {
-      const item = (settings?.templates?.[name] || []).find((i) => i.key === key);
+      const item = (settings?.templates?.[name] || []).find((i) => i.key === lookup);
       if (item && hasOwn(item, 'categoryId')) return catPair(item);
     }
     return { categoryId: null, subcategoryId: null };
@@ -1885,7 +1961,7 @@ class HrLifecycleService {
         const due = (role, offsetDays = 0) => this._memberDue(shadowFam, { role, offsetDays, date: c.date, settings, calendar, tz, floor: localDate(new Date(), tz) });
         const moves = c.date ? [
           ...(sp?.parent ? [{ ticketId: sp.parent.ticketId, role: 'parent', dueDate: due('parent') }] : []),
-          ...(sp?.children || []).map((ch) => ({ ticketId: null, title: ch.title, role: 'child', dueDate: due('child', ch.dueOffsetDays || 0) })),
+          ...(sp?.children || []).map((ch) => ({ ticketId: null, title: ch.title, role: 'child', ...(ch.holdForHr ? { dueDate: null, holdForHr: true } : { dueDate: due('child', ch.dueOffsetDays || 0) }) })),
         ] : [];
         const fromDate = sp?.effectiveDate || sp?.parent?.dueDate || null;
         return {
@@ -1913,7 +1989,7 @@ class HrLifecycleService {
           const due = (role, offsetDays = 0) => this._memberDue(family, { role, offsetDays, date: c.date, settings, calendar, tz, floor: localDate(new Date(), tz) });
           const moves = dateChange ? [
             ...(fam.parent && !fam.parentTerminal ? [{ ticketId: fam.parent.id, ref: ticketDisplayRef(fam.parent), dueDate: due('parent'), role: 'parent' }] : []),
-            ...openChildren.map((m) => ({ ticketId: m.ticket.id, ref: ticketDisplayRef(m.ticket), dueDate: due('child', m.member.dueOffsetDays || 0), role: 'child' })),
+            ...openChildren.map((m) => this._childMove(family, m, due)),
           ] : [];
           return {
             decision: 'hr_correction',
@@ -1942,12 +2018,12 @@ class HrLifecycleService {
       });
       const children = [];
       let byOffice = null;
-      for (const item of settings.templates[template] || []) {
+      const childOf = async (item) => {
         const ids = assigneeIds(item);
         // A new hire's children with no assignee of their own go by office: one person for the hire.
         const office = fx.family === 'onboarding' && !ids.length && !item.groupId;
         if (office && !byOffice) byOffice = await this._pickForOffice(ws, settings, c.office, tz);
-        children.push({
+        return {
           key: item.key,
           title: item.title,
           dueOffsetDays: item.dueOffsetDays,
@@ -1959,11 +2035,19 @@ class HrLifecycleService {
           categoryId: item.categoryId || null,
           subcategoryId: item.categoryId ? item.subcategoryId || null : null,
           subject: `Child Ticket - ${item.title} - ${ticket.subject}`.slice(0, 500),
-        });
-      }
+        };
+      };
+      for (const item of settings.templates[template] || []) children.push(await childOf(item));
+      const existing = adopt ? await this._existingWork(ticket, c, fx.family, settings, tz, { nhTickets }) : [];
+      // QA 12-08 #1: one account task when the exit is planned, Phase II only after the fact.
+      // Organise now: when FreshService already made a Disable or Decommission ticket for a
+      // planned exit, the two template rows stay apart so each is taken in (or filled) as before.
+      const splitAccount = !afterTheFact && existing.some((e) => e.key === 'disable_account' || e.key === PHASE2_KEY);
+      const account = fx.family === 'offboarding' && !splitAccount
+        ? await this._planAccount(children, { afterTheFact, settings, ticket, c, person, childOf })
+        : null;
       // Organise now: tickets that already exist are taken in, never duplicated.
       if (adopt) {
-        const existing = await this._existingWork(ticket, c, fx.family, settings, tz, { nhTickets });
         const card = (e) => ({ adoptTicketId: e.ticket.id, adoptRef: ticketDisplayRef(e.ticket), adoptStatus: e.ticket.status, adoptClosed: e.terminal, adoptOrigin: e.ticket.origin || null });
         const used = new Set();
         for (const child of children) {
@@ -1991,6 +2075,7 @@ class HrLifecycleService {
         noticeDate: c.noticeDate || null,
         parent: { ticketId: ticket.id, assigneeTechId: settings.parentAssigneeTechId || null, dueDate: dueOf('parent') },
         children,
+        ...(account ? { accountPlan: account.plan, accountNote: account.note } : {}),
         ...(adopt ? { adopt: true } : {}),
         summary: adopt
           ? `${person}: ${FAMILY_KIND_LABEL[fx.family]} family — ${taken.length} existing ${taken.length === 1 ? 'ticket' : 'tickets'} taken in${taken.length ? ` (${taken.map((x) => x.title).join(', ')})` : ''}, ${fresh.length} created${fresh.length ? ` (${fresh.map((x) => x.title).join(', ')})` : ''}${baseDate ? `, due ${fmtDay(baseDate)}` : ', no date in the notice'}${why}`
@@ -2011,7 +2096,7 @@ class HrLifecycleService {
       const due = (role, offsetDays = 0) => this._memberDue(family, { role, offsetDays, date: c.date, settings, calendar, tz, floor: localDate(new Date(), tz) });
       const moves = [
         ...(fam.parent && !fam.parentTerminal ? [{ ticketId: fam.parent.id, ref: ticketDisplayRef(fam.parent), dueDate: due('parent'), role: 'parent' }] : []),
-        ...openChildren.map((m) => ({ ticketId: m.ticket.id, ref: ticketDisplayRef(m.ticket), dueDate: due('child', m.member.dueOffsetDays || 0), role: 'child' })),
+        ...openChildren.map((m) => this._childMove(family, m, due)),
       ];
       return {
         decision: fx.effect === 'office' ? 'office_changed' : 'move_dates',
@@ -2050,6 +2135,63 @@ class HrLifecycleService {
       };
     }
     return { decision: 'ignored', summary: 'Nothing to do' };
+  }
+
+  /** QA 12-08 #1: a Phase II task made after the fact waits for HR — no date moves it. */
+  _waitsForHr(family, member) {
+    return family?.details?.accountPlan === 'phase2' && member?.role === 'child' && member?.templateKey === PHASE2_KEY;
+  }
+
+  /** One open child's move when the family date changes (a Phase II task waiting for HR keeps no date). */
+  _childMove(family, m, due) {
+    const base = { ticketId: m.ticket.id, ref: ticketDisplayRef(m.ticket), role: 'child' };
+    if (this._waitsForHr(family, m.member)) return { ...base, dueDate: null, holdForHr: true };
+    return { ...base, dueDate: due('child', m.member.dueOffsetDays || 0) };
+  }
+
+  /**
+   * QA 12-08 #1 — shape the account work of a new offboarding family, in place
+   * in `children` (the list just built from the template). Reads only.
+   *   planned        Disable Account + Decommissioning Account → ONE task where
+   *                  Disable Account stood (its people, category, due date and
+   *                  sleep), listing both steps with their dates
+   *   after the fact Phase II only, with no due date (waits for HR), its people
+   *                  and category from the standard list's decommission row
+   * Returns { plan: 'combined' | 'phase2', note } or null (no account rows to shape).
+   */
+  async _planAccount(children, { afterTheFact, settings, ticket, c, person, childOf }) {
+    if (!afterTheFact) {
+      const dis = children.find((x) => x.key === 'disable_account');
+      const dec = children.find((x) => x.key === PHASE2_KEY);
+      if (!dis || !dec) return null;
+      const combined = {
+        ...dis,
+        key: ACCOUNT_KEY,
+        title: ACCOUNT_TITLE,
+        subject: `Child Ticket - ${ACCOUNT_TITLE} — ${person} - ${ticket.subject}`.slice(0, 500),
+        steps: accountSteps({ disableDue: dis.dueDate, disableOffsetDays: dis.dueOffsetDays, decommissionDue: dec.dueDate, decommissionOffsetDays: dec.dueOffsetDays }),
+      };
+      children.splice(children.indexOf(dis), 1, combined);
+      children.splice(children.indexOf(dec), 1);
+      const noDate = c.date ? '' : ' The notice gives no last day, so it is handled as a planned exit (as before): the account task waits for the date.';
+      return { plan: 'combined', note: `Planned exit (HR wrote before the last day): one account task covers disabling the account and then decommissioning it (Phase II).${noDate}` };
+    }
+    // An after-the-fact list that carries its own decommission row keeps its people; the date never applies.
+    const own = children.find((x) => x.key === PHASE2_KEY);
+    if (own) children.splice(children.indexOf(own), 1);
+    const std = settings.templates?.offboarding_standard || [];
+    const source = own ? null : (std.find((i) => i.key === PHASE2_KEY) || std.find((i) => i.key === 'disable_account') || null);
+    const base = own || (source ? await childOf(source) : { assigneeTechId: null, groupId: null, categoryId: null, subcategoryId: null });
+    children.push({
+      ...base,
+      key: PHASE2_KEY,
+      title: PHASE2_TITLE,
+      dueOffsetDays: 0,
+      dueDate: null,
+      holdForHr: true,
+      subject: `Child Ticket - ${PHASE2_TITLE} — ${person} — ${PHASE2_SUBJECT_TAIL} - ${ticket.subject}`.slice(0, 500),
+    });
+    return { plan: 'phase2', note: PHASE2_HOLD_TEXT };
   }
 
   async _record(workspaceId, { ticket, c, plan, mode, outcome, summary, familyId = null, details = {}, actor = null }) {
@@ -2150,6 +2292,8 @@ class HrLifecycleService {
         warnings: out.warnings, created: out.created,
         ...(out.adopted.length || plan.adopt ? { adopted: out.adopted, organisedBy: actor?.email || actor?.name || null } : {}),
         ...(out.leave ? { leave: out.leave } : {}),
+        // QA 12-08 #2: who kept, and who lost, a ticket when the date moved.
+        ...(out.owners?.length ? { owners: out.owners } : {}),
       },
       actor: actor?.email || actor?.name || null,
     });
@@ -2176,6 +2320,8 @@ class HrLifecycleService {
           // QA 11-05 #6: after the fact, the children are due business days after THIS date.
           noticeDate: c.noticeDate || plan.noticeDate || null,
           ...(plan.adopt ? { organisedLater: true } : {}),
+          // QA 12-08 #1: 'combined' (one account task) | 'phase2' (decommission only, waits for HR).
+          ...(plan.accountPlan ? { accountPlan: plan.accountPlan } : {}),
         },
       },
     });
@@ -2184,8 +2330,6 @@ class HrLifecycleService {
     if (!(plan.adopt && ticket.assignedTechId)) await this._assign(ticket, plan.parent.assigneeTechId, out);
     if (!(plan.adopt && ticket.dueBy)) await this._setDue(ticket, plan.parent.dueDate, tz, out);
 
-    const svc = await this._ticketService();
-    const links = await this._linkService();
     const body = plainBody(ticket);
     const lines = [];
     // Work that is not due to start yet sleeps with NO owner: who gets it is
@@ -2217,66 +2361,12 @@ class HrLifecycleService {
         continue;
       }
       const defer = await deferFor(child.key);
-      const html = childDescription({ key: child.key, title: child.title, familyKind: plan.familyKind, c, effectiveDate: plan.effectiveDate, afterTheFact: plan.afterTheFact, notice: ticket, body });
-      let groupFields = {};
-      if (child.groupId) {
-        const g = await soft(() => prisma.group.findFirst({ where: { id: child.groupId, workspaceId: ws }, select: { id: true, origin: true, freshserviceId: true } }));
-        if (g?.origin === 'local') groupFields = { internalGroupId: g.id };
-        else if (g?.freshserviceId) groupFields = { groupId: String(g.freshserviceId) };
-      }
       try {
-        const input = {
-          subject: child.subject,
-          description: html,
-          priority: [1, 2, 3, 4].includes(Number(ticket.priority)) ? Number(ticket.priority) : 2,
-          ...(ticket.requesterId ? { requesterId: ticket.requesterId } : { requesterEmail: ticket.requester?.email || HR_SENDERS[0] }),
-          ...(child.assigneeTechId && !defer ? { assignedTechId: child.assigneeTechId } : {}),
-          ...groupFields,
-          ...(child.dueDate ? { dueBy: dueInstant(child.dueDate, tz) } : {}),
-          // QA 11-05 #5: the template's category from the start.
-          ...(child.categoryId ? { internalCategoryId: child.categoryId, internalSubcategoryId: child.subcategoryId || null } : {}),
-          // Blank default = the normal AI routing. HR never gets an ack per child.
-          runAiTriage: !defer && !child.assigneeTechId,
-          notifyRequester: false,
-        };
-        let created;
-        try {
-          created = await svc.createTicket(ws, input, HR_LIFECYCLE_ACTOR);
-        } catch (first) {
-          let err = first;
-          // 13 Nov 2026: an owner who can no longer be given tickets must never
-          // cost the child. It is created with no owner and goes to AI routing.
-          if (input.assignedTechId && /technician/i.test(String(err.message))) {
-            out.warnings.push(`${child.title}: its owner was refused (${err.message}); created with no owner, AI routing picks one`);
-            delete input.assignedTechId;
-            input.runAiTriage = !defer;
-            try { created = await svc.createTicket(ws, input, HR_LIFECYCLE_ACTOR); err = null; } catch (second) { err = second; }
-          }
-          if (err) {
-            // A category retired since it was picked must never cost the child.
-            if (!input.internalCategoryId) throw err;
-            out.warnings.push(`${child.title}: the template's category was refused (${err.message}); created without it`);
-            delete input.internalCategoryId;
-            delete input.internalSubcategoryId;
-            created = await svc.createTicket(ws, input, HR_LIFECYCLE_ACTOR);
-          }
-        }
-        if (input.internalCategoryId) await this._markTemplateCategory(created.id);
-        await prisma.hrLifecycleFamilyMember.create({
-          data: { familyId: family.id, workspaceId: ws, ticketId: created.id, role: 'child', templateKey: child.key, title: child.title, dueOffsetDays: child.dueOffsetDays },
-        });
-        try {
-          await links.setParent(created.id, ws, { parentTicketId: ticket.id }, HR_LIFECYCLE_ACTOR);
-        } catch (err) {
-          out.warnings.push(`Linking ${child.title} to the parent failed: ${err.message}`);
-        }
-        const ref = created.displayRef || ticketDisplayRef(created);
-        // Nobody has to look at it until the lead time before the date.
-        if (!plan.afterTheFact && plan.effectiveDate) {
-          await this._parkUntilNeeded({ id: created.id, workspaceId: ws, origin: 'ticketpulse', nativeNumber: created.nativeNumber, parkedUntil: null }, plan.familyKind, plan.effectiveDate, out, { hint: { templateKey: child.key, title: c.title || null } });
-        }
-        out.created.push({ ticketId: created.id, ref, key: child.key, title: child.title });
-        lines.push(`<li>${esc(ref)} — ${esc(child.title)}${child.dueDate ? `, due ${esc(fmtDay(child.dueDate))}` : ''}${defer ? `, asleep until ${esc(fmtDay(defer.wakeDate))} (assigned then)` : ''}</li>`);
+        const { ref } = await this._makeChild(family, ticket, c, child, {
+          familyKind: plan.familyKind, effectiveDate: plan.effectiveDate, afterTheFact: plan.afterTheFact, defer, body, tz,
+        }, out);
+        const when = child.holdForHr ? ', no due date — waits for HR to confirm the timing' : (child.dueDate ? `, due ${fmtDay(child.dueDate)}` : '');
+        lines.push(`<li>${esc(ref)} — ${esc(child.title)}${esc(when)}${defer ? `, asleep until ${esc(fmtDay(defer.wakeDate))} (assigned then)` : ''}</li>`);
       } catch (err) {
         out.warnings.push(`${child.title} child not created: ${err.message}`);
       }
@@ -2284,6 +2374,8 @@ class HrLifecycleService {
     await this._note(ticket, [
       `<p><strong>${plan.familyKind === 'onboarding' ? 'Onboarding' : 'Offboarding'} organised by Ticket Pulse</strong>${plan.afterTheFact ? ' (after the fact)' : ''}.</p>`,
       lines.length ? `<ul>${lines.join('')}</ul>` : '<p>No children were created — see Onboarding → Activity.</p>',
+      // QA 12-08 #1: how the account work is split, and why Phase II waits.
+      plan.accountNote ? `<p><strong>Account:</strong> ${esc(plan.accountNote)}</p>` : '',
       '<p>This ticket closes once every child is closed.</p>',
     ].join(''), out);
 
@@ -2296,6 +2388,88 @@ class HrLifecycleService {
     // (Organise now has already taken them in as the children themselves.)
     if (plan.familyKind === 'onboarding' && !plan.adopt) await this._adoptEarlyNh(family, ticket, c, out);
     return family.id;
+  }
+
+  /**
+   * Create one TP-born child of a family: the ticket (its owner unless it
+   * sleeps, its category, its due date), the member row, the parent link and
+   * the sleep until the lead time. A Phase II task (holdForHr) gets no due
+   * date — one a workspace SLA stamped is cleared — and a note saying why.
+   * Returns { id, ref }; throws when the ticket could not be created.
+   */
+  async _makeChild(family, notice, c, child, { familyKind, effectiveDate = null, afterTheFact = false, defer = null, body = plainBody(notice), tz }, out) {
+    const ws = family.workspaceId;
+    const svc = await this._ticketService();
+    const links = await this._linkService();
+    const html = childDescription({
+      key: child.key, title: child.title, familyKind, c, effectiveDate, afterTheFact, notice, body, steps: child.steps || null, holdForHr: child.holdForHr === true,
+    });
+    let groupFields = {};
+    if (child.groupId) {
+      const g = await soft(() => prisma.group.findFirst({ where: { id: child.groupId, workspaceId: ws }, select: { id: true, origin: true, freshserviceId: true } }));
+      if (g?.origin === 'local') groupFields = { internalGroupId: g.id };
+      else if (g?.freshserviceId) groupFields = { groupId: String(g.freshserviceId) };
+    }
+    const input = {
+      subject: child.subject,
+      description: html,
+      priority: [1, 2, 3, 4].includes(Number(notice.priority)) ? Number(notice.priority) : 2,
+      ...(notice.requesterId ? { requesterId: notice.requesterId } : { requesterEmail: notice.requester?.email || HR_SENDERS[0] }),
+      ...(child.assigneeTechId && !defer ? { assignedTechId: child.assigneeTechId } : {}),
+      ...groupFields,
+      ...(child.dueDate && !child.holdForHr ? { dueBy: dueInstant(child.dueDate, tz) } : {}),
+      // QA 11-05 #5: the template's category from the start.
+      ...(child.categoryId ? { internalCategoryId: child.categoryId, internalSubcategoryId: child.subcategoryId || null } : {}),
+      // Blank default = the normal AI routing. HR never gets an ack per child.
+      runAiTriage: !defer && !child.assigneeTechId,
+      notifyRequester: false,
+    };
+    let created;
+    try {
+      created = await svc.createTicket(ws, input, HR_LIFECYCLE_ACTOR);
+    } catch (first) {
+      let err = first;
+      // 13 Nov 2026: an owner who can no longer be given tickets must never
+      // cost the child. It is created with no owner and goes to AI routing.
+      if (input.assignedTechId && /technician/i.test(String(err.message))) {
+        out.warnings.push(`${child.title}: its owner was refused (${err.message}); created with no owner, AI routing picks one`);
+        delete input.assignedTechId;
+        input.runAiTriage = !defer;
+        try { created = await svc.createTicket(ws, input, HR_LIFECYCLE_ACTOR); err = null; } catch (second) { err = second; }
+      }
+      if (err) {
+        // A category retired since it was picked must never cost the child.
+        if (!input.internalCategoryId) throw err;
+        out.warnings.push(`${child.title}: the template's category was refused (${err.message}); created without it`);
+        delete input.internalCategoryId;
+        delete input.internalSubcategoryId;
+        created = await svc.createTicket(ws, input, HR_LIFECYCLE_ACTOR);
+      }
+    }
+    if (input.internalCategoryId) await this._markTemplateCategory(created.id);
+    await prisma.hrLifecycleFamilyMember.create({
+      data: { familyId: family.id, workspaceId: ws, ticketId: created.id, role: 'child', templateKey: child.key, title: child.title, dueOffsetDays: child.dueOffsetDays ?? 0 },
+    });
+    try {
+      await links.setParent(created.id, ws, { parentTicketId: notice.id }, HR_LIFECYCLE_ACTOR);
+    } catch (err) {
+      out.warnings.push(`Linking ${child.title} to the parent failed: ${err.message}`);
+    }
+    const ref = created.displayRef || ticketDisplayRef(created);
+    const card = { id: created.id, workspaceId: ws, origin: 'ticketpulse', nativeNumber: created.nativeNumber, freshserviceTicketId: null, parkedUntil: null };
+    if (child.holdForHr) {
+      // QA 12-08 #1: Phase II after the fact has no fixed date: it waits for HR.
+      if (created.dueBy) {
+        await svc.updateTicketFields(created.id, ws, { dueBy: null }, HR_LIFECYCLE_ACTOR, { emitEvent: false })
+          .catch((err) => out.warnings.push(`${child.title}: the SLA due date was not cleared (${err.message})`));
+      }
+      await this._note(card, `<p><strong>Offboarding — Phase II:</strong> ${esc(PHASE2_HOLD_TEXT)}</p>`, out);
+    } else if (!afterTheFact && effectiveDate) {
+      // Nobody has to look at it until the lead time before the date.
+      await this._parkUntilNeeded(card, familyKind, effectiveDate, out, { hint: { templateKey: child.key, title: c?.title || null } });
+    }
+    out.created.push({ ticketId: created.id, ref, key: child.key, title: child.title });
+    return { id: created.id, ref };
   }
 
   async _adoptEarlyNh(family, parent, c, out) {
@@ -2450,7 +2624,7 @@ class HrLifecycleService {
       const lines = [
         `HR sent the notice again with different details, without saying so: ${changesText(plan.changes)}.`,
         plan.moves?.length
-          ? `Ticket Pulse moved ${plan.moves.length} open ${plan.moves.length === 1 ? 'ticket' : 'tickets'} to match: ${plan.moves.map((m) => `${m.ref} now due ${fmtDay(m.dueDate)}`).join(', ')}.`
+          ? `Ticket Pulse moved ${plan.moves.length} open ${plan.moves.length === 1 ? 'ticket' : 'tickets'} to match: ${plan.moves.map((m) => (m.holdForHr ? `${m.ref} still waits for HR (Phase II)` : `${m.ref} now due ${fmtDay(m.dueDate)}`)).join(', ')}.`
           : 'No due date changed; every open ticket has a note.',
         `The repeat notice ${ticketDisplayRef(notice)} was closed. If the earlier details were the right ones, ask HR and change the family back by hand.`,
       ];
@@ -2497,17 +2671,40 @@ class HrLifecycleService {
     if (plan.decision === 'hr_correction') what = `HR sent a corrected notice: ${changesText(plan.changes)}.`;
     const note = (extra = '') => `<p><strong>Onboarding / Offboarding:</strong> ${esc(what)}${extra} Notice ${esc(ticketDisplayRef(notice))}: “${esc(quote)}”</p>`;
     const moveBy = new Map((plan.moves || []).map((m) => [m.ticketId, m]));
+    const memberBy = new Map(fam.members.map((m) => [m.ticket.id, m.member]));
     const touched = [];
     if (fam.parent && !fam.parentTerminal) touched.push(fam.parent);
     for (const m of fam.members) if (!m.terminal && m.ticket.id !== notice.id) touched.push(m.ticket);
+    // QA 12-08 #2: on a departure, every owner is kept when the date moves,
+    // unless they are away on the new date / the ticket's new due date, or the
+    // new date is more than two weeks after the change (ownerOnDateMove).
+    const owners = plan.familyKind === 'offboarding' && plan.toDate && moveBy.size
+      ? await this._ownerContext(family, notice, c, plan, touched, moveBy, tz)
+      : null;
     for (const t of touched) {
       const mv = moveBy.get(t.id);
-      if (mv) await this._setDue(t, mv.dueDate, tz, out);
-      // The park follows the date: asleep until the new lead time, or awake now when it has begun.
+      if (mv && !mv.holdForHr) await this._setDue(t, mv.dueDate, tz, out);
       const isChild = mv?.role === 'child';
-      const park = mv && plan.toDate ? await this._parkUntilNeeded(t, plan.familyKind, plan.toDate, out, { whenAwake: 'far', release: isChild }) : null;
-      const sleep = park === 'woken' ? ' Woken: the work is due to start.' : (park ? ` Parked until ${fmtDay(t.wakeDate)}${isChild ? '; it is assigned when it wakes' : ''}.` : '');
-      await this._note(t, note(mv ? ` Due date now ${fmtDay(mv.dueDate)}.${sleep}` : ''), out);
+      const decision = owners && mv && !mv.holdForHr
+        ? ownerOnDateMove({ assigneeId: t.assignedTechId, changeDate: owners.changeDate, newDate: plan.toDate, dueDate: mv.dueDate, offDates: owners.off.get(Number(t.assignedTechId)) })
+        : null;
+      const before = { id: Number(t.assignedTechId) || null, name: t.assignedTech?.name || null };
+      const handOut = isChild && decision?.action === 'reassign';
+      // The park follows the date: asleep until the new lead time, or awake now when it has begun.
+      // A kept owner stays on the ticket even when it goes back to sleep; a child handed out again
+      // (the date is far) sleeps with no owner until its lead time, like a new one.
+      const park = mv && plan.toDate && !mv.holdForHr
+        ? await this._parkUntilNeeded(t, plan.familyKind, plan.toDate, out, {
+          whenAwake: handOut && decision.why === 'far' ? 'always' : 'far',
+          release: isChild && decision?.action !== 'keep',
+        })
+        : null;
+      const ownerLine = decision && decision.action !== 'none'
+        ? await this._applyOwnerRule(family, t, memberBy.get(t.id) || null, mv, decision, before, owners, out)
+        : '';
+      const sleep = park === 'woken' ? ' Woken: the work is due to start.' : (park ? ` Parked until ${fmtDay(t.wakeDate)}${isChild && !t.assignedTechId ? '; it is assigned when it wakes' : ''}.` : '');
+      const dueText = mv?.holdForHr ? ' Phase II still has no due date: it waits for HR to confirm the timing.' : ` Due date now ${fmtDay(mv?.dueDate)}.`;
+      await this._note(t, note(mv ? `${dueText}${sleep}${ownerLine ? ` ${ownerLine}` : ''}` : ''), out);
     }
     await soft(() => prisma.hrLifecycleFamily.update({
       where: { id: family.id },
@@ -2516,6 +2713,156 @@ class HrLifecycleService {
         ...(plan.office ? { office: String(plan.office).slice(0, 120) } : {}),
       },
     }));
+  }
+
+  // ------------------------------------------------------------ owners on a date move (QA 12-08 #2)
+
+  /** What the owner rule needs for one date move: the change day, who is off on the dates, the wording. Reads only. */
+  async _ownerContext(family, notice, c, plan, touched, moveBy, tz) {
+    const ids = [...new Set(touched.filter((t) => moveBy.has(t.id) && t.assignedTechId).map((t) => Number(t.assignedTechId)))];
+    const dates = [...new Set([plan.toDate, ...[...moveBy.values()].map((m) => m.dueDate)].filter(Boolean))];
+    return {
+      changeDate: c?.noticeDate || localDate(notice?.createdAt || new Date(), tz),
+      off: ids.length ? await assigneeAwayService.offOnDates(family.workspaceId, ids, dates) : new Map(),
+      label: c?.type === 'contract_end_change' ? 'Contract end date' : 'Last day',
+      from: plan.fromDate || null,
+      to: plan.toDate,
+      tz,
+      settings: null,
+    };
+  }
+
+  async _techName(workspaceId, id) {
+    return (await this._technicians(workspaceId)).find((x) => Number(x.id) === Number(id))?.name || `technician ${id}`;
+  }
+
+  /**
+   * The template row behind a family child. The combined account task reads the
+   * Disable Account row (then Decommissioning Account); a Phase II task made
+   * after the fact reads its own list, then the standard list's decommission
+   * row. Any other key reads only its family's list, as before.
+   */
+  _templateItem(settings, family, key) {
+    const lists = [settings?.templates?.[family?.template] || []];
+    const account = key === ACCOUNT_KEY || (key === PHASE2_KEY && family?.details?.accountPlan === 'phase2');
+    if (account && family?.template !== 'offboarding_standard') lists.push(settings?.templates?.offboarding_standard || []);
+    const keys = key === ACCOUNT_KEY ? ['disable_account', PHASE2_KEY] : (account ? [PHASE2_KEY, 'disable_account'] : [key]);
+    for (const k of keys) {
+      for (const list of lists) {
+        const item = list.find((i) => i.key === k);
+        if (item) return item;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Apply ownerOnDateMove's decision to one moved ticket. Returns the line for
+   * its note ("Contract end date moved from X to Y; kept …" / "…; reassigned
+   * …") and records it in out.owners. `before` is the owner before the move
+   * (the park step may already have released a child that went back to sleep).
+   */
+  async _applyOwnerRule(family, t, member, mv, decision, before, ctx, out) {
+    const ws = family.workspaceId;
+    const head = `${ctx.label} moved from ${fmtDay(ctx.from)} to ${fmtDay(ctx.to)}`;
+    const who = before.name || await this._techName(ws, before.id);
+    const record = (action, extra = {}) => {
+      out.owners = out.owners || [];
+      out.owners.push({ ticketId: t.id, ref: ticketDisplayRef(t), role: mv.role, action, why: decision.why || null, from: before.id, ...extra });
+    };
+    if (decision.action === 'keep') {
+      record('kept');
+      return `${head}; kept ${who}.`;
+    }
+    const because = decision.why === 'away' ? `${who} is away on ${fmtDay(decision.awayOn)}` : 'the date is more than two weeks out';
+    const dates = [ctx.to, mv.dueDate].filter(Boolean);
+
+    if (mv.role === 'parent') {
+      // The parent is the coordinator's: a far date never hands it out (only its children).
+      if (decision.why === 'far') {
+        record('kept');
+        return `${head}; kept ${who} (the parent stays with its owner; its child tickets are handed out again when they wake).`;
+      }
+      const target = await this._parentStandIn(family, before.id, dates, ctx);
+      if (target) {
+        await this._assign(t, target, out);
+        if (Number(t.assignedTechId) === target) {
+          const name = await this._techName(ws, target);
+          record('reassigned', { to: target });
+          return `${head}; reassigned to ${name} because ${because}.`;
+        }
+      }
+      record('kept', { noOneElse: true });
+      return `${head}; ${because}, but nobody else is set to take the parent — kept ${who}. Please reassign it by hand.`;
+    }
+
+    // A child that went back to sleep without its owner: whoever is here at its lead time gets it.
+    if (!t.assignedTechId && t.parkedUntil) {
+      record('released');
+      return `${head}; reassigned because ${because}: it sleeps with no owner until ${fmtDay(t.wakeDate)} and is assigned then.`;
+    }
+    const r = await this._reassignChild(family, member, t, before.id, dates, ctx, out);
+    if (r.action === 'assigned') {
+      record('reassigned', { to: r.techId });
+      return `${head}; reassigned to ${r.name} because ${because}.`;
+    }
+    if (r.action === 'ai') {
+      record('reassigned', { to: null, ai: true });
+      return `${head}; reassigned because ${because}: nobody else is set for this ticket, so AI routing picks the owner.`;
+    }
+    record('kept', { noOneElse: true });
+    return `${head}; ${because}, but nobody else could take it — kept ${who}. Please reassign it by hand.`;
+  }
+
+  /** The Settings parent owner, when that is somebody else who is active and not away on these dates. */
+  async _parentStandIn(family, oldId, dates, ctx) {
+    const ws = family.workspaceId;
+    ctx.settings = ctx.settings || await this.getSettings(ws, { withTechs: false });
+    const target = Number(ctx.settings?.parentAssigneeTechId) || null;
+    if (!target || target === Number(oldId)) return null;
+    if (!(await this._activeIds(ws, [target])).length) return null;
+    const off = await assigneeAwayService.offOnDates(ws, [target], dates);
+    return off.get(target)?.size ? null : target;
+  }
+
+  /**
+   * Hand a moved child to somebody else now: one of its template people (not
+   * the old owner, nobody away on the dates; the least loaded), else — a
+   * TP-born ticket — the normal AI routing, as a child with no people of its
+   * own gets. Returns { action: 'assigned', techId, name } | { action: 'ai' } | { action: 'kept' }.
+   */
+  async _reassignChild(family, member, t, oldId, dates, ctx, out) {
+    const ws = family.workspaceId;
+    ctx.settings = ctx.settings || await this.getSettings(ws, { withTechs: false });
+    const item = member ? this._templateItem(ctx.settings, family, member.templateKey) : null;
+    let pool = (await this._activeIds(ws, item ? assigneeIds(item) : [])).filter((id) => id !== Number(oldId));
+    if (pool.length) {
+      const off = await assigneeAwayService.offOnDates(ws, pool, dates);
+      pool = pool.filter((id) => !off.get(id)?.size);
+    }
+    if (pool.length) {
+      const techId = await this._leastLoaded(ws, pool, ctx.tz, { kind: family.kind, keys: member?.templateKey ? [member.templateKey] : null });
+      await this._assign(t, techId, out);
+      if (Number(t.assignedTechId) === Number(techId)) return { action: 'assigned', techId, name: await this._techName(ws, techId) };
+      return { action: 'kept' };
+    }
+    if (!this._isNative(t)) return { action: 'kept' };
+    try {
+      const svc = await this._ticketService();
+      await svc.assignTicket(t.id, ws, null, HR_LIFECYCLE_ACTOR);
+      t.assignedTechId = null;
+      await Promise.resolve().then(() => svc._startAiTriage(t.id, ws)).catch((err) => out.warnings.push(`AI routing not started for ${ticketDisplayRef(t)}: ${err.message}`));
+    } catch (err) {
+      out.warnings.push(`Handing ${ticketDisplayRef(t)} to AI routing failed: ${err.message}`);
+      return { action: 'kept' };
+    }
+    // The safety net (assignDue) waits an hour after this before it picks an owner itself.
+    await this._record(ws, {
+      ticket: t, c: null, plan: { decision: 'assign_due', familyId: family.id, noticeType: 'manual' }, mode: 'live', outcome: 'done', familyId: family.id,
+      summary: `${family.personName}: ${member?.title || 'ticket'} — the owner cannot keep it after the date moved; sent to AI routing`,
+      details: { techId: null, key: member?.templateKey || null, person: family.personName, warnings: [] },
+    });
+    return { action: 'ai' };
   }
 
   async _cancelFamily(familyId, notice, c, plan, out) {
@@ -2746,7 +3093,8 @@ class HrLifecycleService {
     const tz = await this._timeZone(ws);
     const out = { warnings: [], created: [] };
     const date = dateOnly(family.effectiveDate);
-    if (date && this._isNative(t)) {
+    // QA 12-08 #1: Phase II after the fact has no date of its own (it waits for HR).
+    if (date && this._isNative(t) && !this._waitsForHr(family, member)) {
       // QA 11-05 #6: the family's own rule (after the fact: business days after
       // the notice), never earlier than the day after the ticket was made.
       const calendar = await this._calendarFor(ws, family.kind);
@@ -2763,7 +3111,7 @@ class HrLifecycleService {
     if (t.assignedTechId) return { ticketId: t.id, action: 'kept' };
 
     const cfg = settings || await this.getSettings(ws);
-    const item = (cfg.templates?.[family.template] || []).find((i) => i.key === member.templateKey) || null;
+    const item = this._templateItem(cfg, family, member.templateKey);
     const own = item ? assigneeIds(item) : [];
     let techId = null;
     let why = null;
@@ -3005,16 +3353,34 @@ class HrLifecycleService {
     const who = actor?.name || actor?.email || 'an admin';
     const closed = [];
     const by = { ...HR_LIFECYCLE_ACTOR, name: `${who} via Onboarding` };
+    // QA 12-08 #1: a family made with one account task gets Phase II in its place (it waits for HR).
+    const combined = family.details?.accountPlan === 'combined';
+    let accountClosed = false;
     for (const m of this._afterTheFactExtras(fam, settings)) {
+      const isAccount = combined && m.member.templateKey === ACCOUNT_KEY;
+      const why = isAccount
+        ? 'the account was disabled outside Ticket Pulse, so this task is closed; a Phase II (decommission) ticket replaces it and waits for HR to confirm the timing.'
+        : `the account was handled before the notice, so ${m.member.title || 'this task'} is not needed.`;
       try {
         const svc = await this._ticketService();
-        await svc.addPrivateNote(m.ticket.id, ws, { bodyHtml: `<p><strong>Switched to after the fact</strong> by ${esc(who)}: the account was handled before the notice, so ${esc(m.member.title || 'this task')} is not needed. Closed by Ticket Pulse.</p>` }, by);
+        await svc.addPrivateNote(m.ticket.id, ws, { bodyHtml: `<p><strong>Switched to after the fact</strong> by ${esc(who)}: ${esc(why)} Closed by Ticket Pulse.</p>` }, by);
       } catch (err) { out.warnings.push(`Note on ${ticketDisplayRef(m.ticket)} failed: ${err.message}`); }
-      if (await this._close(m.ticket, out)) closed.push({ ticketId: m.ticket.id, ref: ticketDisplayRef(m.ticket), title: m.member.title });
+      if (await this._close(m.ticket, out)) {
+        closed.push({ ticketId: m.ticket.id, ref: ticketDisplayRef(m.ticket), title: m.member.title });
+        if (isAccount) accountClosed = true;
+      }
     }
-    await prisma.hrLifecycleFamily.update({ where: { id: family.id }, data: { afterTheFact: true, template: 'offboarding_after_fact' } });
+    await prisma.hrLifecycleFamily.update({
+      where: { id: family.id },
+      data: { afterTheFact: true, template: 'offboarding_after_fact', ...(combined ? { details: { ...(family.details || {}), accountPlan: 'phase2' } } : {}) },
+    });
+    let phase2 = null;
+    if (accountClosed) phase2 = await this._addPhase2(family, settings, out);
     if (fam.parent) {
-      await this._note(fam.parent, `<p><strong>Switched to after the fact</strong> by ${esc(who)}. Closed: ${closed.length ? esc(closed.map((x) => `${x.ref} (${x.title})`).join(', ')) : 'nothing — no extra children were open'}.</p>`, out);
+      await this._note(fam.parent, [
+        `<p><strong>Switched to after the fact</strong> by ${esc(who)}. Closed: ${closed.length ? esc(closed.map((x) => `${x.ref} (${x.title})`).join(', ')) : 'nothing — no extra children were open'}.</p>`,
+        phase2 ? `<p><strong>Account:</strong> ${esc(phase2.ref)} — ${esc(PHASE2_TITLE)}, no due date. ${esc(PHASE2_HOLD_TEXT)}</p>` : '',
+      ].join(''), out);
     }
     await this._record(ws, {
       ticket: fam.parent,
@@ -3023,11 +3389,38 @@ class HrLifecycleService {
       mode: 'manual',
       outcome: 'done',
       familyId: family.id,
-      summary: `${family.personName}: switched to after the fact by ${who}; closed ${closed.length} ${closed.length === 1 ? 'child' : 'children'}`,
-      details: { closed, warnings: out.warnings, person: family.personName },
+      summary: `${family.personName}: switched to after the fact by ${who}; closed ${closed.length} ${closed.length === 1 ? 'child' : 'children'}${phase2 ? `; ${phase2.ref} Phase II created, waiting for HR` : ''}`,
+      details: { closed, ...(phase2 ? { created: [phase2] } : {}), warnings: out.warnings, person: family.personName },
       actor: actor?.email || who,
     });
-    return { familyId: family.id, closed, warnings: out.warnings };
+    return { familyId: family.id, closed, ...(phase2 ? { created: [phase2] } : {}), warnings: out.warnings };
+  }
+
+  /** QA 12-08 #1: create the Phase II task of a family switched to after the fact. Returns { ticketId, ref, title } or null. */
+  async _addPhase2(family, settings, out) {
+    const ws = family.workspaceId;
+    try {
+      const notice = await this._loadTicket(family.parentTicketId, ws);
+      if (!notice) throw new Error('the parent ticket is gone');
+      const tz = await this._timeZone(ws);
+      const c = this.classify(notice, tz) || { person: family.personName, office: family.office };
+      const person = c.person || family.personName || 'this person';
+      const childOf = async (item) => ({
+        key: item.key, title: item.title, dueOffsetDays: 0, dueDate: null,
+        assigneeTechId: await this._pickAssignee(ws, item, tz),
+        groupId: item.groupId || null, categoryId: item.categoryId || null, subcategoryId: item.categoryId ? item.subcategoryId || null : null,
+      });
+      const kids = [];
+      await this._planAccount(kids, { afterTheFact: true, settings, ticket: notice, c, person, childOf });
+      const child = kids[0];
+      const made = await this._makeChild({ ...family, details: { ...(family.details || {}), accountPlan: 'phase2' } }, notice, c, child, {
+        familyKind: 'offboarding', effectiveDate: dateOnly(family.effectiveDate), afterTheFact: true, tz,
+      }, out);
+      return { ticketId: made.id, ref: made.ref, title: child.title };
+    } catch (err) {
+      out.warnings.push(`Phase II not created: ${err.message}`);
+      return null;
+    }
   }
 
   // ------------------------------------------------------------ reads for the page
