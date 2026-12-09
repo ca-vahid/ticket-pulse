@@ -7,6 +7,7 @@ import { ticketDisplayRef } from '../utils/ticketOrigin.js';
 import { requesterTitle } from '../utils/requesterTitle.js';
 import { departmentOf, cityOf } from '../utils/requesterDepartment.js';
 import { getDepartmentMap } from './departmentMapService.js';
+import { getSearchSettings, defaultSettings } from './searchSettingsService.js';
 import logger from '../utils/logger.js';
 
 /**
@@ -421,6 +422,24 @@ class GlobalSearchService {
     const scopeInfo = { history: allHistory ? 'all' : 'recent' };
     if (query.length < MIN_QUERY_LENGTH) return { query, sections, totals: {}, totalsCapped: {}, hasMore: {}, ...scopeInfo };
 
+    // Search settings: each workspace may switch result areas off (tickets
+    // cannot be). A section whose area is off in the current workspace is not
+    // run; across workspaces each workspace's own setting decides whose rows count.
+    const scopeList = Array.isArray(workspaceIds) && workspaceIds.length ? [...new Set(workspaceIds.map(Number).filter(Number.isFinite))] : null;
+    const settingsFor = new Map();
+    await Promise.all([...new Set([Number(workspaceId), ...(scopeList || [])])].map(async (ws) => {
+      settingsFor.set(ws, await getSearchSettings(ws).catch(() => defaultSettings()));
+    }));
+    const areaOn = (ws, section) => section === 'tickets' || settingsFor.get(Number(ws))?.areas?.[section] !== false;
+    const allowedScopes = (section) => (scopeList || []).filter((ws) => areaOn(ws, section));
+    const crossSections = ['conversations', 'tasks', 'similar'];
+    const disabled = wanted.filter((section) => {
+      if (!areaOn(workspaceId, section)) return true;
+      return crossSections.includes(section) && scopeList && scopeList.length > 1 && allowedScopes(section).length === 0;
+    });
+    for (const section of disabled) delete sections[section];
+    const active = wanted.filter((section) => !disabled.includes(section));
+
     // Paging: limit 1..50 (default 7, the dropdown), offset 0..1000 rounded down
     // to a multiple of the limit (the ticket list pages by page number).
     // `paged` = the caller asked for a page; the dropdown sends neither and
@@ -446,7 +465,7 @@ class GlobalSearchService {
         ? this._acrossWorkspaces(scopes, (ws, p) => this._tickets(ws, query, { ...ticketOpts, ...p }), { ...page, sortKey: byNewestTicket })
         : this._tickets(workspaceId, query, { ...ticketOpts, offset: skip, limit: take })),
       tasks: () => (across
-        ? this._acrossWorkspaces(scopes, (ws, p) => this._tasks(ws, query, p), { ...page, sortKey: byNewestId })
+        ? this._acrossWorkspaces(allowedScopes('tasks'), (ws, p) => this._tasks(ws, query, p), { ...page, sortKey: byNewestId })
         : this._tasks(workspaceId, query, { offset: skip, limit: take })),
       agents: () => this._agents(workspaceId, query, { offset: skip, limit: take }),
       requesters: () => this._requesters(query, workspaceId, { offset: skip, limit: take, paged }),
@@ -456,18 +475,18 @@ class GlobalSearchService {
         if (query.length < CONVERSATION_MIN_LENGTH) return { rows: [], total: 0 };
         const opts = { allHistory, conversationSource: source };
         return across
-          ? this._acrossWorkspaces(scopes, (ws, p) => this._conversations(ws, query, { ...opts, ...p, keepRank: true }), { ...page, sortKey: byBestMatch })
+          ? this._acrossWorkspaces(allowedScopes('conversations'), (ws, p) => this._conversations(ws, query, { ...opts, ...p, keepRank: true }), { ...page, sortKey: byBestMatch })
           : this._conversations(workspaceId, query, { ...opts, offset: skip, limit: take });
       },
       // Similar meaning ignores offset/limit: one list of up to 25 candidates.
-      similar: () => this._similar(workspaceId, query, { allHistory, workspaceIds: across ? scopes : null, userKey }),
+      similar: () => this._similar(workspaceId, query, { allHistory, workspaceIds: across ? allowedScopes('similar') : null, userKey }),
     };
-    const results = await Promise.all(wanted.map((section) => runners[section]()));
+    const results = await Promise.all(active.map((section) => runners[section]()));
     const totals = {};
     const totalsCapped = {};
     const hasMore = {};
     const unavailable = {};
-    wanted.forEach((section, i) => {
+    active.forEach((section, i) => {
       const r = results[i] || {};
       const rows = Array.isArray(r.rows) ? r.rows : [];
       sections[section] = rows;
@@ -479,7 +498,7 @@ class GlobalSearchService {
       else if (typeof r.hasMore === 'boolean') hasMore[section] = r.hasMore;
       else hasMore[section] = skip + rows.length < totals[section] || (Boolean(r.totalCapped) && rows.length >= take);
     });
-    return { query, sections, totals, totalsCapped, hasMore, ...(Object.keys(unavailable).length ? { unavailable } : {}), ...scopeInfo };
+    return { query, sections, totals, totalsCapped, hasMore, disabled, ...(Object.keys(unavailable).length ? { unavailable } : {}), ...scopeInfo };
   }
 
   /**

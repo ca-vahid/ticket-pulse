@@ -5,6 +5,7 @@ import { AuthenticationError, AuthorizationError } from '../utils/errors.js';
 import workspaceRepository from '../services/workspaceRepository.js';
 import prisma from '../services/prisma.js';
 import globalSearchService from '../services/globalSearchService.js';
+import { getSearchSettings, setSearchSettings } from '../services/searchSettingsService.js';
 import logger from '../utils/logger.js';
 
 /**
@@ -45,6 +46,20 @@ router.use(asyncHandler(async (req, _res, next) => {
     throw new AuthorizationError('You do not have access to search in this workspace', 'workspace_access_denied');
   }
   return next();
+}));
+
+// Search settings per workspace: any member reads, only an admin saves.
+router.get('/settings', asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await getSearchSettings(req.workspaceId) });
+}));
+
+router.put('/settings', asyncHandler(async (req, res) => {
+  const user = (req.session?.user ?? req.user);
+  const email = String(user?.email || '').toLowerCase();
+  const isAdmin = user?.role === 'admin' || (await workspaceRepository.getAccessRole(email, req.workspaceId)) === 'admin';
+  if (!isAdmin) throw new AuthorizationError('Only a workspace admin can change search settings');
+  const saved = await setSearchSettings(req.workspaceId, req.body || {}, email);
+  res.json({ success: true, data: saved });
 }));
 
 router.get('/', asyncHandler(async (req, res) => {
