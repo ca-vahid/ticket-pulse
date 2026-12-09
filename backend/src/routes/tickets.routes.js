@@ -342,7 +342,7 @@ router.get('/intake-runs', requireTicketingAdmin, asyncHandler(async (req, res) 
 // dropped. Read-only, and asked only when the page has something to offer.
 router.get('/filter-relief', asyncHandler(async (req, res) => {
   const { default: ticketFilterReliefService } = await import('../services/ticketFilterReliefService.js');
-  const data = await ticketFilterReliefService.analyse(req.workspaceId, scopeMentions(req.query, req));
+  const data = await ticketFilterReliefService.analyse(req.workspaceId, { ...scopeMentions(req.query, req), qWords: true });
   res.json({ success: true, data });
 }));
 
@@ -351,6 +351,8 @@ router.get('/', asyncHandler(async (req, res) => {
   const query = scopeMentions(req.query, req);
   // QA 11-09 #5: a typed ticket number finds that ticket whatever its noise flag, grouping or status.
   query.exactRefAnyState = true;
+  // Every typed word must be in the subject (set here, never read from the URL; the public API never sets it).
+  query.qWords = true;
   const result = await ticketService.listTickets(req.workspaceId, query, { actor: req.ticketActor, maxPageSize: 200 });
   res.json({ success: true, data: result });
 }));
@@ -735,7 +737,7 @@ router.delete('/scheduled/:sid/attachments/:attachmentId', requireNativeTicketin
 router.get('/export.csv', asyncHandler(async (req, res) => {
   const result = await ticketService.listTickets(
     req.workspaceId,
-    { ...scopeMentions(req.query, req), page: 1, pageSize: 5000 },
+    { ...scopeMentions(req.query, req), qWords: true, page: 1, pageSize: 5000 },
     // The actor: AI visibility (and the aiState filter) follow the person exporting.
     { maxPageSize: 5000, actor: req.ticketActor },
   );
@@ -1405,7 +1407,7 @@ router.post('/bulk-by-query', asyncHandler(async (req, res) => {
   }
   const result = await ticketService.bulkByQuery(req.workspaceId, {
     // The same "Mentions me" scoping as the list: the id is the session's.
-    query: scopeMentions(req.body?.query || {}, req),
+    query: { ...scopeMentions(req.body?.query || {}, req), qWords: true },
     action: req.body?.action,
     preview: req.body?.preview === true,
     expectedTotal: req.body?.expectedTotal ?? null,

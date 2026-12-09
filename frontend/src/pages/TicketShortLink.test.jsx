@@ -46,7 +46,7 @@ describe('ticket references in a URL', () => {
   });
 
   it('page names are never read as a workspace', () => {
-    for (const page of ['tickets', 'settings', 'dashboard', 'approvals']) expect(RESERVED_FIRST_SEGMENTS.has(page)).toBe(true);
+    for (const page of ['tickets', 'settings', 'dashboard', 'approvals', 'search']) expect(RESERVED_FIRST_SEGMENTS.has(page)).toBe(true);
     expect(RESERVED_FIRST_SEGMENTS.has('it')).toBe(false);
   });
 });

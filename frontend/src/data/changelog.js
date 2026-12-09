@@ -1,6 +1,15 @@
-export const APP_VERSION = '4.4.69-preview';
+export const APP_VERSION = '4.4.70-preview';
 
 export const changelog = [
+  {
+    version: '4.4.70-preview',
+    date: 'December 9, 2026',
+    entries: [
+      { type: 'feature', html: '<strong>Search results page</strong> &mdash; press Enter in the search box to see everything search found on one page: tickets, words inside conversations, similar-meaning matches, Knowledge articles, requesters, agents, tasks, departments and quick links to pages and settings. Each area shows its count and best matches, &ldquo;See all&rdquo; opens the full list with &ldquo;Show 25 more&rdquo;, and a &ldquo;Go to&rdquo; band points at the most likely destination. Keyboard: / to search, &uarr;&darr; to move, Enter to open, [ ] to switch area.' },
+      { type: 'improved', html: '<strong>Ticket text search matches every word</strong> &mdash; searching &ldquo;email not working&rdquo; now finds &ldquo;Email stopped working on my phone&rdquo; too: each word must appear in the subject, in any order. Applies to the header search, the results page, the Tickets list filter, CSV export and bulk actions; the public API is unchanged.' },
+      { type: 'feature', html: '<strong>Settings &rarr; Search</strong> &mdash; workspace admins choose which areas the header search and the results page look through (conversations, similar meaning, Knowledge, pages and settings, requesters, agents, tasks, departments) and whether the results page starts on recent tickets or all history.' },
+    ],
+  },
   {
     version: '4.4.69-preview',
     date: 'December 8, 2026',

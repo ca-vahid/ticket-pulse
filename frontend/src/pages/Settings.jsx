@@ -11,6 +11,7 @@ import AutoResponseSettings from '../components/AutoResponseSettings';
 import MobileTabBar from '../components/nav/MobileTabBar';
 import NoiseRulesPanel from '../components/NoiseRulesPanel';
 import AlertCorrelationPanel from '../components/settings/AlertCorrelationPanel';
+import SearchSettingsSection from '../components/settings/SearchSettingsSection';
 import SyncOperationsPanel from '../components/settings/SyncOperationsPanel';
 import BackfillPanel from '../components/settings/BackfillPanel';
 import WorkspaceManagementPanel from '../components/settings/WorkspaceManagementPanel';
@@ -1768,6 +1769,13 @@ export default function Settings() {
                 {activeSectionId === 'alert-correlation' && (
                   <div className="p-6">
                     <AlertCorrelationPanel />
+                  </div>
+                )}
+
+                {/* Search (Dec 2026) */}
+                {activeSectionId === 'search' && (
+                  <div className="p-6">
+                    <SearchSettingsSection />
                   </div>
                 )}
 

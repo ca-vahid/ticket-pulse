@@ -346,6 +346,28 @@ code {
     @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background;
   }
 
+  /* Search results page (Dec 2026): the query words in a row, and the
+     skeleton rows that hold a block's place while its area loads. */
+  .tp-search-mark {
+    background: hsl(48 96% 77% / 0.75);
+    color: inherit;
+    border-radius: 3px;
+    padding: 0 1px;
+  }
+  .dark .tp-search-mark {
+    background: hsl(43 96% 56% / 0.3);
+    color: inherit;
+  }
+  .tp-search-skeleton {
+    animation: tpSearchPulse 1.4s ease-in-out infinite;
+  }
+  @keyframes tpSearchPulse {
+    50% { opacity: 0.45; }
+  }
+  html[data-motion="reduce"] .tp-search-skeleton {
+    animation: none;
+  }
+
   .settings-scrollbar {
     scrollbar-width: thin;
     scrollbar-color: rgb(148 163 184 / 0.65) transparent;

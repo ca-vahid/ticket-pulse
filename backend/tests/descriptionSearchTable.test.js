@@ -191,9 +191,9 @@ describe('the query builder: description half', () => {
     expect(norm(afterHits(table))).toContain(
       "visible AS ( SELECT h.entry_id, h.ticket_id, h.occurred_at, h.rank FROM hits h JOIN tickets t ON t.id = h.ticket_id WHERE (t.is_noise = false OR t.noise_rule_matched LIKE 'Grouped: same request%') )",
     );
-    // Same ordering: rank, then date, top 7; capped count over `visible`.
-    expect(norm(table)).toContain('SELECT * FROM visible ORDER BY rank DESC, occurred_at DESC LIMIT ?');
-    expect(norm(table)).toMatch(/ORDER BY th\.rank DESC, th\.occurred_at DESC$/);
+    // Same ordering: rank, then date, then unique ids (stable pages), top 7; capped count over `visible`.
+    expect(norm(table)).toContain('SELECT * FROM visible ORDER BY rank DESC, occurred_at DESC, ticket_id DESC, entry_id DESC NULLS LAST LIMIT ?');
+    expect(norm(table)).toMatch(/ORDER BY th\.rank DESC, th\.occurred_at DESC, th\.ticket_id DESC, th\.entry_id DESC NULLS LAST$/);
     // The message half is untouched by the description source.
     expect(messageHalf(table)).toBe(messageHalf(old));
   });

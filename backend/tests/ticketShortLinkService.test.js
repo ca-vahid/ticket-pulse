@@ -99,5 +99,5 @@ test('every live workspace slug is free of page names', () => {
   for (const slug of ['it', 'accounting-team', 'health-safety-team', 'field-equipment-team', 'project-accounting-team']) {
     expect(RESERVED_WORKSPACE_SLUGS).not.toContain(slug);
   }
-  expect(RESERVED_WORKSPACE_SLUGS).toEqual(expect.arrayContaining(['tickets', 'dashboard', 'settings', 'workspace']));
+  expect(RESERVED_WORKSPACE_SLUGS).toEqual(expect.arrayContaining(['tickets', 'dashboard', 'settings', 'workspace', 'search']));
 });

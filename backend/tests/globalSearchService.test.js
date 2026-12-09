@@ -104,7 +104,7 @@ describe('globalSearchService.search', () => {
     // Perf Phase 1: open + last 12 months (D1), requester ids pre-resolved, count capped at 200.
     expect(listTicketsMock).toHaveBeenCalledWith(
       3,
-      { q: 'vpn', pageSize: 7, exactRefAnyState: true, createdWithin: '365d' },
+      { q: 'vpn', pageSize: 7, exactRefAnyState: true, qWords: true, createdWithin: '365d' },
       { qRequesterIds: [11, 12], countCap: 200 },
     );
     expect(result.sections.tickets).toEqual([

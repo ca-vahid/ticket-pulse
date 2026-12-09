@@ -33,6 +33,12 @@ import { cosineSimilarity, embedQueryTexts, isEmbeddingConfigured } from './tick
 import { containsWord } from '../utils/wordMatch.js';
 import { htmlToText, splitArticleSections } from '../utils/articleSections.js';
 
+// Typing the same query again (search page, dropdown) must not pay for a second
+// embedding: per (workspace, text), 10 minutes, 500 entries, oldest out first.
+const QUERY_VECTOR_TTL_MS = 10 * 60 * 1000;
+const QUERY_VECTOR_MAX = 500;
+const QUERY_VECTOR_CACHE = new Map();
+
 export const ARTICLE_STATUSES = Object.freeze(['draft', 'published', 'archived']);
 export const ARTICLE_SOURCES = Object.freeze(['tp', 'fs_solution', 'verified_ticket', 'confluence']);
 /**
@@ -989,7 +995,18 @@ class KnowledgeArticleService {
     let queryVec = Array.isArray(queryVector) && queryVector.length ? queryVector : null;
     if (queryVector === undefined && isEmbeddingConfigured()) {
       try {
-        [queryVec] = (await embedQueryTexts([text])) || [];
+        const key = `${ws}:${text}`;
+        const hit = QUERY_VECTOR_CACHE.get(key);
+        if (hit && hit.at > Date.now() - QUERY_VECTOR_TTL_MS) {
+          queryVec = hit.vec;
+        } else {
+          [queryVec] = (await embedQueryTexts([text])) || [];
+          if (Array.isArray(queryVec) && queryVec.length) {
+            QUERY_VECTOR_CACHE.delete(key);
+            QUERY_VECTOR_CACHE.set(key, { vec: queryVec, at: Date.now() });
+            while (QUERY_VECTOR_CACHE.size > QUERY_VECTOR_MAX) QUERY_VECTOR_CACHE.delete(QUERY_VECTOR_CACHE.keys().next().value);
+          }
+        }
       } catch (err) {
         logger.warn(`Knowledge query embedding failed - keyword only (${err.message})`);
         queryVec = null;

@@ -23,6 +23,7 @@ import {
   PenLine,
   Plug,
   RefreshCw,
+  Search,
   Shield,
   Siren,
   Stamp,
@@ -61,6 +62,7 @@ export const ALL_SETTINGS_NAV_ITEMS = [
   // section filter ("scenario" is what FreshService calls them).
   { id: 'macros', label: 'Macros', Icon: Zap, minRole: 'admin', group: 'Tickets & AI', keywords: ['scenario automations', 'quick actions', 'canned replies', 'one click'] },
   { id: 'noise-rules', label: 'Noise Rules', Icon: VolumeX, minRole: 'admin', group: 'Tickets & AI' },
+  { id: 'search', label: 'Search', Icon: Search, minRole: 'admin', group: 'Tickets & AI', keywords: ['search', 'results', 'knowledge', 'quick links', 'pages'] },
   { id: 'alert-correlation', label: 'Alert correlation', Icon: Radar, minRole: 'admin', group: 'Tickets & AI' },
   { id: 'ticket-ops', label: 'Ticket Ops', Icon: Wand2, minRole: 'admin', group: 'Tickets & AI', keywords: ['sla', 'statuses', 'tags', 'custom fields', 'reply greeting'] },
   { id: 'tone-of-voice', label: 'Tone of Voice', Icon: MessageSquareQuote, minRole: 'admin', group: 'Tickets & AI' },

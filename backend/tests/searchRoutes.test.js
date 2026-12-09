@@ -93,6 +93,16 @@ describe('GET /api/search', () => {
     expect(searchMock).toHaveBeenLastCalledWith(1, { q: 'printer', types: undefined, history: 'recent', userKey: 'coord@bgc.ca' });
   });
 
+  test('results page paging: offset 0..1000, limit 1..50, ticketStatus, q cut at 200 characters', async () => {
+    getAccessRoleMock.mockResolvedValue('member');
+    await request(makeApp(member)).get('/api/search?q=vpn&offset=5000&limit=500&ticketStatus=open').set('x-workspace-id', '1');
+    expect(searchMock).toHaveBeenLastCalledWith(1, { q: 'vpn', types: undefined, history: 'recent', offset: 1000, limit: 50, ticketStatus: 'open', userKey: 'coord@bgc.ca' });
+    await request(makeApp(member)).get('/api/search?q=vpn&offset=-4&limit=0&ticketStatus=bogus').set('x-workspace-id', '1');
+    expect(searchMock).toHaveBeenLastCalledWith(1, { q: 'vpn', types: undefined, history: 'recent', offset: 0, limit: 1, userKey: 'coord@bgc.ca' });
+    await request(makeApp(member)).get(`/api/search?q=${'a'.repeat(300)}`).set('x-workspace-id', '1');
+    expect(searchMock.mock.calls.at(-1)[1].q).toHaveLength(200);
+  });
+
   test('scope=all searches every workspace the caller may see (Search v3)', async () => {
     getAccessRoleMock.mockResolvedValue('member');
     const res = await request(makeApp(member))

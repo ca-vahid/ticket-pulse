@@ -4,6 +4,7 @@ import {
 } from 'lucide-react';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import { searchAPI } from '../../services/api';
+import { useSearchSettings } from '../search/useSearchSettings';
 import { PersonAvatar, StatusPill, timeAgoShort } from './ticketUi';
 import CombinedIntoMark from './CombinedIntoMark';
 import { useRequesterPhoto } from '../../hooks/useRequesterPhoto';
@@ -144,11 +145,12 @@ export default function TicketSearchBox({
   onChange,
   onApply,          // (q) => apply as the list filter
   onViewAll = null, // (q) => the list with this search and no other filter
+  onSeeAll = null,  // (q, { scope: 'ws'|'all', history: 'recent'|'all' }) => the results page; Enter with nothing highlighted goes here
   onOpenTicket,     // (ticketId, { newTab }) => open (peek by default)
   onOpenRequester,  // (requester) => navigate
   onOpenAgent,      // (agent) => navigate
   onOpenTask,       // (task) => navigate
-  onFilterDepartment, // (name) => list filter
+  onFilterDepartment, // (name, { allTime }) => the list filtered by the name, on the dropdown's scope
   placeholder = 'Search subject, requester, TP-1042 or #12345…',
   inputRef: externalRef = null,
   className = '',
@@ -186,6 +188,19 @@ export default function TicketSearchBox({
   const timerRef = useRef(null);
   const seqRef = useRef(0);
   const q = String(value || '').trim();
+  // Settings → Search: sections a workspace switched off are neither asked for
+  // nor drawn. Across workspaces each one's own switches apply on the server,
+  // so the dropdown asks for everything there. Not loaded / failed = all on.
+  const settings = useSearchSettings(currentWorkspace?.id);
+  const widened = allWorkspaces && canSwitchScope;
+  const areaOn = useCallback((area) => widened || settings?.areas?.[area] !== false, [widened, settings]);
+  const typesParam = useMemo(() => {
+    const keep = ['tickets', 'requesters', 'agents', 'departments', 'tasks'].filter((t) => t === 'tickets' || areaOn(t));
+    return keep.length === 5 ? undefined : keep.join(',');
+  }, [areaOn]);
+  const conversationsOn = areaOn('conversations');
+  const similarOn = areaOn('similar');
+  const seeAllOpts = { scope: widened ? 'all' : 'ws', history: allHistory ? 'all' : 'recent' };
 
   // Server copy of the recents wins once per mount.
   useEffect(() => {
@@ -239,7 +254,7 @@ export default function TicketSearchBox({
         history: allHistory ? 'all' : undefined,
         ...(controller ? { signal: controller.signal } : {}),
       };
-      searchAPI.global(q, undefined, opts)
+      searchAPI.global(q, typesParam, opts)
         .then((res) => {
           if (seqRef.current !== seq) return;
           const data = res?.data || res || {};
@@ -247,7 +262,7 @@ export default function TicketSearchBox({
           setSearching(false);
         })
         .catch(() => { if (seqRef.current === seq) { setResults({ query: q, sections: {}, totals: {}, totalsCapped: {}, error: true }); setSearching(false); } });
-      if (withConversations && q.length >= CONVERSATION_MIN_QUERY) {
+      if (withConversations && conversationsOn && q.length >= CONVERSATION_MIN_QUERY) {
         searchAPI.global(q, 'conversations', opts)
           .then((res) => {
             if (seqRef.current !== seq) return;
@@ -266,7 +281,7 @@ export default function TicketSearchBox({
       }
       // Same scope (workspaces, history) as the keyword sections; fills in
       // whenever it lands, after or before them.
-      if (withSimilar && q.length >= SIMILAR_MIN_QUERY) {
+      if (withSimilar && similarOn && q.length >= SIMILAR_MIN_QUERY) {
         // In flight: the panel shows a quiet "Looking for similar tickets…" line.
         setSimilar({ query: q, rows: [], pending: true });
         searchAPI.global(q, 'similar', opts)
@@ -282,7 +297,7 @@ export default function TicketSearchBox({
       clearTimeout(timerRef.current);
       controller?.abort();
     };
-  }, [q, withConversations, withSimilar, allWorkspaces, canSwitchScope, allHistory]);
+  }, [q, withConversations, withSimilar, allWorkspaces, canSwitchScope, allHistory, typesParam, conversationsOn, similarOn]);
 
   // A hit in another workspace: switch there, then open. switchWorkspace()
   // reloads the app, so the destination rides along as the path to land on.
@@ -337,7 +352,7 @@ export default function TicketSearchBox({
     for (const t of (s.tickets || []).slice(0, TICKET_ROWS)) {
       out.push({ key: `t-${t.workspaceId || 'w'}-${t.id}`, kind: 'ticket', ticket: t, run: (e) => { setRecent(rememberSearch(q)); openInWorkspace(t, () => onOpenTicket?.(t.id, { newTab: Boolean(e?.metaKey || e?.ctrlKey) })); setOpen(false); } });
     }
-    for (const c of (conversations?.rows || [])) {
+    for (const c of (areaOn('conversations') ? (conversations?.rows || []) : [])) {
       out.push({ key: `c-${c.workspaceId || 'w'}-${c.id}`, kind: 'conversation', conversation: c, run: (e) => { setRecent(rememberSearch(q)); openInWorkspace(c, () => onOpenTicket?.(c.ticketId, { newTab: Boolean(e?.metaKey || e?.ctrlKey) })); setOpen(false); } });
     }
     // "View all N" opens the list on the dropdown's own scope (viewAllSearch:
@@ -352,24 +367,33 @@ export default function TicketSearchBox({
         setOpen(false);
       } });
     }
-    for (const r of (s.requesters || [])) out.push({ key: `r-${r.id}`, kind: 'requester', requester: r, run: () => { setRecent(rememberSearch(q)); onOpenRequester?.(r); setOpen(false); } });
-    for (const a of (s.agents || [])) out.push({ key: `a-${a.id}`, kind: 'agent', agent: a, run: () => { onOpenAgent?.(a); setOpen(false); } });
-    for (const d of (s.departments || [])) out.push({ key: `d-${d.name}`, kind: 'department', department: d, run: () => { onFilterDepartment?.(d.name); setOpen(false); } });
-    for (const task of (s.tasks || [])) out.push({ key: `k-${task.id}`, kind: 'task', task, run: () => { onOpenTask?.(task); setOpen(false); } });
+    if (areaOn('requesters')) for (const r of (s.requesters || [])) out.push({ key: `r-${r.id}`, kind: 'requester', requester: r, run: () => { setRecent(rememberSearch(q)); onOpenRequester?.(r); setOpen(false); } });
+    if (areaOn('agents')) for (const a of (s.agents || [])) out.push({ key: `a-${a.id}`, kind: 'agent', agent: a, run: () => { onOpenAgent?.(a); setOpen(false); } });
+    if (areaOn('departments')) for (const d of (s.departments || [])) out.push({ key: `d-${d.name}`, kind: 'department', department: d, run: () => { onFilterDepartment?.(d.name, { allTime: allHistory }); setOpen(false); } });
+    if (areaOn('tasks')) for (const task of (s.tasks || [])) out.push({ key: `k-${task.id}`, kind: 'task', task, run: () => { onOpenTask?.(task); setOpen(false); } });
     // Last, under every keyword section: meaning matches the keywords missed.
     // Appended after the other rows so their arrival (it is the slowest
     // request) never moves a row the person may be on; only rows for THIS
     // query, never a previous one's.
-    if (similar && similar.query === q) {
+    if (similar && similar.query === q && areaOn('similar')) {
       for (const t of dedupeSimilar(similar.rows, (s.tickets || []).slice(0, TICKET_ROWS))) {
         out.push({ key: `m-${ticketKey(t)}`, kind: 'similar', ticket: t, run: (e) => { setRecent(rememberSearch(q)); openInWorkspace(t, () => onOpenTicket?.(t.id, { newTab: Boolean(e?.metaKey || e?.ctrlKey) })); setOpen(false); } });
       }
+    }
+    // The way to the results page: the last result row, under every section.
+    if (onSeeAll) {
+      out.push({ key: 'all-results', kind: 'all-results', run: () => {
+        setRecent(rememberSearch(q));
+        onSeeAll(q, seeAllOpts);
+        setOpen(false);
+      } });
     }
     // The scope link (drawn at the top of the panel) is the last stop of the
     // arrow keys, so ↑ from the first result reaches it; Enter switches scope.
     out.push({ key: 'scope', kind: 'scope', run: () => setAllHistory((v) => !v) });
     return out;
-  }, [q, recent, recentTickets, results, conversations, similar, allHistory, apply, onViewAll, onOpenTicket, onOpenRequester, onOpenAgent, onFilterDepartment, onOpenTask, openInWorkspace]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q, recent, recentTickets, results, conversations, similar, allHistory, apply, onViewAll, onSeeAll, widened, areaOn, onOpenTicket, onOpenRequester, onOpenAgent, onFilterDepartment, onOpenTask, openInWorkspace]);
 
   // When the row list changes under a highlight the person placed (the
   // meaning rows landing — they arrive last), the highlight follows its ROW,
@@ -402,7 +426,12 @@ export default function TicketSearchBox({
       e.preventDefault();
       if (active >= 0 && rows[active]) rows[active].run(e);
       else if (rows.length && rows[0].kind === 'direct') rows[0].run(e);
-      else apply(q);
+      else if (onSeeAll && q.length >= MIN_QUERY) {
+        // Nothing highlighted: the results page, on the dropdown's own scope.
+        setRecent(rememberSearch(q));
+        onSeeAll(q, seeAllOpts);
+        setOpen(false);
+      } else apply(q);
     }
   };
 
@@ -517,6 +546,17 @@ export default function TicketSearchBox({
                         </span>
                       </button>
                       <CombinedIntoMark into={row.ticket?.combinedInto} onOpen={openSurvivor} className="pr-3" />
+                    </div>
+                  );
+                }
+                if (row.kind === 'all-results') {
+                  return (
+                    <div key={row.key} className="mt-1 border-t border-border/60 pt-1">
+                      <button type="button" role="option" aria-selected={i === active} onMouseEnter={() => hoverRow(i)} onClick={() => row.run()} className={`${rowClass(i)} text-[13px] font-semibold text-primary`}>
+                        <CornerDownLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span className="min-w-0 flex-1 truncate">See all results for “{q}”</span>
+                        <span className="shrink-0 text-[11px] font-normal text-muted-foreground">Enter</span>
+                      </button>
                     </div>
                   );
                 }

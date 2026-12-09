@@ -17,6 +17,7 @@ import knowledgeConfluenceRoutes from './knowledgeConfluence.routes.js';
 import knowledgeAnswerPolicy from '../services/knowledgeAnswerPolicy.js';
 import knowledgeRights, { rightsIn as skillRights } from '../services/knowledgeRights.js';
 import knowledgeSignals from '../services/knowledgeSignals.js';
+import { getSearchSettings } from '../services/searchSettingsService.js';
 import knowledgeSuggestionService from '../services/knowledgeSuggestionService.js';
 
 /**
@@ -282,10 +283,18 @@ router.get('/articles-overview', asyncHandler(async (req, res) => {
 router.get('/search', asyncHandler(async (req, res) => {
   const q = String(req.query.q || '').trim();
   if (!q) throw new ValidationError('Type something to search for');
+  // The results page (from=search) honours the workspace's Knowledge switch and
+  // only counts a miss once the query is committed (Enter / blur), not per keystroke.
+  const fromSearch = req.query.from === 'search';
+  const commit = req.query.commit === '1';
+  if (fromSearch) {
+    const settings = await getSearchSettings(req.workspaceId);
+    if (!settings?.areas?.knowledge) return res.json({ success: true, data: [] });
+  }
   const hits = await knowledgeArticleService.search(req.workspaceId, q, { limit: req.query.limit || 10, minScore: 0.1 });
   // A search that found nothing is a gap someone may want to fill.
-  if (!hits.length && q.length >= 4) {
-    knowledgeSignals.record(req.workspaceId, { kind: 'search_miss', actor: sessionUser(req)?.email || null, note: q.slice(0, 200), meta: { from: 'library' } }).catch(() => {});
+  if (!hits.length && q.length >= 4 && (!fromSearch || commit)) {
+    knowledgeSignals.record(req.workspaceId, { kind: 'search_miss', actor: sessionUser(req)?.email || null, note: q.slice(0, 200), meta: { from: fromSearch ? 'search' : 'library' } }).catch(() => {});
   }
   res.json({ success: true, data: hits });
 }));

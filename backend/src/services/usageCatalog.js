@@ -19,7 +19,9 @@ const EXCLUDED = [
   /^\/api\/urgent-response\/preview$/,
 ];
 
-// Reads worth counting. Everything else that is a GET is a page loading data.
+// Reads worth counting. Everything else that is a GET is a page loading data
+// (so GET /api/search/settings, which the search page and the header dropdown
+// read on load, is deliberately not here: it is not a search).
 const COUNTED_READS = new Set([
   'GET /api/search/',
   'GET /api/search',
@@ -28,6 +30,7 @@ const COUNTED_READS = new Set([
 const LABELS = {
   'GET /api/search/': 'Search',
   'GET /api/search': 'Search',
+  'PUT /api/search/settings': 'Search: save settings',
   'POST /api/tickets/': 'Create a ticket',
   'PATCH /api/tickets/:id': 'Edit ticket fields',
   'DELETE /api/tickets/:id': 'Delete a ticket',

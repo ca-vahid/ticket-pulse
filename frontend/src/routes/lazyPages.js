@@ -44,6 +44,7 @@ export const Onboarding = lazyRoute(() => import('../pages/Onboarding'));
 export const Availability = lazyRoute(() => import('../pages/Availability'));
 export const OnCall = lazyRoute(() => import('../pages/OnCall'));
 export const RequesterDetail = lazyRoute(() => import('../pages/RequesterDetail'));
+export const SearchResults = lazyRoute(() => import('../pages/SearchResults'));
 
 /*
  * Address → page, most specific first (matchPath, end: true). Mirrors the
@@ -56,6 +57,7 @@ const ROUTE_PAGES = [
   ['/dashboard', Dashboard],
   ['/technician/:id', TechnicianDetailNew],
   ['/requesters/:id', RequesterDetail],
+  ['/search', SearchResults],
   ['/settings', Settings],
   ['/visuals', Visuals],
   ['/timeline', TimelineExplorer],

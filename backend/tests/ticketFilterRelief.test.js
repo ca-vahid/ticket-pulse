@@ -76,6 +76,20 @@ describe('filter relief — the reported case', () => {
   });
 });
 
+describe('filter relief — the text-only count matches like the list', () => {
+  test('qWords is carried into the "without filters" count', async () => {
+    await relief.analyse(1, { q: 'printer jam', status: 'Open', qWords: true });
+    const partials = ticketServiceMock.buildListWhere.mock.calls.map(([, partial]) => partial);
+    expect(partials).toContainEqual({ q: 'printer jam', qWords: true });
+  });
+
+  test('without qWords the text-only count stays plain', async () => {
+    await relief.analyse(1, { q: 'printer jam', status: 'Open' });
+    const partials = ticketServiceMock.buildListWhere.mock.calls.map(([, partial]) => partial);
+    expect(partials).toContainEqual({ q: 'printer jam' });
+  });
+});
+
 describe('filter relief — when it stays quiet', () => {
   test('no active filters means nothing to relieve', async () => {
     expect(await relief.analyse(1, { q: 'outlook' })).toBeNull();
