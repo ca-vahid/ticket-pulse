@@ -1,6 +1,15 @@
-export const APP_VERSION = '4.4.70-preview';
+export const APP_VERSION = '4.4.71-preview';
 
 export const changelog = [
+  {
+    version: '4.4.71-preview',
+    date: 'December 10, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>Replies that say &ldquo;it&rsquo;s done&rdquo; are understood better</strong> &mdash; when a requester answers a waiting ticket with something like &ldquo;all sorted, you can close this&rdquo;, Ticket Pulse now reads it together with what we last asked them and what the owner&rsquo;s own notes say, using a stronger AI model, and resolves the ticket instead of reopening it. Anything less clear still reopens it as before.' },
+      { type: 'feature', html: '<strong>Reminders check who owes the next step</strong> &mdash; the &ldquo;remind the requester&rdquo; workflow can now check first whether we are really waiting on the requester. When our last message promised them an update (or the owner&rsquo;s note says the work is done), it nudges the owner with a private note and a ready-to-send reply instead of chasing the requester, and a close-after-silence workflow never closes such a ticket. Off, Shadow or Live per workflow (on the trigger).' },
+      { type: 'feature', html: '<strong>&ldquo;Done but not told&rdquo; nudge</strong> &mdash; when an owner&rsquo;s internal note says the work is finished but the requester hasn&rsquo;t heard anything for a working day, the owner gets one nudge with a drafted reply to send. Respects quiet hours. Switch in Ticket Ops &rarr; When a requester replies.' },
+    ],
+  },
   {
     version: '4.4.70-preview',
     date: 'December 9, 2026',
