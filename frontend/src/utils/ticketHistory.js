@@ -387,6 +387,16 @@ export function buildHistoryItems({ activities = [], assignmentEpisodes = [], pi
         confirmed_done_failed: 'reopened the ticket: resolving it failed',
       }[d.cause] || 'left the ticket closed';
       item = baseItem({ event: 'reply', verb, detail: d.note || null, importance: 2, machine: false });
+    } else if (t === 'follow_up_nudge') {
+      // 10 Dec 2026: the team owes the requester the next step — a reminder
+      // held back (or, in Shadow, one that would have been), or a note that
+      // says the work is done while nobody told the requester.
+      const verb = {
+        reminder_guard: 'held back the requester reminder and nudged the owner',
+        reminder_guard_shadow: 'would have held back the requester reminder (Shadow)',
+        done_note: 'nudged the owner: the requester was not told the work is done',
+      }[d.cause] || 'nudged the owner';
+      item = baseItem({ event: 'reply', verb, detail: d.note || null, importance: 2, machine: false });
     } else if (t === 'requester_teams_chat') {
       // QA 10-15 #5: the requester opened a Teams chat with the agent from the urgency page.
       item = baseItem({ event: 'reply', verb: 'opened a Teams chat from the urgency page', detail: d.agentName ? `With ${d.agentName}` : null, importance: 2, machine: false });

@@ -20,6 +20,7 @@ const { default: RequesterRepliesSection, reopenWorkflowHref } = await import('.
 const page = (over = {}) => ({
   rerouteWhenOwnerAway: true,
   suggestNewRequest: false,
+  nudgeDoneNotTold: true,
   replyCheckMonthlyCapUsd: 10,
   replyCheckCapChoices: [5, 10, 25, 50],
   replyCheckBudget: { capUsd: 10, spentUsd: 0.4231, checks: 37 },
@@ -37,6 +38,7 @@ beforeEach(() => {
 const sw = (name) => screen.getByRole('switch', { name: new RegExp(name) });
 const away = () => sw('Send the ticket back for assignment when its owner is away');
 const newRequest = () => sw('Suggest a new ticket when a reply is really a new request');
+const doneNotTold = () => sw('Nudge the owner when a note says the work is done but the requester was not told');
 
 describe('RequesterRepliesSection (trimmed, MEGA 11-14)', () => {
   test('keeps the two follow-up switches and the monthly limit; the reopen switches are gone', async () => {
@@ -45,7 +47,8 @@ describe('RequesterRepliesSection (trimmed, MEGA 11-14)', () => {
     expect(screen.getByRole('region', { name: 'When a requester replies' })).toBeInTheDocument();
     expect(away()).toHaveAttribute('aria-checked', 'true');
     expect(newRequest()).toHaveAttribute('aria-checked', 'false');
-    expect(screen.getAllByRole('switch')).toHaveLength(2);
+    expect(screen.getAllByRole('switch')).toHaveLength(3);
+    expect(doneNotTold()).toHaveAttribute('aria-checked', 'true');
     expect(screen.queryByRole('switch', { name: /Reopen the ticket/ })).toBeNull();
     expect(screen.queryByRole('switch', { name: /thank-you/ })).toBeNull();
     expect(screen.queryByRole('checkbox')).toBeNull(); // no status ticks
@@ -100,6 +103,16 @@ describe('RequesterRepliesSection (trimmed, MEGA 11-14)', () => {
     fireEvent.click(away());
     await waitFor(() => expect(api.updateRequesterReplySettings).toHaveBeenLastCalledWith({ rerouteWhenOwnerAway: false }));
     await waitFor(() => expect(away()).toHaveAttribute('aria-checked', 'false'));
+  });
+
+  test('"done but not told" is its own switch, in plain words, and saves only itself (10 Dec 2026)', async () => {
+    render(<RequesterRepliesSection />);
+    await waitFor(() => expect(doneNotTold()).toBeEnabled());
+    expect(screen.getByText(/a working day has passed and nobody has written to the requester since/)).toBeInTheDocument();
+    expect(screen.getByText(/Once per note/)).toBeInTheDocument();
+    fireEvent.click(doneNotTold());
+    await waitFor(() => expect(api.updateRequesterReplySettings).toHaveBeenCalledWith({ nudgeDoneNotTold: false }));
+    await waitFor(() => expect(doneNotTold()).toHaveAttribute('aria-checked', 'false'));
   });
 
   test('a refused save (not an admin) says why and keeps the switch where it was', async () => {

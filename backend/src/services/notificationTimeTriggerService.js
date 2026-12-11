@@ -370,9 +370,12 @@ class NotificationTimeTriggerService {
     for (const c of candidates) {
       fired.add(c.ticketId);
       const since = replySince(c);
+      const dedupeStamp = `silent:${silentHours}h:${c.lastAgentEntryId}`;
+      // 10 Dec 2026: "Check who owes the next step" (off unless switched on).
+      const guard = await this._nextStepGuard(workflow, config, c.ticketId, dedupeStamp);
       const result = await emitTicketEvent(workflow.triggerType, c.ticketId, {
         source: 'time_trigger',
-        dedupeStamp: `silent:${silentHours}h:${c.lastAgentEntryId}`,
+        dedupeStamp,
         extra: {
           thresholdHours: silentHours,
           // 'agent_reply' | 'status_entered' (re-entered the status after our reply)
@@ -381,9 +384,11 @@ class NotificationTimeTriggerService {
           statusEnteredAt: c.statusEnteredAt ? new Date(c.statusEnteredAt).toISOString() : null,
           silentSince: since.toISOString(),
           silentForMs: now.getTime() - since.getTime(),
+          ...(guard ? { nextStep: guard.eventFacts } : {}),
         },
         onlyWorkflowId: workflow.id,
       });
+      if (guard) await this._afterNextStepGuard(workflow, c.ticketId, guard, result, dedupeStamp);
       if (result?.status === 'completed' && (result.workflowCount || 0) > 0) dispatched += 1;
     }
 
@@ -409,9 +414,11 @@ class NotificationTimeTriggerService {
       for (const c of statusDue) {
         if (fired.has(c.ticketId)) continue;
         fired.add(c.ticketId);
+        const dedupeStamp = `silent:${silentHours}h:status:${c.statusActivityId}`;
+        const guard = await this._nextStepGuard(workflow, config, c.ticketId, dedupeStamp);
         const result = await emitTicketEvent(workflow.triggerType, c.ticketId, {
           source: 'time_trigger',
-          dedupeStamp: `silent:${silentHours}h:status:${c.statusActivityId}`,
+          dedupeStamp,
           extra: {
             thresholdHours: silentHours,
             clockFrom: 'status_entered',
@@ -419,13 +426,43 @@ class NotificationTimeTriggerService {
             statusEnteredAt: new Date(c.statusEnteredAt).toISOString(),
             silentSince: new Date(c.silentSince).toISOString(),
             silentForMs: now.getTime() - new Date(c.silentSince).getTime(),
+            ...(guard ? { nextStep: guard.eventFacts } : {}),
           },
           onlyWorkflowId: workflow.id,
         });
+        if (guard) await this._afterNextStepGuard(workflow, c.ticketId, guard, result, dedupeStamp);
         if (result?.status === 'completed' && (result.workflowCount || 0) > 0) dispatched += 1;
       }
     }
     return dispatched;
+  }
+
+  /**
+   * 10 Dec 2026 — "Check who owes the next step" on a requester-silent
+   * trigger (nextStepGuardRules): the one AI answer for this ticket, or null
+   * when the switch is off (no call, nothing changes). Never throws: a
+   * failure is null and the reminder goes out as before.
+   */
+  async _nextStepGuard(workflow, config, ticketId, stamp) {
+    const mode = config?.nextStepCheck;
+    if (mode !== 'shadow' && mode !== 'live') return null;
+    try {
+      const { default: followUpNudge } = await import('./followUpNudgeService.js');
+      return await followUpNudge.judgeForReminder({ workflow, config, ticketId, stamp });
+    } catch (err) {
+      logger.warn(`Who-owes check skipped for ticket ${ticketId} (the reminder goes out): ${err.message}`);
+      return null;
+    }
+  }
+
+  /** After the run: Live stopped it → the nudge; Shadow → the history row. Never throws. */
+  async _afterNextStepGuard(workflow, ticketId, guard, result, stamp) {
+    try {
+      const { default: followUpNudge } = await import('./followUpNudgeService.js');
+      await followUpNudge.afterReminderRun({ workflow, ticketId, guard, result, stamp });
+    } catch (err) {
+      logger.warn(`Reminder guard follow-up skipped for ticket ${ticketId}: ${err.message}`);
+    }
   }
 
   /**

@@ -183,6 +183,41 @@ export function handBackAlertParts({
   return { title: title.slice(0, 150), sentence, teamsLines, emailSubject, emailHtml };
 }
 
+/**
+ * The follow-up nudge's words (10 Dec 2026). Pure.
+ *   cause 'reminder_guard'  the requester reminder was held back: the team owes the next step
+ *   cause 'done_note'       the owner's note says the work is done; the requester was never told
+ * `sentence` is the same line as the private note on the ticket.
+ * { title, teamsLines, emailSubject, emailHtml }
+ */
+export function followUpNudgeAlertParts({
+  cause = 'reminder_guard', sentence = '', ref = 'the ticket', subject = null, draftStaged = false, url = null,
+} = {}) {
+  const md = (s) => String(s || '').replace(/[[\]*_`]/g, '').replace(/\s+/g, ' ').trim();
+  const line = String(sentence || '').trim();
+  const draft = draftStaged ? 'A drafted reply is waiting on the ticket: check it and send it in one step.' : '';
+  const about = String(subject || '').replace(/\[[^\]]*\]/g, ' ').replace(/\bTP-\d+\b/gi, ' ').replace(/#\d+/g, ' ').replace(/\s+/g, ' ').trim();
+  const title = cause === 'done_note' ? `Done but not told: ${ref}` : `Reminder held back: ${ref}`;
+  // No ticket number in the subject: an answer to this e-mail must never thread onto the ticket.
+  const emailSubject = (cause === 'done_note'
+    ? `The requester has not been told the work is done${about ? `: ${about}` : ''}`
+    : `Ticket Pulse did not remind the requester: you owe the next step${about ? `: ${about}` : ''}`).slice(0, 250);
+  const teamsLines = [
+    md(line).slice(0, 400),
+    ...(draft ? [md(draft)] : []),
+    ...(url ? [`[Open ${md(ref)}](${url})`] : []),
+  ];
+  const font = 'font-family:Calibri,\'Segoe UI\',Arial,sans-serif;font-size:14.5px;line-height:21px;color:#111827;';
+  const emailHtml = `<div style="${font}">`
+    + `<p style="margin:0 0 14px;"><strong>${escapeHtmlText(ref)}</strong>${about ? ` ${escapeHtmlText(about)}` : ''}</p>`
+    + `<p style="margin:0 0 14px;">${escapeHtmlText(line)}</p>`
+    + (draft ? `<p style="margin:0 0 14px;">${escapeHtmlText(draft)}</p>` : '')
+    + (url ? `<p style="margin:18px 0 0;"><a href="${escapeHtmlText(url)}" target="_blank" style="color:#2563eb;font-weight:600;text-decoration:none;">Open the ticket&nbsp;&rarr;</a></p>` : '')
+    + `<p style="margin:22px 0 0;font-size:12.5px;line-height:18px;color:#6b7280;">You get this because ${escapeHtmlText(ref)} is assigned to you. Answer from the ticket, not by replying here.</p>`
+    + '</div>';
+  return { title: title.slice(0, 150), teamsLines, emailSubject, emailHtml };
+}
+
 class AgentAlertService {
   constructor() {
     this._timer = null;
@@ -742,6 +777,74 @@ class AgentAlertService {
       return { sent: false, reason: 'error', error: err.message };
     } finally {
       if (flight) handBackInFlight.delete(flight);
+    }
+  }
+
+  /**
+   * The follow-up nudge to a ticket's assignee (10 Dec 2026,
+   * followUpNudgeService): the same two channels as the hand-back alert —
+   * Teams when they chat with the bot, and e-mail — and the same "alert
+   * sent" row on the ticket. Once per `key` (the nudge's own claim already
+   * makes it once; the key guards a retried call). Never throws.
+   * @returns {Promise<{ sent: boolean, channels?: object, reason?: string }>}
+   */
+  async sendFollowUpNudgeAlert({
+    ticket, technician, cause = 'reminder_guard', sentence = '', draftStaged = false, key = null,
+  } = {}) {
+    try {
+      if (!ticket?.id || (!technician?.id && !technician?.email)) return { sent: false, reason: 'no_recipient' };
+      if (!key) return { sent: false, reason: 'no_key' };
+      const already = await prisma.ticketActivity.findFirst({
+        where: { ticketId: ticket.id, activityType: 'alert_sent', details: { path: ['followUpKey'], equals: String(key) } },
+        select: { id: true },
+      }).catch(() => null);
+      if (already) return { sent: false, reason: 'duplicate' };
+      const publicBase = resolvePublicBaseUrl({ warn: (m) => logger.warn(m) });
+      const url = ticketLinkUrl(publicBase, ticket);
+      const ref = ticketDisplayRef(ticket);
+      const parts = followUpNudgeAlertParts({ cause, sentence, ref, subject: ticket.subject, draftStaged, url });
+      const deliveries = [];
+      if (technician.id) {
+        const teams = await teamsService();
+        const viaTeams = await teams.sendAgentAlert({
+          workspaceId: ticket.workspaceId, technician, title: parts.title, lines: parts.teamsLines, url,
+        }).catch((err) => ({ sent: false, error: err.message }));
+        if (viaTeams?.sent || viaTeams?.error) deliveries.push({ channel: 'teams', sent: Boolean(viaTeams.sent), error: viaTeams.error || null });
+      }
+      if (technician.email) {
+        let viaEmail;
+        try {
+          const { sendTransactionalEmail } = await import('./transactionalEmailService.js');
+          viaEmail = await sendTransactionalEmail({
+            workspaceId: ticket.workspaceId,
+            to: [String(technician.email).toLowerCase()],
+            subject: parts.emailSubject,
+            html: parts.emailHtml,
+            label: 'follow-up nudge',
+            replyTo: String(technician.email).toLowerCase(),
+            mailboxTicket: { workspaceId: ticket.workspaceId, groupId: ticket.groupId ?? null, internalGroupId: ticket.internalGroupId ?? null },
+          });
+        } catch (err) {
+          viaEmail = { sent: false, error: err.message };
+        }
+        deliveries.push({ channel: 'email', sent: viaEmail?.sent === true, error: viaEmail?.sent === true ? null : String(viaEmail?.error || viaEmail?.reason || 'not sent') });
+      }
+      const sent = deliveries.some((d) => d.sent);
+      const { recordAlertActivity, alertReason } = await import('./alertActivityService.js');
+      await recordAlertActivity({
+        ticketId: ticket.id,
+        kind: 'follow_up',
+        technicianId: technician.id ?? null,
+        technicianName: technician.name || technician.email || null,
+        reason: alertReason({ kind: 'follow_up', audience: cause }),
+        deliveries,
+        extra: { ...(sent ? { followUpKey: String(key) } : { followUpKeyFailed: String(key) }), cause },
+      });
+      logger.info(`Follow-up nudge (${cause}) for ${ref} ${sent ? 'sent' : 'not sent'} to ${technician.name || technician.email || `technician ${technician.id}`}`);
+      return { sent, channels: Object.fromEntries(deliveries.map((d) => [d.channel, d.sent])) };
+    } catch (err) {
+      logger.warn(`Follow-up nudge alert for ticket ${ticket?.id} failed (non-fatal): ${err.message}`);
+      return { sent: false, reason: 'error', error: err.message };
     }
   }
 

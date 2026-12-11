@@ -74,6 +74,7 @@ import {
   registerWorkflowConditionOps,
 } from './notificationConditionModel.js';
 import { AUTO_HELP_THANKS_VERDICTS, REPLY_LOOP_LIMIT, conditionSwitchStop, confirmedDoneEffect } from './conditionRuleShared.js';
+import { nextStepGuardEffect, nextStepStopSummary } from './nextStepGuardRules.js';
 import { bulletproofButtons, withBaseFont } from '../utils/emailHtmlHardening.js';
 import { DEFAULT_ZONE, formatHumanTime, isIsoTimestamp } from '../utils/humanTime.js';
 import { refPositionFor, ticketMailSubject } from './mailSubjectService.js';
@@ -2669,7 +2670,27 @@ async function executeNode({
   };
 
   if (node.type === 'trigger') {
-    return { eventType: eventContext.event?.type };
+    // 10 Dec 2026: "Check who owes the next step" on a requester-silent
+    // trigger (nextStepGuardRules). Live + the team owes it (high
+    // confidence) stops the run here, before any reminder; Shadow only marks
+    // the run state. The time-trigger worker acts on the mark afterwards.
+    const guard = nextStepGuardEffect(node.data, eventContext.event, {
+      dryRun: dryRun === true || executionMode === EXECUTION_MODE_MOCK || executionMode === EXECUTION_MODE_PREVIEW,
+    });
+    if (!guard) return { eventType: eventContext.event?.type };
+    if (state && typeof state === 'object') state.nextStepGuard = { ...guard, nodeId: node.id };
+    if (!guard.stop) return { eventType: eventContext.event?.type, nextStepGuard: guard.mode };
+    const summary = nextStepStopSummary(guard);
+    if (state && typeof state === 'object') {
+      state.lastCondition = { nodeId: node.id, label: 'Who owes the next step', passed: false, summary, source: 'next_step_guard' };
+    }
+    return {
+      eventType: eventContext.event?.type,
+      nextStepGuard: 'live',
+      explain: { source: 'next_step_guard', runStopped: true, summary },
+      note: `Not sent: ${summary}.`,
+      haltRun: true,
+    };
   }
 
   if (node.type === 'condition') {

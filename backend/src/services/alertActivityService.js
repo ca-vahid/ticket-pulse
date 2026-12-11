@@ -44,6 +44,9 @@ const KIND_WORDS = Object.freeze({
   // 8 Dec 2026: a requester wrote to the workspace again on a ticket the agent
   // had handed over to another team; it came back to them (handBackService).
   handback: 'back-from-team alert',
+  // 10 Dec 2026: the team owes the requester the next step (a reminder held
+  // back, or a note says the work is done but nobody told them).
+  follow_up: 'follow-up nudge',
 });
 
 /** "e-mail", "e-mail and SMS", "e-mail, SMS and phone call". */
@@ -60,6 +63,11 @@ export function alertReason({ kind, threshold = null, escalationType = null, sub
     return audience === 'coordinator'
       ? 'coordinator: it came back from the other team and nobody has it yet'
       : 'they handed the ticket over, and it came back to them';
+  }
+  if (kind === 'follow_up') {
+    return audience === 'done_note'
+      ? 'assignee: their note says the work is done, and the requester has not been told'
+      : 'assignee: the requester reminder was held back, the team owes the next step';
   }
   if (kind === 'escalation') {
     if (escalationType === 'self_service') return 'the requester escalated the ticket';
