@@ -66,7 +66,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { notificationWorkflowAPI, ticketsAPI } from '../../services/api';
 import ConditionGroupBuilder, { CG_FIELDS, sentenceValueLabel } from './ConditionGroupBuilder';
 import ConditionStepEditor, { RuleAsCodeNotice } from './ConditionStepEditor';
-import NextStepCheckSwitch from './NextStepCheckSwitch';
+import NextStepCheckSwitch, { silentCloseWorkflows } from './NextStepCheckSwitch';
 import { REPLY_TRIGGER, describeStep, stepRuleConversionPatch } from '../../utils/conditionStepView';
 import { describeConditionStep, ruleToConditionGroup } from '../../utils/conditionRuleShared';
 import {
@@ -10185,7 +10185,12 @@ export default function NotificationWorkflowsPanel({
                 Counts from our last reply, or from when the ticket was set to Pending if we haven’t replied. Fires once per
                 reply or status change: a new agent reply restarts the clock, a reply from the requester stops it. Checked every few minutes — no run is held open waiting.
               </p>
-              <NextStepCheckSwitch data={selectedNode.data} onPatch={updateNodeData} disabled={saving} />
+              <NextStepCheckSwitch
+                data={selectedNode.data}
+                onPatch={updateNodeData}
+                disabled={saving}
+                closeSiblings={silentCloseWorkflows(workflows, selected?.id)}
+              />
             </div>
           )}
           {triggerType === 'ticket.sla_pre_breach' && (

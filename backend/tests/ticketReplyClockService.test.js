@@ -1,4 +1,5 @@
 import { jest } from '@jest/globals';
+import { Prisma } from '@prisma/client';
 
 /**
  * QA 09-18 #5 — reply clocks derived from the conversation: who spoke last,
@@ -118,6 +119,34 @@ describe('requesterSilentCandidates', () => {
     queryRaw.mockClear();
     await svc.requesterSilentCandidates(1, { statuses: ['Pending'], cutoff: t('2026-09-18T10:00:00Z') });
     expect(JSON.stringify(queryRaw.mock.calls[0])).not.toContain('NOT EXISTS');
+  });
+
+  test('review I1 (10 Dec 2026): with anyVersion, a stamp fired under ANY published version leaves the scan (a republish never re-reminds)', async () => {
+    queryRaw.mockResolvedValue([]);
+    await svc.requesterSilentCandidates(1, { statuses: ['Pending'], cutoff: t('2026-09-18T10:00:00Z'), run: { workflowId: 21, workflowVersion: 3, silentHours: 72, anyVersion: true } });
+    const flat = JSON.stringify(queryRaw.mock.calls[0]);
+    expect(flat).toContain('notification-workflow:21:%');
+    expect(flat).not.toContain('notification-workflow:21:3:%');
+    // The pure builder: the version-free prefix, the stamp suffix.
+    // Nested fragments inlined, other values as $n (real Prisma.Sql or the test double).
+    const render = (fragment) => {
+      const values = [];
+      const walk = (s) => s.strings.reduce((out, str, i) => {
+        let next = out + str;
+        if (i < s.values.length) {
+          const v = s.values[i];
+          if (v && Array.isArray(v.strings)) next += walk(v);
+          else { values.push(v); next += `$${values.length}`; }
+        }
+        return next;
+      }, '');
+      return { text: walk(fragment).replace(/\s+/g, ' '), values };
+    };
+    const sql = render(svc.alreadyRanSql({ workflowId: 21, workflowVersion: 3, anyVersion: true }, Prisma.sql`t.id`, Prisma.sql`${'silent:72h:'}::text || x.id::text`));
+    expect(sql.values).toEqual([21, 'notification-workflow:21:%', 'silent:72h:']);
+    expect(sql.text).toContain('r.ticket_id = t.id');
+    expect(sql.text).toContain("r.dedupe_key LIKE $2::text AND r.dedupe_key LIKE ('%:' || $3::text || x.id::text)");
+    expect(render(svc.alreadyRanSql({ workflowId: 21, workflowVersion: 3 }, Prisma.sql`t.id`, Prisma.sql`'x'`)).values).toEqual([21, 'notification-workflow:21:3:%']);
   });
 });
 

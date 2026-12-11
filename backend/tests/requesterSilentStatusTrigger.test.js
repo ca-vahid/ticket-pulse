@@ -88,8 +88,8 @@ describe('the status-entry clock', () => {
     expect(opts.fallbackSince).toEqual(DEPLOYED);
     expect(Math.abs(Date.now() - 96 * 3600 * 1000 - opts.cutoff.getTime())).toBeLessThan(5000);
     // Both scans get the workflow + version + hours, so already-fired tickets leave the window.
-    expect(opts.run).toEqual({ workflowId: 31, workflowVersion: 4, silentHours: 96 });
-    expect(replyClock.mock.calls[0][1].run).toEqual({ workflowId: 31, workflowVersion: 4, silentHours: 96 });
+    expect(opts.run).toEqual({ workflowId: 31, workflowVersion: 4, silentHours: 96, anyVersion: true });
+    expect(replyClock.mock.calls[0][1].run).toEqual({ workflowId: 31, workflowVersion: 4, silentHours: 96, anyVersion: true });
     // The reply clock keeps every chosen status, as before.
     expect(replyClock.mock.calls[0][1].statuses.sort()).toEqual(['In triage', 'Open', 'Pending', 'Pending Response']);
   });

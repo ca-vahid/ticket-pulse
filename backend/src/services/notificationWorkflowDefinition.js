@@ -558,7 +558,11 @@ export const WORKFLOW_TEMPLATES = [
         type: 'update_ticket',
         data: {
           setStatus: 'Closed',
-          note: 'Closed automatically: no reply from the requester {{ event.extra.thresholdHours }} hours after our last message (reminder sent). Reply to this ticket to reopen it.',
+          // Review C1 (10 Dec 2026): never claims a reminder went out — this
+          // workflow cannot know (the reminder workflow may be off, or its
+          // "who owes the next step" check held it; a held ticket is never
+          // closed here, notificationTimeTriggerService).
+          note: 'Closed automatically: no reply from the requester {{ event.extra.thresholdHours }} hours after our last message. Reply to this ticket to reopen it.',
         },
       },
       { id: 'done', type: 'stop', data: {} },

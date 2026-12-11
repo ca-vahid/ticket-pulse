@@ -35,10 +35,10 @@ describe('ProposedReplyCard', () => {
   });
 
   test('a follow-up nudge draft says the work looks done (10 Dec 2026)', async () => {
-    proposedReplies.mockResolvedValue({ data: [{ ...proposal, source: 'follow_up_nudge', confidence: 'high', bodyHtml: '<p>Hi Alex,</p><p>Your new laptop is set up.</p>' }] });
+    proposedReplies.mockResolvedValue({ data: [{ ...proposal, source: 'follow_up_nudge', confidence: 'high', bodyHtml: '<p>Hi Alex,</p><p>Just to let you know your request &quot;Docking station&quot; is done.</p>' }] });
     render(<ProposedReplyCard ticketId={501} canWrite onSent={() => {}} />);
     expect(await screen.findByText('The work looks done — drafted reply to the requester')).toBeInTheDocument();
-    expect(screen.getByText(/Your new laptop is set up/)).toBeInTheDocument();
+    expect(screen.getByText(/your request "Docking station" is done/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /approve & send/i })).toBeInTheDocument();
   });
 

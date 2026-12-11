@@ -160,7 +160,7 @@ const READERS = Object.freeze({
       CONTEXT_FENCE_RULE,
       'Context, when given: <our_last_message> is what the helpdesk last sent the requester (it may be an automatic reminder), <agent_reply> is the helpdesk\'s last reply written by a person, and <internal_note> are the helpdesk\'s own notes since that reply, which the requester never saw. Use them only to understand what the reply answers; the verdict is about what the requester wrote.',
       'verdict "confirmed_done": the reply says the problem is fixed, it works now, it is sorted, or nothing more is needed, and it asks for nothing and promises nothing more. A thank-you that also confirms it is done counts.',
-      'A reply that states the work was done or the ticket can be closed (also when someone else on the helpdesk did the work, e.g. "Sam set up a new laptop for me, this ticket is closed"), asks for nothing, and agrees with an internal note saying the work was done is "confirmed_done" with confidence "high".',
+      'A reply that states the work was done or the ticket can be closed (also when someone else on the helpdesk did the work, e.g. "Priya swapped my docking station, all good now, you can close this"), asks for nothing, and agrees with an internal note saying the work was done is "confirmed_done" with confidence "high".',
       'verdict "next_step": thanks or an acknowledgement plus something still to happen (they will try, check, ask someone, come by, send something, follow your advice later).',
       'verdict "auto_reply": an automatic reply (out of office, on leave, mailbox not monitored), not written by the person for this ticket.',
       'verdict "still_broken": the problem is not fixed, came back, or is only partly fixed.',

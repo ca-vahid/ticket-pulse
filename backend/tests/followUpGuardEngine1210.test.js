@@ -88,7 +88,7 @@ const silentContext = (nextStep) => ({
     extra: { thresholdHours: 72, clockFrom: 'agent_reply', ...(nextStep ? { nextStep } : {}) },
   },
   workspace: { id: 1, name: 'IT', timezone: 'America/Vancouver' },
-  ticket: { id: 100, workspaceId: 1, subject: 'New laptop', status: 'Pending Response', statusBase: 'Pending', origin: 'ticketpulse' },
+  ticket: { id: 100, workspaceId: 1, subject: 'Docking station', status: 'Pending Response', statusBase: 'Pending', origin: 'ticketpulse' },
   requester: { name: 'Alex Kim', email: 'alex.kim@example.com' },
   assignedAgent: { name: 'Priya Nair', email: 'priya.nair@example.com' },
   previousAgent: null,

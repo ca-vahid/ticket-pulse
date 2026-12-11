@@ -20,10 +20,27 @@ export function nextStepCheckMode(data) {
   return mode === 'shadow' || mode === 'live' ? mode : 'off';
 }
 
-export default function NextStepCheckSwitch({ data, onPatch, disabled = false }) {
+const CLOSING_STATUS = /^(resolved|closed)$/i;
+
+/**
+ * Review C1 (10 Dec 2026): the other switched-on "Requester silent"
+ * workflows that close or resolve the ticket (the 96 h close template) —
+ * named in a warning when this one is Live. Pure.
+ */
+export function silentCloseWorkflows(workflows = [], currentId = null) {
+  return (Array.isArray(workflows) ? workflows : []).filter((w) => {
+    if (!w || w.triggerType !== 'ticket.requester_silent_for' || w.archivedAt || w.isEnabled === false) return false;
+    if (currentId !== null && currentId !== undefined && String(w.id) === String(currentId)) return false;
+    const nodes = (w.publishedDefinition || w.draftDefinition)?.nodes || [];
+    return nodes.some((n) => n?.type === 'update_ticket' && CLOSING_STATUS.test(String(n.data?.setStatus || '').trim()));
+  });
+}
+
+export default function NextStepCheckSwitch({ data, onPatch, disabled = false, closeSiblings = [] }) {
   const mode = nextStepCheckMode(data);
   const labelId = useId();
   const shown = CHOICES.find((c) => c.value === mode) || CHOICES[0];
+  const closers = (Array.isArray(closeSiblings) ? closeSiblings : []).filter(Boolean);
   return (
     <div className="flex items-start gap-3 rounded-lg border border-border bg-muted/40 px-3 py-2.5 normal-case" data-testid="next-step-check-switch" data-mode={mode}>
       <UserCheck className={`mt-0.5 h-4 w-4 flex-shrink-0 ${mode === 'off' ? 'text-muted-foreground/60' : 'text-primary'}`} aria-hidden="true" />
@@ -50,6 +67,16 @@ export default function NextStepCheckSwitch({ data, onPatch, disabled = false })
             );
           })}
         </div>
+        {mode === 'live' && closers.length > 0 && (
+          <p
+            role="note"
+            data-testid="next-step-check-close-warning"
+            className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"
+          >
+            {closers.map((w) => `“${w.name || `Workflow ${w.id}`}”`).join(' and ')} also close{closers.length === 1 ? 's' : ''} silent tickets.
+            A ticket whose reminder this check holds back is never closed by {closers.length === 1 ? 'it' : 'them'}, so it stays open until someone answers the requester.
+          </p>
+        )}
       </div>
     </div>
   );

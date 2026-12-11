@@ -64,11 +64,27 @@ export function isAgentReply(e) {
   return AGENT_REPLY_EVENT_TYPES.has(e.eventType) && Boolean(plain(e).trim());
 }
 
+/**
+ * Actor names that are never a person writing a note (Ticket Pulse's own
+ * lines, workflow notes). ONE list for the JavaScript rule below and the
+ * sweep's SQL (followUpNudgeService.candidatesSql: `NOT ILIKE ALL`), so the
+ * two never disagree.
+ */
+export const NON_PERSON_NOTE_ACTOR_PREFIXES = Object.freeze(['Ticket Pulse', 'Notification workflow', 'Workflow:']);
+/** The same list as ILIKE patterns. */
+export const NON_PERSON_NOTE_ACTOR_PATTERNS = Object.freeze(NON_PERSON_NOTE_ACTOR_PREFIXES.map((p) => `${p.replace(/[\\%_]/g, (c) => `\\${c}`)}%`));
+export const NOTE_EVENT_TYPE_LIST = Object.freeze(['note', 'private_note']);
+
+function nonPersonActor(name) {
+  const n = String(name || '').trim().toLowerCase();
+  return NON_PERSON_NOTE_ACTOR_PREFIXES.some((p) => n.startsWith(p.toLowerCase()));
+}
+
 /** A person's internal note — never Ticket Pulse's own lines, workflow notes or approval notes. */
 export function isInternalNote(e) {
   if (!e || !NOTE_EVENT_TYPES.has(e.eventType)) return false;
   if (e.authorType === 'system' || e.authorType === 'requester' || e.incoming === true) return false;
-  if (/^(ticket pulse|notification workflow|workflow:)/i.test(String(e.actorName || '').trim())) return false;
+  if (nonPersonActor(e.actorName)) return false;
   return Boolean(plain(e).trim());
 }
 
