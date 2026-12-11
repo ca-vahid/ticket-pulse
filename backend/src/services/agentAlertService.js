@@ -787,7 +787,7 @@ class AgentAlertService {
    * sent" row on the ticket. Once per `key` (the nudge's own claim already
    * makes it once; the key guards a retried call). In the agent's quiet
    * hours nothing is sent ({ reason: 'quiet_hours' }): followUpNudgeService
-   * marks it deferred and sends it on a later hourly pass. Never throws.
+   * marks it deferred and sends it on a later deferred-alert tick. Never throws.
    * @returns {Promise<{ sent: boolean, channels?: object, reason?: string }>}
    */
   async sendFollowUpNudgeAlert({
@@ -803,7 +803,7 @@ class AgentAlertService {
       if (already) return { sent: false, reason: 'duplicate' };
       // Review I4: the agent's own quiet hours (the same rule as their alert
       // subscriptions; never while on call). Nothing is sent now; the caller
-      // marks the alert deferred and the next hourly pass sends it.
+      // marks the alert deferred and the deferred-alert tick sends it later.
       if (technician.id) {
         const pref = await Promise.resolve()
           .then(() => prisma.technicianNotificationPreference.findUnique({ where: { technicianId: technician.id } }))

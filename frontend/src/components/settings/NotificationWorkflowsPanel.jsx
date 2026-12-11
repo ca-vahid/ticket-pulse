@@ -66,7 +66,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { notificationWorkflowAPI, ticketsAPI } from '../../services/api';
 import ConditionGroupBuilder, { CG_FIELDS, sentenceValueLabel } from './ConditionGroupBuilder';
 import ConditionStepEditor, { RuleAsCodeNotice } from './ConditionStepEditor';
-import NextStepCheckSwitch, { silentCloseWorkflows } from './NextStepCheckSwitch';
+import NextStepCheckSwitch from './NextStepCheckSwitch';
 import { REPLY_TRIGGER, describeStep, stepRuleConversionPatch } from '../../utils/conditionStepView';
 import { describeConditionStep, ruleToConditionGroup } from '../../utils/conditionRuleShared';
 import {
@@ -10189,7 +10189,8 @@ export default function NotificationWorkflowsPanel({
                 data={selectedNode.data}
                 onPatch={updateNodeData}
                 disabled={saving}
-                closeSiblings={silentCloseWorkflows(workflows, selected?.id)}
+                workflows={workflows}
+                currentId={selected?.id ?? null}
               />
             </div>
           )}

@@ -47,7 +47,7 @@
  *   - the assignee is told through the agent alert path (Teams + e-mail, an
  *     "alert sent" row; agentAlertService.sendFollowUpNudgeAlert). In the
  *     agent's quiet hours the alert is DEFERRED: the history row says so and
- *     the next hourly pass sends it once the quiet hours are over;
+ *     the deferred-alert tick (every 15 min, its own timer) sends it once the quiet hours are over, unless the ticket moved on;
  *   - when the work is done, a FIXED-TEMPLATE reply is staged as a proposed
  *     reply (ticket_proposed_replies, source 'follow_up_nudge', never over
  *     another open proposal): "Hi <first name>, just to let you know your
@@ -96,6 +96,10 @@ export const CLAIM_STALE_MS = 45 * 60 * 1000;
 export const MAX_NOTE_ATTEMPTS = 3;
 /** A quiet-hours alert waits at most this long for the quiet hours to end. */
 export const DEFERRED_ALERT_MAX_AGE_MS = 3 * 86400e3;
+/** The deferred-alert tick (its own timer) and how many rows one tick reads. */
+export const DEFERRED_ALERT_FLUSH_INTERVAL_MS = Number(process.env.FOLLOW_UP_ALERT_FLUSH_INTERVAL_MS) || 15 * 60 * 1000;
+export const DEFERRED_ALERT_BATCH = 200;
+const DRAFT_WAITING_LINE = 'A drafted reply is waiting above the conversation.';
 const MEMO_TTL_MS = 12 * 60 * 60 * 1000;
 const MEMO_MAX = 2000;
 const CONFIDENCES = Object.freeze(['high', 'medium', 'low']);
@@ -182,7 +186,7 @@ export function nudgeSentence({ cause, requesterName = 'the requester', promised
   } else {
     line = `Not reminding ${who}: the team owes the next step on this ticket. Send them an update?`;
   }
-  return draftStaged ? `${line} A drafted reply is waiting above the conversation.` : line;
+  return draftStaged ? `${line} ${DRAFT_WAITING_LINE}` : line;
 }
 
 /** The ticket subject as the one-line summary of the ORIGINAL request ("" when none). Pure. */
@@ -546,6 +550,10 @@ class FollowUpNudgeService {
     try {
       if (!guard || guard.deferred || !guard.judgement) return { eventFacts: null, held: false, outcome: 'none' };
       const j = guard.judgement;
+      // Fix round 2 (I-A): a mock-mode workflow's run is a dry run — never a
+      // real note, alert or draft for it (the trigger service does not even
+      // ask; this is the belt to those braces).
+      if (workflow?.mockModeEnabled === true) return { eventFacts: guard.eventFacts, held: false, outcome: 'mock' };
       if (guard.mode !== 'live' || !teamOwesForSure(j)) return { eventFacts: guard.eventFacts, held: false, outcome: 'pass' };
       const ticket = await this._ticket(ticketId);
       if (!ticket?.id) return { eventFacts: null, held: false, outcome: 'fail_open' };
@@ -554,7 +562,11 @@ class FollowUpNudgeService {
       if (out.nudged) return { eventFacts: guard.eventFacts, held: true, outcome: 'nudged' };
       if (out.reason === 'duplicate') {
         // The owner already has this nudge (the sweep, or an earlier pass):
-        // still held, and the row a closing workflow looks for is written.
+        // still held. The row a closing workflow looks for is written ONCE
+        // per ticket + stamp (fix round 2, I-A).
+        if (stamp && (await this._stampHeld(ticket.id, workflow?.id ?? null, stamp)) !== false) {
+          return { eventFacts: guard.eventFacts, held: true, outcome: 'already_held' };
+        }
         await this._history(ticket, {
           cause: NUDGE_CAUSES.REMINDER_LIVE,
           note: `Reminder held back: the team owes ${personName(ticket)} the next step, and the owner was already nudged.`,
@@ -608,18 +620,81 @@ class FollowUpNudgeService {
    */
   async heldReminderSince(ticketId, since) {
     try {
+      const from = new Date(since || 0);
       const row = await prisma.ticketActivity.findFirst({
         where: {
           ticketId: Number(ticketId),
           activityType: NUDGE_ACTIVITY,
-          performedAt: { gte: new Date(since || 0) },
+          performedAt: { gte: from },
           details: { path: ['cause'], equals: NUDGE_CAUSES.REMINDER_LIVE },
         },
         select: { id: true },
       });
-      return Boolean(row);
+      if (row) return true;
+      // Fix round 2: the nudge note itself also says "held" — a history row
+      // that failed to write must never let a closing workflow close.
+      const note = await prisma.ticketThreadEntry.findFirst({
+        where: {
+          ticketId: Number(ticketId),
+          externalEntryId: { startsWith: 'nudge:' },
+          occurredAt: { gte: from },
+          rawPayload: { path: ['cause'], equals: NUDGE_CAUSES.REMINDER_LIVE },
+        },
+        select: { id: true },
+      });
+      return Boolean(note);
     } catch (err) {
       logger.warn(`Held-reminder check failed for ticket ${ticketId}: ${err.message}`);
+      return null;
+    }
+  }
+
+  /**
+   * The stamps among `items` ({ ticketId, stamp }) this workflow already held
+   * (a reminder_guard history row with that stamp). One read. A Set; empty
+   * when nothing is held. Throws on a failed read (the caller keeps every item).
+   */
+  async heldStamps(workflowId, items = []) {
+    const ids = [...new Set((items || []).map((i) => Number(i.ticketId)).filter((n) => Number.isFinite(n) && n > 0))];
+    if (!ids.length) return new Set();
+    const rows = await prisma.ticketActivity.findMany({
+      where: {
+        ticketId: { in: ids },
+        activityType: NUDGE_ACTIVITY,
+        AND: [
+          { details: { path: ['cause'], equals: NUDGE_CAUSES.REMINDER_LIVE } },
+          { details: { path: ['workflowId'], equals: Number(workflowId) } },
+        ],
+      },
+      select: { ticketId: true, details: true },
+      take: 2000,
+    });
+    const wanted = new Set((items || []).map((i) => `${Number(i.ticketId)}|${i.stamp}`));
+    const out = new Set();
+    for (const r of rows || []) {
+      const key = `${Number(r.ticketId)}|${r.details?.stamp}`;
+      if (wanted.has(key)) out.add(String(r.details.stamp));
+    }
+    return out;
+  }
+
+  /** Is there a reminder_guard row for this ticket + stamp? true / false; null when unreadable. */
+  async _stampHeld(ticketId, workflowId, stamp) {
+    try {
+      const row = await prisma.ticketActivity.findFirst({
+        where: {
+          ticketId: Number(ticketId),
+          activityType: NUDGE_ACTIVITY,
+          AND: [
+            { details: { path: ['cause'], equals: NUDGE_CAUSES.REMINDER_LIVE } },
+            { details: { path: ['stamp'], equals: String(stamp) } },
+            ...(workflowId ? [{ details: { path: ['workflowId'], equals: Number(workflowId) } }] : []),
+          ],
+        },
+        select: { id: true },
+      });
+      return Boolean(row);
+    } catch {
       return null;
     }
   }
@@ -657,7 +732,7 @@ class FollowUpNudgeService {
           content: words(false),
           occurredAt: new Date(),
           mirrorState: null,
-          rawPayload: { kind: 'follow_up_nudge', cause, key, ...(workflowId ? { workflowId } : {}), ...(noteEntryId ? { noteEntryId } : {}) },
+          rawPayload: { kind: 'follow_up_nudge', cause, key, ...(workflowId ? { workflowId } : {}), ...(stamp ? { stamp: String(stamp) } : {}), ...(noteEntryId ? { noteEntryId } : {}) },
         },
       });
     } catch (err) {
@@ -666,6 +741,7 @@ class FollowUpNudgeService {
       return { nudged: false, reason: 'note_failed' };
     }
     let draftStaged = false;
+    let draftProposalId = null;
     if (workDone) {
       const draft = draftReply(ticket);
       const proposal = await soft(async () => {
@@ -682,6 +758,7 @@ class FollowUpNudgeService {
         });
       });
       draftStaged = Boolean(proposal?.id);
+      draftProposalId = proposal?.id ?? null;
     }
     const sentence = words(draftStaged);
     if (draftStaged) {
@@ -693,6 +770,9 @@ class FollowUpNudgeService {
       extra: {
         alert: alert?.sent ? 'sent' : (alert?.reason || 'not_sent'),
         ...(alert?.reason === 'quiet_hours' ? { alertDeferred: true } : {}),
+        // What a deferred alert re-checks before it goes (fix round 2, I-B).
+        assigneeId: ticket.assignedTech?.id ?? ticket.assignedTechId ?? null,
+        ...(draftProposalId ? { draftProposalId } : {}),
       },
     });
     import('../routes/sse.routes.js')
@@ -743,10 +823,23 @@ class FollowUpNudgeService {
   }
 
   /**
-   * Alerts held back by an agent's quiet hours (review I4): sent on the next
-   * hourly pass once the quiet hours are over (the alert's own once-only key
-   * makes a resend a no-op). Given up after DEFERRED_ALERT_MAX_AGE_MS.
-   * Returns { tried, sent }. Never throws.
+   * Alerts held back by an agent's quiet hours (review I4): sent by the
+   * deferred-alert tick (startDeferredAlertFlush, every
+   * DEFERRED_ALERT_FLUSH_INTERVAL_MS, its own timer — not the sweep) once the
+   * quiet hours are over. The alert's own once-only key makes a resend a
+   * no-op. Given up after DEFERRED_ALERT_MAX_AGE_MS.
+   *
+   * Fix round 2 (I-B): before it goes, the alert is checked against the
+   * ticket as it is NOW, and given up (the row says why) when
+   *   ticket_gone / ticket_not_open  the ticket is gone, or no longer Open or Pending;
+   *   agent_replied                  a public agent reply went out since the nudge;
+   *   assignee_changed               someone else has the ticket now ("your note …" is not theirs);
+   *   draft_handled                  the alert mentions the staged draft and it is no longer
+   *                                  'proposed' (sent or dismissed). A draft that cannot be
+   *                                  found just leaves the draft line out.
+   * Rows of an agent still in quiet hours are skipped without blocking the
+   * rest (one quiet answer per agent per pass). Returns { tried, sent,
+   * givenUp, waiting }. Never throws.
    */
   async flushDeferredAlerts({ now = new Date() } = {}) {
     const rows = await soft(() => prisma.ticketActivity.findMany({
@@ -756,23 +849,75 @@ class FollowUpNudgeService {
         details: { path: ['alertDeferred'], equals: true },
       },
       orderBy: { performedAt: 'asc' },
-      take: 50,
-      select: { id: true, ticketId: true, details: true },
+      take: DEFERRED_ALERT_BATCH,
+      select: { id: true, ticketId: true, performedAt: true, details: true },
     }), []) || [];
-    let sent = 0;
+    const out = { tried: rows.length, sent: 0, givenUp: 0, waiting: 0 };
+    const quietTechs = new Set();
     for (const row of rows) {
       const d = row.details || {};
       const ticket = await this._ticket(row.ticketId);
-      if (!ticket?.id) continue;
-      const alert = await this._alert(ticket, { cause: d.cause, sentence: d.note, draftStaged: d.draftStaged === true, key: d.key });
-      if (alert?.reason === 'quiet_hours' || alert?.reason === 'error') continue;
-      if (alert?.sent) sent += 1;
-      await soft(() => prisma.ticketActivity.update({
-        where: { id: row.id },
-        data: { details: { ...d, alertDeferred: false, alert: alert?.sent ? 'sent' : (alert?.reason || 'not_sent'), alertSentLate: alert?.sent === true } },
-      }));
+      const check = await soft(() => this._deferredAlertCheck(row, ticket), { reason: null, draftStillProposed: false });
+      if (check.reason) {
+        out.givenUp += 1;
+        await this._settleDeferred(row, { alert: 'given_up', alertGivenUpReason: check.reason });
+        continue;
+      }
+      const techId = ticket?.assignedTech?.id ?? null;
+      if (techId && quietTechs.has(techId)) { out.waiting += 1; continue; }
+      const draftStaged = d.draftStaged === true && check.draftStillProposed === true;
+      const sentence = draftStaged ? d.note : String(d.note || '').replace(` ${DRAFT_WAITING_LINE}`, '');
+      const alert = await this._alert(ticket, { cause: d.cause, sentence, draftStaged, key: d.key });
+      if (alert?.reason === 'quiet_hours') { if (techId) quietTechs.add(techId); out.waiting += 1; continue; }
+      if (alert?.reason === 'error') continue;
+      if (alert?.sent) out.sent += 1;
+      await this._settleDeferred(row, { alert: alert?.sent ? 'sent' : (alert?.reason || 'not_sent'), alertSentLate: alert?.sent === true });
     }
-    return { tried: rows.length, sent };
+    return out;
+  }
+
+  /** Why a deferred alert should not go any more ({ reason }), or { reason: null, draftStillProposed }. */
+  async _deferredAlertCheck(row, ticket) {
+    const d = row.details || {};
+    if (!ticket?.id) return { reason: 'ticket_gone' };
+    const { default: statusService } = await import('./statusService.js');
+    const base = await soft(() => statusService.resolveBaseStatus(ticket.workspaceId, ticket.status), null);
+    if (base && base !== 'Open' && base !== 'Pending') return { reason: 'ticket_not_open' };
+    if (d.assigneeId !== undefined && d.assigneeId !== null && Number(ticket.assignedTechId ?? ticket.assignedTech?.id) !== Number(d.assigneeId)) {
+      return { reason: 'assignee_changed' };
+    }
+    const ctx = await loadFollowUpContext(ticket.id, { withStatus: false });
+    if (ctx.lastAgentReply?.at && new Date(ctx.lastAgentReply.at) > new Date(row.performedAt)) return { reason: 'agent_replied' };
+    let draftStillProposed = false;
+    if (d.draftStaged === true) {
+      const proposal = await soft(() => prisma.ticketProposedReply.findFirst({
+        where: d.draftProposalId
+          ? { id: Number(d.draftProposalId), ticketId: Number(ticket.id) }
+          : { ticketId: Number(ticket.id), source: 'follow_up_nudge' },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, status: true },
+      }), null);
+      if (proposal && proposal.status !== 'proposed') return { reason: 'draft_handled' };
+      draftStillProposed = Boolean(proposal);
+    }
+    return { reason: null, draftStillProposed };
+  }
+
+  async _settleDeferred(row, patch) {
+    await soft(() => prisma.ticketActivity.update({
+      where: { id: row.id },
+      data: { details: { ...(row.details || {}), alertDeferred: false, ...patch } },
+    }));
+  }
+
+  /** The deferred-alert tick, on its own timer (runs whether or not the sweep is switched on). */
+  startDeferredAlertFlush() {
+    if (this._flushTimer) return;
+    this._flushTimer = setInterval(() => {
+      this.flushDeferredAlerts().catch((err) => logger.warn(`Deferred follow-up alerts failed (non-fatal): ${err.message}`));
+    }, DEFERRED_ALERT_FLUSH_INTERVAL_MS);
+    this._flushTimer.unref?.();
+    logger.info(`Deferred follow-up alerts: checked every ${Math.round(DEFERRED_ALERT_FLUSH_INTERVAL_MS / 60000)} min`);
   }
 
   /**
@@ -822,6 +967,8 @@ class FollowUpNudgeService {
   stop() {
     if (this._timer) clearInterval(this._timer);
     this._timer = null;
+    if (this._flushTimer) clearInterval(this._flushTimer);
+    this._flushTimer = null;
   }
 
   /** Is `now` inside the workspace's business hours? No calendar: Monday to Friday, 08:00 to 17:00 Pacific. */
@@ -837,13 +984,12 @@ class FollowUpNudgeService {
     return cal.isWorkingDate(`${get('year')}-${get('month')}-${get('day')}`, null) && hour >= 8 && hour < 17;
   }
 
-  /** One pass: deferred alerts first, then every workspace with the switch on. */
+  /** One pass over every workspace with the switch on (deferred alerts have their own tick). */
   async sweep({ now = new Date() } = {}) {
     if (this._sweeping) return { skipped: true };
     this._sweeping = true;
     const totals = { workspaces: 0, checked: 0, nudged: 0 };
     try {
-      await soft(() => this.flushDeferredAlerts({ now }));
       const { getRequesterReplyRules } = await import('./requesterReplyRulesService.js');
       const workspaces = await soft(() => prisma.workspace.findMany({ select: { id: true } }), []) || [];
       for (const ws of workspaces) {

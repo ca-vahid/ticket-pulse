@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals';
-import { createFakePrisma } from './helpers/fakePrismaStore.js';
+import { createFakePrisma, matches } from './helpers/fakePrismaStore.js';
 
 /**
  * Requester follow-up smarts (10 Dec 2026) and the review fixes. The model is
@@ -74,9 +74,43 @@ const TICKET = {
   assignedTech: { id: 7, name: 'Priya Nair', email: 'priya.nair@example.com', isActive: true, timezone: 'America/Vancouver' },
 };
 
-/** The fake store with a unique (ticketId, externalEntryId), as the real table has. */
+/**
+ * The fake store's where-matching plus the JSON-path filters Prisma has on
+ * Postgres ({ details: { path: ['cause'], equals: … } }), and AND / OR of them.
+ */
+function jsonAware(row, where = {}) {
+  for (const [k, cond] of Object.entries(where || {})) {
+    if (cond === undefined) continue;
+    if (k === 'AND') { if (!(Array.isArray(cond) ? cond : [cond]).every((w) => jsonAware(row, w))) return false; continue; }
+    if (k === 'OR') { if (!cond.some((w) => jsonAware(row, w))) return false; continue; }
+    if (cond && typeof cond === 'object' && Array.isArray(cond.path)) {
+      if (cond.path.reduce((o, p) => (o === null || o === undefined ? undefined : o[p]), row[k]) !== cond.equals) return false;
+      continue;
+    }
+    if (!matches(row, { [k]: cond })) return false;
+  }
+  return true;
+}
+
+/**
+ * The fake store with a unique (ticketId, externalEntryId), as the real
+ * table has, and history reads that also see the rows the (mocked) activity
+ * repository wrote.
+ */
 function store(more = {}) {
   const fake = createFakePrisma({ ticket: [{ ...TICKET }], ticketActivity: [statusRow], ...more });
+  const activities = () => [...fake._rows('ticketActivity'), ...activityRows];
+  fake.ticketActivity.findFirst = async ({ where } = {}) => {
+    const hit = activities().find((r) => jsonAware(r, where));
+    return hit ? { ...hit } : null;
+  };
+  fake.ticketActivity.findMany = async ({ where, take } = {}) => activities().filter((r) => jsonAware(r, where)).slice(0, take ?? 10000).map((r) => ({ ...r }));
+  const threadFindFirst = fake.ticketThreadEntry.findFirst.bind(fake.ticketThreadEntry);
+  fake.ticketThreadEntry.findFirst = async (args = {}) => {
+    const hasPath = Object.values(args.where || {}).some((c) => c && typeof c === 'object' && Array.isArray(c.path));
+    if (!hasPath) return threadFindFirst(args);
+    return fake._rows('ticketThreadEntry').find((r) => jsonAware(r, args.where)) || null;
+  };
   const create = fake.ticketThreadEntry.create.bind(fake.ticketThreadEntry);
   fake.ticketThreadEntry.create = async (args) => {
     const ext = args?.data?.externalEntryId;
@@ -351,11 +385,59 @@ describe('who owes the next step (item 1)', () => {
     // After the run nothing more is written for Live.
     expect(await nudges.afterReminderRun({ workflow: WF, ticketId: 80, guard, result: runResult({ mode: 'live', stop: true }) })).toEqual({ mode: 'live', outcome: 'held' });
     expect(activityRows).toHaveLength(1);
-    // A later pass for the same note: still held, no second note or alert, and the held row is written again.
+    // Fix round 2 (I-A): a later pass for the same stamp — still held, and
+    // nothing more is written (no second note, alert or history row).
     const again = await nudges.beforeReminderEmit({ workflow: WF, ticketId: 80, guard, stamp: 'silent:72h:12' });
-    expect(again).toMatchObject({ held: true, outcome: 'already_nudged', eventFacts: guard.eventFacts });
+    expect(again).toMatchObject({ held: true, outcome: 'already_held', eventFacts: guard.eventFacts });
     expect(alertMock.sendFollowUpNudgeAlert).toHaveBeenCalledTimes(1);
-    expect(activityRows[1]).toMatchObject({ details: { cause: 'reminder_guard', alreadyNudged: true } });
+    expect(activityRows).toHaveLength(1);
+    // A NEW stamp (a later agent reply) whose note was already nudged: held, ONE "already nudged" row for it.
+    const other = await nudges.beforeReminderEmit({ workflow: WF, ticketId: 80, guard, stamp: 'silent:72h:status:900' });
+    expect(other).toMatchObject({ held: true, outcome: 'already_nudged' });
+    expect(activityRows[1]).toMatchObject({ details: { cause: 'reminder_guard', alreadyNudged: true, stamp: 'silent:72h:status:900' } });
+    await nudges.beforeReminderEmit({ workflow: WF, ticketId: 80, guard, stamp: 'silent:72h:status:900' });
+    expect(activityRows).toHaveLength(2);
+  });
+
+  test('fix round 2 (I-A): a mock-mode workflow — no note, alert, draft or history row', async () => {
+    db = reminderThread();
+    gatewayMock.sendJson.mockImplementation(() => teamOwes());
+    const mockWf = { ...WF, mockModeEnabled: true };
+    const guard = await nudges.judgeForReminder({ workflow: mockWf, config: { nextStepCheck: 'live' }, ticketId: 80, stamp: 'silent:72h:12' });
+    expect(await nudges.beforeReminderEmit({ workflow: mockWf, ticketId: 80, guard, stamp: 'silent:72h:12' })).toMatchObject({ held: false, outcome: 'mock' });
+    // The engine's mock run is a dry run: its mark is dryRun, so nothing after either.
+    expect(await nudges.afterReminderRun({ workflow: mockWf, ticketId: 80, guard, result: runResult({ mode: 'shadow', stop: false, dryRun: true }) })).toBeNull();
+    expect((await db.ticketThreadEntry.findMany({ where: { ticketId: 80 } })).some((e) => String(e.externalEntryId || '').startsWith('nudge:'))).toBe(false);
+    expect(activityRows).toHaveLength(0);
+    expect(alertMock.sendFollowUpNudgeAlert).not.toHaveBeenCalled();
+    expect(proposalsMock.create).not.toHaveBeenCalled();
+  });
+
+  test('fix round 2 (I-A): two passes with a suppressed engine exit — one history row, no second model call', async () => {
+    db = reminderThread();
+    gatewayMock.sendJson.mockImplementation(() => teamOwes());
+    const items = [{ ticketId: 80, stamp: 'silent:72h:12' }];
+    // Pass 1: asked, nudged; the engine then wrote no run row (routing suppressed it).
+    const pass1 = await nudges.judgeBatch({ workflow: WF, config: { nextStepCheck: 'live' }, items, budget: { calls: 10 } });
+    await nudges.beforeReminderEmit({ workflow: WF, ticketId: 80, guard: pass1.get('silent:72h:12'), stamp: 'silent:72h:12' });
+    expect(await nudges.afterReminderRun({ workflow: WF, ticketId: 80, guard: pass1.get('silent:72h:12'), result: { status: 'completed', results: [] } })).toBeNull();
+    expect(activityRows).toHaveLength(1);
+    // Pass 2 (memo long gone): the stamp is known held, so the trigger service drops the ticket before asking.
+    nudges._memo.clear();
+    expect([...(await nudges.heldStamps(WF.id, [...items, { ticketId: 81, stamp: 'silent:72h:99' }]))]).toEqual(['silent:72h:12']);
+    expect(await nudges.heldStamps(9999, items)).toEqual(new Set());
+    expect(gatewayMock.sendJson).toHaveBeenCalledTimes(1);
+    expect(activityRows).toHaveLength(1);
+  });
+
+  test('fix round 2: heldReminderSince also reads the nudge note, so a lost history row cannot let a ticket close', async () => {
+    db = store({
+      ticketThreadEntry: [{ id: 77, ticketId: 80, externalEntryId: 'nudge:note:13', eventType: 'note', authorType: 'system', isPrivate: true, occurredAt: D('2026-12-10T17:00:00Z'), rawPayload: { kind: 'follow_up_nudge', cause: 'reminder_guard', stamp: 'silent:72h:12' } }],
+    });
+    expect(await nudges.heldReminderSince(80, D('2026-11-26T18:00:00Z'))).toBe(true);
+    expect(await nudges.heldReminderSince(80, D('2026-12-11T00:00:00Z'))).toBe(false);
+    db = store({ ticketThreadEntry: [{ id: 78, ticketId: 80, externalEntryId: 'nudge:note:13', eventType: 'note', occurredAt: D('2026-12-10T17:00:00Z'), rawPayload: { kind: 'follow_up_nudge', cause: 'done_note' } }] });
+    expect(await nudges.heldReminderSince(80, D('2026-11-26T18:00:00Z'))).toBe(false);
   });
 
   test('M1: a nudge that cannot be written fails OPEN — no facts on the event, the reminder goes out', async () => {
@@ -429,12 +511,83 @@ describe('who owes the next step (item 1)', () => {
       .filter((r) => r.activityType === where.activityType && r.performedAt >= where.performedAt.gte && r.details?.[where.details.path[0]] === where.details.equals)
       .map((r) => ({ ...r }));
     alertMock.sendFollowUpNudgeAlert.mockResolvedValueOnce({ sent: false, reason: 'quiet_hours' });
-    expect(await nudges.flushDeferredAlerts()).toEqual({ tried: 1, sent: 0 });
+    expect(await nudges.flushDeferredAlerts()).toMatchObject({ tried: 1, sent: 0, waiting: 1 });
     expect((await db.ticketActivity.findFirst({ where: { id: 70 } })).details.alertDeferred).toBe(true);
     alertMock.sendFollowUpNudgeAlert.mockResolvedValueOnce({ sent: true });
-    expect(await nudges.flushDeferredAlerts()).toEqual({ tried: 1, sent: 1 });
+    expect(await nudges.flushDeferredAlerts()).toMatchObject({ tried: 1, sent: 1 });
     expect((await db.ticketActivity.findFirst({ where: { id: 70 } })).details).toMatchObject({ alertDeferred: false, alert: 'sent', alertSentLate: true });
     expect(alertMock.sendFollowUpNudgeAlert).toHaveBeenLastCalledWith(expect.objectContaining({ key: 'note:13', cause: 'reminder_guard' }));
+  });
+
+  describe('fix round 2 (I-B): a deferred alert is checked against the ticket as it is now', () => {
+    const NUDGED_AT = D('2026-12-08T03:00:00Z');
+    const deferredRow = (details = {}, id = 70, ticketId = 80) => ({
+      id, ticketId, activityType: 'follow_up_nudge', performedAt: NUDGED_AT,
+      details: {
+        cause: 'reminder_guard', key: 'note:13', alertDeferred: true, assigneeId: 7, draftStaged: false,
+        note: 'Not reminding Alex Kim: your last message promised an update. Send them one?', ...details,
+      },
+    });
+    const now = D('2026-12-08T17:00:00Z');
+    const rowNow = async (id = 70) => (await db.ticketActivity.findFirst({ where: { id } })).details;
+    const flush = () => nudges.flushDeferredAlerts({ now });
+    const thread = [agentPromise, doneNote];
+
+    test('the ticket is no longer Open or Pending → given up, nothing sent', async () => {
+      db = store({ ticket: [{ ...TICKET, status: 'Closed' }], ticketThreadEntry: thread, ticketActivity: [deferredRow()] });
+      expect(await flush()).toMatchObject({ tried: 1, sent: 0, givenUp: 1 });
+      expect(await rowNow()).toMatchObject({ alertDeferred: false, alert: 'given_up', alertGivenUpReason: 'ticket_not_open' });
+      expect(alertMock.sendFollowUpNudgeAlert).not.toHaveBeenCalled();
+    });
+
+    test('a public agent reply since the nudge → given up', async () => {
+      const lateReply = { ...agentPromise, id: 40, bodyText: 'Hi Alex, the dock is in, all done.', occurredAt: D('2026-12-08T09:00:00Z') };
+      db = store({ ticketThreadEntry: [...thread, lateReply], ticketActivity: [deferredRow()] });
+      expect(await flush()).toMatchObject({ givenUp: 1 });
+      expect(await rowNow()).toMatchObject({ alertGivenUpReason: 'agent_replied' });
+      expect(alertMock.sendFollowUpNudgeAlert).not.toHaveBeenCalled();
+    });
+
+    test('the assignee changed → given up ("your note …" is not theirs)', async () => {
+      db = store({ ticket: [{ ...TICKET, assignedTechId: 9, assignedTech: { id: 9, name: 'Jordan Lee', email: 'jordan.lee@example.com', isActive: true } }], ticketThreadEntry: thread, ticketActivity: [deferredRow()] });
+      expect(await flush()).toMatchObject({ givenUp: 1 });
+      expect(await rowNow()).toMatchObject({ alertGivenUpReason: 'assignee_changed' });
+      expect(alertMock.sendFollowUpNudgeAlert).not.toHaveBeenCalled();
+    });
+
+    test('the alert mentions the draft and the draft was sent or dismissed → given up; a draft that cannot be found → sent without the draft line', async () => {
+      const withDraft = { draftStaged: true, draftProposalId: 61, note: 'Not reminding Alex Kim: your note says the work is done, but they haven\'t been told. Reply and resolve? A drafted reply is waiting above the conversation.' };
+      db = store({ ticketThreadEntry: thread, ticketActivity: [deferredRow(withDraft)], ticketProposedReply: [{ id: 61, ticketId: 80, source: 'follow_up_nudge', status: 'dismissed', createdAt: NUDGED_AT }] });
+      expect(await flush()).toMatchObject({ givenUp: 1 });
+      expect(await rowNow()).toMatchObject({ alertGivenUpReason: 'draft_handled' });
+      expect(alertMock.sendFollowUpNudgeAlert).not.toHaveBeenCalled();
+      // Still proposed: sent with the draft line.
+      db = store({ ticketThreadEntry: thread, ticketActivity: [deferredRow(withDraft)], ticketProposedReply: [{ id: 61, ticketId: 80, source: 'follow_up_nudge', status: 'proposed', createdAt: NUDGED_AT }] });
+      expect(await flush()).toMatchObject({ sent: 1 });
+      expect(alertMock.sendFollowUpNudgeAlert).toHaveBeenLastCalledWith(expect.objectContaining({ draftStaged: true, sentence: withDraft.note }));
+      // Not found: sent, the draft line left out.
+      db = store({ ticketThreadEntry: thread, ticketActivity: [deferredRow(withDraft)] });
+      expect(await flush()).toMatchObject({ sent: 1 });
+      expect(alertMock.sendFollowUpNudgeAlert).toHaveBeenLastCalledWith(expect.objectContaining({
+        draftStaged: false, sentence: 'Not reminding Alex Kim: your note says the work is done, but they haven\'t been told. Reply and resolve?',
+      }));
+      expect(await rowNow()).toMatchObject({ alertDeferred: false, alert: 'sent', alertSentLate: true });
+    });
+
+    test('an agent still in quiet hours is asked once per pass and does not block the rows behind them', async () => {
+      const other = { ...TICKET, id: 81, assignedTechId: 8, assignedTech: { id: 8, name: 'Jordan Lee', email: 'jordan.lee@example.com', isActive: true } };
+      db = store({
+        ticket: [{ ...TICKET }, other],
+        ticketThreadEntry: [...thread, { ...agentPromise, id: 52, ticketId: 81 }],
+        ticketActivity: [deferredRow({}, 70), deferredRow({}, 71), deferredRow({ assigneeId: 8 }, 72, 81)],
+      });
+      alertMock.sendFollowUpNudgeAlert.mockImplementation(async ({ technician }) => (technician.id === 7 ? { sent: false, reason: 'quiet_hours' } : { sent: true }));
+      expect(await flush()).toEqual({ tried: 3, sent: 1, givenUp: 0, waiting: 2 });
+      expect(alertMock.sendFollowUpNudgeAlert).toHaveBeenCalledTimes(2); // once for Priya (quiet), once for Jordan
+      expect((await rowNow(70)).alertDeferred).toBe(true);
+      expect((await rowNow(71)).alertDeferred).toBe(true);
+      expect((await rowNow(72)).alert).toBe('sent');
+    });
   });
 
   test('M7: a reply the agent writes by hand retires the staged follow-up draft (only that kind, only while proposed)', async () => {

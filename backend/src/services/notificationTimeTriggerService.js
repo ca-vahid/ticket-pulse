@@ -96,6 +96,9 @@ class NotificationTimeTriggerService {
           // dedupe key's version (already-fired tickets leave the scan).
           publishedVersion: true,
           enabledAt: true,
+          // Fix round 2 (I-A): a mock-mode workflow's runs are dry runs; the
+          // "who owes the next step" check must never act for them.
+          mockModeEnabled: true,
         },
       });
       if (workflows.length === 0) return { workflows: 0, dispatched: 0 };
@@ -452,6 +455,11 @@ class NotificationTimeTriggerService {
         else logger.info(`Requester-silent workflow ${workflow.id} does not close ticket ${item.ticketId}: ${held === null ? 'whether its reminder was held could not be read' : 'its reminder was held back (the team owes the next step)'}`);
       }
     }
+    // Fix round 2 (I-A): a reminder this workflow already HELD for a stamp
+    // stays held. When the engine wrote no run row for it (variant routing
+    // suppressed it, a higher-priority workflow stopped it), the scan still
+    // returns the ticket every pass; it is not asked, nudged or fired again.
+    eligible = await this._withoutHeldStamps(workflow, config, eligible);
     // "Check who owes the next step" (off unless switched on): the answers
     // for this pass, capped and a few at a time (review I2).
     const guards = await this._nextStepGuards(workflow, config, eligible);
@@ -511,6 +519,11 @@ class NotificationTimeTriggerService {
   async _nextStepGuards(workflow, config, items) {
     const mode = config?.nextStepCheck;
     if ((mode !== 'shadow' && mode !== 'live') || !items.length) return new Map();
+    // Fix round 2 (I-A): a mock-mode workflow only ever makes dry runs, and
+    // its runs are keyed apart, so its tickets come back every pass. The
+    // check is not asked at all: no model call, no note, alert, draft or
+    // history row — the mock run shows the reminder as it would run.
+    if (workflow?.mockModeEnabled === true) return new Map();
     try {
       const { default: followUpNudge } = await import('./followUpNudgeService.js');
       if (!this._passGuardBudget) this._passGuardBudget = { calls: NEXT_STEP_CALLS_PER_PASS };
@@ -520,6 +533,26 @@ class NotificationTimeTriggerService {
     } catch (err) {
       logger.warn(`Who-owes checks skipped for workflow ${workflow.id} (the reminders go out): ${err.message}`);
       return new Map();
+    }
+  }
+
+  /**
+   * The items whose stamp this workflow has not held yet (fix round 2,
+   * I-A). Only when the switch is on and not in mock mode; a read that
+   * fails keeps every item (the per-stamp check in beforeReminderEmit still
+   * stops a second history row).
+   */
+  async _withoutHeldStamps(workflow, config, items) {
+    const mode = config?.nextStepCheck;
+    if ((mode !== 'shadow' && mode !== 'live') || workflow?.mockModeEnabled === true || !items.length) return items;
+    try {
+      const { default: followUpNudge } = await import('./followUpNudgeService.js');
+      if (typeof followUpNudge.heldStamps !== 'function') return items;
+      const held = await followUpNudge.heldStamps(workflow.id, items);
+      return held.size ? items.filter((i) => !held.has(i.stamp)) : items;
+    } catch (err) {
+      logger.warn(`Held-stamp check skipped for workflow ${workflow.id}: ${err.message}`);
+      return items;
     }
   }
 

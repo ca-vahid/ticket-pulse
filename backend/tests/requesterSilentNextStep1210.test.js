@@ -25,7 +25,7 @@ const RESULT = { status: 'completed', workflowCount: 1, results: [{ workflowId: 
 const emitMock = jest.fn().mockResolvedValue(RESULT);
 const candidatesMock = jest.fn();
 const statusCandidatesMock = jest.fn();
-const nudgeMock = { judgeBatch: jest.fn(), beforeReminderEmit: jest.fn(), afterReminderRun: jest.fn(), heldReminderSince: jest.fn() };
+const nudgeMock = { judgeBatch: jest.fn(), beforeReminderEmit: jest.fn(), afterReminderRun: jest.fn(), heldReminderSince: jest.fn(), heldStamps: jest.fn() };
 
 jest.unstable_mockModule('../src/services/prisma.js', () => ({ default: prismaMock }));
 jest.unstable_mockModule('../src/services/ticketTaskService.js', () => ({ default: { sendDueReminder: jest.fn() } }));
@@ -70,6 +70,7 @@ beforeEach(() => {
   nudgeMock.beforeReminderEmit.mockResolvedValue({ eventFacts: FACTS, held: true, outcome: 'nudged' });
   nudgeMock.afterReminderRun.mockResolvedValue({ mode: 'live', outcome: 'held' });
   nudgeMock.heldReminderSince.mockResolvedValue(false);
+  nudgeMock.heldStamps.mockResolvedValue(new Set());
 });
 
 describe('requester-silent trigger + "who owes the next step"', () => {
@@ -143,5 +144,34 @@ describe('requester-silent trigger + "who owes the next step"', () => {
     prismaMock.notificationWorkflow.findMany.mockResolvedValue([workflow({ nextStepCheck: 'live' })]);
     await timeTriggerService.tick();
     expect(nudgeMock.heldReminderSince).not.toHaveBeenCalled();
+  });
+
+  test('fix round 2 (I-A): a mock-mode workflow is never asked — no model call, no nudge — and its (dry) runs go out as before', async () => {
+    prismaMock.notificationWorkflow.findMany.mockResolvedValue([{ ...workflow({ nextStepCheck: 'live' }), mockModeEnabled: true }]);
+    await timeTriggerService.tick();
+    expect(prismaMock.notificationWorkflow.findMany.mock.calls[0][0].select.mockModeEnabled).toBe(true);
+    expect(nudgeMock.judgeBatch).not.toHaveBeenCalled();
+    expect(nudgeMock.heldStamps).not.toHaveBeenCalled();
+    expect(nudgeMock.beforeReminderEmit).not.toHaveBeenCalled();
+    expect(emitMock).toHaveBeenCalledTimes(2);
+    for (const [, , opts] of emitMock.mock.calls) expect(opts.extra.nextStep).toBeUndefined();
+  });
+
+  test('fix round 2 (I-A): a stamp this workflow already held is not asked, nudged or fired again', async () => {
+    prismaMock.notificationWorkflow.findMany.mockResolvedValue([workflow({ nextStepCheck: 'live' })]);
+    nudgeMock.heldStamps.mockResolvedValue(new Set(['silent:72h:12']));
+    await timeTriggerService.tick();
+    expect(nudgeMock.heldStamps).toHaveBeenCalledWith(21, expect.arrayContaining([expect.objectContaining({ ticketId: 80, stamp: 'silent:72h:12' })]));
+    expect(nudgeMock.judgeBatch.mock.calls[0][0].items).toEqual([{ ticketId: 81, stamp: 'silent:72h:status:501' }]);
+    expect(emitMock).toHaveBeenCalledTimes(1);
+    expect(emitMock.mock.calls[0][1]).toBe(81);
+    // A failed read keeps every ticket (the per-stamp check in the service still writes no second row).
+    jest.clearAllMocks();
+    nudgeMock.heldStamps.mockRejectedValue(new Error('pool timeout'));
+    nudgeMock.judgeBatch.mockImplementation(async ({ items }) => new Map(items.map((i) => [i.stamp, GUARD])));
+    nudgeMock.beforeReminderEmit.mockResolvedValue({ eventFacts: FACTS, held: true, outcome: 'already_held' });
+    emitMock.mockResolvedValue(RESULT);
+    await timeTriggerService.tick();
+    expect(emitMock).toHaveBeenCalledTimes(2);
   });
 });
