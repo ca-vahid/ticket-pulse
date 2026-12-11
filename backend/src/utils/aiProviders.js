@@ -32,6 +32,15 @@ export const AI_OPERATIONS = [
   // only say thanks? One short classification per reply the keyword fast path
   // misses — cheap tier, its own monthly limit (requesterReplyReopenService).
   'requester_reply_check',
+  // Requester follow-up judgement (10 Dec 2026): the harder reply and
+  // follow-up questions that need context, not just the reply's words: "did
+  // the requester confirm it's done?" (with what we last sent them and the
+  // owner's notes since), "who owes the next step?" before a requester
+  // reminder goes out, and "does this internal note say the work is done?".
+  // Sonnet tier (a Haiku 5.5 reading reopened a ticket the requester had just
+  // called closed). Shares the reply-reading monthly limit
+  // (requesterReplyReopenService.budgetState counts both operations).
+  'requester_reply_judgement',
   // Confluence -> Knowledge (QA 10-23 #4): the nightly sync files new pages
   // into the library and the hierarchy check labels page trees (Sonnet), the
   // one-time import runs at higher effort (Opus by default) because its

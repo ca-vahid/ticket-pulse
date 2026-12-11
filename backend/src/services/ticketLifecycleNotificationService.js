@@ -1290,6 +1290,14 @@ export async function emitTicketEvent(eventType, ticketId, {
       .then(({ default: followUp }) => followUp.onAgentReply(ticket.id, ticket.workspaceId, extra.entryId))
       .catch((err) => logger.warn(`Auto-help took-over check skipped for ticket ${ticket.id}: ${err.message}`));
   }
+  // Follow-up nudge (10 Dec 2026, review M7): an agent's own reply to the
+  // requester retires a staged "the work is done" draft (sending that draft
+  // marks it sent itself).
+  if (eventType === 'ticket.public_reply_added') {
+    import('./followUpNudgeService.js')
+      .then(({ default: followUpNudge }) => followUpNudge.onAgentReply(ticket.id, ticket.workspaceId))
+      .catch((err) => logger.warn(`Follow-up draft retire skipped for ticket ${ticket.id}: ${err.message}`));
+  }
   // Auto-help (integration W1/W5, plans/AUTO_HELP_INTEGRATION_PLAN.md): the
   // intake settled — the pipeline saved category, priority, noise and its
   // decision (it queued the job itself: `enqueued`), or a person / the API /

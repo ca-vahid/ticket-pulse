@@ -13,6 +13,8 @@ import { Switch as SharedSwitch } from '../ui/switch';
  * switches), and this page says so with a link. What stays:
  *  - the owner-away and new-request switches (they run after the workflows,
  *    only when the ticket is open);
+ *  - "Work finished but the requester wasn't told" (10 Dec 2026): the hourly nudge when an internal
+ *    note says the work is done and the requester was never told;
  *  - the monthly limit for reading replies (the reading the workflows ask for).
  * Switches save at once. Plain words only — no codes, no JSON.
  */
@@ -26,6 +28,11 @@ const FOLLOW_UP_SWITCHES = [
     key: 'suggestNewRequest',
     label: 'Suggest a new ticket when a reply is really a new request',
     help: 'When a reply reopens a ticket that was resolved more than a day ago and asks for something else, the ticket shows a suggestion to split the reply into its own ticket. Nothing is split until a person says so.',
+  },
+  {
+    key: 'nudgeDoneNotTold',
+    label: 'Work finished but the requester wasn\'t told',
+    help: 'When the last note says it\'s done and no reply went out, suggest a closing reply.',
   },
 ];
 const CAP_LABEL = 'Monthly limit for reading replies';
@@ -138,7 +145,7 @@ export default function RequesterRepliesSection() {
           </div>
           <p className="text-xs text-muted-foreground mt-1" data-testid="reply-check-spend">
             {spent
-              ? `This month: ${spent}${Number.isFinite(Number(budget.checks)) ? `, ${budget.checks} ${budget.checks === 1 ? 'reply' : 'replies'} read` : ''}. At the limit, replies reopen.`
+              ? `This month: ${spent}${Number.isFinite(Number(budget.checks)) ? `, ${budget.checks} ${budget.checks === 1 ? 'reply' : 'replies'} read` : ''}. At the limit, replies reopen. The follow-up checks share this limit.`
               : 'This month: not known yet. Until it is, replies reopen.'}
           </p>
         </li>

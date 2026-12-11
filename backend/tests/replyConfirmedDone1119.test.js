@@ -58,7 +58,7 @@ jest.unstable_mockModule('../src/services/watcherNotificationService.js', () => 
 const { emitTicketEvent } = await import('../src/services/ticketLifecycleNotificationService.js');
 const rulesService = await import('../src/services/requesterReplyRulesService.js');
 const {
-  default: replyReopen, REPLY_CHECK_OPERATION, CONFIRMED_DONE_CAUSES, STAYS_CLOSED_ACTIVITY, listConfirmedDone,
+  default: replyReopen, REPLY_CHECK_OPERATION, REPLY_JUDGEMENT_OPERATION, CONFIRMED_DONE_CAUSES, STAYS_CLOSED_ACTIVITY, listConfirmedDone,
 } = await import('../src/services/requesterReplyReopenService.js');
 const facts = await import('../src/services/replyFacts.js');
 const { buildDefaultWorkflowDefinition } = await import('../src/services/notificationWorkflowDefinition.js');
@@ -187,7 +187,9 @@ describe('the waiting-ticket question (fixtures from the production pattern, inv
     const call = followUpMock.classifyReply.mock.calls.find((c) => c[2]?.reader === 'confirm_done');
     expect(call).toBeDefined();
     expect(call[1]).toBe(text); // no keyword shortcut: even "Yep, much appreciated!" is asked
-    expect(call[2]).toMatchObject({ operation: REPLY_CHECK_OPERATION, subject: 'Second monitor flickers' });
+    // 10 Dec 2026: the waiting-ticket question runs on the Sonnet-tier judgement operation, with context.
+    expect(call[2]).toMatchObject({ operation: REPLY_JUDGEMENT_OPERATION, subject: 'Second monitor flickers', context: expect.any(Array) });
+    expect(REPLY_CHECK_OPERATION).toBe('requester_reply_check');
     // "Reply reads as" sees "Other reply" either way, so Shadow reopens exactly as before.
     expect(engineExtra().replyVerdict).toBe('reply');
     expect(engineExtra().replyConfirmedDone === true).toBe(confirmed);

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { ValidationError } from '../utils/errors.js';
 import { formatHumanTime, isIsoTimestamp } from '../utils/humanTime.js';
 import { CONFIRMED_DONE_MODES } from './conditionRuleShared.js';
+import { NEXT_STEP_CHECK_MODES, NEXT_STEP_TRIGGER } from './nextStepGuardRules.js';
 
 /**
  * Registered workflow trigger events and WHERE each one is emitted. Keep this
@@ -519,10 +520,13 @@ export const WORKFLOW_TEMPLATES = [
   {
     key: 'pending_response_reminder',
     name: 'Pending Response — remind the requester after 72 h',
-    description: 'When a ticket in "Pending Response" (every Pending-base status if the workspace has no such status) has had no word from the requester for 72 hours after the agent\'s last reply, e-mail them: is it fixed? Reply if not — otherwise it closes in 24 hours. Counts from our last reply, or from when the ticket was set to Pending if we haven\'t replied. Hours, statuses and wording are on the nodes. Pair it with the auto-close template.',
+    description: 'When a ticket in "Pending Response" (every Pending-base status if the workspace has no such status) has had no word from the requester for 72 hours after the agent\'s last reply, e-mail them: is it fixed? Reply if not — otherwise it closes in 24 hours. Counts from our last reply, or from when the ticket was set to Pending if we haven\'t replied. Hours, statuses and wording are on the nodes. Pair it with the auto-close template. "Check who owes the next step" starts in Shadow: switch it to Live on the trigger so a ticket where we promised an update (or a note says the work is done) gets a nudge to its owner instead of a reminder to the requester.',
     triggerType: 'ticket.requester_silent_for',
     build: () => templateNodes([
-      { id: 'trigger', type: 'trigger', data: { triggerType: 'ticket.requester_silent_for', silentHours: 72, statusBase: 'Pending', statuses: ['Pending Response'] } },
+      // nextStepCheck (10 Dec 2026): new installs start in Shadow — the
+      // reminder goes out as before, and the history records each one the
+      // "who owes the next step?" check would have held back.
+      { id: 'trigger', type: 'trigger', data: { triggerType: 'ticket.requester_silent_for', silentHours: 72, statusBase: 'Pending', statuses: ['Pending Response'], nextStepCheck: 'shadow' } },
       { id: 'recipients', type: 'recipient_resolver', data: { to: ['requester'], cc: [], bcc: [] } },
       {
         id: 'template',
@@ -554,7 +558,11 @@ export const WORKFLOW_TEMPLATES = [
         type: 'update_ticket',
         data: {
           setStatus: 'Closed',
-          note: 'Closed automatically: no reply from the requester {{ event.extra.thresholdHours }} hours after our last message (reminder sent). Reply to this ticket to reopen it.',
+          // Review C1 (10 Dec 2026): never claims a reminder went out — this
+          // workflow cannot know (the reminder workflow may be off, or its
+          // "who owes the next step" check held it; a held ticket is never
+          // closed here, notificationTimeTriggerService).
+          note: 'Closed automatically: no reply from the requester {{ event.extra.thresholdHours }} hours after our last message. Reply to this ticket to reopen it.',
         },
       },
       { id: 'done', type: 'stop', data: {} },
@@ -1317,6 +1325,16 @@ function validateGraph(definition, triggerType) {
     errors.push('Workflow must have exactly one trigger node');
   } else if (triggerNodes[0].data?.triggerType !== triggerType) {
     errors.push(`Trigger node must use triggerType ${triggerType}`);
+  } else {
+    // "Check who owes the next step" (10 Dec 2026): requester-silent triggers only.
+    const nextStep = triggerNodes[0].data?.nextStepCheck;
+    if (nextStep !== undefined && nextStep !== null) {
+      if (!NEXT_STEP_CHECK_MODES.includes(nextStep)) {
+        errors.push('Trigger node: "Check who owes the next step" must be off, shadow or live');
+      } else if (nextStep !== 'off' && triggerType !== NEXT_STEP_TRIGGER) {
+        errors.push('Trigger node: "Check who owes the next step" only works on the "Requester silent for N hours" trigger');
+      }
+    }
   }
 
   // Keep in sync with the client mirror in NotificationWorkflowsPanel.jsx

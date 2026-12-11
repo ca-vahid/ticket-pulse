@@ -12,10 +12,16 @@ import logger from '../utils/logger.js';
  *                          reads like new work: suggest splitting it into its
  *                          own ticket (newRequestSuggestionService). Suggest
  *                          only, never automatic.
+ *  - nudgeDoneNotTold      (10 Dec 2026) "Work finished but the requester wasn't told": an agent's
+ *                          internal note says the work is done, a working day
+ *                          has passed and the requester was never told — one
+ *                          private note, an alert to the assignee and a drafted
+ *                          reply (followUpNudgeService's hourly sweep).
  *  - replyCheckMonthlyCapUsd
  *                          the monthly limit for the model call that reads the
  *                          replies the out-of-office and keyword checks cannot
- *                          (requesterReplyReopenService.readReply).
+ *                          (requesterReplyReopenService.readReply), shared
+ *                          with the follow-up checks (requester_reply_judgement).
  *
  * Reopening is no longer set here (MEGA 11-14, Part A: one reopen path): Mail
  * Workflows → "Reopen on requester reply" decides. The old keys
@@ -36,7 +42,7 @@ const cache = new Map(); // workspaceId -> { value, at }
 export const DEFAULT_ON_WORKSPACE_IDS = Object.freeze([1]);
 
 /** The on/off switches. */
-export const RULE_KEYS = Object.freeze(['rerouteWhenOwnerAway', 'suggestNewRequest']);
+export const RULE_KEYS = Object.freeze(['rerouteWhenOwnerAway', 'suggestNewRequest', 'nudgeDoneNotTold']);
 
 /** The monthly limits the page offers for reading replies (US dollars). */
 export const REPLY_CHECK_CAP_CHOICES = Object.freeze([5, 10, 25, 50]);
@@ -51,12 +57,13 @@ export function defaultRules(workspaceId) {
   return {
     rerouteWhenOwnerAway: on,
     suggestNewRequest: on,
+    nudgeDoneNotTold: on,
     replyCheckMonthlyCapUsd: DEFAULT_REPLY_CHECK_CAP_USD,
   };
 }
 
 function offRules() {
-  return { ...defaultRules(0), rerouteWhenOwnerAway: false, suggestNewRequest: false };
+  return { ...defaultRules(0), rerouteWhenOwnerAway: false, suggestNewRequest: false, nudgeDoneNotTold: false };
 }
 
 function parseStored(raw, workspaceId) {

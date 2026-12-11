@@ -271,12 +271,18 @@ export function statusSilenceCandidate(row, { cutoff, fallbackSince } = {}) {
  * The run this workflow (at this published version) already made for a
  * stamp, as SQL: rows that already fired are left out of the scan so they
  * never hold the LIMIT window (review, 30 Nov). The engine builds the run's
- * dedupe key as "notification-workflow:<id>:<version>:<event>:<ticket>:…<stamp>";
- * a republish (new version) re-arms, as documented on the time triggers.
+ * dedupe key as "notification-workflow:<id>:<version>:<event>:<ticket>:…<stamp>".
+ * Review I1 (10 Dec 2026): `run.anyVersion` matches a run of ANY published
+ * version — the requester-silent stamp is already unique per agent reply /
+ * status entry, so a republish (e.g. to flip "Check who owes the next step")
+ * must never re-remind every silent ticket. Without it, only this version.
+ * Exported (pure) so it can be EXPLAINed.
  */
-function alreadyRanSql(run, ticketIdSql, stampSql) {
+export function alreadyRanSql(run, ticketIdSql, stampSql) {
   if (!run || !Number.isInteger(Number(run.workflowId)) || Number(run.workflowId) <= 0) return Prisma.sql`true`;
-  const prefix = `notification-workflow:${Number(run.workflowId)}:${Number(run.workflowVersion) || 0}:%`;
+  const prefix = run.anyVersion
+    ? `notification-workflow:${Number(run.workflowId)}:%`
+    : `notification-workflow:${Number(run.workflowId)}:${Number(run.workflowVersion) || 0}:%`;
   return Prisma.sql`NOT EXISTS (
     SELECT 1 FROM notification_workflow_runs r
     WHERE r.workflow_id = ${Number(run.workflowId)}

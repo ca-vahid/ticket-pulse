@@ -41,8 +41,18 @@ import { getRequesterReplyRules, REPLY_CHECK_CAP_CHOICES } from './requesterRepl
 import { REPLY_LOOP_LIMIT, SENT_BY_OPTIONS, confirmedDoneMode } from './conditionRuleShared.js';
 
 export const REPLY_CHECK_OPERATION = 'requester_reply_check';
+/**
+ * 10 Dec 2026: the questions that need context and a stronger model (Sonnet
+ * tier) — the waiting-ticket "confirmed done" reading below, and the
+ * follow-up checks (followUpNudgeService). Same monthly limit as the reading:
+ * budgetState counts both operations.
+ */
+export const REPLY_JUDGEMENT_OPERATION = 'requester_reply_judgement';
+export const REPLY_BUDGET_OPERATIONS = Object.freeze([REPLY_CHECK_OPERATION, REPLY_JUDGEMENT_OPERATION]);
 /** The reading is awaited before the workflows run: short, and a timeout reopens. */
 export const REPLY_CHECK_TIMEOUT_MS = 8000;
+/** The confirmed-done reading: a Sonnet-tier call with context, still awaited, still short. */
+export const CONFIRM_DONE_TIMEOUT_MS = 12000;
 export const REPLY_VERDICTS = Object.freeze({
   THANKS: 'thanks',
   AUTO_REPLY: 'auto_reply',
@@ -208,7 +218,7 @@ class RequesterReplyReopenService {
     let rows;
     try {
       rows = await prisma.aiProviderAttempt.findMany({
-        where: { workspaceId: Number(workspaceId), operation: REPLY_CHECK_OPERATION, startedAt: { gte: monthStartUtc() } },
+        where: { workspaceId: Number(workspaceId), operation: { in: [...REPLY_BUDGET_OPERATIONS] }, startedAt: { gte: monthStartUtc() } },
         select: { provider: true, model: true, inputTokens: true, outputTokens: true, cacheCreationInputTokens: true, cacheReadInputTokens: true },
         take: 50000,
       });
@@ -243,8 +253,9 @@ class RequesterReplyReopenService {
    *                _readConfirmDone)
    */
   async readReply(ticket, extra = {}, {
-    rules = null, timeoutMs = REPLY_CHECK_TIMEOUT_MS, allowThanks = true, rich = false, useAi = true, confirmDone = false,
+    rules = null, timeoutMs: timeoutOverride = null, allowThanks = true, rich = false, useAi = true, confirmDone = false,
   } = {}) {
+    const timeoutMs = Number(timeoutOverride) > 0 ? Number(timeoutOverride) : REPLY_CHECK_TIMEOUT_MS;
     try {
       const entry = await this._replyEntry(Number(ticket.id), extra);
       if (!entry) return { verdict: REPLY_VERDICTS.REPLY, via: 'no_reply_text' };
@@ -258,7 +269,11 @@ class RequesterReplyReopenService {
       // Nothing more to learn: a thank-you cannot count here and nobody asks for the full reading.
       if (!allowThanks && !rich && !confirmDone) return { verdict: REPLY_VERDICTS.REPLY, via: extra?.forwardedBy ? 'forward' : 'not_closed', entryId: entry.id };
       const text = entry.bodyText || entry.content || String(entry.bodyHtml || '').replace(/<[^>]*>/g, ' ');
-      if (confirmDone) return await this._readConfirmDone(ticket, entry, text, { rules, timeoutMs, useAi, rich });
+      if (confirmDone) {
+        return await this._readConfirmDone(ticket, entry, text, {
+          rules, timeoutMs: Number(timeoutOverride) > 0 ? Number(timeoutOverride) : CONFIRM_DONE_TIMEOUT_MS, useAi, rich, extra,
+        });
+      }
       const { classifyThanksFast } = await import('./autoHelpOutcomes.js');
       if (!useAi) {
         const fast = classifyThanksFast(text);
@@ -300,20 +315,31 @@ class RequesterReplyReopenService {
    * reading does, a thank-you never counting here; without it they are
    * 'reply', as a waiting ticket's reply was before (so Shadow changes nothing).
    * Returns { verdict, via, entryId, confirmDone: { confidence, modelVerdict, snippet, reason } }.
+   *
+   * 10 Dec 2026: the question carries context — what we last sent the
+   * requester (our last public reply, or the workflow e-mail the reply
+   * answers) and the owner's internal notes since our last reply — and runs
+   * on the stronger model (operation requester_reply_judgement, Sonnet tier,
+   * CONFIRM_DONE_TIMEOUT_MS). A context that cannot be read is left out; the
+   * safeties are unchanged.
    */
-  async _readConfirmDone(ticket, entry, text, { rules = null, timeoutMs = REPLY_CHECK_TIMEOUT_MS, useAi = true, rich = false } = {}) {
+  async _readConfirmDone(ticket, entry, text, {
+    rules = null, timeoutMs = CONFIRM_DONE_TIMEOUT_MS, useAi = true, rich = false, extra = {},
+  } = {}) {
     const { ownWords } = await import('./autoHelpOutcomes.js');
     const own = ownWords(text) || String(text || '').replace(/\s+/g, ' ').trim();
     const snippet = own.slice(0, CONFIRMED_DONE_SNIPPET_CHARS);
     const asked = (more = {}) => ({ confidence: null, modelVerdict: null, snippet, ...more });
     if (!useAi) return { verdict: REPLY_VERDICTS.REPLY, via: 'no_ai', entryId: entry.id, confirmDone: asked() };
+    const context = await soft(() => this._confirmDoneContext(ticket, entry, extra), []);
     const { default: autoHelpFollowUp } = await import('./autoHelpFollowUpService.js');
     const read = await withTimeout(autoHelpFollowUp.classifyReply(ticket.workspaceId, text, {
       subject: ticket.subject || null,
       reader: 'confirm_done',
-      operation: REPLY_CHECK_OPERATION,
+      operation: REPLY_JUDGEMENT_OPERATION,
       budgetState: (ws) => this.budgetState(ws, rules),
       timeoutMs,
+      context,
     }), timeoutMs + 1000);
     if (read?.timedOut) return { verdict: REPLY_VERDICTS.REPLY, via: 'timeout', entryId: entry.id, confirmDone: asked() };
     let verdict = REPLY_VERDICTS.REPLY;
@@ -332,8 +358,29 @@ class RequesterReplyReopenService {
         confidence: read?.confidence ?? null,
         modelVerdict: read?.modelVerdict ?? null,
         ...(read?.reason ? { reason: read.reason } : {}),
+        ...(context.length ? { withContext: true } : {}),
       }),
     };
+  }
+
+  /**
+   * The fenced context blocks for the confirmed-done question: our last
+   * message to the requester (the workflow e-mail the reply answers when it
+   * was the newest thing we sent), our last public reply, and the internal
+   * notes since it. Only entries from before the reply. [] when nothing is known.
+   */
+  async _confirmDoneContext(ticket, entry, extra = {}) {
+    const { loadFollowUpContext, contextBlocks } = await import('./followUpContext.js');
+    const ctx = await loadFollowUpContext(Number(ticket.id), { before: entry?.occurredAt || null, beforeId: entry?.id ?? null, withStatus: false });
+    // The event says which workflow's e-mail the reply answers; the thread's
+    // newest workflow e-mail is that one in practice (named here when it is).
+    if (extra?.replyToWorkflow && ctx.lastWorkflowEmail && !ctx.lastWorkflowEmail.workflowName) {
+      ctx.lastWorkflowEmail.workflowName = String(extra.replyToWorkflow).slice(0, 120);
+    }
+    if (extra?.replyToWorkflowEmail === true && ctx.lastWorkflowEmail) {
+      ctx.lastOutbound = { kind: 'workflow_email', id: ctx.lastWorkflowEmail.id, at: ctx.lastWorkflowEmail.at };
+    }
+    return contextBlocks(ctx, { ourLastMessage: true, agentReply: true, notes: true });
   }
 
   /**
@@ -730,6 +777,7 @@ class RequesterReplyReopenService {
     return {
       rerouteWhenOwnerAway: rules.rerouteWhenOwnerAway,
       suggestNewRequest: rules.suggestNewRequest,
+      nudgeDoneNotTold: rules.nudgeDoneNotTold === true,
       replyCheckMonthlyCapUsd: rules.replyCheckMonthlyCapUsd,
       replyCheckCapChoices: [...REPLY_CHECK_CAP_CHOICES],
       replyCheckBudget: { capUsd: budget.capUsd, spentUsd: budget.spentUsd, checks: budget.checks ?? null },

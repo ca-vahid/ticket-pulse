@@ -6,6 +6,9 @@ import { emitTicketEvent } from './ticketLifecycleNotificationService.js';
 
 const TICK_INTERVAL_MS = Number(process.env.NOTIFICATION_TIME_TRIGGER_INTERVAL_MS) || 5 * 60 * 1000;
 const MAX_TICKETS_PER_WORKFLOW_TICK = 200;
+// "Check who owes the next step" (review I2, 10 Dec 2026): new model calls per
+// pass across all requester-silent workflows; the rest wait for the next pass.
+const NEXT_STEP_CALLS_PER_PASS = 10;
 // Phase 8b: status scopes resolve per workspace through the registry —
 // CRITICAL for custom statuses: a ticket sitting in an Open-base custom
 // status ("In triage") must keep its SLA pre-breach/breach triggers alive,
@@ -37,7 +40,11 @@ const MAX_TASK_REMINDERS_PER_TICK = 200;
  * the engine's run-level dedupe fires each workflow once per ticket per
  * threshold crossing. A dueBy change re-arms the SLA triggers (correct — the
  * deadline moved). Republishing a workflow re-arms everything (dedupe keys
- * include the version); documented behavior.
+ * include the version); documented behavior. Exception (10 Dec 2026,
+ * review I1): `ticket.requester_silent_for` scans leave out a stamp this
+ * workflow fired for under ANY version, so a republish (to change "Check who
+ * owes the next step", say) never re-reminds a requester for the same agent
+ * reply or status entry.
  */
 class NotificationTimeTriggerService {
   constructor() {
@@ -70,6 +77,8 @@ class NotificationTimeTriggerService {
   async tick() {
     if (this._ticking || !this.isEnabled()) return { skipped: true };
     this._ticking = true;
+    // One budget of who-owes model calls for the whole pass.
+    this._passGuardBudget = { calls: NEXT_STEP_CALLS_PER_PASS };
     try {
       const workflows = await prisma.notificationWorkflow.findMany({
         where: {
@@ -87,6 +96,9 @@ class NotificationTimeTriggerService {
           // dedupe key's version (already-fired tickets leave the scan).
           publishedVersion: true,
           enabledAt: true,
+          // Fix round 2 (I-A): a mock-mode workflow's runs are dry runs; the
+          // "who owes the next step" check must never act for them.
+          mockModeEnabled: true,
         },
       });
       if (workflows.length === 0) return { workflows: 0, dispatched: 0 };
@@ -356,8 +368,10 @@ class NotificationTimeTriggerService {
     const base = config.statusBase === 'Open' ? 'Open' : config.statusBase === 'any' ? ['Open', 'Pending'] : 'Pending';
     const statuses = explicit.length ? explicit : await statusService.statusNamesForBase(workflow.workspaceId, base);
     const clockService = await import('./ticketReplyClockService.js');
-    // Lets each scan leave out tickets this workflow version already fired for.
-    const run = { workflowId: workflow.id, workflowVersion: workflow.publishedVersion ?? null, silentHours };
+    // Lets each scan leave out tickets this workflow already fired for
+    // (review I1, 10 Dec 2026: across published versions — the stamp is
+    // unique per agent reply / status entry, so a republish never re-sends).
+    const run = { workflowId: workflow.id, workflowVersion: workflow.publishedVersion ?? null, silentHours, anyVersion: true };
     const found = await clockService.requesterSilentCandidates(workflow.workspaceId, { statuses, cutoff, limit: MAX_TICKETS_PER_WORKFLOW_TICK, run });
     // QA 12-01 #2: the reply clock starts at the later of our last public
     // reply and the moment the ticket entered its current status (the scan
@@ -365,14 +379,17 @@ class NotificationTimeTriggerService {
     // already fired fires again.
     const replySince = (c) => new Date(c.silentSince || c.lastAgentReplyAt);
     const candidates = await this._dueByClock(workflow.workspaceId, config.clock, found, silentHours, replySince, now);
+    const items = [];
     const fired = new Set();
-    let dispatched = 0;
     for (const c of candidates) {
       fired.add(c.ticketId);
       const since = replySince(c);
-      const result = await emitTicketEvent(workflow.triggerType, c.ticketId, {
-        source: 'time_trigger',
-        dedupeStamp: `silent:${silentHours}h:${c.lastAgentEntryId}`,
+      items.push({
+        ticketId: c.ticketId,
+        stamp: `silent:${silentHours}h:${c.lastAgentEntryId}`,
+        // What the silence counts from at the earliest: a reminder held for
+        // it shows as a follow_up_nudge row after this moment.
+        clockStart: new Date(c.lastAgentReplyAt || since),
         extra: {
           thresholdHours: silentHours,
           // 'agent_reply' | 'status_entered' (re-entered the status after our reply)
@@ -382,9 +399,7 @@ class NotificationTimeTriggerService {
           silentSince: since.toISOString(),
           silentForMs: now.getTime() - since.getTime(),
         },
-        onlyWorkflowId: workflow.id,
       });
-      if (result?.status === 'completed' && (result.workflowCount || 0) > 0) dispatched += 1;
     }
 
     // QA 11-30 #1 — Pending-base tickets we never publicly answered since
@@ -409,9 +424,10 @@ class NotificationTimeTriggerService {
       for (const c of statusDue) {
         if (fired.has(c.ticketId)) continue;
         fired.add(c.ticketId);
-        const result = await emitTicketEvent(workflow.triggerType, c.ticketId, {
-          source: 'time_trigger',
-          dedupeStamp: `silent:${silentHours}h:status:${c.statusActivityId}`,
+        items.push({
+          ticketId: c.ticketId,
+          stamp: `silent:${silentHours}h:status:${c.statusActivityId}`,
+          clockStart: new Date(c.statusEnteredAt || c.silentSince),
           extra: {
             thresholdHours: silentHours,
             clockFrom: 'status_entered',
@@ -420,12 +436,145 @@ class NotificationTimeTriggerService {
             silentSince: new Date(c.silentSince).toISOString(),
             silentForMs: now.getTime() - new Date(c.silentSince).getTime(),
           },
-          onlyWorkflowId: workflow.id,
         });
-        if (result?.status === 'completed' && (result.workflowCount || 0) > 0) dispatched += 1;
       }
     }
+    if (!items.length) return 0;
+
+    // Review C1 (10 Dec 2026): a requester-silent workflow that CLOSES or
+    // RESOLVES never closes a ticket whose reminder the "who owes the next
+    // step" check held back (the team owes the requester, and no reminder
+    // went out). Unreadable → not closed this pass (it is not marked fired,
+    // so a later pass looks again).
+    let eligible = items;
+    if (await this._closesTicket(workflow)) {
+      eligible = [];
+      for (const item of items) {
+        const held = await this._reminderHeld(item.ticketId, item.clockStart);
+        if (held === false) eligible.push(item);
+        else logger.info(`Requester-silent workflow ${workflow.id} does not close ticket ${item.ticketId}: ${held === null ? 'whether its reminder was held could not be read' : 'its reminder was held back (the team owes the next step)'}`);
+      }
+    }
+    // Fix round 2 (I-A): a reminder this workflow already HELD for a stamp
+    // stays held. When the engine wrote no run row for it (variant routing
+    // suppressed it, a higher-priority workflow stopped it), the scan still
+    // returns the ticket every pass; it is not asked, nudged or fired again.
+    eligible = await this._withoutHeldStamps(workflow, config, eligible);
+    // "Check who owes the next step" (off unless switched on): the answers
+    // for this pass, capped and a few at a time (review I2).
+    const guards = await this._nextStepGuards(workflow, config, eligible);
+
+    let dispatched = 0;
+    for (const item of eligible) {
+      const guard = guards.get(item.stamp) || null;
+      // Past this pass's cap: the ticket waits for the next pass (not fired, so it is picked again).
+      if (guard?.deferred) continue;
+      const before = guard ? await this._beforeNextStepEmit(workflow, item.ticketId, guard, item.stamp) : null;
+      const result = await emitTicketEvent(workflow.triggerType, item.ticketId, {
+        source: 'time_trigger',
+        dedupeStamp: item.stamp,
+        extra: { ...item.extra, ...(before?.eventFacts ? { nextStep: before.eventFacts } : {}) },
+        onlyWorkflowId: workflow.id,
+      });
+      if (guard && before?.eventFacts) await this._afterNextStepGuard(workflow, item.ticketId, guard, result, item.stamp);
+      if (result?.status === 'completed' && (result.workflowCount || 0) > 0) dispatched += 1;
+    }
     return dispatched;
+  }
+
+  /** Does this workflow close or resolve the ticket (an update step to a Resolved / Closed base)? */
+  async _closesTicket(workflow) {
+    const nodes = workflow?.publishedDefinition?.nodes || [];
+    for (const n of nodes) {
+      if (n?.type !== 'update_ticket') continue;
+      const status = String(n.data?.setStatus || '').trim();
+      if (!status) continue;
+      if (/^(resolved|closed)$/i.test(status)) return true;
+      const baseOf = await statusService.resolveBaseStatus(workflow.workspaceId, status).catch(() => null);
+      if (baseOf === 'Resolved' || baseOf === 'Closed') return true;
+    }
+    return false;
+  }
+
+  /** Was the reminder for this silence held back? true / false; null when unreadable. */
+  async _reminderHeld(ticketId, since) {
+    try {
+      const { default: followUpNudge } = await import('./followUpNudgeService.js');
+      if (typeof followUpNudge.heldReminderSince !== 'function') return false;
+      return await followUpNudge.heldReminderSince(ticketId, since);
+    } catch (err) {
+      logger.warn(`Held-reminder check failed for ticket ${ticketId}: ${err.message}`);
+      return null;
+    }
+  }
+
+  /**
+   * 10 Dec 2026 — "Check who owes the next step" on a requester-silent
+   * trigger (nextStepGuardRules): the answers for one pass, or an empty map
+   * when the switch is off (no call, nothing changes). At most
+   * NEXT_STEP_CALLS_PER_PASS new model calls a pass, a few at a time; a
+   * ticket past the cap gets { deferred } and waits for the next pass.
+   * Never throws: a failure leaves the reminder to go out as before.
+   */
+  async _nextStepGuards(workflow, config, items) {
+    const mode = config?.nextStepCheck;
+    if ((mode !== 'shadow' && mode !== 'live') || !items.length) return new Map();
+    // Fix round 2 (I-A): a mock-mode workflow only ever makes dry runs, and
+    // its runs are keyed apart, so its tickets come back every pass. The
+    // check is not asked at all: no model call, no note, alert, draft or
+    // history row — the mock run shows the reminder as it would run.
+    if (workflow?.mockModeEnabled === true) return new Map();
+    try {
+      const { default: followUpNudge } = await import('./followUpNudgeService.js');
+      if (!this._passGuardBudget) this._passGuardBudget = { calls: NEXT_STEP_CALLS_PER_PASS };
+      return await followUpNudge.judgeBatch({
+        workflow, config, items: items.map((i) => ({ ticketId: i.ticketId, stamp: i.stamp })), budget: this._passGuardBudget,
+      });
+    } catch (err) {
+      logger.warn(`Who-owes checks skipped for workflow ${workflow.id} (the reminders go out): ${err.message}`);
+      return new Map();
+    }
+  }
+
+  /**
+   * The items whose stamp this workflow has not held yet (fix round 2,
+   * I-A). Only when the switch is on and not in mock mode; a read that
+   * fails keeps every item (the per-stamp check in beforeReminderEmit still
+   * stops a second history row).
+   */
+  async _withoutHeldStamps(workflow, config, items) {
+    const mode = config?.nextStepCheck;
+    if ((mode !== 'shadow' && mode !== 'live') || workflow?.mockModeEnabled === true || !items.length) return items;
+    try {
+      const { default: followUpNudge } = await import('./followUpNudgeService.js');
+      if (typeof followUpNudge.heldStamps !== 'function') return items;
+      const held = await followUpNudge.heldStamps(workflow.id, items);
+      return held.size ? items.filter((i) => !held.has(i.stamp)) : items;
+    } catch (err) {
+      logger.warn(`Held-stamp check skipped for workflow ${workflow.id}: ${err.message}`);
+      return items;
+    }
+  }
+
+  /** Live + the team owes it: the nudge first, then the facts ride on the event (fail open). */
+  async _beforeNextStepEmit(workflow, ticketId, guard, stamp) {
+    try {
+      const { default: followUpNudge } = await import('./followUpNudgeService.js');
+      return await followUpNudge.beforeReminderEmit({ workflow, ticketId, guard, stamp });
+    } catch (err) {
+      logger.warn(`Reminder guard skipped for ticket ${ticketId} (the reminder goes out): ${err.message}`);
+      return null;
+    }
+  }
+
+  /** After the run: Shadow → the history row. Never throws. */
+  async _afterNextStepGuard(workflow, ticketId, guard, result, stamp) {
+    try {
+      const { default: followUpNudge } = await import('./followUpNudgeService.js');
+      await followUpNudge.afterReminderRun({ workflow, ticketId, guard, result, stamp });
+    } catch (err) {
+      logger.warn(`Reminder guard follow-up skipped for ticket ${ticketId}: ${err.message}`);
+    }
   }
 
   /**

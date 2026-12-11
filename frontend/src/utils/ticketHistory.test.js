@@ -115,6 +115,20 @@ describe('buildHistoryItems — one story, deduplicated, machine chatter folded'
     expect(byKey['a-84']).toMatchObject({ verb: 'left the ticket closed' });
   });
 
+  test('the follow-up nudge rows say what happened (10 Dec 2026)', () => {
+    const row = (id, cause, note) => ({ id, activityType: 'follow_up_nudge', performedBy: 'Ticket Pulse', performedAt: iso(id * 1000), details: { cause, note } });
+    const items = buildHistoryItems({ activities: [
+      row(91, 'reminder_guard', 'Not reminding Alex Kim: your last message promised an update, and your note says the work is done. Reply and resolve?'),
+      row(92, 'reminder_guard_shadow', 'Shadow: Not reminding Alex Kim: your last message promised an update. Send them one?'),
+      row(93, 'done_note', 'Alex Kim hasn\'t been told: your note says the work is done, and the last message to them came before it. Reply and resolve?'),
+    ] });
+    const byKey = Object.fromEntries(items.map((i) => [i.key, i]));
+    expect(byKey['a-91']).toMatchObject({ event: 'reply', verb: 'held back the requester reminder and nudged the owner', machine: false });
+    expect(byKey['a-91'].detail).toMatch(/Reply and resolve\?/);
+    expect(byKey['a-92']).toMatchObject({ verb: 'would have held back the requester reminder (Shadow)' });
+    expect(byKey['a-93']).toMatchObject({ verb: 'nudged the owner: the requester was not told the work is done' });
+  });
+
   test('a reopen is its own event', () => {
     const [it] = buildHistoryItems({ activities: [{ id: 9, activityType: 'status_changed', performedBy: 'Rita', performedAt: iso(0), details: { oldStatus: 'Resolved', newStatus: 'Open', actorKind: 'human' } }] });
     expect(it).toMatchObject({ event: 'reopen', from: 'Resolved', to: 'Open', importance: 3 });

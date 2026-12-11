@@ -92,7 +92,11 @@ export default function ProposedReplyCard({ ticketId, refreshToken = null, canWr
           <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
         </span>
         <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-300">
-          {proposal.source === 'workflow_template' ? 'Workflow-drafted reply — awaiting your approval' : 'AI proposed reply — awaiting your approval'}
+          {proposal.source === 'workflow_template'
+            ? 'Workflow-drafted reply — awaiting your approval'
+            : proposal.source === 'follow_up_nudge'
+              ? 'The work looks done — drafted reply to the requester'
+              : 'AI proposed reply — awaiting your approval'}
         </p>
         {confidence && (
           <span className={`ml-auto text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded ${CONFIDENCE_STYLE[confidence] || 'bg-muted text-muted-foreground'}`}>

@@ -562,6 +562,29 @@ async function initialize() {
       }
     }
 
+    // "Work finished but the requester wasn't told" (10 Dec 2026): hourly in business hours, per workspace
+    // with Ticket Ops → When a requester replies → the nudge switch on. Only on
+    // the instance that runs the scheduled sync. Kill switch FOLLOW_UP_NUDGE_SWEEP_ENABLED=false.
+    if (config.sync.enableScheduledSync && process.env.FOLLOW_UP_NUDGE_SWEEP_ENABLED !== 'false') {
+      try {
+        const { default: followUpNudgeService } = await import('./services/followUpNudgeService.js');
+        followUpNudgeService.start();
+      } catch (e) {
+        logger.warn('Follow-up nudge sweep failed to start (non-fatal):', e.message);
+      }
+    }
+    // Alerts the agents' quiet hours held back (the reminder guard and the
+    // sweep both defer them): their own tick, so switching the sweep off never
+    // drops them. Kill switch FOLLOW_UP_ALERT_FLUSH_ENABLED=false.
+    if (config.sync.enableScheduledSync && process.env.FOLLOW_UP_ALERT_FLUSH_ENABLED !== 'false') {
+      try {
+        const { default: followUpNudgeService } = await import('./services/followUpNudgeService.js');
+        followUpNudgeService.startDeferredAlertFlush();
+      } catch (e) {
+        logger.warn('Deferred follow-up alerts failed to start (non-fatal):', e.message);
+      }
+    }
+
     // Alert bundles: owners for new children and resolving bundles whose
     // servers are all done (alertBundleService). Kill switch ALERT_BUNDLE_SWEEP_ENABLED=false.
     if (config.sync.enableScheduledSync && process.env.ALERT_BUNDLE_SWEEP_ENABLED !== 'false') {

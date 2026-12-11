@@ -456,11 +456,12 @@ describe('A5 — Ticket Ops keeps two switches and the limit', () => {
   test('the page reads only the contract §5 keys; old reopen keys are ignored on read and on save', async () => {
     settingsMock.get.mockResolvedValue(JSON.stringify({ rerouteWhenOwnerAway: false, reopenOnReply: true, reopenStatuses: ['Closed'], ignoreThanks: true, replyCheckMonthlyCapUsd: 25 }));
     const page = await replyReopen.pageContext(1);
-    expect(Object.keys(page).sort()).toEqual(['replyCheckBudget', 'replyCheckCapChoices', 'replyCheckMonthlyCapUsd', 'rerouteWhenOwnerAway', 'suggestNewRequest']);
-    expect(page).toMatchObject({ rerouteWhenOwnerAway: false, suggestNewRequest: true, replyCheckMonthlyCapUsd: 25, replyCheckCapChoices: [5, 10, 25, 50] });
+    // 10 Dec 2026: + the "done but not told" switch (on for IT until saved).
+    expect(Object.keys(page).sort()).toEqual(['nudgeDoneNotTold', 'replyCheckBudget', 'replyCheckCapChoices', 'replyCheckMonthlyCapUsd', 'rerouteWhenOwnerAway', 'suggestNewRequest']);
+    expect(page).toMatchObject({ rerouteWhenOwnerAway: false, suggestNewRequest: true, nudgeDoneNotTold: true, replyCheckMonthlyCapUsd: 25, replyCheckCapChoices: [5, 10, 25, 50] });
     rulesService.invalidateRequesterReplyRulesCache();
     const saved = await rulesService.setRequesterReplyRules(1, { reopenOnReply: true, reopenStatuses: [], suggestNewRequest: false });
-    expect(saved).toEqual({ rerouteWhenOwnerAway: false, suggestNewRequest: false, replyCheckMonthlyCapUsd: 25 });
+    expect(saved).toEqual({ rerouteWhenOwnerAway: false, suggestNewRequest: false, nudgeDoneNotTold: true, replyCheckMonthlyCapUsd: 25 });
   });
 
   test('the retired pieces are gone', () => {
