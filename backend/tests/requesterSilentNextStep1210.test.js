@@ -146,6 +146,17 @@ describe('requester-silent trigger + "who owes the next step"', () => {
     expect(nudgeMock.heldReminderSince).not.toHaveBeenCalled();
   });
 
+  test('fix round 3: no answer for a ticket (an app mailbox requester) → that reminder goes out exactly as today', async () => {
+    prismaMock.notificationWorkflow.findMany.mockResolvedValue([workflow({ nextStepCheck: 'live' })]);
+    nudgeMock.judgeBatch.mockResolvedValue(new Map([['silent:72h:12', null], ['silent:72h:status:501', GUARD]]));
+    await timeTriggerService.tick();
+    expect(nudgeMock.beforeReminderEmit).toHaveBeenCalledTimes(1);
+    expect(nudgeMock.beforeReminderEmit.mock.calls[0][0].ticketId).toBe(81);
+    const unattended = emitMock.mock.calls.find((c) => c[1] === 80);
+    expect(unattended[2].extra.nextStep).toBeUndefined();
+    expect(nudgeMock.afterReminderRun.mock.calls.some((c) => c[0].ticketId === 80)).toBe(false);
+  });
+
   test('fix round 2 (I-A): a mock-mode workflow is never asked — no model call, no nudge — and its (dry) runs go out as before', async () => {
     prismaMock.notificationWorkflow.findMany.mockResolvedValue([{ ...workflow({ nextStepCheck: 'live' }), mockModeEnabled: true }]);
     await timeTriggerService.tick();

@@ -562,7 +562,7 @@ async function initialize() {
       }
     }
 
-    // "Done but not told" (10 Dec 2026): hourly in business hours, per workspace
+    // "Work finished but the requester wasn't told" (10 Dec 2026): hourly in business hours, per workspace
     // with Ticket Ops → When a requester replies → the nudge switch on. Only on
     // the instance that runs the scheduled sync. Kill switch FOLLOW_UP_NUDGE_SWEEP_ENABLED=false.
     if (config.sync.enableScheduledSync && process.env.FOLLOW_UP_NUDGE_SWEEP_ENABLED !== 'false') {

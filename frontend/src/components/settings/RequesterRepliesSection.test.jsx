@@ -38,7 +38,7 @@ beforeEach(() => {
 const sw = (name) => screen.getByRole('switch', { name: new RegExp(name) });
 const away = () => sw('Send the ticket back for assignment when its owner is away');
 const newRequest = () => sw('Suggest a new ticket when a reply is really a new request');
-const doneNotTold = () => sw('Nudge the owner when a note says the work is done but the requester was not told');
+const doneNotTold = () => sw('Work finished but the requester wasn.t told');
 
 describe('RequesterRepliesSection (trimmed, MEGA 11-14)', () => {
   test('keeps the two follow-up switches and the monthly limit; the reopen switches are gone', async () => {
@@ -105,11 +105,12 @@ describe('RequesterRepliesSection (trimmed, MEGA 11-14)', () => {
     await waitFor(() => expect(away()).toHaveAttribute('aria-checked', 'false'));
   });
 
-  test('"done but not told" is its own switch, in plain words, and saves only itself (10 Dec 2026)', async () => {
+  test('"Work finished but the requester wasn’t told" is its own switch, in plain words, and saves only itself (10 Dec 2026)', async () => {
     render(<RequesterRepliesSection />);
     await waitFor(() => expect(doneNotTold()).toBeEnabled());
-    expect(screen.getByText(/a working day has passed and nobody has written to the requester since/)).toBeInTheDocument();
-    expect(screen.getByText(/Once per note/)).toBeInTheDocument();
+    expect(screen.getByText('Work finished but the requester wasn\'t told')).toBeInTheDocument();
+    expect(screen.getByText('When the last note says it\'s done and no reply went out, suggest a closing reply.')).toBeInTheDocument();
+    expect(screen.queryByText(/Done but not told/i)).toBeNull();
     fireEvent.click(doneNotTold());
     await waitFor(() => expect(api.updateRequesterReplySettings).toHaveBeenCalledWith({ nudgeDoneNotTold: false }));
     await waitFor(() => expect(doneNotTold()).toHaveAttribute('aria-checked', 'false'));

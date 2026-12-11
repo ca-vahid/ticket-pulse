@@ -22,7 +22,7 @@
  *     'reminder_guard'; heldReminderSince reads it so a requester-silent
  *     workflow that CLOSES (the 96 h template) never closes a ticket whose
  *     reminder was held (notificationTimeTriggerService).
- *  2. "Done but not told": an hourly sweep in business hours, per workspace
+ *  2. "Work finished but the requester wasn't told": an hourly sweep in business hours, per workspace
  *     with the switch on (Ticket Ops → When a requester replies →
  *     nudgeDoneNotTold; IT on by default). It stops while this month's
  *     reply-reading spend is above SWEEP_BUDGET_RESERVE of the limit, so the
@@ -220,7 +220,8 @@ export function draftReply(ticket) {
 
 /**
  * The sweep's candidates for one workspace (oldest note first): open or
- * waiting, Ticket Pulse-born or adopted, not noise, not parked, not merged
+ * waiting, Ticket Pulse-born or adopted, requester not an app mailbox
+ * (requesters.unattended), not noise, not parked, not merged
  * or closed as a duplicate, not part of an HR lifecycle family (its tasks
  * close without replies); newest person-written internal note (the same
  * rule as followUpContext.isInternalNote) newer than our last public reply
@@ -235,6 +236,7 @@ export function candidatesSql({ workspaceId, statuses, now = new Date(), limit =
   return Prisma.sql`
       SELECT t.id AS ticket_id, n.id AS note_id, n.occurred_at AS note_at
       FROM tickets t
+      LEFT JOIN requesters rq ON rq.id = t.requester_id
       JOIN LATERAL (
         SELECT te.id, te.occurred_at, te.raw_payload
         FROM ticket_thread_entries te
@@ -269,6 +271,8 @@ export function candidatesSql({ workspaceId, statuses, now = new Date(), limit =
         AND t.is_noise = false
         AND t.parked_until IS NULL
         AND (t.origin = 'ticketpulse' OR t.mirror_state = 'adopted')
+        -- Fix round 3: an app mailbox (integration tickets) is never e-mailed, so never "not told".
+        AND NOT COALESCE(rq.unattended, false)
         AND (r.at IS NULL OR n.occurred_at > r.at)
         AND (q.at IS NULL OR q.at <= n.occurred_at)
         AND n.occurred_at <= ${dayAgo}
@@ -359,7 +363,7 @@ class FollowUpNudgeService {
       select: {
         id: true, workspaceId: true, subject: true, status: true, origin: true, mirrorState: true, nativeNumber: true,
         freshserviceTicketId: true, groupId: true, internalGroupId: true, assignedTechId: true, isNoise: true, parkedUntil: true,
-        requester: { select: { name: true, email: true } },
+        requester: { select: { name: true, email: true, unattended: true } },
         assignedTech: { select: { id: true, name: true, email: true, isActive: true, timezone: true } },
       },
     }));
@@ -425,6 +429,8 @@ class FollowUpNudgeService {
     try {
       const ticket = typeof ticketOrId === 'object' && ticketOrId?.id ? ticketOrId : await this._ticket(ticketOrId);
       if (!ticket?.id) return unclear('no_ticket');
+      // Fix round 3: an app mailbox (requesters.unattended) is never e-mailed — no question for it.
+      if (ticket.requester?.unattended === true) return unclear('unattended');
       const ctx = await loadFollowUpContext(ticket.id);
       const keys = { keyNoteId: ctx.notesSinceReply?.length ? ctx.notesSinceReply[ctx.notesSinceReply.length - 1].id : null, keyReplyId: ctx.lastAgentReply?.id ?? null };
       if (!ctx.lastAgentReply && !(ctx.notesSinceReply || []).length) return unclear('no_context', keys);
@@ -499,9 +505,14 @@ class FollowUpNudgeService {
         if (budget && !(budget.calls > 0)) return { mode, deferred: true };
         if (budget) budget.calls -= 1;
         judgement = await this.whoOwesNextStep(ticketId, { timeoutMs });
+        // No model call was made (no ticket, no context, an app mailbox, the limit): the slot goes back.
+        if (budget && !['model', 'fallback', 'timeout'].includes(judgement.via)) budget.calls += 1;
         this._memo.set(key, { value: judgement, at: Date.now() });
         if (this._memo.size > MEMO_MAX) this._memo.delete(this._memo.keys().next().value);
       }
+      // Fix round 3: an app mailbox's ticket keeps today's reminder exactly —
+      // nothing on the event, no nudge, no history row.
+      if (judgement.via === 'unattended') return null;
       return {
         mode,
         judgement,
@@ -1086,7 +1097,7 @@ class FollowUpNudgeService {
    */
   async checkNote(ticketId, noteId) {
     const ticket = await this._ticket(ticketId);
-    if (!ticket?.id || ticket.isNoise || ticket.parkedUntil) return { state: 'checked', verdict: 'skipped' };
+    if (!ticket?.id || ticket.isNoise || ticket.parkedUntil || ticket.requester?.unattended === true) return { state: 'checked', verdict: 'skipped' };
     const ctx = await loadFollowUpContext(ticket.id, { withStatus: false });
     const newest = ctx.notesSinceReply?.length ? ctx.notesSinceReply[ctx.notesSinceReply.length - 1] : null;
     if (!newest || Number(newest.id) !== Number(noteId)) return { state: 'checked', verdict: 'superseded' };

@@ -197,7 +197,7 @@ export function followUpNudgeAlertParts({
   const line = String(sentence || '').trim();
   const draft = draftStaged ? 'A drafted reply is waiting on the ticket: check it and send it in one step.' : '';
   const about = String(subject || '').replace(/\[[^\]]*\]/g, ' ').replace(/\bTP-\d+\b/gi, ' ').replace(/#\d+/g, ' ').replace(/\s+/g, ' ').trim();
-  const title = cause === 'done_note' ? `Done but not told: ${ref}` : `Reminder held back: ${ref}`;
+  const title = cause === 'done_note' ? `Work finished, requester not told: ${ref}` : `Reminder held back: ${ref}`;
   // No ticket number in the subject: an answer to this e-mail must never thread onto the ticket.
   const emailSubject = (cause === 'done_note'
     ? `The requester has not been told the work is done${about ? `: ${about}` : ''}`

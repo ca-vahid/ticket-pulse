@@ -44,7 +44,7 @@ test('the words: the note\'s sentence, the draft line, the link; no ticket numbe
   expect(parts.emailSubject).toBe('Ticket Pulse did not remind the requester: you owe the next step: Docking station');
   expect(parts.emailSubject).not.toMatch(/TP-\d+/);
   const done = followUpNudgeAlertParts({ cause: 'done_note', sentence: 'x <b>', ref: 'TP-5001', subject: '[TP-5001] Docking station' });
-  expect(done.title).toBe('Done but not told: TP-5001');
+  expect(done.title).toBe('Work finished, requester not told: TP-5001');
   expect(done.emailSubject).toBe('The requester has not been told the work is done: Docking station');
   expect(done.emailHtml).toContain('x &lt;b&gt;');
 });

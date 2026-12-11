@@ -399,6 +399,22 @@ describe('who owes the next step (item 1)', () => {
     expect(activityRows).toHaveLength(2);
   });
 
+  test('fix round 3: an app mailbox requester (unattended) — no guard call, no nudge, the reminder exactly as today', async () => {
+    db = store({ ticket: [{ ...TICKET, requester: { name: 'Monitoring Bot', email: 'alerts@example.com', unattended: true } }], ticketThreadEntry: [requesterAsk, agentPromise, doneNote] });
+    gatewayMock.sendJson.mockImplementation(() => teamOwes());
+    expect(await nudges.whoOwesNextStep(80)).toMatchObject({ owes: 'unclear', via: 'unattended' });
+    const budget = { calls: 1 };
+    expect(await nudges.judgeForReminder({ workflow: WF, config: { nextStepCheck: 'live' }, ticketId: 80, stamp: 's-un', budget })).toBeNull();
+    expect(budget.calls).toBe(1); // no model call, the slot goes back
+    const batch = await nudges.judgeBatch({ workflow: WF, config: { nextStepCheck: 'live' }, items: [{ ticketId: 80, stamp: 's-un2' }], budget: { calls: 10 } });
+    expect(batch.get('s-un2')).toBeNull();
+    expect(await nudges.checkNote(80, 13)).toEqual({ state: 'checked', verdict: 'skipped' });
+    expect(gatewayMock.sendJson).not.toHaveBeenCalled();
+    expect(activityRows).toHaveLength(0);
+    expect(alertMock.sendFollowUpNudgeAlert).not.toHaveBeenCalled();
+    expect((await db.ticketThreadEntry.findMany({ where: { ticketId: 80 } })).some((e) => String(e.externalEntryId || '').startsWith('nudge:'))).toBe(false);
+  });
+
   test('fix round 2 (I-A): a mock-mode workflow — no note, alert, draft or history row', async () => {
     db = reminderThread();
     gatewayMock.sendJson.mockImplementation(() => teamOwes());
@@ -757,6 +773,8 @@ describe('the sweep SQL builders are pure and EXPLAIN-able', () => {
       "< $7", "::timestamptz < $8",
       "x.external_entry_id = ('nudge:note:' || n.id::text)", 'l.kind IN ($9, $10)', 'hr_lifecycle_family_members m WHERE m.ticket_id = t.id',
       'hr_lifecycle_families f WHERE f.parent_ticket_id = t.id', 'ORDER BY n.occurred_at ASC LIMIT $11',
+      // Fix round 3: an app mailbox (requesters.unattended) is never a candidate.
+      'FROM tickets t LEFT JOIN requesters rq ON rq.id = t.requester_id JOIN LATERAL', 'AND NOT COALESCE(rq.unattended, false)',
     ]) has(sql, part);
   });
 

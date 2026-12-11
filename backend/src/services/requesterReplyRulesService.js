@@ -12,7 +12,7 @@ import logger from '../utils/logger.js';
  *                          reads like new work: suggest splitting it into its
  *                          own ticket (newRequestSuggestionService). Suggest
  *                          only, never automatic.
- *  - nudgeDoneNotTold      (10 Dec 2026) "Done but not told": an agent's
+ *  - nudgeDoneNotTold      (10 Dec 2026) "Work finished but the requester wasn't told": an agent's
  *                          internal note says the work is done, a working day
  *                          has passed and the requester was never told — one
  *                          private note, an alert to the assignee and a drafted
