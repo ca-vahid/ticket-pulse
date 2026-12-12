@@ -95,6 +95,7 @@ export const RECHECK_MS = 6 * 60 * 60 * 1000;
 const RECHECK_MEMO_MAX = 5000;
 const CALL_TIMEOUT_MS = 30000;
 const BULK_MAX = 100;
+const JUNK_BULK_MAX = 200;
 const EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 const TERMINAL_BASES = ['Closed', 'Resolved'];
 const RESOLVED_STATUSES = ['attached', 'created', 'discarded'];
@@ -1372,6 +1373,37 @@ class MailTriageService {
       }
     }
     return { accepted, skipped };
+  }
+
+  /**
+   * "Discard N as junk" (Dec 2026): the "Found in Junk" holds only. Each goes through resolve()
+   * (no_ticket -> the hold queue's own discard), so each has its own decision and its own Undo.
+   * Anything else in the list is left alone and named in `skipped`. Returns { discarded, skipped }.
+   */
+  async discardJunk(workspaceId, heldIds, actor) {
+    const ws = Number(workspaceId);
+    const ids = [...new Set((Array.isArray(heldIds) ? heldIds : []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    if (!ids.length) throw new ValidationError('Pick at least one e-mail');
+    if (ids.length > JUNK_BULK_MAX) throw new ValidationError(`At most ${JUNK_BULK_MAX} e-mails at a time`);
+    const rows = await prisma.mailboxHeldMessage.findMany({ where: { id: { in: ids }, workspaceId: ws }, select: { id: true, status: true, reason: true } });
+    const discarded = [];
+    const skipped = [];
+    for (const heldId of ids) {
+      const row = rows.find((r) => r.id === heldId);
+      const why = !row ? 'This e-mail was not found'
+        : row.status !== 'held' ? `Already ${row.status}`
+          : row.reason !== 'junk_folder' ? 'Not found in Junk, so it is decided one at a time'
+            : null;
+      if (why) { skipped.push({ heldId, reason: why }); continue; }
+      try {
+        await this.resolve(ws, heldId, { action: 'no_ticket' }, actor);
+        discarded.push(heldId);
+      } catch (err) {
+        skipped.push({ heldId, reason: clip(err.message, 200) });
+      }
+    }
+    logger.info(`Mail review: ${discarded.length} junk-folder hold(s) discarded by ${actor?.email || 'unknown'}${skipped.length ? `, ${skipped.length} skipped` : ''}`);
+    return { discarded, skipped };
   }
 
   /**

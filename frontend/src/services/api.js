@@ -1744,6 +1744,8 @@ export const ticketsAPI = {
   // body: { action: 'attach'|'create'|'no_ticket', ticketId?, reopen?, requesterEmail?, decisionId? }
   mailReviewResolve: async (heldId, body) => await api.post(`/tickets/mail-review/${heldId}/resolve`, body),
   mailReviewBulkAccept: async (heldIds) => await api.post('/tickets/mail-review/bulk-accept', { heldIds }),
+  // "Discard N as junk": only "Found in Junk" holds; the server skips the rest and says so.
+  mailReviewDiscardJunk: async (heldIds) => await api.post('/tickets/mail-review/discard-junk', { heldIds }),
   // One conversation's held mail onto one ticket, oldest first (mail thread gaps, Dec 2026).
   mailReviewAttachConversation: async (heldIds, ticketId, reopen) => await api.post('/tickets/mail-review/conversation-attach', {
     heldIds, ticketId, ...(typeof reopen === 'boolean' ? { reopen } : {}),

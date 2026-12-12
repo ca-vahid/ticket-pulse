@@ -25,6 +25,8 @@ import { useDelayedFlag } from '../hooks/useDelayedFlag';
  */
 const LOG_PAGE = 50;
 const TOAST_MS = 8000;
+const FILING_POLL_MS = 4000;
+const FILING_POLL_MAX_MS = 120000;
 const EMPTY_LIST = { rows: null, error: null };
 const message = (err) => err?.response?.data?.message || err?.message || 'That did not work. Try again.';
 const typingTarget = (el) => Boolean(el?.closest?.('input, textarea, select, [contenteditable="true"], [data-mr-popover]'));
@@ -60,6 +62,8 @@ export default function MailReview() {
   const [undoBusyId, setUndoBusyId] = useState(null);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
+  const [junkBusy, setJunkBusy] = useState(false);
+  const [junkOpen, setJunkOpen] = useState(false);
   const [toast, setToast] = useState(null);
   const [announce, setAnnounce] = useState('');
   const [showKeys, setShowKeys] = useState(false);
@@ -125,6 +129,22 @@ export default function MailReview() {
     if (tab === 'log') load('log', { filters: logFilters });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, load, currentWorkspace?.id]);
+
+  // "Being filed…" rows refresh themselves: every 4 s while one is on screen, for at most 2 minutes
+  // (the Refresh button stays as the fallback), paused while the tab is hidden, never two requests at once.
+  const hasFiling = tab === 'waiting' && Boolean(lists.waiting.rows?.some((r) => r.filing));
+  useEffect(() => {
+    if (!hasFiling) return undefined;
+    const stopAt = Date.now() + FILING_POLL_MAX_MS;
+    let inFlight = false;
+    const id = setInterval(async () => {
+      if (Date.now() >= stopAt) { clearInterval(id); return; }
+      if (inFlight || document.hidden) return;
+      inFlight = true;
+      try { await load('waiting'); } finally { inFlight = false; }
+    }, FILING_POLL_MS);
+    return () => clearInterval(id);
+  }, [hasFiling, load, currentWorkspace?.id]);
 
   // The order the list is drawn in: one conversation's mail together (J/K follows it).
   const waitingRows = useMemo(() => displayOrder(lists.waiting.rows), [lists.waiting.rows]);
@@ -236,6 +256,34 @@ export default function MailReview() {
       setLists((cur) => ({ ...cur, waiting: { rows: before, error: message(err) } }));
     } finally {
       setBulkBusy(false);
+    }
+  };
+
+  /**
+   * "Discard N as junk": only the "Found in Junk" holds. They leave at once; the server discards
+   * each through the ordinary path (its own decision, its own Undo) and names what it left alone.
+   */
+  const junkRows = useMemo(() => (waitingRows || []).filter((r) => !r.filing && r.holdReason === 'junk_folder'), [waitingRows]);
+  const discardJunk = async () => {
+    const ids = junkRows.map((r) => r.heldId);
+    if (!ids.length) return;
+    const before = lists.waiting.rows;
+    setJunkOpen(false);
+    setJunkBusy(true);
+    setLists((cur) => ({ ...cur, waiting: { ...cur.waiting, rows: (cur.waiting.rows || []).filter((r) => !ids.includes(r.heldId)) } }));
+    try {
+      const res = await ticketsAPI.mailReviewDiscardJunk(ids);
+      const discarded = res?.data?.discarded || [];
+      const skipped = res?.data?.skipped || [];
+      const text = `Discarded ${discarded.length} ${discarded.length === 1 ? 'e-mail' : 'e-mails'} as junk.`
+        + (skipped.length ? ` ${skipped.length} left waiting: ${skipped[0].reason || 'not applied'}.` : '');
+      say(text, { undoIds: discarded });
+      setLists((cur) => ({ ...cur, done: EMPTY_LIST }));
+      await load('waiting');
+    } catch (err) {
+      setLists((cur) => ({ ...cur, waiting: { rows: before, error: message(err) } }));
+    } finally {
+      setJunkBusy(false);
     }
   };
 
@@ -368,6 +416,7 @@ export default function MailReview() {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === 'Escape') {
         setBulkOpen(false);
+        setJunkOpen(false);
         if (st.openForm) setOpenForm(null);
         else if (st.detailsItem) setDetailsItem(null);
         return;
@@ -440,6 +489,11 @@ export default function MailReview() {
           bulkOpen={bulkOpen}
           onBulkToggle={() => setBulkOpen((v) => !v)}
           onBulkAccept={bulkAccept}
+          junkRows={junkRows}
+          junkBusy={junkBusy}
+          junkOpen={junkOpen}
+          onJunkToggle={() => setJunkOpen((v) => !v)}
+          onJunkDiscard={discardJunk}
           onFocusRow={(item) => setFocusedId(item.heldId)}
           onAccept={accept}
           onOpenForm={toggleForm}

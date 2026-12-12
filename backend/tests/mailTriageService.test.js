@@ -1246,6 +1246,25 @@ describe('a person decides', () => {
     await expect(svc.bulkAccept(WS, [], AGENT)).rejects.toThrow('Pick at least one e-mail');
   });
 
+  test('discard as junk takes only "Found in Junk" holds, each with its own decision to undo', async () => {
+    const a = held({ reason: 'junk_folder' });
+    const b = held({ reason: 'junk_folder' });
+    const other = held({ reason: 'sender_burst' });
+    const done = held({ reason: 'junk_folder' });
+    done.status = 'discarded';
+    const res = await svc.discardJunk(WS, [a.id, b.id, other.id, done.id, 99999, a.id], AGENT);
+    expect(res.discarded).toEqual([a.id, b.id]);
+    expect(res.skipped.map((s) => s.heldId)).toEqual([other.id, done.id, 99999]);
+    expect(res.skipped[1].reason).toBe('Already discarded');
+    expect(holdMock.discard).toHaveBeenCalledTimes(2);
+    expect(holdMock.discard).toHaveBeenCalledWith(a.id, AGENT, { workspaceId: WS });
+    expect(db.mailTriageDecision.filter((d) => d.finalAction === 'no_ticket' && d.undo?.kind === 'discard')).toHaveLength(2);
+    await expect(svc.discardJunk(WS, [], AGENT)).rejects.toThrow('Pick at least one e-mail');
+    await expect(svc.discardJunk(WS, Array.from({ length: 201 }, (_, i) => i + 1), AGENT)).rejects.toThrow('At most 200');
+    // another workspace's mail is not found
+    expect((await svc.discardJunk(1, [b.id], AGENT)).skipped).toEqual([{ heldId: b.id, reason: 'This e-mail was not found' }]);
+  });
+
   test('a person creating a ticket for an unattended requester goes through the ordinary create path, whose guard sends that requester no acknowledgment', async () => {
     db.requester.push({ id: 7, email: 'backup-watch@example.org', unattended: true });
     const h = held({ fromEmail: 'backup-watch@example.org', subject: 'Backup job failed on HOST-B' });

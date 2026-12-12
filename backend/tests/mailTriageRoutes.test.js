@@ -19,7 +19,7 @@ const prismaMock = {
   $queryRaw: jest.fn(),
 };
 const triage = {
-  list: jest.fn(), detail: jest.fn(), resolve: jest.fn(), bulkAccept: jest.fn(), undo: jest.fn(), rejudge: jest.fn(), ticketSearch: jest.fn(),
+  list: jest.fn(), detail: jest.fn(), resolve: jest.fn(), bulkAccept: jest.fn(), discardJunk: jest.fn(), undo: jest.fn(), rejudge: jest.fn(), ticketSearch: jest.fn(),
   settingsWithStats: jest.fn(), saveSettings: jest.fn(), getSettings: jest.fn(),
 };
 const holdMock = { list: jest.fn(), count: jest.fn() };
@@ -102,6 +102,7 @@ beforeEach(() => {
   triage.detail.mockResolvedValue({ heldId: 501, bodyHtml: '<p>x</p>', candidates: [], decisions: [] });
   triage.resolve.mockResolvedValue({ heldId: 501, resolution: { status: 'attached' } });
   triage.bulkAccept.mockResolvedValue({ accepted: [501], skipped: [] });
+  triage.discardJunk.mockResolvedValue({ discarded: [501], skipped: [] });
   triage.undo.mockResolvedValue({ heldId: 501, resolution: null });
   triage.rejudge.mockResolvedValue({ heldId: 501 });
   triage.ticketSearch.mockResolvedValue([{ id: 9, ref: 'TP-9' }]);
@@ -145,7 +146,7 @@ describe('GET /api/tickets/mail-review', () => {
     const app = asViewer();
     for (const [method, path] of [
       ['get', '/api/tickets/mail-review'], ['get', '/api/tickets/mail-review/501'], ['get', '/api/tickets/mail-review/ticket-search?q=abc'],
-      ['post', '/api/tickets/mail-review/501/resolve'], ['post', '/api/tickets/mail-review/bulk-accept'], ['post', '/api/tickets/mail-review/501/undo'], ['post', '/api/tickets/mail-review/501/rejudge'],
+      ['post', '/api/tickets/mail-review/501/resolve'], ['post', '/api/tickets/mail-review/bulk-accept'], ['post', '/api/tickets/mail-review/discard-junk'], ['post', '/api/tickets/mail-review/501/undo'], ['post', '/api/tickets/mail-review/501/rejudge'],
     ]) {
       const res = await request(app)[method](path).send({});
       expect([path, res.status]).toEqual([path, 403]);
@@ -176,6 +177,13 @@ describe('the specific paths come before /:heldId', () => {
     expect(triage.bulkAccept).toHaveBeenCalledWith(2, [501, 502], expect.objectContaining({ email: 'ari@example.com', technicianId: 3 }));
     expect(triage.detail).not.toHaveBeenCalled();
     expect(triage.resolve).not.toHaveBeenCalled();
+  });
+
+  test('discard-junk is staff-gated, workspace-scoped and not read as a held id', async () => {
+    const res = await request(asAgent()).post('/api/tickets/mail-review/discard-junk').send({ heldIds: [501] }).expect(200);
+    expect(res.body.data).toEqual({ discarded: [501], skipped: [] });
+    expect(triage.discardJunk).toHaveBeenCalledWith(2, [501], expect.objectContaining({ email: 'ari@example.com' }));
+    expect(triage.detail).not.toHaveBeenCalled();
   });
 
   test('a held id that is not a number is a 400', async () => {

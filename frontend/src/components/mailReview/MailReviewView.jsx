@@ -1,6 +1,6 @@
 import { Fragment, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Activity, ArrowLeft, CheckCheck, Keyboard, Link2, MessagesSquare, X } from 'lucide-react';
+import { Activity, ArrowLeft, CheckCheck, Keyboard, Link2, MessagesSquare, Trash2, X } from 'lucide-react';
 import WaitingRow, { TicketRefLink, WAITING_COLS, WAITING_HEAD } from './WaitingRow';
 import { TableHead } from '../approvals/ApprovalRows';
 import DoneList from './DoneList';
@@ -135,6 +135,7 @@ export default function MailReviewView({
   filingEnabled = true, filingBusy = false, onFilingChange,
   showKeys = false, onToggleKeys, announce = '',
   conversationBusyKey = null, conversationErrors = {}, onAttachConversation, onRefreshWaiting = null,
+  junkRows = [], junkBusy = false, junkOpen = false, onJunkToggle, onJunkDiscard,
 }) {
   const mode = meta.mode || 'off';
   const current = tab === 'done' ? done : tab === 'log' ? log : tab === 'skipped' ? skipped : waiting;
@@ -196,6 +197,20 @@ export default function MailReviewView({
                 Accept all sure suggestions ({sureRows.length})
               </button>
             )}
+            {junkRows.length > 0 && (
+              <button
+                type="button"
+                disabled={junkBusy}
+                onClick={onJunkToggle}
+                aria-expanded={junkOpen}
+                aria-controls="mr-junk-summary"
+                className="tp-focus-ring inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-foreground/85 hover:bg-muted disabled:opacity-50"
+                data-testid="mr-junk"
+              >
+                <Trash2 className="h-4 w-4" aria-hidden="true" />
+                Discard {junkRows.length} as junk
+              </button>
+            )}
             <button
               type="button"
               onClick={onToggleKeys}
@@ -239,6 +254,28 @@ export default function MailReviewView({
               Accept these {sureRows.length}
             </button>
             <button type="button" onClick={onBulkToggle} className="tp-focus-ring h-8 rounded-lg px-2.5 text-sm text-muted-foreground hover:bg-muted hover:text-foreground">Cancel</button>
+          </div>
+        </section>
+      )}
+
+      {tab === 'waiting' && junkOpen && junkRows.length > 0 && (
+        <section id="mr-junk-summary" role="alertdialog" aria-label="Discard e-mail found in Junk" data-mr-popover className="border-b border-border/60 px-3 py-3 sm:px-4" data-testid="mr-junk-summary">
+          <p className="text-sm text-foreground">
+            Discard {junkRows.length === 1 ? 'this e-mail' : `these ${junkRows.length} e-mails`} that Outlook put in the Junk folder? No ticket is made. Anything else waiting stays as it is. You can undo this right after.
+          </p>
+          <ul className="mt-1.5 space-y-0.5">
+            {junkRows.slice(0, 8).map((r) => (
+              <li key={r.heldId} className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
+                {r.from?.name || r.from?.email || 'Unknown sender'}: {r.subject || '(no subject)'}
+              </li>
+            ))}
+            {junkRows.length > 8 && <li className="text-sm text-muted-foreground">and {junkRows.length - 8} more</li>}
+          </ul>
+          <div className="mt-2.5 flex items-center gap-1.5">
+            <button type="button" disabled={junkBusy} onClick={onJunkDiscard} className="tp-focus-ring inline-flex h-8 items-center rounded-lg bg-destructive px-3.5 text-sm font-semibold text-destructive-foreground hover:bg-destructive/90 disabled:opacity-50" data-testid="mr-junk-confirm">
+              {junkBusy ? 'Discarding…' : `Discard ${junkRows.length}`}
+            </button>
+            <button type="button" onClick={onJunkToggle} className="tp-focus-ring h-8 rounded-lg px-2.5 text-sm text-muted-foreground hover:bg-muted hover:text-foreground">Cancel</button>
           </div>
         </section>
       )}
