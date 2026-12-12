@@ -1,6 +1,14 @@
-export const APP_VERSION = '4.4.72-preview';
+export const APP_VERSION = '4.4.73-preview';
 
 export const changelog = [
+  {
+    version: '4.4.73-preview',
+    date: 'December 12, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>Mail review: &ldquo;Discard N as junk&rdquo;</strong> &mdash; held e-mails that were found in the Junk folder can be cleared in one go, with a confirm that names the count and Undo afterwards. Other held e-mails are never touched by it.' },
+      { type: 'improved', html: '<strong>Mail review: e-mails being filed finish on their own</strong> &mdash; a row showing &ldquo;Being filed&hellip;&rdquo; now refreshes itself every few seconds instead of waiting for a click.' },
+    ],
+  },
   {
     version: '4.4.72-preview',
     date: 'December 12, 2026',
