@@ -27,6 +27,8 @@ const LOG_PAGE = 50;
 const TOAST_MS = 8000;
 const FILING_POLL_MS = 4000;
 const FILING_POLL_MAX_MS = 120000;
+const FILING_POLL_MAX_FAILURES = 3;
+const JUNK_CHUNK = 50;
 const EMPTY_LIST = { rows: null, error: null };
 const message = (err) => err?.response?.data?.message || err?.message || 'That did not work. Try again.';
 const typingTarget = (el) => Boolean(el?.closest?.('input, textarea, select, [contenteditable="true"], [data-mr-popover]'));
@@ -72,6 +74,8 @@ export default function MailReview() {
   const [conversationErrors, setConversationErrors] = useState({});
   const moveFocus = useRef(null);
   const live = useRef({});
+  const busyRef = useRef(false);
+  busyRef.current = bulkBusy || junkBusy || Boolean(conversationBusyKey);
   const dim = useDelayedFlag(fetching > 0 && lists[tab].rows !== null);
 
   const say = useCallback((text, extra = {}) => {
@@ -85,12 +89,18 @@ export default function MailReview() {
     return () => clearTimeout(t);
   }, [toast]);
 
-  const load = useCallback(async (which, { filters = null, before = null } = {}) => {
-    setFetching((n) => n + 1);
+  // Bumped by every local change to Waiting; a Waiting response that started before the latest one is dropped.
+  const mutationSeq = useRef(0);
+  const lastError = useRef(null);
+  const load = useCallback(async (which, { filters = null, before = null, silent = false } = {}) => {
+    const startedAt = mutationSeq.current;
+    if (!silent) setFetching((n) => n + 1);
+    let ok = true;
     try {
       const params = { tab: which };
       if (which === 'log') Object.assign(params, { limit: LOG_PAGE, ...(filters || {}), ...(before ? { before } : {}) });
       const res = await ticketsAPI.mailReviewList(params);
+      if (which === 'waiting' && startedAt !== mutationSeq.current) return true;
       const rows = res?.data || [];
       const m = res?.meta || {};
       setLists((cur) => ({
@@ -113,12 +123,15 @@ export default function MailReview() {
         }));
       }
     } catch (err) {
-      // Keep what is on screen; say what went wrong above it.
-      setLists((cur) => ({ ...cur, [which]: { rows: cur[which].rows, error: message(err) } }));
+      ok = false;
+      // Keep what is on screen; say what went wrong above it (a silent poll says nothing; its caller decides).
+      if (!silent) setLists((cur) => ({ ...cur, [which]: { rows: cur[which].rows, error: message(err) } }));
       if (which === 'log') setLogInfo((cur) => ({ ...cur, loadingMore: false }));
+      if (silent) lastError.current = message(err);
     } finally {
-      setFetching((n) => n - 1);
+      if (!silent) setFetching((n) => n - 1);
     }
+    return ok;
   }, []);
 
   // Waiting always loads (the header counts come with it); the other tabs load when opened.
@@ -137,11 +150,19 @@ export default function MailReview() {
     if (!hasFiling) return undefined;
     const stopAt = Date.now() + FILING_POLL_MAX_MS;
     let inFlight = false;
+    let failures = 0;
     const id = setInterval(async () => {
       if (Date.now() >= stopAt) { clearInterval(id); return; }
-      if (inFlight || document.hidden) return;
+      if (inFlight || document.hidden || busyRef.current) return;
       inFlight = true;
-      try { await load('waiting'); } finally { inFlight = false; }
+      try {
+        const ok = await load('waiting', { silent: true });
+        failures = ok ? 0 : failures + 1;
+        if (failures >= FILING_POLL_MAX_FAILURES) {
+          clearInterval(id);
+          setLists((cur) => ({ ...cur, waiting: { ...cur.waiting, error: lastError.current || 'The list could not be refreshed. Use Refresh to try again.' } }));
+        }
+      } finally { inFlight = false; }
     }, FILING_POLL_MS);
     return () => clearInterval(id);
   }, [hasFiling, load, currentWorkspace?.id]);
@@ -200,6 +221,7 @@ export default function MailReview() {
     const hadFocus = Boolean(document.activeElement?.closest?.(`[data-held-id="${item.heldId}"]`));
     setOpenForm(null);
     setRowErrors((cur) => ({ ...cur, [item.heldId]: undefined }));
+    mutationSeq.current += 1;
     setLists((cur) => ({ ...cur, waiting: { ...cur.waiting, rows: (cur.waiting.rows || []).filter((r) => r.heldId !== item.heldId) } }));
     setMeta((cur) => ({ ...cur, waiting: Math.max(0, (cur.waiting ?? rows.length) - 1), doneToday: (cur.doneToday ?? 0) + 1 }));
     if (next) { moveFocus.current = hadFocus ? next.heldId : null; setFocusedId(next.heldId); }
@@ -242,6 +264,7 @@ export default function MailReview() {
     const before = lists.waiting.rows;
     setBulkOpen(false);
     setBulkBusy(true);
+    mutationSeq.current += 1;
     setLists((cur) => ({ ...cur, waiting: { ...cur.waiting, rows: (cur.waiting.rows || []).filter((r) => !ids.includes(r.heldId)) } }));
     try {
       const res = await ticketsAPI.mailReviewBulkAccept(ids);
@@ -267,21 +290,35 @@ export default function MailReview() {
   const discardJunk = async () => {
     const ids = junkRows.map((r) => r.heldId);
     if (!ids.length) return;
-    const before = lists.waiting.rows;
     setJunkOpen(false);
     setJunkBusy(true);
+    mutationSeq.current += 1;
     setLists((cur) => ({ ...cur, waiting: { ...cur.waiting, rows: (cur.waiting.rows || []).filter((r) => !ids.includes(r.heldId)) } }));
+    const discarded = [];
+    const skipped = [];
+    let failure = null;
     try {
-      const res = await ticketsAPI.mailReviewDiscardJunk(ids);
-      const discarded = res?.data?.discarded || [];
-      const skipped = res?.data?.skipped || [];
-      const text = `Discarded ${discarded.length} ${discarded.length === 1 ? 'e-mail' : 'e-mails'} as junk.`
-        + (skipped.length ? ` ${skipped.length} left waiting: ${skipped[0].reason || 'not applied'}.` : '');
-      say(text, { undoIds: discarded });
-      setLists((cur) => ({ ...cur, done: EMPTY_LIST }));
-      await load('waiting');
+      // Batches of 50 so no single request runs long; Undo covers every id discarded so far.
+      for (let i = 0; i < ids.length; i += JUNK_CHUNK) {
+        const res = await ticketsAPI.mailReviewDiscardJunk(ids.slice(i, i + JUNK_CHUNK));
+        discarded.push(...(res?.data?.discarded || []));
+        skipped.push(...(res?.data?.skipped || []));
+      }
     } catch (err) {
-      setLists((cur) => ({ ...cur, waiting: { rows: before, error: message(err) } }));
+      failure = err;
+    }
+    try {
+      if (discarded.length || skipped.length || !failure) {
+        const text = `Discarded ${discarded.length} ${discarded.length === 1 ? 'e-mail' : 'e-mails'} as junk.`
+          + (skipped.length ? ` ${skipped.length} left waiting: ${skipped[0].reason || 'not applied'}.` : '')
+          + (failure ? ` It stopped early: ${message(failure)}` : '');
+        say(text, { undoIds: discarded });
+        setLists((cur) => ({ ...cur, done: EMPTY_LIST }));
+      }
+      // Reload, never restore a snapshot: what the server did is what shows.
+      mutationSeq.current += 1;
+      await load('waiting');
+      if (failure) setLists((cur) => ({ ...cur, waiting: { ...cur.waiting, error: message(failure) } }));
     } finally {
       setJunkBusy(false);
     }
@@ -299,6 +336,7 @@ export default function MailReview() {
     setConversationBusyKey(entry.key);
     setConversationErrors((cur) => ({ ...cur, [entry.key]: undefined }));
     setOpenForm(null);
+    mutationSeq.current += 1;
     setLists((cur) => ({ ...cur, waiting: { ...cur.waiting, rows: (cur.waiting.rows || []).filter((r) => !ids.includes(r.heldId)) } }));
     try {
       // reopen is asked only for a closed ticket (true / false); otherwise it is left out.

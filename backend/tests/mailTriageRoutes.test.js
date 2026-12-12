@@ -183,6 +183,9 @@ describe('the specific paths come before /:heldId', () => {
     const res = await request(asAgent()).post('/api/tickets/mail-review/discard-junk').send({ heldIds: [501] }).expect(200);
     expect(res.body.data).toEqual({ discarded: [501], skipped: [] });
     expect(triage.discardJunk).toHaveBeenCalledWith(2, [501], expect.objectContaining({ email: 'ari@example.com' }));
+    // a workspaceId in the body is ignored: the session's workspace rules
+    await request(asAgent()).post('/api/tickets/mail-review/discard-junk').send({ heldIds: [502], workspaceId: 99 }).expect(200);
+    expect(triage.discardJunk).toHaveBeenLastCalledWith(2, [502], expect.anything());
     expect(triage.detail).not.toHaveBeenCalled();
   });
 

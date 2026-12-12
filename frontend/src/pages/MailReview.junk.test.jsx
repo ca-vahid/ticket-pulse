@@ -101,8 +101,77 @@ describe('Mail review: Being filed refreshes itself', () => {
     await screen.findByTestId('mr-filing');
     await act(async () => { await vi.advanceTimersByTimeAsync(125000); });
     const after = api.mailReviewList.mock.calls.length;
-    expect(after).toBeLessThanOrEqual(32);
+    expect(after).toBeGreaterThanOrEqual(29);
+    expect(after).toBeLessThanOrEqual(31);
     await act(async () => { await vi.advanceTimersByTimeAsync(20000); });
     expect(api.mailReviewList.mock.calls.length).toBe(after);
   });
+
+  test('pauses while the tab is hidden', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    waiting = [mail(9, { filing: true })];
+    mount();
+    await screen.findByTestId('mr-filing');
+    const base = api.mailReviewList.mock.calls.length;
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+    try {
+      await act(async () => { await vi.advanceTimersByTimeAsync(12000); });
+      expect(api.mailReviewList.mock.calls.length).toBe(base);
+    } finally {
+      Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(4100); });
+    expect(api.mailReviewList.mock.calls.length).toBe(base + 1);
+  });
+
+  test('stops when the page is left', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    waiting = [mail(9, { filing: true })];
+    const view = mount();
+    await screen.findByTestId('mr-filing');
+    view.unmount();
+    const base = api.mailReviewList.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(12000); });
+    expect(api.mailReviewList.mock.calls.length).toBe(base);
+  });
+
+  test('gives up after three failures in a row and says so once', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    waiting = [mail(9, { filing: true })];
+    mount();
+    await screen.findByTestId('mr-filing');
+    api.mailReviewList.mockRejectedValue({ response: { data: { message: 'The server is busy' } } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(4100); });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(8200); });
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.getByRole('alert')).toHaveTextContent('The server is busy');
+    const base = api.mailReviewList.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(12000); });
+    expect(api.mailReviewList.mock.calls.length).toBe(base);
+  });
+});
+
+describe('Mail review: a bulk discard that fails part-way', () => {
+  test('sends batches of 50, reloads instead of restoring, and Undo covers what was discarded', async () => {
+    waiting = Array.from({ length: 60 }, (_, i) => mail(i + 1, { holdReason: 'junk_folder' }));
+    api.mailReviewDiscardJunk
+      .mockImplementationOnce((ids) => {
+        waiting = waiting.filter((w) => !ids.includes(w.heldId));
+        return Promise.resolve({ data: { discarded: ids, skipped: [] } });
+      })
+      .mockRejectedValueOnce({ response: { data: { message: 'Gateway timeout' } } });
+    mount();
+    fireEvent.click(await screen.findByTestId('mr-junk'));
+    fireEvent.click(screen.getByTestId('mr-junk-confirm'));
+    await waitFor(() => expect(api.mailReviewDiscardJunk).toHaveBeenCalledTimes(2));
+    expect(api.mailReviewDiscardJunk.mock.calls[0][0]).toHaveLength(50);
+    expect(api.mailReviewDiscardJunk.mock.calls[1][0]).toHaveLength(10);
+    await waitFor(() => expect(screen.getByTestId('mr-toast')).toHaveTextContent('Discarded 50 e-mails as junk.'));
+    // the 50 stay gone (reloaded, not restored); the 10 that were not done are back
+    await waitFor(() => expect(screen.getAllByTestId('mr-row')).toHaveLength(10));
+    api.mailReviewUndo.mockResolvedValue({ data: {} });
+    fireEvent.click(screen.getByTestId('mr-toast-undo'));
+    await waitFor(() => expect(api.mailReviewUndo).toHaveBeenCalledTimes(50), { timeout: 10000 });
+  }, 30000);
 });

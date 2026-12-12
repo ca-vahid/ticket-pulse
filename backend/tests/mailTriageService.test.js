@@ -1259,6 +1259,16 @@ describe('a person decides', () => {
     expect(holdMock.discard).toHaveBeenCalledTimes(2);
     expect(holdMock.discard).toHaveBeenCalledWith(a.id, AGENT, { workspaceId: WS });
     expect(db.mailTriageDecision.filter((d) => d.finalAction === 'no_ticket' && d.undo?.kind === 'discard')).toHaveLength(2);
+    const filing = held({ reason: 'junk_folder' });
+    filing.status = 'attaching';
+    expect((await svc.discardJunk(WS, [filing.id], AGENT)).skipped).toEqual([{ heldId: filing.id, reason: 'Already attaching' }]);
+    // a failure mid-batch is reported on that row and the rest carry on
+    const c = held({ reason: 'junk_folder' });
+    const d = held({ reason: 'junk_folder' });
+    holdMock.discard.mockRejectedValueOnce(new Error('Outlook said no'));
+    const mixed = await svc.discardJunk(WS, [c.id, d.id], AGENT);
+    expect(mixed.skipped).toEqual([{ heldId: c.id, reason: 'Outlook said no' }]);
+    expect(mixed.discarded).toEqual([d.id]);
     await expect(svc.discardJunk(WS, [], AGENT)).rejects.toThrow('Pick at least one e-mail');
     await expect(svc.discardJunk(WS, Array.from({ length: 201 }, (_, i) => i + 1), AGENT)).rejects.toThrow('At most 200');
     // another workspace's mail is not found

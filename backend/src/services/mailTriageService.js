@@ -1402,7 +1402,7 @@ class MailTriageService {
         skipped.push({ heldId, reason: clip(err.message, 200) });
       }
     }
-    logger.info(`Mail review: ${discarded.length} junk-folder hold(s) discarded by ${actor?.email || 'unknown'}${skipped.length ? `, ${skipped.length} skipped` : ''}`);
+    logger.info(`Mail review: ${discarded.length} junk-folder hold(s) discarded (actor ${actor?.technicianId ?? 'unknown'}), ${skipped.length} skipped`);
     return { discarded, skipped };
   }
 
