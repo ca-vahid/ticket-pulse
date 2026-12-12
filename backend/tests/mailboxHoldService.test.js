@@ -9,7 +9,7 @@ import { jest } from '@jest/globals';
 
 const prismaMock = {
   mailboxHeldMessage: {
-    findFirst: jest.fn(), create: jest.fn(), findMany: jest.fn(), update: jest.fn(), count: jest.fn(), groupBy: jest.fn(),
+    findFirst: jest.fn(), create: jest.fn(), findMany: jest.fn(), update: jest.fn(), updateMany: jest.fn(), count: jest.fn(), groupBy: jest.fn(),
   },
   ticketThreadEntry: { findFirst: jest.fn() },
   notificationDelivery: { findFirst: jest.fn() },
@@ -55,6 +55,8 @@ beforeEach(() => {
   prismaMock.mailboxHeldMessage.findFirst.mockResolvedValue(null);
   prismaMock.mailboxHeldMessage.create.mockImplementation(({ data }) => Promise.resolve({ id: 501, status: 'held', ...data }));
   prismaMock.mailboxHeldMessage.update.mockImplementation(({ where, data }) => Promise.resolve({ id: where.id, ...data }));
+  // The attach claim (mail thread gaps review, Dec 2026): this caller wins the row.
+  prismaMock.mailboxHeldMessage.updateMany.mockResolvedValue({ count: 1 });
   prismaMock.mailboxHeldMessage.findMany.mockResolvedValue([]);
   prismaMock.mailboxHeldMessage.count.mockResolvedValue(0);
   prismaMock.ticketThreadEntry.findFirst.mockResolvedValue(null);
@@ -162,7 +164,8 @@ describe('list', () => {
     prismaMock.ticket.findMany.mockResolvedValue([{ id: 42, nativeNumber: 1204, freshserviceTicketId: null, origin: 'ticketpulse', subject: 'Invoice', status: 'Open' }]);
     const rows = await mailboxHoldService.list(5, { status: 'held' });
     expect(prismaMock.mailboxHeldMessage.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { workspaceId: 5, status: 'held' },
+      // Held includes mail being filed right now ('attaching', shown as filing; Dec 2026).
+      where: { workspaceId: 5, status: { in: ['held', 'attaching'] } },
       orderBy: [{ receivedAt: 'desc' }, { id: 'desc' }],
     }));
     expect(rows[0]).toMatchObject({ id: 501, hasBody: true, connectionAddress: 'patickets@bgcengineering.ca', bestGuessTicket: { id: 42, displayRef: 'TP-1204', subject: 'Invoice' } });

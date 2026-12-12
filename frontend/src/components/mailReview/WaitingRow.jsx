@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, ChevronDown, MoreHorizontal } from 'lucide-react';
+import { Activity, ArrowRight, ChevronDown, MoreHorizontal, RefreshCw } from 'lucide-react';
 import { agoWords, formatPacificWhen } from '../../utils/ticketDates';
 import { defaultRequester, describeSuggestion, fmtRef, isAcceptable, needsPerson, suggestionSentence } from './mailReviewText';
 import TicketPickPopover from './TicketPickPopover';
@@ -182,6 +182,7 @@ function NewTicketForm({ initial, busy, onCreate, onCancel }) {
 
 export default function WaitingRow({
   item, mode = 'off', focused = false, error = null, openForm = null, detail = null, detailError = null, viewerEmail = '',
+  inConversation = false, onRefresh = null,
   onFocus, onAccept, onOpenForm, onPick, onCreate, onNoTicket, onDetails,
 }) {
   const s = item.suggestion;
@@ -213,7 +214,8 @@ export default function WaitingRow({
       aria-current={focused ? 'true' : undefined}
       aria-label={`${sender}: ${item.subject || '(no subject)'}`}
       onFocus={() => onFocus?.(item)}
-      className={`relative border-t border-border/70 px-4 py-3 outline-none first:border-t-0 hover:bg-muted/40 focus-visible:bg-muted/40 ${focused ? 'shadow-[inset_2px_0_0_hsl(var(--primary))]' : ''}`}
+      data-in-conversation={inConversation || undefined}
+      className={`relative border-t border-border/70 py-3 pr-4 outline-none first:border-t-0 hover:bg-muted/40 focus-visible:bg-muted/40 ${inConversation ? 'pl-8 before:absolute before:bottom-0 before:left-[1.4rem] before:top-0 before:w-px before:bg-border' : 'pl-4'} ${focused ? 'shadow-[inset_2px_0_0_hsl(var(--primary))]' : ''}`}
     >
       {/* One table row: who wrote · the e-mail · what the AI suggests, with the buttons under it · when.
           Phones stack the same cells: sender and time, the e-mail, then the suggestion. */}
@@ -242,6 +244,19 @@ export default function WaitingRow({
 
           {error && <p role="alert" className="mt-1.5 text-sm text-red-700 dark:text-red-300">{error}</p>}
 
+          {item.filing ? (
+            // Being added to a ticket right now (by a person, triage or a released conversation).
+            // It finishes in seconds; one that never finishes is back in Waiting within 10 minutes.
+            <p className="mt-2 flex flex-wrap items-center gap-x-2 text-sm text-muted-foreground" data-testid="mr-filing">
+              <Activity className="h-4 w-4 animate-spin text-primary motion-off:animate-none" aria-hidden="true" />
+              Being filed…
+              {onRefresh && (
+                <button type="button" onClick={() => onRefresh()} className="tp-focus-ring inline-flex items-center gap-1 rounded px-1 font-medium text-primary hover:underline" data-testid="mr-filing-refresh">
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Refresh
+                </button>
+              )}
+            </p>
+          ) : (
           <div className="relative mt-2 flex items-center gap-1.5" data-testid="mr-actions">
             {plan.primary && (
               <button type="button" onClick={() => run(plan.primary)} aria-label={label(plan.primary)} aria-expanded={expanded(plan.primary)} className={PRIMARY} data-testid="mr-primary" data-action={plan.primary}>
@@ -257,8 +272,9 @@ export default function WaitingRow({
             ))}
             <MoreMenu items={more} onChoose={run} />
           </div>
+          )}
 
-          {openForm === 'pick' && (
+          {!item.filing && openForm === 'pick' && (
             <div className="sm:relative">
               <TicketPickPopover
                 suggested={s?.ticket || null}
@@ -269,7 +285,7 @@ export default function WaitingRow({
               />
             </div>
           )}
-          {openForm === 'new' && (
+          {!item.filing && openForm === 'new' && (
             <NewTicketForm
               initial={defaultRequester(item, viewerEmail)}
               onCreate={(email) => onCreate?.(item, email)}

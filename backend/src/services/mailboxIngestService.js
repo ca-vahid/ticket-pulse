@@ -32,6 +32,22 @@ import { ValidationError } from '../utils/errors.js';
 import { wasRecentlySent } from '../utils/recentSentMessageIds.js';
 import { intakeMailboxRecord } from './intakeMailboxService.js';
 import { fsGate, isFreshServiceOff } from './fsModeService.js';
+import {
+  CONVERSATION_ACTOR, conversationIdOf, mailParticipants, mailThreadPayload, outsidePeople, sharedParticipants, threadCandidates,
+  ticketCustomers, ticketsInConversation, ticketsOfFiledParents,
+} from './mailConversationService.js';
+import { isDistinctiveSubject, normalizeThreadSubject } from '../utils/threadSubject.js';
+
+/**
+ * Intake kinds the conversation rung may file (mail thread gaps, Dec 2026):
+ * everything that would be held, and an agent's copied reply that would
+ * otherwise open a second ticket. Never a forward, never a new conversation.
+ */
+export const CONVERSATION_KINDS = Object.freeze(['external_reply_unknown', 'agent_no_requester', 'ambiguous_sender', 'agent_cc']);
+// Held reasons that get ranked ticket candidates (subject peeled + people in common + recency).
+export const THREAD_CANDIDATE_REASONS = Object.freeze(['unknown_reference', 'ambiguous_sender', 'agent_reply_no_requester']);
+// Held mail a poll batch may release by cascade, in all (the rest waits for a person or the next filing).
+export const RELEASE_CAP_PER_FLUSH = 10;
 
 /**
  * Replies sent from a team mailbox in Outlook (28 Nov 2026). A person answers a
@@ -595,6 +611,16 @@ class MailboxIngestService {
           logger.warn(`Mailbox poll failed for ${connection.address} (non-fatal): ${err.message}`);
         });
       }
+      // Cascades carried over from the last poll (the per-poll cap) run now (review N2).
+      if (this._pendingReleases?.length && !this._batchDepth) await this._flushReleases();
+      // Held mail whose "Add to ticket" died half-way (a crash, a restart) goes back
+      // to the queue after 10 minutes (mail thread gaps review, Dec 2026). Once a minute at most.
+      if (!this._lastClaimReset || now - this._lastClaimReset >= 60 * 1000) {
+        this._lastClaimReset = now;
+        await import('./mailboxHoldService.js')
+          .then(({ default: holdService }) => (typeof holdService?.resetStaleClaims === 'function' ? holdService.resetStaleClaims() : null))
+          .catch(() => null);
+      }
       return { polled: due.length };
     } finally {
       this._running = false;
@@ -711,8 +737,29 @@ class MailboxIngestService {
     // just before it so the next pass tries again (accounting lost invoices on 12 Nov).
     let firstUnkept = null;
     const results = { matchedReplies: 0, created: 0, held: 0, skipped: 0 };
+    // Cascades wait until this batch is done (and are capped), so the poll itself stays quick.
+    this._batchDepth = (this._batchDepth || 0) + 1;
+    try {
+      await this._ingestEach(connection, emails, senderCreates, results, (email) => {
+        if (email.receivedAt > latest) latest = email.receivedAt;
+      }, (at) => {
+        if (at && (!firstUnkept || at < firstUnkept)) firstUnkept = at;
+      });
+    } finally {
+      this._batchDepth -= 1;
+    }
+    if (!this._batchDepth) await this._flushReleases();
+    if (firstUnkept) {
+      const back = new Date(new Date(firstUnkept).getTime() - 1);
+      if (back < latest) latest = back > since ? back : since;
+      logger.warn(`Mailbox ${connection.address}: a message from ${new Date(firstUnkept).toISOString()} could not be filed or held — the next pass reads again from there`);
+    }
+    return { results, latest };
+  }
+
+  async _ingestEach(connection, emails, senderCreates, results, seen, unkept) {
     for (const email of emails) {
-      if (email.receivedAt > latest) latest = email.receivedAt;
+      seen(email);
       try {
         const outcome = await this.ingestSingleMessage(connection, email, senderCreates);
         if (outcome === 'reply') results.matchedReplies += 1;
@@ -730,16 +777,10 @@ class MailboxIngestService {
           if (outcome === 'held') results.held += 1; else results.created += 1;
         } else {
           results.skipped += 1;
-          if (email.receivedAt && (!firstUnkept || email.receivedAt < firstUnkept)) firstUnkept = email.receivedAt;
+          unkept(email.receivedAt);
         }
       }
     }
-    if (firstUnkept) {
-      const back = new Date(new Date(firstUnkept).getTime() - 1);
-      if (back < latest) latest = back > since ? back : since;
-      logger.warn(`Mailbox ${connection.address}: a message from ${new Date(firstUnkept).toISOString()} could not be filed or held — the next pass reads again from there`);
-    }
-    return { results, latest };
   }
 
   async _recordPollError(connection, err) {
@@ -1030,7 +1071,8 @@ class MailboxIngestService {
       return 'skipped';
     }
     const { ticket, via } = gate;
-    await this.ingestReply(connection, ticket, email, via, { mailboxAgent: mailboxAuthor(connection, email) });
+    const entry = await this.ingestReply(connection, ticket, email, via, { mailboxAgent: mailboxAuthor(connection, email) });
+    await this._releaseFollowers(connection, email, ticket, entry, via);
     logger.info(`Mailbox ingest: "${email.subject}" sent from ${connection.address} in Outlook filed on ${ticketDisplayRef(ticket)} as the team's reply (via ${via})`);
     return 'reply';
   }
@@ -1318,7 +1360,8 @@ class MailboxIngestService {
       }, 'ambiguous_ticket', senderCreates);
     }
     if (match?.ticket) {
-      await this.ingestReply(connection, match.ticket, email, match.via, { agent, ctx });
+      const entry = await this.ingestReply(connection, match.ticket, email, match.via, { agent, ctx });
+      await this._releaseFollowers(connection, email, match.ticket, entry, match.via);
       return 'reply';
     }
     let relatedTicketId = match?.relatedTicketId || null;
@@ -1332,7 +1375,8 @@ class MailboxIngestService {
         where: { workspaceId: connection.workspaceId, nativeNumber, origin: TICKET_ORIGIN.TICKETPULSE },
       });
       if (ticket) {
-        await this.ingestReply(connection, ticket, email, 'body_ref', { agent, ctx });
+        const entry = await this.ingestReply(connection, ticket, email, 'body_ref', { agent, ctx });
+        await this._releaseFollowers(connection, email, ticket, entry, 'body_ref');
         return 'reply';
       }
     }
@@ -1360,7 +1404,8 @@ class MailboxIngestService {
         await this._recordSkipped(connection, email, 'freshservice_ref');
         return 'skipped';
       }
-      await this.ingestReply(connection, ticket, email, 'fs_body_ref', { agent, ctx });
+      const entry = await this.ingestReply(connection, ticket, email, 'fs_body_ref', { agent, ctx });
+      await this._releaseFollowers(connection, email, ticket, entry, 'fs_body_ref');
       return 'reply';
     }
 
@@ -1376,6 +1421,45 @@ class MailboxIngestService {
     logger.info(`Mailbox ingest decision: ${intake.kind} (rule ${intake.decision.rule}) for "${email.subject}" from ${email.from} → ${connection.address}`, {
       workspaceId: connection.workspaceId, connectionId: connection.id, internetMessageId: email.internetMessageId, policy, ...intake.decision.details,
     });
+
+    // Mail thread gaps (Dec 2026): before a reply is held (or an agent's copied reply
+    // opens a second ticket), a reply to held mail already filed on a ticket, or the
+    // same Outlook conversation as exactly one ticket with someone on it, joins that
+    // ticket exactly as a header match would. Two tickets: held with both as candidates.
+    const convo = await this._conversationMatch(connection, email, { intake, reply });
+    if (convo?.ticket) {
+      logger.info(`Mailbox ingest decision: reply via ${convo.via} for "${email.subject}" from ${email.from} → ${ticketDisplayRef(convo.ticket)} (instead of ${intake.decision.rule})`, {
+        workspaceId: connection.workspaceId, connectionId: connection.id, internetMessageId: email.internetMessageId, ...convo.details,
+      });
+      // A conversation link (no reference) adds nobody to the ticket's "Also for" (review I1).
+      const entry = await this.ingestReply(connection, convo.ticket, email, convo.via, {
+        agent, ctx, ...(convo.via === 'conversation_id' ? { skipCcMerge: true } : {}),
+      });
+      await this._releaseFollowers(connection, email, convo.ticket, entry, convo.via);
+      return 'reply';
+    }
+    if (convo?.followUp) {
+      // The conversation's ticket ended long ago (review I3): a person decides, as for a follow-up.
+      const t = convo.followUp;
+      logger.info(`Mailbox ingest: "${email.subject}" from ${email.from} is in the conversation of ${ticketDisplayRef(t)}, which ended long ago — held as a possible follow-up`);
+      return this._holdOrFallback(connection, email, {
+        ...intake,
+        bestGuessTicketId: t.id,
+        candidates: [{ ticketId: t.id, why: 'same Outlook conversation; the ticket ended more than 14 days ago' }],
+        decision: { rule: 'conversation_ended_long_ago', details: { ...intake.decision.details, insteadOf: intake.decision.rule, ticketId: t.id } },
+      }, 'possible_follow_up', senderCreates);
+    }
+    if (convo?.ambiguous?.length) {
+      const list = convo.ambiguous;
+      logger.info(`Mailbox ingest: "${email.subject}" from ${email.from} belongs to a conversation on ${list.length} tickets (${list.map((a) => ticketDisplayRef(a.ticket)).join(', ')}) — held for a person`);
+      return this._holdOrFallback(connection, email, {
+        ...intake,
+        bestGuessTicketId: list[0].ticket.id,
+        candidates: list.map((a) => ({ ticketId: a.ticket.id, why: a.why })),
+        decision: { rule: convo.rule, details: { ...intake.decision.details, insteadOf: intake.decision.rule, tickets: list.map((a) => a.ticket.id) } },
+      }, 'ambiguous_ticket', senderCreates);
+    }
+    if (convo?.weak?.length) intake.conversationTickets = convo.weak;
 
     // Following up on an existing case belongs on that case's ticket (11 Nov 2026).
     // Before an agent's copied mail, or a reply this mailbox would turn into a ticket
@@ -1583,6 +1667,156 @@ class MailboxIngestService {
     }
   }
 
+  /**
+   * Mail thread gaps (Dec 2026). After the ladder and the decision table found no
+   * ticket, for mail that reads as a reply (never a forward) whose intake kind
+   * would be held, or an agent's copied reply:
+   *  1. its In-Reply-To / References name held mail a person (or a rule) already
+   *     filed on a ticket → that ticket (via 'held_parent');
+   *  2. it is in the same Outlook conversation (Graph conversationId), in this
+   *     mailbox, as exactly ONE ticket (review I2: any second ticket in the
+   *     conversation means a person decides, with all of them as candidates and
+   *     people in common picking the best guess), and (review I1) someone on the
+   *     mail is one of that ticket's own people outside the team (its requester,
+   *     or an outside address already on its Cc/To; never an agent, never one of
+   *     our mailboxes) and the subject, peeled of prefixes and outside-mail tags,
+   *     is the ticket's → that ticket (via 'conversation_id').
+   *     A ticket that ended long ago → { followUp: ticket } (review I3, held as a
+   *     possible follow-up). An agent's copied reply (agent_cc) against a closed
+   *     ticket keeps the old follow-up path → { weak }.
+   * The conversation without those → { weak: [ticketIds] } (candidates only).
+   * Otherwise null. Own mail never gets here (the loop and own-mail guards run
+   * first). Never throws.
+   */
+  async _conversationMatch(connection, email, { intake = null, reply = null } = {}) {
+    try {
+      if (!CONVERSATION_KINDS.includes(intake?.kind)) return null;
+      const evidence = reply || agentIntake.looksLikeReply(email);
+      if (!evidence?.isReply || evidence.subjectPrefixKind === 'forward') return null;
+      const workspaceId = connection.workspaceId;
+
+      const parents = await ticketsOfFiledParents(workspaceId, email);
+      if (parents.length === 1) {
+        return { ticket: parents[0].ticket, via: 'held_parent', details: { parentHeldId: parents[0].heldId } };
+      }
+      if (parents.length > 1) {
+        return { ambiguous: parents.map((p) => ({ ticket: p.ticket, why: 'answers held mail that was added to this ticket' })), rule: 'held_parent_ambiguous' };
+      }
+
+      const conversationId = conversationIdOf(email);
+      if (!conversationId) return null;
+      const found = await ticketsInConversation({ workspaceId, connectionId: connection.id, conversationId });
+      if (!found.length) return null;
+      const own = await this._allOwnAddresses(connection);
+      const people = mailParticipants(email);
+      const customers = await ticketCustomers(workspaceId, found.map((f) => f.ticket.id), own);
+      const subject = normalizeThreadSubject(email.subject);
+      // Review N1 (12 Dec 2026): the person in common must be outside the team. A ticket a
+      // technician raised for themselves has an agent as requester; two agents replying to
+      // each other in that conversation are an internal discussion, never a public reply.
+      // Agents-only mail is HELD (not filed as a private note: at intake nobody has looked
+      // at it, and a held row lets a person decide; the cascade's privateNote is for mail
+      // that answers a filed message by reference).
+      const outside = new Set(await outsidePeople(workspaceId, email, own));
+      const scored = found.map((f) => ({
+        ...f,
+        shared: sharedParticipants(people, customers.get(f.ticket.id) || new Set(), own).filter((a) => outside.has(a)),
+        sameSubject: isDistinctiveSubject(subject) && normalizeThreadSubject(f.ticket.subject) === subject,
+      }));
+      if (scored.length > 1) {
+        // People in common pick the best guess; recency breaks ties (found is newest first).
+        const ordered = [...scored].sort((a, b) => b.shared.length - a.shared.length || b.lastAt - a.lastAt);
+        return {
+          ambiguous: ordered.map((f) => ({ ticket: f.ticket, why: `same Outlook conversation; ${f.shared.length ? `${f.shared.length} of its people on this mail` : 'none of its people on this mail'}` })),
+          rule: 'conversation_ambiguous',
+        };
+      }
+      const [hit] = scored;
+      if (!hit.shared.length || !hit.sameSubject) {
+        logger.info(`Mailbox ingest: "${email.subject}" from ${email.from} shares an Outlook conversation with ${ticketDisplayRef(hit.ticket)} but ${hit.shared.length ? 'the subject differs' : 'none of its requester or outside Cc is on it'} — not filed there`);
+        return { weak: [hit.ticket.id] };
+      }
+      if (endedLongAgo(hit.ticket)) return { followUp: hit.ticket };
+      if (intake.kind === 'agent_cc' && await this._isClosedOrResolved(hit.ticket)) return { weak: [hit.ticket.id] };
+      return { ticket: hit.ticket, via: 'conversation_id', details: { conversationVia: hit.via, shared: hit.shared.slice(0, 5) } };
+    } catch (err) {
+      logger.warn(`Mailbox ingest: conversation check failed for "${email?.subject}" (${err.message}) — continuing`);
+      return null;
+    }
+  }
+
+  /**
+   * A mail was just filed on a ticket: held mail that answers it (its Message-ID
+   * in their In-Reply-To / References) or shares its Outlook conversation follows
+   * it there (mailboxHoldService.releaseRelated, received order, the normal attach
+   * path). Inside a poll batch the release waits until the batch is done and is
+   * capped per batch (review, 12 Dec 2026: a poll cycle is never stretched by a
+   * long cascade); outside one (the webhook worker) it runs at once. Never throws;
+   * a failure leaves the held mail for a person.
+   */
+  async _releaseFollowers(connection, email, ticket, entry = null, via = null) {
+    try {
+      if (!ticket?.id || !connection?.workspaceId) return null;
+      const source = {
+        workspaceId: connection.workspaceId,
+        connectionId: connection.id,
+        // Every address of ours (aliases, every mailbox) is known to the guards (review I6).
+        connection,
+        internetMessageId: email?.internetMessageId || null,
+        conversationId: conversationIdOf(email),
+      };
+      if (!source.internetMessageId && !source.conversationId) return null;
+      if (!this._pendingReleases) this._pendingReleases = [];
+      this._pendingReleases.push({
+        source,
+        ticketId: ticket.id,
+        opts: { cause: entry?.id ? `cascade_from_entry_${entry.id}` : 'cascade_from_mail', triggeredBy: `incoming mail (${via || 'reply'})`, actor: CONVERSATION_ACTOR },
+      });
+      if (this._batchDepth > 0) return null;
+      return await this._flushReleases();
+    } catch (err) {
+      logger.warn(`Mailbox ingest: held follow-ups of "${email?.subject}" not released (non-fatal): ${err.message}`);
+      return null;
+    }
+  }
+
+  /**
+   * Run the waiting cascades, at most `cap` held mails in all. Review N2 (12 Dec
+   * 2026): nothing is dropped. A job the budget did not reach stays in the queue,
+   * and a job cut short goes back with the mail it already released as extra
+   * starting points (so a chain continues where it stopped); the mailbox tick
+   * runs the queue again on the next poll. Never throws.
+   */
+  async _flushReleases({ cap = RELEASE_CAP_PER_FLUSH } = {}) {
+    const jobs = this._pendingReleases || [];
+    this._pendingReleases = [];
+    if (!jobs.length) return [];
+    const released = [];
+    const carry = [];
+    try {
+      const { default: holdService } = await import('./mailboxHoldService.js');
+      if (typeof holdService?.releaseRelated !== 'function') return released;
+      let budget = cap;
+      for (const job of jobs) {
+        if (budget <= 0) { carry.push(job); continue; }
+        const got = (await holdService.releaseRelated(job.source, job.ticketId, { ...job.opts, max: budget }).catch(() => [])) || [];
+        budget -= got.length;
+        released.push(...got);
+        if (got.length && budget <= 0) {
+          // Possibly cut short: try again next poll from where it stopped (a finished job finds nothing).
+          carry.push({ ...job, opts: { ...job.opts, extraSeeds: [...(job.opts.extraSeeds || []), ...got.map((r) => r.seed).filter(Boolean)] } });
+          logger.info(`Mailbox ingest: cascade for ticket ${job.ticketId} cut short at the cap (${cap}); it continues on the next poll`);
+        }
+      }
+      if (carry.length) logger.info(`Mailbox ingest: ${carry.length} held-mail release(s) carried over to the next poll (cap ${cap})`);
+    } catch (err) {
+      logger.warn(`Mailbox ingest: held follow-ups not released (non-fatal): ${err.message}`);
+    }
+    // Anything queued while this ran stays too.
+    this._pendingReleases = [...carry, ...(this._pendingReleases || [])];
+    return released;
+  }
+
   /** Tickets this mail may be following up on (followUpCandidateService), or null. Never throws. */
   async _followUpCandidates(connection, email, ctx = null, invoiceMatches = []) {
     try {
@@ -1716,6 +1950,28 @@ class MailboxIngestService {
   async _holdOrFallback(connection, email, intake, reason, senderCreates) {
     const policy = agentIntake.newTicketPolicy(connection);
     let bestGuessTicketId = intake.bestGuessTicketId ?? null;
+    let candidates = intake.candidates || [];
+    let decision = intake.decision;
+    // Mail thread gaps (Dec 2026): a reply that still has to wait gets ranked ticket
+    // candidates (subject with reply prefixes and outside-mail tags peeled off,
+    // people in common, recency) so Mail review offers a one-click add. Hints only.
+    const hasTicketCandidates = Array.isArray(candidates) && candidates.some((c) => c && typeof c === 'object' && Number(c.ticketId) > 0);
+    if (THREAD_CANDIDATE_REASONS.includes(reason) && !hasTicketCandidates) {
+      const thread = await threadCandidates(connection.workspaceId, email, {
+        own: await this._allOwnAddresses(connection),
+        extra: intake.conversationTickets || [],
+      });
+      if (thread?.candidates?.length) {
+        if (bestGuessTicketId === null) bestGuessTicketId = thread.bestGuessTicketId ?? null;
+        // Plain addresses (the "Create ticket for…" chooser) stay; otherwise the tickets are the candidates.
+        const addresses = Array.isArray(candidates) ? candidates.filter((c) => typeof c === 'string' && c.includes('@')) : [];
+        if (!addresses.length) candidates = thread.candidates.map(({ ticketId, why }) => ({ ticketId, why }));
+        decision = {
+          ...(decision || {}),
+          details: { ...(decision?.details || {}), threadCandidates: thread.candidates.map(({ ticketId, score, why }) => ({ ticketId, score, why })) },
+        };
+      }
+    }
     if (bestGuessTicketId === null && !intake.agent && email.from) {
       // Sender + recency with no status / 3-day cap — a hint for the reviewer only.
       const guess = await prisma.ticket.findFirst({
@@ -1737,8 +1993,8 @@ class MailboxIngestService {
       const held = await holdService.holdMessage(connection, email, {
         reason,
         bestGuessTicketId,
-        candidates: intake.candidates || [],
-        decision: intake.decision,
+        candidates,
+        decision,
       });
       this._rememberHeld(email.internetMessageId);
       logger.info(`Mailbox ingest held "${email.subject}" from ${email.from} (${reason}, rule ${intake.decision.rule}, hold ${held?.id ?? '?'})`);
@@ -2419,6 +2675,14 @@ class MailboxIngestService {
    */
   async ingestReply(connection, ticket, email, via, {
     agent: givenAgent = null, ctx = null, keepClosed: addQuietly = false, keptClosedBy = null, mailboxAgent = null,
+    // Mail thread gaps review (12 Dec 2026):
+    //   quiet        a cascade follower: stored as usual, but no event, no "added without
+    //                reopening" line, no watcher or agent copy (the cascade fires ONE
+    //                reply_received at the end, emitCascadeReply); a closed ticket's
+    //                FreshService side gets a note, so it cannot reopen there either.
+    //   skipCcMerge  filed by a conversation link only: nobody new joins "Also for".
+    //   privateNote  an agents-only mail: a private note, never a public reply.
+    quiet = false, skipCcMerge = false, privateNote = false,
   } = {}) {
     connection = await this._withAliases(connection);
     const now = new Date();
@@ -2455,7 +2719,8 @@ class MailboxIngestService {
     // The team mailbox's mail that went to nobody in the ticket's conversation (not
     // the requester, nobody on its "Also for"; a colleague answered on the thread) is
     // filed for the team only: private, and not a first response.
-    const teamOnly = teamMailbox ? (await this._conversationAddressed(ticket, email)) === false : false;
+    // An agents-only mail released by a cascade (privateNote) is filed the same way: for the team.
+    const teamOnly = privateNote === true || (teamMailbox ? (await this._conversationAddressed(ticket, email)) === false : false);
     // "Send on behalf of": a person (Sender) wrote it from the mailbox (From). The
     // mailbox stays the sender; the person is named on the label.
     const writerAddress = String(email.sender || '').trim().toLowerCase();
@@ -2509,7 +2774,10 @@ class MailboxIngestService {
     // to the FreshService side only AFTER the workflows ran — as a note while
     // the ticket stays closed, as an incoming reply once it reopened — so
     // FreshService can never undo a "stays closed". Open tickets: as before.
-    const copyAfterWorkflows = requesterSide && !keepClosed && !partnerSide && closedOnArrival;
+    // A quiet (cascade) follower runs no workflow of its own: its FreshService side is
+    // written now, as a note while the ticket is closed.
+    const copyAfterWorkflows = !quiet && requesterSide && !keepClosed && !partnerSide && closedOnArrival;
+    const quietClosed = quiet === true && closedOnArrival;
     const forwardedMeta = isForward ? this._forwardedMeta(agent, email, ctx.parsed, { sliced: false }) : null;
     // Helpdesk mailbox: pictures pasted into the reply, resolved on what the person wrote (not on the quoted thread).
     const writtenHtml = stripQuotedHtml(email.bodyHtml);
@@ -2528,6 +2796,8 @@ class MailboxIngestService {
     const storedText = answersText ? `${writtenText || ''}\n\n${answersText}`.trim() : writtenText;
     const basePayload = {
       ...(recipients || {}),
+      // The mailbox and Outlook conversation it came in on (mail thread gaps, Dec 2026).
+      ...mailThreadPayload(connection, email),
       ...(isAgentReply ? { deliveryState: 'external', agentIntake: { kind: teamMailbox ? 'team_mailbox_reply' : 'agent_reply_email', technicianId: agent.id, via } } : {}),
       // "Sent from <address> in Outlook" on the thread.
       ...(teamMailbox ? { teamMailbox: { address: teamMailbox.address, name: teamMailbox.name, sentFrom: 'outlook', ...(teamOnly ? { notToRequester: true } : {}), ...(writer ? { writer } : {}) } } : {}),
@@ -2535,7 +2805,8 @@ class MailboxIngestService {
       ...(email.onBehalfOf ? { onBehalfOf: email.onBehalfOf } : {}),
       // The FreshService copy gets this as a note, not an incoming reply, so
       // FreshService cannot reopen the copy (and the reconcile carry it back).
-      ...(keepClosed || partnerSide ? { keepClosed: true } : {}),
+      ...(keepClosed || partnerSide || quietClosed ? { keepClosed: true } : {}),
+      ...(privateNote ? { agentsOnly: true } : {}),
       ...(partnerNote ? {
         partnerReply: {
           teamForwardId: partnerTeam.id, teamLabel: partnerTeam.label, from: String(email.from || '').toLowerCase(), ...(partnerTeam.matchedBy === 'member' ? { member: true } : {}),
@@ -2607,7 +2878,8 @@ class MailboxIngestService {
     // keeps receiving agent replies. TP-born only — FS-born ccEmails are
     // FreshService-owned. Non-fatal: a merge failure never loses the reply.
     // A partner team's reply adds nobody to the ticket's "Also for".
-    const ccMerge = ticket.origin === TICKET_ORIGIN.TICKETPULSE && !partnerSide
+    // Mail filed by a conversation link only, or an agents-only note, adds nobody (review, 12 Dec 2026).
+    const ccMerge = ticket.origin === TICKET_ORIGIN.TICKETPULSE && !partnerSide && !skipCcMerge && !privateNote
       ? await this._mergeReplyCc(connection, ticket, email).catch((err) => {
         logger.warn(`Inbound Cc merge failed for ${ticketDisplayRef(ticket)} (non-fatal): ${err.message}`);
         return null;
@@ -2691,13 +2963,16 @@ class MailboxIngestService {
     // nothing answered before it — the same stamp the in-app reply sets.
     if (isAgentReply && !teamOnly) await this._stampAgentFirstResponse(ticket, entry, email, agent, now);
 
-    if (!copyAfterWorkflows) await this._writeReplyCopy(ticket, entry, email, { isAgentReply, agent, keepClosed: keepClosed || partnerSide, ccAdded });
+    if (!copyAfterWorkflows) await this._writeReplyCopy(ticket, entry, email, { isAgentReply, agent, keepClosed: keepClosed || partnerSide || quietClosed, ccAdded });
 
     // Workflow trigger: "Requester replied" (drives the reopen workflow). An
     // agent's own Outlook reply is not a requester reply. Mail review's "add
     // without reopening" fires nothing that could reopen the ticket (and the
     // ticket's history says who chose that).
-    if (partnerNote) {
+    if (quiet) {
+      // A cascade follower (review I4, 12 Dec 2026): the cascade fires ONE event at the end.
+      logger.info(`${ticketDisplayRef(ticket)}: ${email.from}'s mail added with the rest of its conversation (no event of its own)`);
+    } else if (partnerNote) {
       // DS hand-over: the other team's mail is on the ticket as a note; nothing
       // that could reopen it or acknowledge it runs (no "Requester replied").
       logger.info(`${ticketDisplayRef(ticket)}: reply from ${email.from} (${partnerTeam.label}) filed as an internal note; the ${ticket.status} ticket stays ${ticket.status}`);
@@ -2803,6 +3078,57 @@ class MailboxIngestService {
 
     logger.info(`Inbound email matched ${ticketDisplayRef(ticket)} via ${via} (from ${email.from}${agent ? `, agent ${agent.id}${isForward ? ' forward' : ' reply'}` : ''})`);
     return entry;
+  }
+
+  /**
+   * The ONE "Requester replied" for a cascade (review I4, 12 Dec 2026): the
+   * followers were added quietly; the newest requester-side one fires the event
+   * the ordinary path would have fired (so the workspace's reopen workflow and
+   * acknowledgements run once), with every released entry id in `extra`, then
+   * the watchers and the assigned agent's copy, once. Never throws.
+   */
+  async emitCascadeReply(ticket, entry, email, { via = 'held_cascade', releasedEntryIds = [] } = {}) {
+    if (!ticket?.id || !entry?.id) return false;
+    try {
+      // Review N4: the same facts a header match gives its "Requester replied": does the
+      // mail answer a workflow e-mail (In-Reply-To / References), and the hand-over in
+      // effect while the ticket is closed (the followers were added quietly, so the ticket
+      // is still as it was when they arrived).
+      const wfMail = await this._workflowMailInThread(ticket.workspaceId, email || {});
+      const closed = await this._isClosedOrResolved(ticket).catch(() => false);
+      const handOverAtArrival = closed && String(ticket.handedOverTo || '').trim()
+        ? { to: String(ticket.handedOverTo).trim(), by: ticket.handedOverBy || null, at: ticket.handedOverAt ? new Date(ticket.handedOverAt).toISOString() : null }
+        : null;
+      const { default: lifecycle } = await import('./ticketLifecycleNotificationService.js');
+      await lifecycle.emitTicketEvent('ticket.reply_received', ticket.id, {
+        source: 'email_inbound',
+        dedupeStamp: `reply:${entry.id}`,
+        extra: {
+          entryId: entry.id,
+          from: email?.from || entry.actorEmail || null,
+          ...(email?.fromName ? { fromName: email.fromName } : {}),
+          ...(email?.onBehalfOf?.email ? { onBehalfOf: email.onBehalfOf.email } : {}),
+          via,
+          cascade: true,
+          releasedEntryIds: [...new Set((releasedEntryIds || []).filter(Boolean))],
+          replyToWorkflowEmail: Boolean(wfMail),
+          ...(wfMail?.name ? { replyToWorkflow: wfMail.name } : {}),
+          ...(handOverAtArrival ? { handOverAtArrival } : {}),
+        },
+      });
+    } catch (err) {
+      logger.warn(`reply_received for a released conversation on ${ticketDisplayRef(ticket)} not dispatched (non-fatal): ${err.message}`);
+      return false;
+    }
+    try {
+      const { default: watcherNotificationService } = await import('./watcherNotificationService.js');
+      watcherNotificationService.notify('requester_reply', ticket.id, { entryPreview: entry.bodyText || entry.content || null, entryId: entry.id ?? null }).catch(() => {});
+    } catch { /* non-fatal */ }
+    try {
+      const { copyAgentsOnRequesterReply } = await import('./requesterReplyCopyService.js');
+      await copyAgentsOnRequesterReply(ticket, entry, { fromEmail: email?.from || entry.actorEmail || null, fromName: email?.fromName || null });
+    } catch { /* non-fatal */ }
+    return true;
   }
 
   /**
@@ -3370,6 +3696,7 @@ class MailboxIngestService {
     // It now carries the message as it arrived: the same HTML as the description, and its whole text.
     const openingText = String(ticket?.descriptionText || email.bodyText || '').trim().slice(0, ORIGINAL_TEXT_KEEP)
       || email.bodyPreview || null;
+    const mailThread = mailThreadPayload(connection, email);
     if (email.internetMessageId) {
       await prisma.ticketThreadEntry.create({
         data: {
@@ -3390,12 +3717,13 @@ class MailboxIngestService {
           occurredAt: email.receivedAt || new Date(),
           emailMessageId: email.internetMessageId,
           title: 'Original email',
-          ...(recipients || heldReply || email.onBehalfOf || intakeMailbox ? {
+          ...(recipients || heldReply || email.onBehalfOf || intakeMailbox || mailThread.mailThread ? {
             rawPayload: {
               ...(recipients || {}),
               ...(heldReply ? { heldReply } : {}),
               ...(email.onBehalfOf ? { onBehalfOf: email.onBehalfOf } : {}),
               ...(intakeMailbox ? { intakeMailbox } : {}),
+              ...mailThread,
             },
           } : {}),
         },
@@ -3598,7 +3926,7 @@ class MailboxIngestService {
         occurredAt: original.date || email.receivedAt || new Date(),
         ...(email.internetMessageId ? { emailMessageId: email.internetMessageId } : {}),
         title: 'Original email',
-        rawPayload: { ...originalRecipients, forwarded },
+        rawPayload: { ...originalRecipients, forwarded, ...mailThreadPayload(connection, email) },
       },
     }).catch((err) => {
       logger.warn(`Original-email entry not written for ${ticket.displayRef} (non-fatal): ${err.message}`);
@@ -3784,6 +4112,7 @@ class MailboxIngestService {
         mirrorState: (await isFreshServiceOff(connection.workspaceId)) ? 'none' : 'pending',
         rawPayload: {
           ...(recipients || {}),
+          ...mailThreadPayload(connection, email),
           deliveryState: 'external',
           agentIntake: { kind: 'agent_cc', technicianId: agent.id, requester: requester.email, hasQuotedOriginal: Boolean(quotedOriginal), client: parsed.client, parser: PARSER_VERSION },
         },

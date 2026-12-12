@@ -4,7 +4,8 @@ import AppHeader from '../components/AppHeader';
 import MobileTabBar from '../components/nav/MobileTabBar';
 import MailReviewView, { ReviewToast, TABS } from '../components/mailReview/MailReviewView';
 import MailDetailsPanel from '../components/mailReview/MailDetailsPanel';
-import { isAcceptable, isSureBulk, resultSentence } from '../components/mailReview/mailReviewText';
+import { fmtRef, isAcceptable, isSureBulk, resultSentence } from '../components/mailReview/mailReviewText';
+import { conversationResultSentence, displayOrder } from '../components/mailReview/conversationGroups';
 import { ticketsAPI } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../contexts/WorkspaceContext';
@@ -62,6 +63,9 @@ export default function MailReview() {
   const [toast, setToast] = useState(null);
   const [announce, setAnnounce] = useState('');
   const [showKeys, setShowKeys] = useState(false);
+  // "Attach all N" on one conversation (mail thread gaps, Dec 2026).
+  const [conversationBusyKey, setConversationBusyKey] = useState(null);
+  const [conversationErrors, setConversationErrors] = useState({});
   const moveFocus = useRef(null);
   const live = useRef({});
   const dim = useDelayedFlag(fetching > 0 && lists[tab].rows !== null);
@@ -122,7 +126,8 @@ export default function MailReview() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, load, currentWorkspace?.id]);
 
-  const waitingRows = lists.waiting.rows;
+  // The order the list is drawn in: one conversation's mail together (J/K follows it).
+  const waitingRows = useMemo(() => displayOrder(lists.waiting.rows), [lists.waiting.rows]);
   useEffect(() => {
     if (!waitingRows?.length) { if (focusedId !== null) setFocusedId(null); return; }
     if (!waitingRows.some((r) => r.heldId === focusedId)) setFocusedId(waitingRows[0].heldId);
@@ -166,6 +171,8 @@ export default function MailReview() {
 
   /** Apply one decision: the row leaves at once and comes back, with the reason, if the server refuses. */
   const resolve = useCallback(async (item, body, ticket = null) => {
+    // A mail being filed right now takes no decision (the keys must not act on it either).
+    if (item?.filing) return;
     const rows = live.current.waitingRows || [];
     const index = rows.findIndex((r) => r.heldId === item.heldId);
     if (index < 0) return;
@@ -208,7 +215,7 @@ export default function MailReview() {
   const create = useCallback((item, requesterEmail) => resolve(item, { action: 'create', ...(requesterEmail ? { requesterEmail } : {}) }), [resolve]);
   const noTicket = useCallback((item) => resolve(item, { action: 'no_ticket' }), [resolve]);
 
-  const sureRows = useMemo(() => (waitingRows || []).filter((r) => isSureBulk(r.suggestion)), [waitingRows]);
+  const sureRows = useMemo(() => (waitingRows || []).filter((r) => !r.filing && isSureBulk(r.suggestion)), [waitingRows]);
   const bulkAccept = async () => {
     const ids = sureRows.map((r) => r.heldId);
     if (!ids.length) return;
@@ -232,10 +239,48 @@ export default function MailReview() {
     }
   };
 
+  /**
+   * "Attach all N to TP-n": the conversation's rows leave at once; the server adds
+   * them oldest first, each its own decision (the toast's Undo takes them all back).
+   * On a refusal they come back with the reason over them.
+   */
+  const attachConversation = async (entry, reopen) => {
+    if (!entry?.ticket || conversationBusyKey) return;
+    const ids = entry.items.map((i) => i.heldId);
+    const before = lists.waiting.rows;
+    setConversationBusyKey(entry.key);
+    setConversationErrors((cur) => ({ ...cur, [entry.key]: undefined }));
+    setOpenForm(null);
+    setLists((cur) => ({ ...cur, waiting: { ...cur.waiting, rows: (cur.waiting.rows || []).filter((r) => !ids.includes(r.heldId)) } }));
+    try {
+      // reopen is asked only for a closed ticket (true / false); otherwise it is left out.
+      const res = await ticketsAPI.mailReviewAttachConversation(ids, entry.ticket.id, reopen);
+      const data = res?.data || {};
+      say(conversationResultSentence(data, fmtRef(entry.ticket)), { undoIds: data.attached || [] });
+      setLists((cur) => ({ ...cur, done: EMPTY_LIST }));
+      await load('waiting');
+    } catch (err) {
+      setLists((cur) => ({ ...cur, waiting: { ...cur.waiting, rows: before } }));
+      setConversationErrors((cur) => ({ ...cur, [entry.key]: message(err) }));
+      setAnnounce(`Not added: ${message(err)}`);
+    } finally {
+      setConversationBusyKey(null);
+    }
+  };
+
   /** Undo from the toast: put the mail back in Waiting. */
   const undoToast = async (t) => {
     setToast(null);
-    const results = await Promise.allSettled((t.undoIds || []).map((id) => ticketsAPI.mailReviewUndo(id)));
+    // One at a time, newest decision first: an older mail's undo checks nothing was added after it
+    // (and takes the mail it released with it).
+    const results = [];
+    for (const id of [...(t.undoIds || [])].reverse()) {
+      try {
+        results.push({ status: 'fulfilled', value: await ticketsAPI.mailReviewUndo(id) });
+      } catch (reason) {
+        results.push({ status: 'rejected', reason });
+      }
+    }
     const failed = results.find((r) => r.status === 'rejected');
     if (failed) say(message(failed.reason), { error: true });
     else say(t.undoIds.length === 1 ? 'Undone. The e-mail is back in Waiting.' : `Undone. ${t.undoIds.length} e-mails are back in Waiting.`);
@@ -378,6 +423,10 @@ export default function MailReview() {
           isAdmin={isAdmin}
           viewerEmail={user?.email || ''}
           waiting={lists.waiting}
+          conversationBusyKey={conversationBusyKey}
+          conversationErrors={conversationErrors}
+          onAttachConversation={attachConversation}
+          onRefreshWaiting={() => load('waiting')}
           done={lists.done}
           log={lists.log}
           dim={dim}

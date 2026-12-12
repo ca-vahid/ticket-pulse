@@ -104,6 +104,8 @@ beforeEach(() => {
   prismaMock.mailboxConnection.findMany.mockResolvedValue([{ id: 9, workspaceId: 2, address: IT }, { id: 10, workspaceId: 3, address: OTHER }]);
   prismaMock.mailboxConnection.findFirst.mockResolvedValue(null);
   prismaMock.mailboxHeldMessage.update.mockImplementation(async ({ where, data }) => ({ id: where.id, ...data }));
+  // The attach claim (mail thread gaps review, Dec 2026): this caller wins the row.
+  prismaMock.mailboxHeldMessage.updateMany.mockResolvedValue({ count: 1 });
   prismaMock.ticketThreadEntry.findFirst.mockImplementation(async () => (alreadyOnTicket ? { id: 5, ticketId: OPEN.id } : null));
   prismaMock.ticketThreadEntry.findMany.mockResolvedValue([]);
   prismaMock.ticketThreadEntry.create.mockImplementation(async ({ data }) => ({ id: 9100, ...data }));

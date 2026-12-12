@@ -1,11 +1,64 @@
+import { Fragment, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Activity, ArrowLeft, CheckCheck, Keyboard, X } from 'lucide-react';
-import WaitingRow, { WAITING_COLS, WAITING_HEAD } from './WaitingRow';
+import { Activity, ArrowLeft, CheckCheck, Keyboard, Link2, MessagesSquare, X } from 'lucide-react';
+import WaitingRow, { TicketRefLink, WAITING_COLS, WAITING_HEAD } from './WaitingRow';
 import { TableHead } from '../approvals/ApprovalRows';
 import DoneList from './DoneList';
 import LogList from './LogList';
 import SkippedList from './SkippedList';
-import { MODE_WORD, suggestionSentence } from './mailReviewText';
+import { MODE_WORD, fmtRef, suggestionSentence } from './mailReviewText';
+import { waitingEntries } from './conversationGroups';
+
+/**
+ * The line over one conversation's held mail (mail thread gaps, Dec 2026):
+ * how many there are, the ticket they most likely belong to, and one button
+ * that adds them all to it, oldest first. Text and a rule, no box, no pill.
+ */
+export function ConversationLine({ entry, busy = false, error = null, onAttachAll }) {
+  const { size, ticket } = entry;
+  // A closed ticket asks, like a single "Add to ticket": reopen it, or keep it closed.
+  const [asking, setAsking] = useState(false);
+  const closed = /closed|resolved/i.test(String(ticket?.statusBase || ticket?.status || ''));
+  const choose = (reopen) => { setAsking(false); onAttachAll?.(entry, reopen); };
+  return (
+    <li
+      className="border-t border-border/70 bg-muted/40 px-4 py-2 first:border-t-0"
+      data-testid="mr-conversation"
+      data-conversation={entry.key}
+      aria-label={`One conversation: ${size} e-mails`}
+    >
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <MessagesSquare className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <span className="text-sm font-medium text-foreground">One conversation · {size} e-mails</span>
+        <span className="text-[12.5px] text-muted-foreground">
+          They answer each other{ticket ? <>; most likely <TicketRefLink ticket={ticket} />{ticket.subject ? ` · ${ticket.subject}` : ''}</> : '.'}
+        </span>
+        {ticket && (
+          <button
+            type="button"
+            disabled={busy}
+            aria-expanded={closed ? asking : undefined}
+            onClick={() => (closed ? setAsking((v) => !v) : onAttachAll?.(entry))}
+            className="tp-focus-ring inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-sm font-semibold text-primary hover:bg-muted disabled:opacity-50 sm:ml-auto"
+            data-testid="mr-attach-all"
+          >
+            <Link2 className="h-4 w-4" aria-hidden="true" />
+            {busy ? 'Adding…' : `Attach all ${size} to ${fmtRef(ticket)}`}
+          </button>
+        )}
+      </div>
+      {asking && closed && (
+        <div className="mt-1.5 flex flex-wrap items-center gap-1.5" data-testid="mr-attach-all-ask" data-mr-popover>
+          <span className="text-[12.5px] text-muted-foreground">{fmtRef(ticket)} is {String(ticket.status || 'closed').toLowerCase()}.</span>
+          <button type="button" onClick={() => choose(true)} className="tp-focus-ring h-8 rounded-lg bg-primary px-3 text-sm font-semibold text-primary-foreground hover:bg-primary/90" data-testid="mr-attach-all-reopen">Add and reopen</button>
+          <button type="button" onClick={() => choose(false)} className="tp-focus-ring h-8 rounded-lg px-2.5 text-sm font-medium text-foreground/85 hover:bg-muted" data-testid="mr-attach-all-keep">Add, keep it closed</button>
+          <button type="button" onClick={() => setAsking(false)} className="tp-focus-ring h-8 rounded-lg px-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground">Cancel</button>
+        </div>
+      )}
+      {error && <p role="alert" className="mt-1 text-sm text-destructive">{error}</p>}
+    </li>
+  );
+}
 
 /**
  * The Mail review page without its data fetching (pages/MailReview.jsx owns
@@ -81,6 +134,7 @@ export default function MailReviewView({
   skipped = { rows: null, error: null }, skippedOpenId = null, skippedBusyId = null, skippedErrors = {}, onSkippedOpen, onSkippedAttach,
   filingEnabled = true, filingBusy = false, onFilingChange,
   showKeys = false, onToggleKeys, announce = '',
+  conversationBusyKey = null, conversationErrors = {}, onAttachConversation, onRefreshWaiting = null,
 }) {
   const mode = meta.mode || 'off';
   const current = tab === 'done' ? done : tab === 'log' ? log : tab === 'skipped' ? skipped : waiting;
@@ -207,26 +261,42 @@ export default function MailReviewView({
             <div className="tp-card mt-3 rounded-xl" data-testid="mr-table">
               <TableHead cols={WAITING_COLS} labels={WAITING_HEAD} />
               <ul aria-label="Held e-mail waiting for a decision" data-testid="mr-waiting">
-                {waiting.rows.map((item) => (
-                  <WaitingRow
-                    key={item.heldId}
-                    item={item}
-                    mode={mode}
-                    focused={item.heldId === focusedId}
-                    error={rowErrors[item.heldId] || null}
-                    openForm={openForm && openForm.heldId === item.heldId ? openForm.kind : null}
-                    detail={detail && detail.heldId === item.heldId ? detail : null}
-                    detailError={openForm && openForm.heldId === item.heldId ? detailError : null}
-                    viewerEmail={viewerEmail}
-                    onFocus={onFocusRow}
-                    onAccept={onAccept}
-                    onOpenForm={onOpenForm}
-                    onPick={onPick}
-                    onCreate={onCreate}
-                    onNoTicket={onNoTicket}
-                    onDetails={onDetails}
-                  />
-                ))}
+                {waitingEntries(waiting.rows).map((entry) => {
+                  const row = (item, inConversation = false) => (
+                    <WaitingRow
+                      key={item.heldId}
+                      item={item}
+                      mode={mode}
+                      inConversation={inConversation}
+                      onRefresh={onRefreshWaiting}
+                      focused={item.heldId === focusedId}
+                      error={rowErrors[item.heldId] || null}
+                      openForm={openForm && openForm.heldId === item.heldId ? openForm.kind : null}
+                      detail={detail && detail.heldId === item.heldId ? detail : null}
+                      detailError={openForm && openForm.heldId === item.heldId ? detailError : null}
+                      viewerEmail={viewerEmail}
+                      onFocus={onFocusRow}
+                      onAccept={onAccept}
+                      onOpenForm={onOpenForm}
+                      onPick={onPick}
+                      onCreate={onCreate}
+                      onNoTicket={onNoTicket}
+                      onDetails={onDetails}
+                    />
+                  );
+                  if (entry.type === 'row') return row(entry.item);
+                  return (
+                    <Fragment key={entry.key}>
+                      <ConversationLine
+                        entry={entry}
+                        busy={conversationBusyKey === entry.key}
+                        error={conversationErrors[entry.key] || null}
+                        onAttachAll={onAttachConversation}
+                      />
+                      {entry.items.map((item) => row(item, true))}
+                    </Fragment>
+                  );
+                })}
               </ul>
             </div>
           )
