@@ -1,6 +1,15 @@
-export const APP_VERSION = '4.4.71-preview';
+export const APP_VERSION = '4.4.72-preview';
 
 export const changelog = [
+  {
+    version: '4.4.72-preview',
+    date: 'December 12, 2026',
+    entries: [
+      { type: 'fixed', html: '<strong>Replies no longer get stranded when a thread started by copying the mailbox</strong> &mdash; Ticket Pulse now follows Outlook&rsquo;s own conversation: a reply-all from Outlook on the web with no threading headers, or a vendor reply whose subject was rewritten (&ldquo;[ext] *** Re: &hellip;&rdquo;), joins its ticket when exactly one ticket holds that conversation and someone outside the team is on both. Mail between agents only, conversations on several tickets, and long-closed tickets still wait for a person.' },
+      { type: 'improved', html: '<strong>Filing one held e-mail brings its replies along</strong> &mdash; when a held e-mail is added to a ticket, the held replies to it follow onto the same ticket in order, with your &ldquo;add without reopening&rdquo; choice applied to all of them and a single &ldquo;requester replied&rdquo;. Undo takes them back too.' },
+      { type: 'improved', html: '<strong>Mail review suggests the right ticket</strong> &mdash; held e-mail is matched to tickets by subject (ignoring tags like &ldquo;[ext]&rdquo; and &ldquo;[External]&rdquo;) and by the people on it, and a conversation&rsquo;s held e-mails are grouped with &ldquo;Attach all to TP-&hellip;&rdquo;.' },
+    ],
+  },
   {
     version: '4.4.71-preview',
     date: 'December 10, 2026',
