@@ -68,7 +68,6 @@ describe('ProfilePage', () => {
     renderPage();
     const signature = await screen.findByText('My signature panel');
     const keyPanel = screen.getByText('My API key panel');
-    // eslint-disable-next-line no-bitwise
     expect(signature.compareDocumentPosition(keyPanel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

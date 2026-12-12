@@ -2123,7 +2123,6 @@ export default function TicketDetail() {
       for (let i = 0; before && i < JUMP_MAX_PAGES; i += 1) {
         let data = null;
         try {
-          // eslint-disable-next-line no-await-in-loop -- each page's cursor comes from the one before
           data = (await ticketsAPI.threadPage(ticketId, before))?.data || null;
         } catch { break; }
         if (!data) break;
@@ -2230,7 +2229,6 @@ export default function TicketDetail() {
     } else if (focusId !== null) {
       try { document.getElementById(`entry-${focusId}`)?.focus({ preventScroll: true }); } catch { /* ignore */ }
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per prepend, on that commit
   }, [prependSeq]);
   const loadEarlierRow = (
     <div className="flex justify-center" data-testid="load-earlier-row">
