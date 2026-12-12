@@ -1745,7 +1745,9 @@ export const ticketsAPI = {
   mailReviewResolve: async (heldId, body) => await api.post(`/tickets/mail-review/${heldId}/resolve`, body),
   mailReviewBulkAccept: async (heldIds) => await api.post('/tickets/mail-review/bulk-accept', { heldIds }),
   // One conversation's held mail onto one ticket, oldest first (mail thread gaps, Dec 2026).
-  mailReviewAttachConversation: async (heldIds, ticketId) => await api.post('/tickets/mail-review/conversation-attach', { heldIds, ticketId }),
+  mailReviewAttachConversation: async (heldIds, ticketId, reopen) => await api.post('/tickets/mail-review/conversation-attach', {
+    heldIds, ticketId, ...(typeof reopen === 'boolean' ? { reopen } : {}),
+  }),
   mailReviewUndo: async (heldId) => await api.post(`/tickets/mail-review/${heldId}/undo`),
   mailReviewRejudge: async (heldId) => await api.post(`/tickets/mail-review/${heldId}/rejudge`),
   mailReviewTicketSearch: async (q) => await api.get('/tickets/mail-review/ticket-search', { params: { q } }),

@@ -70,10 +70,31 @@ describe('Mail review: one conversation', () => {
     const button = await screen.findByTestId('mr-attach-all');
     expect(button).toHaveTextContent('Attach all 4 to TP-4100');
     fireEvent.click(button);
-    await waitFor(() => expect(api.mailReviewAttachConversation).toHaveBeenCalledWith([41, 42, 43, 44], 500));
+    // An open ticket: no question, no reopen answer sent.
+    await waitFor(() => expect(api.mailReviewAttachConversation).toHaveBeenCalledWith([41, 42, 43, 44], 500, undefined));
     await waitFor(() => expect(screen.getByTestId('mr-toast')).toHaveTextContent('Added 4 e-mails to TP-4100.'));
     await waitFor(() => expect(screen.getAllByTestId('mr-row')).toHaveLength(1));
     expect(screen.queryByTestId('mr-conversation')).not.toBeInTheDocument();
+  });
+
+  test('a closed ticket asks first: add and reopen, or keep it closed', async () => {
+    const closed = { ...TICKET, status: 'Closed', statusBase: 'closed' };
+    waiting = waiting.map((w) => (w.conversation ? { ...w, conversation: { ...conv, ticket: closed } } : w));
+    mount();
+    fireEvent.click(await screen.findByTestId('mr-attach-all'));
+    expect(api.mailReviewAttachConversation).not.toHaveBeenCalled();
+    expect(screen.getByTestId('mr-attach-all-ask')).toHaveTextContent('TP-4100 is closed.');
+    fireEvent.click(screen.getByTestId('mr-attach-all-keep'));
+    await waitFor(() => expect(api.mailReviewAttachConversation).toHaveBeenCalledWith([41, 42, 43, 44], 500, false));
+  });
+
+  test('Undo on the toast takes the decisions back one at a time, newest first', async () => {
+    api.mailReviewUndo.mockResolvedValue({ data: {} });
+    mount();
+    fireEvent.click(await screen.findByTestId('mr-attach-all'));
+    fireEvent.click(await screen.findByTestId('mr-toast-undo'));
+    await waitFor(() => expect(api.mailReviewUndo).toHaveBeenCalledTimes(4));
+    expect(api.mailReviewUndo.mock.calls.map((c) => c[0])).toEqual([44, 43, 42, 41]);
   });
 
   test('a refusal puts the rows back with the reason on the line', async () => {

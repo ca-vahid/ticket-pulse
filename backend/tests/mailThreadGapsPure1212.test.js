@@ -39,8 +39,13 @@ describe('normalizeThreadSubject', () => {
     expect(isDistinctiveSubject(normalizeThreadSubject('RE: [ext] Incident follow-up'))).toBe(true);
   });
 
-  test('words that only look like tags inside the subject stay', () => {
+  test('words that only look like tags stay', () => {
     expect(normalizeThreadSubject('Re: External drive will not mount')).toBe('external drive will not mount');
+    expect(normalizeThreadSubject('Re: Warning: disk almost full')).toBe('warning: disk almost full');
+    expect(normalizeThreadSubject('Secure: payroll file')).toBe('secure: payroll file');
+    expect(normalizeThreadSubject('Confidential: offer letter')).toBe('confidential: offer letter');
+    // Bracketed, they are gateway tags.
+    expect(normalizeThreadSubject('[Secure] Re: payroll file')).toBe('payroll file');
   });
 });
 

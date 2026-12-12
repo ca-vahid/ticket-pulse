@@ -242,7 +242,7 @@ export default function MailReview() {
    * them oldest first, each its own decision (the toast's Undo takes them all back).
    * On a refusal they come back with the reason over them.
    */
-  const attachConversation = async (entry) => {
+  const attachConversation = async (entry, reopen) => {
     if (!entry?.ticket || conversationBusyKey) return;
     const ids = entry.items.map((i) => i.heldId);
     const before = lists.waiting.rows;
@@ -251,7 +251,8 @@ export default function MailReview() {
     setOpenForm(null);
     setLists((cur) => ({ ...cur, waiting: { ...cur.waiting, rows: (cur.waiting.rows || []).filter((r) => !ids.includes(r.heldId)) } }));
     try {
-      const res = await ticketsAPI.mailReviewAttachConversation(ids, entry.ticket.id);
+      // reopen is asked only for a closed ticket (true / false); otherwise it is left out.
+      const res = await ticketsAPI.mailReviewAttachConversation(ids, entry.ticket.id, reopen);
       const data = res?.data || {};
       say(conversationResultSentence(data, fmtRef(entry.ticket)), { undoIds: data.attached || [] });
       setLists((cur) => ({ ...cur, done: EMPTY_LIST }));
@@ -268,7 +269,16 @@ export default function MailReview() {
   /** Undo from the toast: put the mail back in Waiting. */
   const undoToast = async (t) => {
     setToast(null);
-    const results = await Promise.allSettled((t.undoIds || []).map((id) => ticketsAPI.mailReviewUndo(id)));
+    // One at a time, newest decision first: an older mail's undo checks nothing was added after it
+    // (and takes the mail it released with it).
+    const results = [];
+    for (const id of [...(t.undoIds || [])].reverse()) {
+      try {
+        results.push({ status: 'fulfilled', value: await ticketsAPI.mailReviewUndo(id) });
+      } catch (reason) {
+        results.push({ status: 'rejected', reason });
+      }
+    }
     const failed = results.find((r) => r.status === 'rejected');
     if (failed) say(message(failed.reason), { error: true });
     else say(t.undoIds.length === 1 ? 'Undone. The e-mail is back in Waiting.' : `Undone. ${t.undoIds.length} e-mails are back in Waiting.`);

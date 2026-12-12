@@ -950,7 +950,7 @@ router.post('/mailboxes/held/bulk', requireTicketingStaff, asyncHandler(async (r
 // Mail thread gaps (Dec 2026), one-off repair: held mail that belongs to a ticket's
 // conversation (it answers the ticket's mail or held mail that does, or it shares the
 // ticket's Outlook conversation with someone on the ticket), added in received order.
-// Admin. { ticketId | ticketRef: 'TP-1234', dryRun = true, heldIds?, conversationIds?, useGraph = true }.
+// Admin. { ticketId | ticketRef: 'TP-1234', dryRun = true, heldIds?, conversationIds?, useGraph = true, reopen = false }.
 // A dry run (the default) only reads; send dryRun: false to add what the plan lists.
 router.post('/mailboxes/held/conversation-backfill', requireTicketingAdmin, asyncHandler(async (req, res) => {
   const body = req.body || {};
@@ -971,6 +971,9 @@ router.post('/mailboxes/held/conversation-backfill', requireTicketingAdmin, asyn
     heldIds: list(body.heldIds).map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 200),
     conversationIds: list(body.conversationIds).map((v) => String(v || '').trim()).filter(Boolean).slice(0, 20),
     useGraph: body.useGraph !== false,
+    // Quiet by default: no event per mail, a closed ticket stays closed. reopen: true runs the
+    // ordinary reopen rules once (one "Requester replied" for the newest requester mail).
+    reopen: body.reopen === true,
   });
   res.json({ success: true, data });
 }));

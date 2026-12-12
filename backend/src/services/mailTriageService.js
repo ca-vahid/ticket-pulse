@@ -1405,7 +1405,10 @@ class MailTriageService {
     if (attached.length) {
       const done = await soft(() => prisma.mailboxHeldMessage.findMany({ where: { id: { in: attached }, workspaceId: ws }, include: { connection: true } }), []);
       for (const row of done || []) {
-        const more = await soft(() => mailboxHoldService.releaseRelated(row, Number(ticketId), { cause: `cascade_from_held_${row.id}`, triggeredBy: String(actor?.email || actor?.name || 'unknown') }), []);
+        // The person's reopen choice carries to whatever follows (review C2).
+        const more = await soft(() => mailboxHoldService.releaseRelated(row, Number(ticketId), {
+          cause: `cascade_from_held_${row.id}`, triggeredBy: String(actor?.email || actor?.name || 'unknown'), ...(reopen === false ? { reopen: false } : {}),
+        }), []);
         released.push(...(more || []).map((r) => r.id));
       }
     }
@@ -1424,11 +1427,14 @@ class MailTriageService {
   }
 
   /** Has a person worked this ticket (an agent's message, or a hand assignment or status change) since `since`? */
-  async _workedSince(ticketId, { afterEntryId = null, since = null } = {}) {
+  async _workedSince(ticketId, { afterEntryId = null, since = null, ignoreEntryIds = [] } = {}) {
+    // Entries that came from held mail added on this page (or released with it) are not "work".
+    const ignore = [...new Set((ignoreEntryIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    const idCond = { ...(afterEntryId ? { gt: afterEntryId } : {}), ...(ignore.length ? { notIn: ignore } : {}) };
     const entry = await prisma.ticketThreadEntry.findFirst({
       where: {
         ticketId,
-        ...(afterEntryId ? { id: { gt: afterEntryId } } : {}),
+        ...(Object.keys(idCond).length ? { id: idCond } : {}),
         OR: [{ authorType: 'agent' }, ...(afterEntryId ? [{ authorType: 'requester' }] : [])],
       },
       select: { id: true },
@@ -1469,8 +1475,19 @@ class MailTriageService {
     const kind = info?.kind || (held.status === 'discarded' ? 'discard' : null);
     if (!kind) throw new ConflictError('This was not decided on the Mail review page, so it cannot be undone here');
 
-    if (kind === 'attach') await this._undoAttach(held, info, actor);
-    else if (kind === 'create') await this._undoCreate(held, info, actor);
+    if (kind === 'attach') {
+      // Mail this one released onto the ticket (cascade_from_held_<id>) goes back with it, newest first.
+      const ignore = await this._heldMailEntryIds(held.workspaceId, Number(info.ticketId));
+      const followers = await this._followersOf(held, Number(info.ticketId));
+      for (const f of followers) {
+        await this._undoAttach(f, { ticketId: info.ticketId, entryId: f.decision?.cascade?.entryId ?? null, reopened: false }, actor, ignore);
+        const rest = { ...(f.decision && typeof f.decision === 'object' ? f.decision : {}) };
+        delete rest.cascade;
+        await prisma.mailboxHeldMessage.update({ where: { id: f.id }, data: { status: 'held', resolvedBy: null, resolvedAt: null, resolvedTicketId: null, decision: rest } });
+      }
+      if (followers.length) logger.info(`Mail triage: ${followers.length} e-mail(s) released with held #${held.id} went back to the queue too`);
+      await this._undoAttach(held, info, actor, ignore);
+    } else if (kind === 'create') await this._undoCreate(held, info, actor);
 
     await prisma.mailboxHeldMessage.update({ where: { id: held.id }, data: { status: 'held', resolvedBy: null, resolvedAt: null, resolvedTicketId: null } });
     if (decision) await table.update({ where: { id: decision.id }, data: { outcome: 'undone', decidedBy: String(actor?.email || actor?.name || 'unknown').slice(0, 255), decidedAt: new Date(), undo: { ...info, undoneAt: new Date().toISOString(), was: decision.outcome } } });
@@ -1478,7 +1495,34 @@ class MailTriageService {
     return this.item(workspaceId, held.id);
   }
 
-  async _undoAttach(held, info, actor) {
+  /** Held mail released onto `ticketId` by this row (cascade_from_held_<id>), newest first. Never throws. */
+  async _followersOf(held, ticketId) {
+    const rows = await soft(() => prisma.mailboxHeldMessage.findMany({
+      where: { workspaceId: held.workspaceId, resolvedBy: `cascade_from_held_${held.id}`, status: 'attached', resolvedTicketId: ticketId },
+      orderBy: [{ receivedAt: 'desc' }, { id: 'desc' }],
+      take: 100,
+    }), []);
+    return Array.isArray(rows) ? rows : [];
+  }
+
+  /** Entry ids of held mail added to this ticket (by a person, triage or a cascade). Never throws. */
+  async _heldMailEntryIds(workspaceId, ticketId) {
+    const rows = await soft(() => prisma.mailboxHeldMessage.findMany({
+      where: { workspaceId: Number(workspaceId), resolvedTicketId: Number(ticketId), status: 'attached' },
+      select: { id: true, decision: true },
+      take: 300,
+    }), []);
+    const list = Array.isArray(rows) ? rows : [];
+    const ids = list.map((r) => r.decision?.cascade?.entryId).filter(Boolean);
+    const table = this._table();
+    if (table && list.length) {
+      const decisions = await soft(() => table.findMany({ where: { workspaceId: Number(workspaceId), heldMessageId: { in: list.map((r) => r.id) } }, take: 1000 }), []);
+      for (const d of decisions || []) if (d?.undo?.entryId) ids.push(d.undo.entryId);
+    }
+    return ids;
+  }
+
+  async _undoAttach(held, info, actor, ignoreEntryIds = []) {
     const ticket = await prisma.ticket.findFirst({ where: { id: Number(info.ticketId), workspaceId: held.workspaceId }, select: { id: true, workspaceId: true, status: true, origin: true } });
     if (!ticket) return; // the ticket is gone: only the mail goes back
     const entry = info.entryId ? await prisma.ticketThreadEntry.findFirst({ where: { id: Number(info.entryId), ticketId: ticket.id } }) : null;
@@ -1487,7 +1531,7 @@ class MailTriageService {
       if (ticket.origin !== TICKET_ORIGIN.TICKETPULSE && externalId && !externalId.startsWith('graph-')) {
         throw new ConflictError('This e-mail was already copied to the FreshService ticket, so it cannot be taken back here');
       }
-      if (await this._workedSince(ticket.id, { afterEntryId: entry.id, since: entry.syncedAt || held.resolvedAt })) {
+      if (await this._workedSince(ticket.id, { afterEntryId: entry.id, since: entry.syncedAt || held.resolvedAt, ignoreEntryIds })) {
         throw new ConflictError('The ticket was worked since this e-mail was added, so it cannot be undone here');
       }
     }

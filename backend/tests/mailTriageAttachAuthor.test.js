@@ -15,7 +15,7 @@ import { jest, describe, expect, test, beforeEach } from '@jest/globals';
  */
 
 const prismaMock = {
-  mailboxHeldMessage: { findFirst: jest.fn(), update: jest.fn() },
+  mailboxHeldMessage: { findFirst: jest.fn(), findMany: jest.fn(async () => []), update: jest.fn(), updateMany: jest.fn() },
   mailboxConnection: { findMany: jest.fn(), update: jest.fn() },
   ticketThreadEntry: { findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },
   ticket: { findUnique: jest.fn(), findFirst: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
@@ -78,6 +78,8 @@ async function attach({ from, fromName, status = 'Closed', reopen = null, ticket
 beforeEach(() => {
   jest.clearAllMocks();
   prismaMock.mailboxHeldMessage.update.mockImplementation(({ data }) => Promise.resolve({ id: 501, workspaceId: WS, ...data }));
+  // The attach claim (mail thread gaps review, Dec 2026): this caller wins the row.
+  prismaMock.mailboxHeldMessage.updateMany.mockResolvedValue({ count: 1 });
   prismaMock.mailboxConnection.findMany.mockResolvedValue([]);
   prismaMock.ticketThreadEntry.findFirst.mockResolvedValue(null);
   prismaMock.ticketThreadEntry.create.mockImplementation(({ data }) => Promise.resolve({ id: 9001, ...data }));

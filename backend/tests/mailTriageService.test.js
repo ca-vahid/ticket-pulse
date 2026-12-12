@@ -876,8 +876,9 @@ describe('judging a held mail', () => {
     const hold = readFileSync(new URL('../src/services/mailboxHoldService.js', import.meta.url), 'utf8');
     const ingest = readFileSync(new URL('../src/services/mailboxIngestService.js', import.meta.url), 'utf8');
     // Mail thread gaps (Dec 2026): attach also takes cascade / via / resolution; `via` defaults to 'held_reply_attach'.
-    expect(hold).toMatch(/async attach\(id, ticketId, actor, \{\s*workspaceId = null, reopen = null, cascade = true, via = 'held_reply_attach', resolution = null,\s*\} = \{\}\)/);
-    expect(hold).toMatch(/ingestReply\(held\.connection, ticket, email, via, \{\s*\.\.\.\(agent \? \{ agent \} : \{\}\),[\s\S]{0,200}\.\.\.\(reopen === false \? \{ keepClosed: true, keptClosedBy: [^}]+\} : \{\}\),\s*\}\)/);
+    // Review (12 Dec 2026): plus quiet / skipCcMerge / privateNote for cascade followers, spread as `extra`.
+    expect(hold).toMatch(/async attach\(id, ticketId, actor, \{\s*workspaceId = null, reopen = null, cascade = true, via = 'held_reply_attach', resolution = null,[\s\S]{0,200}\} = \{\}\)/);
+    expect(hold).toMatch(/ingestReply\(held\.connection, ticket, email, via, \{\s*\.\.\.\(agent \? \{ agent \} : \{\}\),[\s\S]{0,200}\.\.\.\(reopen === false \? \{ keepClosed: true, keptClosedBy: [^}]+\} : \{\}\),\s*\.\.\.extra,\s*\}\)/);
     // MEGA 11-14 (A1): only Mail review's choice keeps a closed ticket closed; a workflow-mail match no longer does.
     expect(ingest).toMatch(/const keepClosed = addQuietly === true && closedOnArrival;/);
     expect(ingest).toMatch(/if \(requesterSide\) \{\s*if \(keepClosed\) \{[\s\S]{0,900}\} else \{[\s\S]{0,300}emitTicketEvent\('ticket\.reply_received'/);
@@ -2003,5 +2004,30 @@ describe('one conversation of held mail (mail thread gaps, Dec 2026)', () => {
     held({ status: 'attached', resolvedTicketId: t.id, resolvedAt: new Date(), resolvedBy: 'cascade_from_held_41' });
     const { data } = await svc.list(WS, { tab: 'done' });
     expect(data[0].resolution.by).toBe('Ticket Pulse (same conversation)');
+  });
+});
+
+describe('undo takes back the mail a decision released (mail thread gaps review, Dec 2026)', () => {
+  test('undoing the parent puts its followers back too, newest first, and their entries are not "work since"', async () => {
+    const t = ticket({ origin: 'ticketpulse', nativeNumber: 4100, freshserviceTicketId: null, subject: 'RE: Incident follow-up' });
+    const parent = held({ subject: 'Re: Incident follow-up', reason: 'ambiguous_sender' });
+    await svc.resolve(WS, parent.id, { action: 'attach', ticketId: t.id }, AGENT);
+    // Two replies the attach released (cascade_from_held_<parent>), each with its requester entry after the parent's.
+    const followers = [1, 2].map((n) => {
+      const entry = { id: 5000 + n, ticketId: t.id, workspaceId: WS, authorType: 'requester', externalEntryId: `graph-f${n}`, syncedAt: new Date() };
+      db.ticketThreadEntry.push(entry);
+      return held({
+        subject: 'Re: [ext] *** Re: Incident follow-up', status: 'attached', resolvedTicketId: t.id, resolvedAt: new Date(), resolvedBy: `cascade_from_held_${parent.id}`,
+        receivedAt: ago(0.05 / n), decision: { rule: 'x', cascade: { cause: `cascade_from_held_${parent.id}`, link: 'reference', entryId: entry.id } },
+      });
+    });
+    await svc.undo(WS, parent.id, AGENT);
+    const row = (id) => db.mailboxHeldMessage.find((h) => h.id === id);
+    expect(row(parent.id).status).toBe('held');
+    for (const f of followers) {
+      expect(row(f.id)).toMatchObject({ status: 'held', resolvedBy: null, resolvedTicketId: null });
+      expect(row(f.id).decision.cascade).toBeUndefined();
+    }
+    expect(db.ticketThreadEntry.filter((e) => e.ticketId === t.id)).toEqual([]);
   });
 });

@@ -18,7 +18,9 @@ const REPLY_PREFIX = /^(?:re|fw|fwd|aw|wg|tr|rv|sv|vs|enc|antw|odp|vb|ynt|r)\s*(
 // Tags mail gateways put in front of mail from outside the company.
 const EXTERNAL_WORDS = '(?:ext|extern|externe|external|external\\s+(?:email|e-mail|mail|message|sender)|eext|outside(?:\\s+email)?|caution|warning|suspicious|spam|phish(?:ing)?|secure|encrypt(?:ed)?|confidential|not\\s+verified|unverified)';
 const BRACKET_TAG = new RegExp(`^[\\[(<{]\\s*${EXTERNAL_WORDS}\\s*[\\])>}]\\s*[:\\-–]?\\s*`, 'i');
-const WORD_TAG = new RegExp(`^${EXTERNAL_WORDS}\\s*[:\\-–]\\s*`, 'i');
+// Unbracketed, only the outside-mail words ("EXTERNAL:", "Ext -"): "Warning:", "Secure:" or
+// "Confidential:" at the start of a subject are real words and stay (review, 12 Dec 2026).
+const WORD_TAG = /^(?:ext|external(?:\s+(?:email|e-mail|mail|message|sender))?)\s*[:\-–]\s*/i;
 // "Caution: External email - ", "CAUTION - EXTERNAL SENDER:"
 const CAUTION_EXTERNAL = /^(?:caution|warning|notice)\s*[:\-–]?\s*external(?:\s+(?:email|e-mail|mail|message|sender))?\s*[:\-–]?\s*/i;
 const STARS = /^[*!#~=_\-–]{2,}\s*/;

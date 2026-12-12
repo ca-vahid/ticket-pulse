@@ -1,4 +1,4 @@
-import { Fragment } from 'react';
+import { Fragment, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Activity, ArrowLeft, CheckCheck, Keyboard, Link2, MessagesSquare, X } from 'lucide-react';
 import WaitingRow, { TicketRefLink, WAITING_COLS, WAITING_HEAD } from './WaitingRow';
@@ -16,6 +16,10 @@ import { waitingEntries } from './conversationGroups';
  */
 export function ConversationLine({ entry, busy = false, error = null, onAttachAll }) {
   const { size, ticket } = entry;
+  // A closed ticket asks, like a single "Add to ticket": reopen it, or keep it closed.
+  const [asking, setAsking] = useState(false);
+  const closed = /closed|resolved/i.test(String(ticket?.statusBase || ticket?.status || ''));
+  const choose = (reopen) => { setAsking(false); onAttachAll?.(entry, reopen); };
   return (
     <li
       className="border-t border-border/70 bg-muted/40 px-4 py-2 first:border-t-0"
@@ -33,7 +37,8 @@ export function ConversationLine({ entry, busy = false, error = null, onAttachAl
           <button
             type="button"
             disabled={busy}
-            onClick={() => onAttachAll?.(entry)}
+            aria-expanded={closed ? asking : undefined}
+            onClick={() => (closed ? setAsking((v) => !v) : onAttachAll?.(entry))}
             className="tp-focus-ring inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-sm font-semibold text-primary hover:bg-muted disabled:opacity-50 sm:ml-auto"
             data-testid="mr-attach-all"
           >
@@ -42,7 +47,15 @@ export function ConversationLine({ entry, busy = false, error = null, onAttachAl
           </button>
         )}
       </div>
-      {error && <p role="alert" className="mt-1 text-sm text-red-700 dark:text-red-300">{error}</p>}
+      {asking && closed && (
+        <div className="mt-1.5 flex flex-wrap items-center gap-1.5" data-testid="mr-attach-all-ask" data-mr-popover>
+          <span className="text-[12.5px] text-muted-foreground">{fmtRef(ticket)} is {String(ticket.status || 'closed').toLowerCase()}.</span>
+          <button type="button" onClick={() => choose(true)} className="tp-focus-ring h-8 rounded-lg bg-primary px-3 text-sm font-semibold text-primary-foreground hover:bg-primary/90" data-testid="mr-attach-all-reopen">Add and reopen</button>
+          <button type="button" onClick={() => choose(false)} className="tp-focus-ring h-8 rounded-lg px-2.5 text-sm font-medium text-foreground/85 hover:bg-muted" data-testid="mr-attach-all-keep">Add, keep it closed</button>
+          <button type="button" onClick={() => setAsking(false)} className="tp-focus-ring h-8 rounded-lg px-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground">Cancel</button>
+        </div>
+      )}
+      {error && <p role="alert" className="mt-1 text-sm text-destructive">{error}</p>}
     </li>
   );
 }

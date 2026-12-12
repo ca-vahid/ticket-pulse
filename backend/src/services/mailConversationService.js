@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import prisma from './prisma.js';
 import logger from '../utils/logger.js';
 import { normalizeMessageId } from './emailThreadingService.js';
@@ -165,9 +166,87 @@ export async function ticketParticipants(workspaceId, ticketIds) {
 }
 
 /**
+ * People on each ticket who are outside the team: its requester and the
+ * addresses on its "Also for" (Cc) and To lists, minus active agents of the
+ * workspace and our own mailboxes. Thread authors do NOT count here (review,
+ * 12 Dec 2026): an agent who forwarded the thread to a stranger must not make
+ * the stranger's reply look like the ticket's conversation. Returns Map
+ * ticketId → Set. Never throws (a failed agent lookup leaves only the requester).
+ */
+export async function ticketCustomers(workspaceId, ticketIds, own = []) {
+  const ids = [...new Set((ticketIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 25);
+  const out = new Map(ids.map((id) => [id, new Set()]));
+  if (!ids.length) return out;
+  const tickets = await Promise.resolve().then(() => prisma.ticket.findMany({
+    where: { id: { in: ids }, workspaceId: Number(workspaceId) },
+    select: { id: true, ccEmails: true, toEmails: true, requester: { select: { email: true } } },
+  })).then((r) => (Array.isArray(r) ? r : [])).catch(() => []);
+  const lists = new Map(tickets.map((t) => [t.id, {
+    requester: addressesOf([t.requester?.email]),
+    others: addressesOf([...(Array.isArray(t.ccEmails) ? t.ccEmails : []), ...(Array.isArray(t.toEmails) ? t.toEmails : [])]),
+  }]));
+  const everyone = [...new Set([...lists.values()].flatMap((l) => [...l.requester, ...l.others]))];
+  let agents = null;
+  if (everyone.length) {
+    agents = await Promise.resolve().then(() => prisma.technician.findMany({
+      where: { workspaceId: Number(workspaceId), isActive: true, email: { in: everyone, mode: 'insensitive' } },
+      select: { email: true },
+    })).then((r) => new Set((Array.isArray(r) ? r : []).map((a) => lc(a.email)))).catch(() => null);
+  }
+  for (const [id, l] of lists) {
+    // The requester is the requester even when they are an agent somewhere; Cc/To only when not an agent.
+    const keep = [...l.requester, ...(agents ? l.others.filter((a) => !agents.has(a)) : [])];
+    for (const a of sharedParticipants(new Set(keep), new Set(keep), own)) out.get(id)?.add(a);
+  }
+  return out;
+}
+
+/**
+ * Raw SQL for the conversation lookups (review I8, 12 Dec 2026). Prisma's JSON
+ * `path`/`equals` compiles to `#>`, which no expression index serves; these use
+ * exactly the expressions the indexes in migrations
+ * 20261212120000_thread_entry_mail_conversation_idx and
+ * 20261212120100_held_message_conversation_idx are built on. Pure: they return
+ * a Prisma.Sql (`.sql` + `.values`) the controller can EXPLAIN in production.
+ */
+/** The Postgres text of a Prisma.Sql ($1, $2, … placeholders), for EXPLAIN and tests. Pure. */
+export function sqlText(query) {
+  if (typeof query?.text === 'string') return query.text;
+  const strings = Array.isArray(query?.strings) ? query.strings : [];
+  return strings.reduce((acc, s, i) => (i === 0 ? s : `${acc}$${i}${s}`), '');
+}
+
+export function conversationEntriesSql({ workspaceId, connectionId, conversationId, since }) {
+  return Prisma.sql`
+    SELECT ticket_id AS "ticketId", MAX(occurred_at) AS "lastAt"
+    FROM ticket_thread_entries
+    WHERE (raw_payload #>> '{mailThread,conversationId}') = ${String(conversationId)}
+      AND (raw_payload #>> '{mailThread,connectionId}') = ${String(Number(connectionId))}
+      AND workspace_id = ${Number(workspaceId)}
+      AND source = 'email_inbound'
+      AND occurred_at >= ${since}
+    GROUP BY ticket_id
+    ORDER BY 2 DESC
+    LIMIT 50`;
+}
+
+export function conversationHeldSql({ workspaceId, connectionId, conversationId, since, statuses = ['attached', 'created'] }) {
+  return Prisma.sql`
+    SELECT id, resolved_ticket_id AS "resolvedTicketId", received_at AS "receivedAt", resolved_at AS "resolvedAt", status
+    FROM mailbox_held_messages
+    WHERE (email_payload->>'conversationId') = ${String(conversationId)}
+      AND workspace_id = ${Number(workspaceId)}
+      AND connection_id = ${Number(connectionId)}
+      AND received_at >= ${since}
+      AND status IN (${Prisma.join(statuses.map(String))})
+    ORDER BY received_at DESC
+    LIMIT 50`;
+}
+
+/**
  * Tickets a conversation lives on in this workspace and mailbox: thread
- * entries stamped with it (last CONVERSATION_LOOKBACK_DAYS) and held mail of
- * the conversation a person or a rule filed on a ticket. Deleted / spam
+ * entries stamped with it and held mail of the conversation a person or a rule
+ * filed on a ticket, both within CONVERSATION_LOOKBACK_DAYS. Deleted / spam
  * tickets are left out. Newest first: [{ ticket, lastAt, via }]. Never throws.
  */
 export async function ticketsInConversation({ workspaceId, connectionId, conversationId, now = Date.now() }) {
@@ -181,31 +260,8 @@ export async function ticketsInConversation({ workspaceId, connectionId, convers
     return [];
   });
   const [entries, held] = await Promise.all([
-    soft(() => prisma.ticketThreadEntry.findMany({
-      where: {
-        workspaceId: ws,
-        source: 'email_inbound',
-        occurredAt: { gte: since },
-        AND: [
-          { rawPayload: { path: ['mailThread', 'conversationId'], equals: cid } },
-          { rawPayload: { path: ['mailThread', 'connectionId'], equals: conn } },
-        ],
-      },
-      select: { ticketId: true, occurredAt: true },
-      orderBy: { occurredAt: 'desc' },
-      take: 50,
-    })),
-    soft(() => prisma.mailboxHeldMessage.findMany({
-      where: {
-        workspaceId: ws,
-        connectionId: conn,
-        status: { in: ['attached', 'created'] },
-        resolvedTicketId: { not: null },
-        emailPayload: { path: ['conversationId'], equals: cid },
-      },
-      select: { resolvedTicketId: true, receivedAt: true, resolvedAt: true },
-      take: 50,
-    })),
+    soft(() => prisma.$queryRaw(conversationEntriesSql({ workspaceId: ws, connectionId: conn, conversationId: cid, since }))),
+    soft(() => prisma.$queryRaw(conversationHeldSql({ workspaceId: ws, connectionId: conn, conversationId: cid, since }))),
   ]);
   const latest = new Map();
   const note = (ticketId, at, via) => {
@@ -215,7 +271,7 @@ export async function ticketsInConversation({ workspaceId, connectionId, convers
     const cur = latest.get(id);
     if (!cur || t > cur.t) latest.set(id, { t, via: cur && cur.via !== via ? 'thread_entry+held' : via });
   };
-  for (const e of entries) note(e.ticketId, e.occurredAt, 'thread_entry');
+  for (const e of entries) note(e.ticketId, e.lastAt, 'thread_entry');
   for (const h of held) note(h.resolvedTicketId, h.receivedAt || h.resolvedAt, 'held_filed');
   if (!latest.size) return [];
   const tickets = await soft(() => prisma.ticket.findMany({ where: { id: { in: [...latest.keys()] }, workspaceId: ws, status: { notIn: GONE } } }));
@@ -348,5 +404,6 @@ export async function threadCandidates(workspaceId, email, { own = [], extra = [
 
 export default {
   conversationIdOf, mailThreadStamp, mailThreadPayload, mailParticipants, referenceIdsOf, sharedParticipants,
-  ticketParticipants, ticketsInConversation, ticketsOfFiledParents, threadCandidates, scoreCandidate, CONVERSATION_ACTOR,
+  ticketParticipants, ticketCustomers, ticketsInConversation, ticketsOfFiledParents, threadCandidates, scoreCandidate, outsidePeople,
+  conversationEntriesSql, conversationHeldSql, CONVERSATION_ACTOR,
 };
