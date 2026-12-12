@@ -2031,3 +2031,19 @@ describe('undo takes back the mail a decision released (mail thread gaps review,
     expect(db.ticketThreadEntry.filter((e) => e.ticketId === t.id)).toEqual([]);
   });
 });
+describe('mail being filed right now (stale-claim reset, Dec 2026)', () => {
+  test('Waiting shows an "attaching" row as being filed and counts it; the stale-claim reset runs first; triage never judges it', async () => {
+    holdMock.resetStaleClaims = jest.fn(async () => 0);
+    const live = held({ status: 'attaching', resolvedBy: 'attaching:held', resolvedAt: new Date() });
+    const waiting = held({});
+    const { data, meta } = await svc.list(WS, { tab: 'waiting' });
+    expect(holdMock.resetStaleClaims).toHaveBeenCalledWith({ workspaceId: WS });
+    expect(data.find((i) => i.heldId === live.id)).toMatchObject({ filing: true });
+    expect(data.find((i) => i.heldId === waiting.id).filing).toBeUndefined();
+    expect(meta.waiting).toBe(2);
+    setMode('on');
+    expect(await svc.judge(live.id)).toBeNull();
+    await expect(svc.resolve(WS, live.id, { action: 'no_ticket' }, AGENT)).rejects.toThrow(/already attaching/);
+    delete holdMock.resetStaleClaims;
+  });
+});

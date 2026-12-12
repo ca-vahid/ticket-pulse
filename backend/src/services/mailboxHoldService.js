@@ -26,6 +26,11 @@ export const NEVER_CASCADE_REASONS = Object.freeze(['sender_burst', 'meeting_inv
 // A conversation link (no reference) releases only mail that was held as a reply.
 export const CONVERSATION_CASCADE_REASONS = Object.freeze(['unknown_reference', 'ambiguous_sender', 'agent_reply_no_requester']);
 export const CASCADE_MAX = 50;
+// An "Add to ticket" claim ('attaching') older than this never finished (a crash): it goes back.
+export const CLAIM_STALE_MS = 10 * 60 * 1000;
+const CLAIM_TAG = 'attaching:';
+// The queue as people see it: held mail, and mail being filed right now (shown as "being filed").
+export const QUEUE_STATUSES = Object.freeze(['held', 'attaching']);
 const CASCADE_ROUNDS = 10;
 const BACKFILL_GRAPH_LOOKUPS = 40;
 
@@ -220,6 +225,8 @@ function presentHeld(row) {
   return {
     ...rest,
     hasBody,
+    // Being added to a ticket right now (a claim; it finishes or goes back within 10 minutes).
+    ...(rest.status === 'attaching' ? { filing: true } : {}),
     connectionAddress: connection?.address || null,
     bestGuessTicket: bestGuessTicket ? {
       id: bestGuessTicket.id,
@@ -373,7 +380,10 @@ class MailboxHoldService {
   async list(workspaceId, { status = 'held', limit = 200 } = {}) {
     const where = { workspaceId: Number(workspaceId) };
     if (status && status !== 'all') {
-      where.status = [...HOLD_STATUSES, 'skipped'].includes(status) ? status : 'held';
+      const wanted = [...HOLD_STATUSES, 'skipped', 'attaching'].includes(status) ? status : 'held';
+      // "Held" includes mail being filed right now (row.filing); a stale claim is put back first.
+      if (wanted === 'held') await this.resetStaleClaims({ workspaceId });
+      where.status = wanted === 'held' ? { in: [...QUEUE_STATUSES] } : wanted;
     }
     const rows = await prisma.mailboxHeldMessage.findMany({
       where,
@@ -445,7 +455,8 @@ class MailboxHoldService {
   }
 
   async count(workspaceId, status = 'held') {
-    return prisma.mailboxHeldMessage.count({ where: { workspaceId: Number(workspaceId), status } });
+    // "Held" counts mail being filed right now too: it is not done until the attach finishes.
+    return prisma.mailboxHeldMessage.count({ where: { workspaceId: Number(workspaceId), status: status === 'held' ? { in: [...QUEUE_STATUSES] } : status } });
   }
 
   // ---- alert bursts grouped by device (QA 10-26 #3) --------------------------
@@ -739,11 +750,16 @@ class MailboxHoldService {
     }
   }
 
-  /** Move the row to 'attaching' if it is still attachable; true when this caller won it. */
+  /**
+   * Move the row to 'attaching' if it is still attachable; true when this caller
+   * won it. The claim is stamped (resolvedAt = when, resolvedBy = 'attaching:<the
+   * status it came from>') so resetStaleClaims can give a crashed claim back.
+   * _resolve overwrites both when the attach finishes.
+   */
   async _claim(held) {
     const res = await prisma.mailboxHeldMessage.updateMany({
       where: { id: held.id, status: { in: [...ATTACHABLE_STATUSES] } },
-      data: { status: 'attaching' },
+      data: { status: 'attaching', resolvedAt: new Date(), resolvedBy: `${CLAIM_TAG}${held.status === 'skipped' ? 'skipped' : 'held'}` },
     });
     return Number(res?.count) === 1;
   }
@@ -751,7 +767,10 @@ class MailboxHoldService {
   /** A failed attach gives the row back as it was. Never throws. */
   async _unclaim(held, previousStatus) {
     await Promise.resolve()
-      .then(() => prisma.mailboxHeldMessage.updateMany({ where: { id: held.id, status: 'attaching' }, data: { status: previousStatus || 'held' } }))
+      .then(() => prisma.mailboxHeldMessage.updateMany({
+        where: { id: held.id, status: 'attaching' },
+        data: { status: previousStatus || 'held', resolvedAt: null, resolvedBy: null },
+      }))
       .catch((err) => logger.warn(`Held #${held.id} left in 'attaching' after a failed attach: ${err.message}`));
   }
 
@@ -820,6 +839,45 @@ class MailboxHoldService {
     logger.info(`Held message #${held.id} attached to ${ticketDisplayRef(ticket)} by ${actorLabel(actor)}`);
     const released = await releaseFollowers();
     return { held: presentHeld(updated), entry, ticket: { id: ticket.id, displayRef: ticketDisplayRef(ticket) }, ...(released?.length ? { released } : {}) };
+  }
+
+  /**
+   * Claims that never finished (mail thread gaps review, Dec 2026): a process
+   * that died between the claim and the end of the attach left the row in
+   * 'attaching'. Older than CLAIM_STALE_MS, it goes back to the status it came
+   * from (held, or skipped); a claim without a stamp goes back to held. Each
+   * update is conditional on the row still being 'attaching' and stale, so two
+   * instances running this at once cannot clash with each other or with a live
+   * attach. Runs from the mailbox poll (once a minute) and before Mail review
+   * reads its lists. One log line when anything moved. Never throws.
+   * Returns the number of rows put back.
+   */
+  async resetStaleClaims({ workspaceId = null, now = Date.now() } = {}) {
+    const cutoff = new Date(now - CLAIM_STALE_MS);
+    const scope = workspaceId ? { workspaceId: Number(workspaceId) } : {};
+    let total = 0;
+    try {
+      for (const back of ['held', 'skipped']) {
+        const res = await prisma.mailboxHeldMessage.updateMany({
+          where: { ...scope, status: 'attaching', resolvedBy: `${CLAIM_TAG}${back}`, resolvedAt: { lt: cutoff } },
+          data: { status: back, resolvedAt: null, resolvedBy: null },
+        });
+        total += Number(res?.count) || 0;
+      }
+      const bare = await prisma.mailboxHeldMessage.updateMany({
+        where: {
+          ...scope,
+          status: 'attaching',
+          OR: [{ resolvedAt: null }, { resolvedAt: { lt: cutoff }, NOT: { resolvedBy: { startsWith: CLAIM_TAG } } }, { resolvedAt: { lt: cutoff }, resolvedBy: null }],
+        },
+        data: { status: 'held', resolvedAt: null, resolvedBy: null },
+      });
+      total += Number(bare?.count) || 0;
+      if (total) logger.warn(`Held mail: ${total} "Add to ticket" claim(s) older than ${Math.round(CLAIM_STALE_MS / 60000)} minutes never finished — put back in the queue${workspaceId ? ` (workspace ${workspaceId})` : ''}`);
+    } catch (err) {
+      logger.warn(`Held mail: stale claims not reset (non-fatal): ${err.message}`);
+    }
+    return total;
   }
 
   /** The entry this mail already has on the ticket (same Message-ID), or null. Never throws. */
@@ -1351,9 +1409,11 @@ class MailboxHoldService {
   async sendDailyDigests({ appUrl = process.env.FRONTEND_URL || process.env.APP_URL || '' } = {}) {
     const sent = [];
     try {
+      // Stale "Add to ticket" claims are back in the queue before anyone is told what waits.
+      await this.resetStaleClaims();
       const grouped = await prisma.mailboxHeldMessage.groupBy({
         by: ['workspaceId'],
-        where: { status: 'held' },
+        where: { status: { in: [...QUEUE_STATUSES] } },
         _count: { _all: true },
       });
       if (!grouped.length) return { sent };

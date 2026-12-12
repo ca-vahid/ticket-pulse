@@ -105,6 +105,17 @@ describe('Mail review: one conversation', () => {
     expect(screen.getAllByTestId('mr-row')).toHaveLength(5);
   });
 
+  test('a mail being filed right now shows "Being filed…" with Refresh, and no actions', async () => {
+    waiting = [mail(60, 50, { filing: true, subject: 'Re: Laptop dock' }), ...waiting];
+    mount();
+    const row = (await screen.findAllByTestId('mr-row')).find((r) => r.getAttribute('data-held-id') === '60');
+    expect(within(row).getByTestId('mr-filing')).toHaveTextContent('Being filed…');
+    expect(within(row).queryByTestId('mr-actions')).not.toBeInTheDocument();
+    const before = api.mailReviewList.mock.calls.length;
+    fireEvent.click(within(row).getByTestId('mr-filing-refresh'));
+    await waitFor(() => expect(api.mailReviewList.mock.calls.length).toBeGreaterThan(before));
+  });
+
   test('no likely ticket: the line still groups them, with no button', async () => {
     waiting = waiting.map((w) => (w.conversation ? { ...w, conversation: { ...conv, ticket: null } } : w));
     mount();

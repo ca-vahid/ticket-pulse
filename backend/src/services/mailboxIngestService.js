@@ -611,6 +611,14 @@ class MailboxIngestService {
           logger.warn(`Mailbox poll failed for ${connection.address} (non-fatal): ${err.message}`);
         });
       }
+      // Held mail whose "Add to ticket" died half-way (a crash, a restart) goes back
+      // to the queue after 10 minutes (mail thread gaps review, Dec 2026). Once a minute at most.
+      if (!this._lastClaimReset || now - this._lastClaimReset >= 60 * 1000) {
+        this._lastClaimReset = now;
+        await import('./mailboxHoldService.js')
+          .then(({ default: holdService }) => (typeof holdService?.resetStaleClaims === 'function' ? holdService.resetStaleClaims() : null))
+          .catch(() => null);
+      }
       return { polled: due.length };
     } finally {
       this._running = false;

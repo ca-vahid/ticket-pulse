@@ -134,7 +134,7 @@ export default function MailReviewView({
   skipped = { rows: null, error: null }, skippedOpenId = null, skippedBusyId = null, skippedErrors = {}, onSkippedOpen, onSkippedAttach,
   filingEnabled = true, filingBusy = false, onFilingChange,
   showKeys = false, onToggleKeys, announce = '',
-  conversationBusyKey = null, conversationErrors = {}, onAttachConversation,
+  conversationBusyKey = null, conversationErrors = {}, onAttachConversation, onRefreshWaiting = null,
 }) {
   const mode = meta.mode || 'off';
   const current = tab === 'done' ? done : tab === 'log' ? log : tab === 'skipped' ? skipped : waiting;
@@ -268,6 +268,7 @@ export default function MailReviewView({
                       item={item}
                       mode={mode}
                       inConversation={inConversation}
+                      onRefresh={onRefreshWaiting}
                       focused={item.heldId === focusedId}
                       error={rowErrors[item.heldId] || null}
                       openForm={openForm && openForm.heldId === item.heldId ? openForm.kind : null}

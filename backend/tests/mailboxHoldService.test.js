@@ -164,7 +164,8 @@ describe('list', () => {
     prismaMock.ticket.findMany.mockResolvedValue([{ id: 42, nativeNumber: 1204, freshserviceTicketId: null, origin: 'ticketpulse', subject: 'Invoice', status: 'Open' }]);
     const rows = await mailboxHoldService.list(5, { status: 'held' });
     expect(prismaMock.mailboxHeldMessage.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { workspaceId: 5, status: 'held' },
+      // Held includes mail being filed right now ('attaching', shown as filing; Dec 2026).
+      where: { workspaceId: 5, status: { in: ['held', 'attaching'] } },
       orderBy: [{ receivedAt: 'desc' }, { id: 'desc' }],
     }));
     expect(rows[0]).toMatchObject({ id: 501, hasBody: true, connectionAddress: 'patickets@bgcengineering.ca', bestGuessTicket: { id: 42, displayRef: 'TP-1204', subject: 'Invoice' } });

@@ -98,6 +98,8 @@ const BULK_MAX = 100;
 const EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 const TERMINAL_BASES = ['Closed', 'Resolved'];
 const RESOLVED_STATUSES = ['attached', 'created', 'discarded'];
+// Waiting: held mail, and mail being added to a ticket right now ('attaching', shown as "being filed").
+const QUEUE_STATUSES = ['held', 'attaching'];
 const PENDING_APPROVAL_STATUSES = ['pending', 'info_requested'];
 const HUMAN_ACTIVITY_TYPES = ['assigned', 'reassigned', 'picked', 'self_picked', 'coordinator_assigned', 'status_changed', 'resolved', 'closed', 'fs_write_back'];
 export const TRIAGE_ACTOR = Object.freeze({ email: 'mail-triage@ticketpulse.internal', name: 'Ticket Pulse Mail triage', role: 'system', technicianId: null });
@@ -1671,6 +1673,8 @@ class MailTriageService {
         snippet: r.snippet || null,
         holdReason: r.reason,
         holdReasonLabel: holdReasonLabel(r.reason),
+        // Being added to a ticket right now: no actions until it finishes (or goes back within 10 minutes).
+        ...(r.status === 'attaching' ? { filing: true } : {}),
         suggestion: s ? {
           decisionId: s.id,
           action: s.action,
@@ -1721,7 +1725,8 @@ class MailTriageService {
     const dayStart = pacificDayStart();
     const table = this._table();
     const [waiting, doneToday, settings, heldIds] = await Promise.all([
-      soft(() => prisma.mailboxHeldMessage.count({ where: { workspaceId: ws, status: 'held' } }), 0),
+      // Waiting includes mail being filed right now ('attaching'): it is not done yet.
+      soft(() => prisma.mailboxHeldMessage.count({ where: { workspaceId: ws, status: { in: QUEUE_STATUSES } } }), 0),
       soft(() => prisma.mailboxHeldMessage.count({ where: { workspaceId: ws, status: { in: RESOLVED_STATUSES }, resolvedAt: { gte: dayStart } } }), 0),
       this.getSettings(ws),
       soft(() => prisma.mailboxHeldMessage.findMany({ where: { workspaceId: ws, status: 'held' }, select: { id: true }, orderBy: { id: 'desc' }, take: 500 }), []),
@@ -1740,6 +1745,8 @@ class MailTriageService {
   /** GET /mail-review: waiting | done | log. */
   async list(workspaceId, { tab = 'waiting', limit = null, before = null, outcome = null, confidence = null, action = null } = {}) {
     const ws = Number(workspaceId);
+    // A claim that never finished (a crash mid-attach) is back in Waiting before anything is read.
+    if (typeof mailboxHoldService.resetStaleClaims === 'function') await soft(() => mailboxHoldService.resetStaleClaims({ workspaceId: ws }), 0);
     const meta = await this._meta(ws);
     if (tab === 'log') {
       const table = this._table();
@@ -1759,7 +1766,7 @@ class MailTriageService {
     const take = Math.min(Math.max(Number(limit) || 200, 1), 500);
     const where = tab === 'done'
       ? { workspaceId: ws, status: { in: RESOLVED_STATUSES }, resolvedAt: { gte: new Date(Date.now() - UNDO_DAYS * DAY) } }
-      : { workspaceId: ws, status: 'held' };
+      : { workspaceId: ws, status: { in: QUEUE_STATUSES } };
     const rows = await prisma.mailboxHeldMessage.findMany({
       where,
       orderBy: tab === 'done' ? [{ resolvedAt: 'desc' }, { id: 'desc' }] : [{ receivedAt: 'desc' }, { id: 'desc' }],

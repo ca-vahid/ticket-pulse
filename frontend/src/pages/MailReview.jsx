@@ -171,6 +171,8 @@ export default function MailReview() {
 
   /** Apply one decision: the row leaves at once and comes back, with the reason, if the server refuses. */
   const resolve = useCallback(async (item, body, ticket = null) => {
+    // A mail being filed right now takes no decision (the keys must not act on it either).
+    if (item?.filing) return;
     const rows = live.current.waitingRows || [];
     const index = rows.findIndex((r) => r.heldId === item.heldId);
     if (index < 0) return;
@@ -213,7 +215,7 @@ export default function MailReview() {
   const create = useCallback((item, requesterEmail) => resolve(item, { action: 'create', ...(requesterEmail ? { requesterEmail } : {}) }), [resolve]);
   const noTicket = useCallback((item) => resolve(item, { action: 'no_ticket' }), [resolve]);
 
-  const sureRows = useMemo(() => (waitingRows || []).filter((r) => isSureBulk(r.suggestion)), [waitingRows]);
+  const sureRows = useMemo(() => (waitingRows || []).filter((r) => !r.filing && isSureBulk(r.suggestion)), [waitingRows]);
   const bulkAccept = async () => {
     const ids = sureRows.map((r) => r.heldId);
     if (!ids.length) return;
@@ -424,6 +426,7 @@ export default function MailReview() {
           conversationBusyKey={conversationBusyKey}
           conversationErrors={conversationErrors}
           onAttachConversation={attachConversation}
+          onRefreshWaiting={() => load('waiting')}
           done={lists.done}
           log={lists.log}
           dim={dim}
