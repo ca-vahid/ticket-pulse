@@ -4,7 +4,8 @@ import AppHeader from '../components/AppHeader';
 import MobileTabBar from '../components/nav/MobileTabBar';
 import MailReviewView, { ReviewToast, TABS } from '../components/mailReview/MailReviewView';
 import MailDetailsPanel from '../components/mailReview/MailDetailsPanel';
-import { isAcceptable, isSureBulk, resultSentence } from '../components/mailReview/mailReviewText';
+import { fmtRef, isAcceptable, isSureBulk, resultSentence } from '../components/mailReview/mailReviewText';
+import { conversationResultSentence, displayOrder } from '../components/mailReview/conversationGroups';
 import { ticketsAPI } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../contexts/WorkspaceContext';
@@ -62,6 +63,9 @@ export default function MailReview() {
   const [toast, setToast] = useState(null);
   const [announce, setAnnounce] = useState('');
   const [showKeys, setShowKeys] = useState(false);
+  // "Attach all N" on one conversation (mail thread gaps, Dec 2026).
+  const [conversationBusyKey, setConversationBusyKey] = useState(null);
+  const [conversationErrors, setConversationErrors] = useState({});
   const moveFocus = useRef(null);
   const live = useRef({});
   const dim = useDelayedFlag(fetching > 0 && lists[tab].rows !== null);
@@ -122,7 +126,8 @@ export default function MailReview() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, load, currentWorkspace?.id]);
 
-  const waitingRows = lists.waiting.rows;
+  // The order the list is drawn in: one conversation's mail together (J/K follows it).
+  const waitingRows = useMemo(() => displayOrder(lists.waiting.rows), [lists.waiting.rows]);
   useEffect(() => {
     if (!waitingRows?.length) { if (focusedId !== null) setFocusedId(null); return; }
     if (!waitingRows.some((r) => r.heldId === focusedId)) setFocusedId(waitingRows[0].heldId);
@@ -229,6 +234,34 @@ export default function MailReview() {
       setLists((cur) => ({ ...cur, waiting: { rows: before, error: message(err) } }));
     } finally {
       setBulkBusy(false);
+    }
+  };
+
+  /**
+   * "Attach all N to TP-n": the conversation's rows leave at once; the server adds
+   * them oldest first, each its own decision (the toast's Undo takes them all back).
+   * On a refusal they come back with the reason over them.
+   */
+  const attachConversation = async (entry) => {
+    if (!entry?.ticket || conversationBusyKey) return;
+    const ids = entry.items.map((i) => i.heldId);
+    const before = lists.waiting.rows;
+    setConversationBusyKey(entry.key);
+    setConversationErrors((cur) => ({ ...cur, [entry.key]: undefined }));
+    setOpenForm(null);
+    setLists((cur) => ({ ...cur, waiting: { ...cur.waiting, rows: (cur.waiting.rows || []).filter((r) => !ids.includes(r.heldId)) } }));
+    try {
+      const res = await ticketsAPI.mailReviewAttachConversation(ids, entry.ticket.id);
+      const data = res?.data || {};
+      say(conversationResultSentence(data, fmtRef(entry.ticket)), { undoIds: data.attached || [] });
+      setLists((cur) => ({ ...cur, done: EMPTY_LIST }));
+      await load('waiting');
+    } catch (err) {
+      setLists((cur) => ({ ...cur, waiting: { ...cur.waiting, rows: before } }));
+      setConversationErrors((cur) => ({ ...cur, [entry.key]: message(err) }));
+      setAnnounce(`Not added: ${message(err)}`);
+    } finally {
+      setConversationBusyKey(null);
     }
   };
 
@@ -378,6 +411,9 @@ export default function MailReview() {
           isAdmin={isAdmin}
           viewerEmail={user?.email || ''}
           waiting={lists.waiting}
+          conversationBusyKey={conversationBusyKey}
+          conversationErrors={conversationErrors}
+          onAttachConversation={attachConversation}
           done={lists.done}
           log={lists.log}
           dim={dim}

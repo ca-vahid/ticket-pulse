@@ -7,6 +7,25 @@ import {
   GROUP_MIN_ROWS, KIND_TICKET_LOOKBACK_HOURS, alertKindKey, groupHeldRows, isAttentionKind, kindLabel, kindTicketFor,
 } from '../utils/heldAlertGroups.js';
 import { noteAtCount } from './ticketGrouping/rules.js';
+import { normalizeMessageId } from './emailThreadingService.js';
+import {
+  CONVERSATION_ACTOR, conversationIdOf, mailParticipants, outsidePeople, referenceIdsOf, sharedParticipants, ticketParticipants,
+} from './mailConversationService.js';
+
+/**
+ * Cascade release (mail thread gaps, Dec 2026). When a held mail is added to a
+ * ticket (or becomes one), the held mail that answers it follows: its
+ * In-Reply-To / References name the filed mail (a "reference" link), or it is
+ * in the same Outlook conversation in the same mailbox and someone on it is on
+ * the ticket (a "conversation" link). Never for these reasons, which are not
+ * replies a person wrote into the conversation:
+ */
+export const NEVER_CASCADE_REASONS = Object.freeze(['sender_burst', 'meeting_invite', 'junk_folder', 'own_mailbox_requester', 'ingest_error']);
+// A conversation link (no reference) releases only mail that was held as a reply.
+export const CONVERSATION_CASCADE_REASONS = Object.freeze(['unknown_reference', 'ambiguous_sender', 'agent_reply_no_requester']);
+export const CASCADE_MAX = 50;
+const CASCADE_ROUNDS = 10;
+const BACKFILL_GRAPH_LOOKUPS = 40;
 
 /** Per-user preference: 'off' leaves that person out of this workspace's morning digest (QA 11-12 #1). */
 export const HELD_DIGEST_PREF_KEY = 'mail.heldDigest';
@@ -660,14 +679,22 @@ class MailboxHoldService {
     return Boolean(await Promise.resolve().then(() => ingest.isOwnMailboxAddress(held.connection, from)).catch(() => false));
   }
 
-  async _resolve(id, { status, actor, ticketId = null }) {
+  /**
+   * `resolution` (cascade / backfill): { resolvedBy, decision } — resolvedBy names
+   * what released the mail (e.g. cascade_from_held_<id>), and `decision` is merged
+   * into the row's decision (decision.cascade says why).
+   */
+  async _resolve(id, { status, actor, ticketId = null, resolution = null, previousDecision = null }) {
     return prisma.mailboxHeldMessage.update({
       where: { id: Number(id) },
       data: {
         status,
-        resolvedBy: actorLabel(actor),
+        resolvedBy: resolution?.resolvedBy ? String(resolution.resolvedBy).slice(0, 255) : actorLabel(actor),
         resolvedAt: new Date(),
         resolvedTicketId: ticketId ? Number(ticketId) : null,
+        ...(resolution?.decision ? {
+          decision: { ...(previousDecision && typeof previousDecision === 'object' ? previousDecision : {}), ...resolution.decision },
+        } : {}),
       },
     });
   }
@@ -684,8 +711,15 @@ class MailboxHoldService {
    * other skipped mail is added exactly like held mail. A mail already on a
    * ticket (the same Message-ID) is never added twice.
    */
-  async attach(id, ticketId, actor, { workspaceId = null, reopen = null } = {}) {
+  async attach(id, ticketId, actor, {
+    workspaceId = null, reopen = null, cascade = true, via = 'held_reply_attach', resolution = null,
+  } = {}) {
     const held = await this._requireHeld(id, workspaceId, { allow: ATTACHABLE_STATUSES });
+    const resolveOpts = { resolution, previousDecision: held.decision };
+    // Mail thread gaps (Dec 2026): held mail that answers this one follows it (received order).
+    const releaseFollowers = async (ticket) => (cascade
+      ? this.releaseRelated(held, ticket.id, { cause: `cascade_from_held_${held.id}`, triggeredBy: actorLabel(actor) })
+      : []);
     const ticket = await prisma.ticket.findFirst({
       where: { id: Number(ticketId), workspaceId: held.workspaceId },
       include: { requester: { select: { id: true, email: true, name: true } } },
@@ -708,12 +742,13 @@ class MailboxHoldService {
       // reply, never a requester reply (no "Requester replied", no copy to the agents).
       if (await this._fromOwnMailbox(held, email, mailboxIngestService)) {
         const connection = typeof mailboxIngestService._withAliases === 'function' ? await mailboxIngestService._withAliases(held.connection) : held.connection;
-        const entry = await mailboxIngestService.ingestReply(held.connection, ticket, email, 'held_reply_attach', {
+        const entry = await mailboxIngestService.ingestReply(held.connection, ticket, email, via, {
           mailboxAgent: mailboxAuthor(connection, email),
         });
-        const updated = await this._resolve(held.id, { status: 'attached', actor, ticketId: ticket.id });
+        const updated = await this._resolve(held.id, { status: 'attached', actor, ticketId: ticket.id, ...resolveOpts });
         logger.info(`Skipped message #${held.id} (sent from ${email.from} in Outlook) attached to ${ticketDisplayRef(ticket)} as the team's reply by ${actorLabel(actor)}`);
-        return { held: presentHeld(updated), entry, ticket: { id: ticket.id, displayRef: ticketDisplayRef(ticket) } };
+        const released = await releaseFollowers(ticket);
+        return { held: presentHeld(updated), entry, ticket: { id: ticket.id, displayRef: ticketDisplayRef(ticket) }, ...(released?.length ? { released } : {}) };
       }
     }
     // The author stays right (11 Nov 2026): held mail is mostly an agent's own (possible_follow_up,
@@ -725,14 +760,342 @@ class MailboxHoldService {
       .then(async () => (await import('./agentIntakeService.js')).resolveAgentSender(held.workspaceId, email.from))
       .catch(() => null);
     // Mail review: reopen === false adds the mail to a closed ticket without reopening it.
-    const entry = await mailboxIngestService.ingestReply(held.connection, ticket, email, 'held_reply_attach', {
+    const entry = await mailboxIngestService.ingestReply(held.connection, ticket, email, via, {
       ...(agent ? { agent } : {}),
       // The ticket's history names who chose that ("Added without reopening by …").
       ...(reopen === false ? { keepClosed: true, keptClosedBy: actor?.name || actor?.email || null } : {}),
     });
-    const updated = await this._resolve(held.id, { status: 'attached', actor, ticketId: ticket.id });
+    const updated = await this._resolve(held.id, { status: 'attached', actor, ticketId: ticket.id, ...resolveOpts });
     logger.info(`Held message #${held.id} attached to ${ticketDisplayRef(ticket)} by ${actorLabel(actor)}`);
-    return { held: presentHeld(updated), entry, ticket: { id: ticket.id, displayRef: ticketDisplayRef(ticket) } };
+    const released = await releaseFollowers(ticket);
+    return { held: presentHeld(updated), entry, ticket: { id: ticket.id, displayRef: ticketDisplayRef(ticket) }, ...(released?.length ? { released } : {}) };
+  }
+
+  /** Our own addresses for a connection (every mailbox of ours when the ingest can say; else the workspace's). Never throws. */
+  async _ownAddressesFor(connection, workspaceId) {
+    const out = new Set();
+    try {
+      const { default: ingest } = await import('./mailboxIngestService.js');
+      if (connection && typeof ingest?._allOwnAddresses === 'function') {
+        const conn = typeof ingest._withAliases === 'function' ? await ingest._withAliases(connection) : connection;
+        for (const a of (await ingest._allOwnAddresses(conn)) || []) out.add(String(a).toLowerCase());
+      }
+    } catch { /* fall through to the workspace's mailboxes */ }
+    if (connection?.address) out.add(String(connection.address).toLowerCase());
+    const rows = await Promise.resolve()
+      .then(() => prisma.mailboxConnection.findMany({ where: { workspaceId: Number(workspaceId) }, select: { address: true } }))
+      .catch(() => []);
+    for (const r of Array.isArray(rows) ? rows : []) if (r?.address) out.add(String(r.address).toLowerCase());
+    return [...out];
+  }
+
+  /**
+   * Held mail linked to the given seeds: answers one of their Message-IDs, or
+   * shares one of their (mailbox, Outlook conversation) pairs. Held rows only.
+   */
+  async _heldFollowersOf(workspaceId, seeds, excludeIds = []) {
+    const mids = [...new Set(seeds.map((s) => s.messageId).filter(Boolean))];
+    const convs = seeds.filter((s) => s.conversationId && s.connectionId);
+    const or = [
+      ...mids.flatMap((mid) => [
+        { emailPayload: { path: ['inReplyTo'], string_contains: mid } },
+        { emailPayload: { path: ['references'], string_contains: mid } },
+      ]),
+      ...convs.map((c) => ({ connectionId: Number(c.connectionId), emailPayload: { path: ['conversationId'], equals: c.conversationId } })),
+    ];
+    if (!or.length) return [];
+    const rows = await prisma.mailboxHeldMessage.findMany({
+      where: {
+        workspaceId: Number(workspaceId),
+        status: 'held',
+        ...(excludeIds.length ? { id: { notIn: excludeIds } } : {}),
+        OR: or,
+      },
+      select: {
+        id: true, status: true, reason: true, connectionId: true, internetMessageId: true, receivedAt: true,
+        fromEmail: true, toEmails: true, ccEmails: true, subject: true, emailPayload: true,
+      },
+      orderBy: [{ receivedAt: 'asc' }, { id: 'asc' }],
+      take: 100,
+    });
+    return Array.isArray(rows) ? rows : [];
+  }
+
+  /**
+   * Cascade release (mail thread gaps, Dec 2026): `source` (a held row, or
+   * { workspaceId, connectionId, internetMessageId, conversationId } for mail the
+   * ingest just filed) is now on ticket `ticketId`. Every held mail of the same
+   * workspace that answers it, directly or down a chain of held replies, or
+   * shares its Outlook conversation in the same mailbox with someone on the ticket,
+   * is added there in received order through the normal attach path (thread
+   * entry, files, workflows exactly as a person's "Add to ticket"). Each row is
+   * resolved by `cause` (cascade_from_held_<id>, cascade_from_entry_<id>) with
+   * decision.cascade saying why; the ticket's history gets one row. At most
+   * CASCADE_MAX rows. Never throws; a row that fails stays held for a person.
+   * Returns [{ id, link }].
+   */
+  async releaseRelated(source, ticketId, { cause = null, triggeredBy = null, actor = CONVERSATION_ACTOR, max = CASCADE_MAX } = {}) {
+    const released = [];
+    try {
+      const workspaceId = Number(source?.workspaceId);
+      if (!workspaceId || !Number(ticketId)) return released;
+      const seedOf = (row) => {
+        const payload = row?.emailPayload && typeof row.emailPayload === 'object' ? row.emailPayload : {};
+        const rawId = String(row?.internetMessageId || payload.internetMessageId || '');
+        return {
+          id: row?.id ? Number(row.id) : null,
+          messageId: rawId.startsWith('graph:') ? null : normalizeMessageId(rawId),
+          conversationId: conversationIdOf(row?.conversationId ? row : payload),
+          connectionId: Number(row?.connectionId) || null,
+        };
+      };
+      const visited = new Set(source?.id ? [Number(source.id)] : []);
+      const picked = new Map();
+      let frontier = [seedOf(source)];
+      let people = null;
+      let own = null;
+      for (let round = 0; round < CASCADE_ROUNDS && frontier.length && picked.size < max; round += 1) {
+        const rows = await this._heldFollowersOf(workspaceId, frontier, [...visited]);
+        const next = [];
+        for (const row of rows) {
+          if (visited.has(row.id) || row.status !== 'held' || picked.size >= max) continue;
+          const payload = row.emailPayload && typeof row.emailPayload === 'object' ? row.emailPayload : {};
+          const refs = referenceIdsOf(payload);
+          const parent = frontier.find((s) => s.messageId && refs.includes(s.messageId));
+          const cid = conversationIdOf(payload);
+          const sameConversation = !parent && cid && frontier.find((s) => s.conversationId === cid && s.connectionId === Number(row.connectionId));
+          if (!parent && !sameConversation) continue;
+          if (NEVER_CASCADE_REASONS.includes(row.reason)) { visited.add(row.id); continue; }
+          let link = { kind: 'reference', fromHeldId: parent?.id ?? null };
+          if (!parent) {
+            if (!CONVERSATION_CASCADE_REASONS.includes(row.reason)) continue;
+            if (!people) people = (await ticketParticipants(workspaceId, [Number(ticketId)])).get(Number(ticketId)) || new Set();
+            if (!own) own = await this._ownAddressesFor(source?.connection || null, workspaceId);
+            const mail = { ...payload, from: payload.from || row.fromEmail, to: payload.to || row.toEmails, cc: payload.cc || row.ccEmails };
+            const shared = sharedParticipants(mailParticipants(mail), people, own);
+            // Someone on the ticket, and someone outside the team (an agents-only discussion stays held).
+            if (!shared.length || !(await outsidePeople(workspaceId, mail, own)).length) continue;
+            link = { kind: 'conversation', fromHeldId: sameConversation.id ?? null, shared: shared.slice(0, 5) };
+          }
+          visited.add(row.id);
+          picked.set(row.id, { row, link });
+          next.push(seedOf(row));
+        }
+        frontier = next;
+      }
+      if (!picked.size) return released;
+      const at = new Date().toISOString();
+      const ordered = [...picked.values()].sort((a, b) => (new Date(a.row.receivedAt || 0) - new Date(b.row.receivedAt || 0)) || a.row.id - b.row.id);
+      for (const { row, link } of ordered) {
+        try {
+          await this.attach(row.id, ticketId, actor, {
+            workspaceId,
+            cascade: false,
+            via: 'held_cascade',
+            resolution: {
+              resolvedBy: cause || `cascade_from_held_${link.fromHeldId ?? 'mail'}`,
+              decision: { cascade: { cause: cause || null, link: link.kind, fromHeldId: link.fromHeldId ?? null, ...(link.shared ? { shared: link.shared } : {}), triggeredBy: triggeredBy || null, at } },
+            },
+          });
+          released.push({ id: row.id, link: link.kind });
+        } catch (err) {
+          logger.warn(`Held #${row.id} not released to ticket ${ticketId} (${cause || 'cascade'}): ${err.message} — it stays for a person`);
+        }
+      }
+      if (released.length) {
+        logger.info(`Held mail released to ticket ${ticketId} (${cause || 'cascade'}${triggeredBy ? `, after ${triggeredBy}` : ''}): ${released.map((r) => `#${r.id} (${r.link})`).join(', ')}`);
+        await import('./ticketActivityRepository.js')
+          .then(({ default: activity }) => activity.create({
+            ticketId: Number(ticketId),
+            activityType: 'held_mail_released',
+            performedBy: actor?.name || 'Ticket Pulse',
+            performedAt: new Date(),
+            details: { source: 'mail_review', cause: cause || null, triggeredBy: triggeredBy || null, heldIds: released.map((r) => r.id), links: released },
+          }))
+          .catch((err) => logger.warn(`Held-mail release history not written for ticket ${ticketId} (non-fatal): ${err.message}`));
+      }
+    } catch (err) {
+      logger.warn(`Held-mail cascade for ticket ${ticketId} stopped (non-fatal): ${err.message}`);
+    }
+    return released;
+  }
+
+  /**
+   * One-off repair (mail thread gaps, Dec 2026): held mail that belongs to a
+   * ticket's conversation, found and (unless `dryRun`) added to it in received
+   * order. A held mail belongs when:
+   *   - its In-Reply-To / References name a message on the ticket (a thread
+   *     entry, or held mail already filed on it), or a held mail that belongs;
+   *   - it shares a (mailbox, Outlook conversation) with the ticket's mail and
+   *     someone on it is on the ticket. Entries ingested before conversation ids
+   *     were kept are looked up in the mailbox (Graph, `useGraph`), and stamped
+   *     when not a dry run; held mail that belongs adds its own conversation;
+   *   - a person named it in `heldIds` (it still needs one of the links above,
+   *     or it is added on that person's word: dry-run first and read the plan).
+   * `conversationIds` adds Outlook conversation ids a person found themselves.
+   * Returns { ticket, dryRun, plan, attached, failed, unlinked, conversations, graph }.
+   */
+  async conversationBackfill(ticketId, workspaceId, { dryRun = true, actor = null, heldIds = [], conversationIds = [], useGraph = true } = {}) {
+    const ws = Number(workspaceId);
+    const ticket = await prisma.ticket.findFirst({ where: { id: Number(ticketId), workspaceId: ws }, select: TICKET_SUMMARY_SELECT });
+    if (!ticket) throw new ValidationError('Ticket not found in this workspace');
+    if (['Deleted', 'Spam'].includes(String(ticket.status))) throw new ValidationError(`That ticket is ${String(ticket.status).toLowerCase()}`);
+    const explicit = new Set((Array.isArray(heldIds) ? heldIds : []).map(Number).filter((n) => Number.isInteger(n) && n > 0));
+    const [entries, filed, connections, held] = await Promise.all([
+      prisma.ticketThreadEntry.findMany({
+        where: { ticketId: ticket.id, emailMessageId: { not: null } },
+        select: { id: true, emailMessageId: true, source: true, rawPayload: true },
+        orderBy: { occurredAt: 'asc' },
+        take: 500,
+      }),
+      prisma.mailboxHeldMessage.findMany({
+        where: { workspaceId: ws, resolvedTicketId: ticket.id, status: { in: ['attached', 'created'] } },
+        select: { id: true, internetMessageId: true, connectionId: true, emailPayload: true },
+        take: 200,
+      }),
+      prisma.mailboxConnection.findMany({ where: { workspaceId: ws }, select: { id: true, address: true } }),
+      prisma.mailboxHeldMessage.findMany({
+        where: { workspaceId: ws, status: 'held' },
+        select: {
+          id: true, connectionId: true, internetMessageId: true, subject: true, fromEmail: true, fromName: true,
+          toEmails: true, ccEmails: true, receivedAt: true, reason: true, emailPayload: true,
+        },
+        orderBy: [{ receivedAt: 'asc' }, { id: 'asc' }],
+        take: 1000,
+      }),
+    ]);
+    const knownIds = new Set();
+    const pairs = new Map();
+    const addPair = (connectionId, conversationId, from) => {
+      const cid = String(conversationId || '').trim();
+      const conn = Number(connectionId);
+      if (!cid || !conn) return false;
+      const key = `${conn}\u0000${cid}`;
+      if (pairs.has(key)) return false;
+      pairs.set(key, { connectionId: conn, conversationId: cid, from });
+      return true;
+    };
+    for (const e of entries || []) {
+      const mid = normalizeMessageId(e.emailMessageId);
+      if (mid) knownIds.add(mid);
+      const stamp = e.rawPayload?.mailThread;
+      if (stamp) addPair(stamp.connectionId, stamp.conversationId, `entry ${e.id}`);
+    }
+    for (const f of filed || []) {
+      const mid = normalizeMessageId(f.internetMessageId);
+      if (mid) knownIds.add(mid);
+      addPair(f.connectionId, conversationIdOf(f.emailPayload || {}), `held #${f.id}`);
+    }
+    for (const cid of Array.isArray(conversationIds) ? conversationIds : []) {
+      for (const c of connections || []) addPair(c.id, cid, 'given');
+    }
+    // Entries from before conversation ids were kept: ask the mailbox (read-only).
+    const graph = { looked: 0, found: 0, stamped: 0 };
+    const stamps = [];
+    if (useGraph && (connections || []).length) {
+      const unstamped = (entries || []).filter((e) => e.source === 'email_inbound' && !e.rawPayload?.mailThread);
+      const { default: graphMailClient } = await import('../integrations/graphMailClient.js');
+      if (typeof graphMailClient?.conversationIdForInternetMessageId === 'function') {
+        for (const e of unstamped) {
+          if (graph.looked >= BACKFILL_GRAPH_LOOKUPS) break;
+          for (const c of connections) {
+            if (graph.looked >= BACKFILL_GRAPH_LOOKUPS) break;
+            graph.looked += 1;
+            const cid = await Promise.resolve()
+              .then(() => graphMailClient.conversationIdForInternetMessageId(c.address, e.emailMessageId))
+              .catch(() => null);
+            if (!cid) continue;
+            graph.found += 1;
+            addPair(c.id, cid, `mailbox ${c.address}`);
+            stamps.push({ entry: e, mailThread: { connectionId: c.id, conversationId: cid } });
+            break;
+          }
+        }
+      }
+    }
+    const people = (await ticketParticipants(ws, [ticket.id])).get(ticket.id) || new Set();
+    const own = await this._ownAddressesFor(null, ws);
+    const linked = new Map();
+    const unlinked = [];
+    for (let round = 0, changed = true; changed && round < 25; round += 1) {
+      changed = false;
+      for (const row of held || []) {
+        if (linked.has(row.id)) continue;
+        const payload = row.emailPayload && typeof row.emailPayload === 'object' ? row.emailPayload : {};
+        const named = explicit.has(row.id);
+        if (NEVER_CASCADE_REASONS.includes(row.reason) && !named) continue;
+        const ref = referenceIdsOf(payload).find((r) => knownIds.has(r));
+        const cid = conversationIdOf(payload);
+        const pair = cid ? pairs.get(`${Number(row.connectionId)}\u0000${cid}`) : null;
+        let link = null;
+        if (ref) link = { kind: 'reference', messageId: ref };
+        else if (pair) {
+          const mail = { ...payload, from: payload.from || row.fromEmail, to: payload.to || row.toEmails, cc: payload.cc || row.ccEmails };
+          const shared = sharedParticipants(mailParticipants(mail), people, own);
+          const outside = shared.length && !named ? (await outsidePeople(ws, mail, own)).length > 0 : true;
+          if ((shared.length && outside) || named) link = { kind: 'conversation', shared: shared.slice(0, 5), from: pair.from };
+          else if (!unlinked.includes(row.id)) unlinked.push(row.id);
+        } else if (named) link = { kind: 'named' };
+        if (!link) continue;
+        linked.set(row.id, { row, link });
+        const mid = normalizeMessageId(row.internetMessageId);
+        if (mid) knownIds.add(mid);
+        if (cid) addPair(row.connectionId, cid, `held #${row.id}`);
+        changed = true;
+      }
+    }
+    const ordered = [...linked.values()].sort((a, b) => (new Date(a.row.receivedAt || 0) - new Date(b.row.receivedAt || 0)) || a.row.id - b.row.id);
+    const plan = ordered.map(({ row, link }) => ({
+      heldId: row.id, receivedAt: row.receivedAt, from: row.fromEmail, fromName: row.fromName || null, subject: row.subject, reason: row.reason, link,
+    }));
+    const result = {
+      ticket: { id: ticket.id, displayRef: ticketDisplayRef(ticket), subject: ticket.subject, status: ticket.status },
+      dryRun: Boolean(dryRun),
+      plan,
+      attached: [],
+      failed: [],
+      unlinked: unlinked.filter((id) => !linked.has(id)),
+      conversations: [...pairs.values()].map((p) => ({ connectionId: p.connectionId, conversationId: `${p.conversationId.slice(0, 12)}…`, from: p.from })),
+      graph,
+    };
+    if (dryRun) return result;
+
+    const who = actor || SYSTEM_ACTOR;
+    for (const s of stamps) {
+      const rawPayload = { ...(s.entry.rawPayload && typeof s.entry.rawPayload === 'object' ? s.entry.rawPayload : {}), mailThread: s.mailThread };
+      const ok = await Promise.resolve().then(() => prisma.ticketThreadEntry.update({ where: { id: s.entry.id }, data: { rawPayload } })).then(() => true).catch(() => false);
+      if (ok) graph.stamped += 1;
+    }
+    const at = new Date().toISOString();
+    for (const { row, link } of ordered) {
+      try {
+        await this.attach(row.id, ticket.id, who, {
+          workspaceId: ws,
+          cascade: false,
+          via: 'held_backfill',
+          resolution: {
+            resolvedBy: actorLabel(who),
+            decision: { cascade: { cause: `conversation_backfill_ticket_${ticket.id}`, link: link.kind, ...(link.shared ? { shared: link.shared } : {}), triggeredBy: actorLabel(who), at } },
+          },
+        });
+        result.attached.push(row.id);
+      } catch (err) {
+        result.failed.push({ heldId: row.id, error: String(err.message).slice(0, 300) });
+      }
+    }
+    if (result.attached.length) {
+      await import('./ticketActivityRepository.js')
+        .then(({ default: activity }) => activity.create({
+          ticketId: ticket.id,
+          activityType: 'held_mail_released',
+          performedBy: who?.name || actorLabel(who),
+          performedAt: new Date(),
+          details: { source: 'conversation_backfill', cause: 'conversation_backfill', triggeredBy: actorLabel(who), heldIds: result.attached, links: plan.filter((p) => result.attached.includes(p.heldId)).map((p) => ({ id: p.heldId, link: p.link.kind })) },
+        }))
+        .catch((err) => logger.warn(`Backfill history not written for ${ticketDisplayRef(ticket)} (non-fatal): ${err.message}`));
+    }
+    logger.info(`Conversation backfill on ${ticketDisplayRef(ticket)} by ${actorLabel(who)}: ${result.attached.length} added, ${result.failed.length} failed, ${graph.stamped} entries stamped`);
+    return result;
   }
 
   /**
@@ -766,7 +1129,9 @@ class MailboxHoldService {
     });
     const updated = await this._resolve(held.id, { status: 'created', actor, ticketId: ticket?.id || null });
     logger.info(`Held message #${held.id} became ${ticket?.displayRef || ticketDisplayRef(ticket || {})} by ${actorLabel(actor)}${forcedRequester ? ` (requester ${forcedRequester})` : ''}`);
-    return { held: presentHeld(updated), ticket };
+    // Mail thread gaps (Dec 2026): the held replies to it follow onto the new ticket.
+    const released = ticket?.id ? await this.releaseRelated(held, ticket.id, { cause: `cascade_from_held_${held.id}`, triggeredBy: actorLabel(actor) }) : [];
+    return { held: presentHeld(updated), ticket, ...(released?.length ? { released } : {}) };
   }
 
   async discard(id, actor, { workspaceId = null } = {}) {

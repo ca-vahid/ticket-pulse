@@ -14,6 +14,7 @@ import { pacificMonthStart } from './teamsAssistantSettings.js';
 import { getMailboxAliases } from './mailboxAliasService.js';
 import { followUpSubjectKey } from './followUpCandidateService.js';
 import { dashedReferences, projectNumbers } from '../utils/subjectIdentity.js';
+import { groupHeldConversations, groupTicketId } from '../utils/heldConversationGroups.js';
 
 /**
  * Mail triage: an AI reviewer for held e-mail (plans/MAIL_TRIAGE_PLAN.md, Part 2).
@@ -1214,14 +1215,15 @@ class MailTriageService {
    * and never fires "requester replied", so for it the status change is the
    * only thing that reopens.
    */
-  async _apply(held, { action, ticketId = null, reopen = null, requesterEmail = null, fallback = null }, actor) {
+  async _apply(held, { action, ticketId = null, reopen = null, requesterEmail = null, fallback = null, cascade = true }, actor) {
     const workspaceId = held.workspaceId;
     if (action === 'attach') {
       const before = await prisma.ticket.findFirst({ where: { id: Number(ticketId), workspaceId }, select: { id: true, workspaceId: true, status: true, origin: true, nativeNumber: true, freshserviceTicketId: true } });
       if (!before) throw new ValidationError('That ticket is not in this workspace');
       const closedBefore = TERMINAL_BASES.includes((await this._bases(workspaceId, [before.status])).get(before.status));
       const explicit = closedBefore && (reopen === true || reopen === false) ? reopen : null;
-      const result = await mailboxHoldService.attach(held.id, before.id, actor, { workspaceId, reopen: explicit });
+      // cascade: false only for "Attach all" (each mail gets its own decision, so each can be undone).
+      const result = await mailboxHoldService.attach(held.id, before.id, actor, { workspaceId, reopen: explicit, ...(cascade === false ? { cascade: false } : {}) });
       let reopened = false;
       if (closedBefore && explicit === true) {
         // A requester's mail may already have reopened it (the workspace's own rule). An agent's own
@@ -1318,7 +1320,10 @@ class MailTriageService {
     // Accepting the suggestion as it is takes its reopen answer; otherwise the person's, else the ordinary reply path.
     const reopen = typeof input.reopen === 'boolean' ? input.reopen : (sameTicket ? suggestion.reopen === true : null);
 
-    const applied = await this._apply(held, { action, ticketId, reopen, requesterEmail: requesterEmail || (suggestion?.action === 'create' && action === 'create' && input.requesterEmail === undefined ? suggestion.requesterEmail : null) }, actor);
+    const applied = await this._apply(held, {
+      action, ticketId, reopen, requesterEmail: requesterEmail || (suggestion?.action === 'create' && action === 'create' && input.requesterEmail === undefined ? suggestion.requesterEmail : null),
+      ...(input.cascade === false ? { cascade: false } : {}),
+    }, actor);
     const stamp = { finalAction: action, finalTicketId: applied.ticketId, decidedBy: String(actor?.email || actor?.name || 'unknown').slice(0, 255), decidedAt: new Date(), undo: applied.undo };
     if (suggestion) {
       let same = suggestion.action === action;
@@ -1365,6 +1370,47 @@ class MailTriageService {
       }
     }
     return { accepted, skipped };
+  }
+
+  /**
+   * "Attach all N to TP-n" (mail thread gaps, Dec 2026): one conversation's held
+   * mail added to one ticket, oldest first, each as its own Mail review decision
+   * (so each can be undone), then anything else that answers them follows as
+   * after any attach. Returns { attached, released, skipped, ticketId }.
+   */
+  async attachConversation(workspaceId, heldIds, ticketId, actor, { reopen = undefined } = {}) {
+    const ws = Number(workspaceId);
+    const ids = [...new Set((Array.isArray(heldIds) ? heldIds : []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    if (!ids.length) throw new ValidationError('Pick the e-mails to add');
+    if (ids.length > BULK_MAX) throw new ValidationError(`At most ${BULK_MAX} e-mails at a time`);
+    if (!Number.isInteger(Number(ticketId)) || Number(ticketId) <= 0) throw new ValidationError('Pick the ticket to add these e-mails to');
+    const rows = await prisma.mailboxHeldMessage.findMany({
+      where: { id: { in: ids }, workspaceId: ws },
+      select: { id: true, status: true, receivedAt: true },
+      orderBy: [{ receivedAt: 'asc' }, { id: 'asc' }],
+    });
+    const attached = [];
+    const skipped = [];
+    for (const heldId of ids.filter((id) => !rows.some((r) => r.id === id))) skipped.push({ heldId, reason: 'This e-mail was not found' });
+    for (const row of rows) {
+      if (row.status !== 'held') { skipped.push({ heldId: row.id, reason: `Already ${row.status}` }); continue; }
+      try {
+        await this.resolve(ws, row.id, { action: 'attach', ticketId: Number(ticketId), ...(typeof reopen === 'boolean' ? { reopen } : {}), cascade: false }, actor);
+        attached.push(row.id);
+      } catch (err) {
+        skipped.push({ heldId: row.id, reason: clip(err.message, 200) });
+      }
+    }
+    const released = [];
+    if (attached.length) {
+      const done = await soft(() => prisma.mailboxHeldMessage.findMany({ where: { id: { in: attached }, workspaceId: ws }, include: { connection: true } }), []);
+      for (const row of done || []) {
+        const more = await soft(() => mailboxHoldService.releaseRelated(row, Number(ticketId), { cause: `cascade_from_held_${row.id}`, triggeredBy: String(actor?.email || actor?.name || 'unknown') }), []);
+        released.push(...(more || []).map((r) => r.id));
+      }
+    }
+    logger.info(`Mail review: ${attached.length} held e-mail(s) of one conversation added to ticket ${ticketId} by ${actor?.email || 'unknown'}${released.length ? `, ${released.length} more followed` : ''}${skipped.length ? `, ${skipped.length} skipped` : ''}`);
+    return { ticketId: Number(ticketId), attached, released, skipped };
   }
 
   /** Why a suggestion is not for "accept all" (null = it is). */
@@ -1600,7 +1646,10 @@ class MailTriageService {
         resolution: resolved ? {
           status: r.status,
           ticket: rTicket ? { id: rTicket.id, ref: ticketDisplayRef(rTicket), subject: rTicket.subject } : null,
-          by: decider?.outcome === 'applied' ? 'Mail triage' : (nameOf.get(lc(r.resolvedBy)) || r.resolvedBy || null),
+          // Mail that followed another one onto the ticket (mail thread gaps, Dec 2026) is named as such.
+          by: decider?.outcome === 'applied' ? 'Mail triage'
+            : /^cascade_from_/.test(String(r.resolvedBy || '')) ? 'Ticket Pulse (same conversation)'
+              : (nameOf.get(lc(r.resolvedBy)) || r.resolvedBy || null),
           at: r.resolvedAt || null,
           via: decider?.outcome === 'applied' ? 'ai' : 'person',
           undoable,
@@ -1674,7 +1723,51 @@ class MailTriageService {
       select: HELD_LIST_SELECT,
     });
     const decisions = await this._decisionsByHeld(ws, rows.map((r) => r.id));
-    return { data: await this._items(ws, rows, decisions), meta };
+    const items = await this._items(ws, rows, decisions);
+    return { data: tab === 'waiting' ? await this._withConversations(ws, items) : items, meta };
+  }
+
+  /**
+   * Mail thread gaps (Dec 2026): each waiting item in a conversation of two or
+   * more held mails gets `conversation: { key, ids (oldest first), size, ticket }`
+   * — `ticket` is where Mail review offers "Attach all N" (the best guess most of
+   * them share, else the AI's most suggested ticket). Read with one SQL query
+   * that takes only the three header fields out of the stored mail. Never throws.
+   */
+  async _withConversations(workspaceId, items) {
+    if (!Array.isArray(items) || items.length < 2) return items;
+    const ids = items.map((i) => i.heldId);
+    const facts = await soft(() => prisma.$queryRaw`
+      SELECT id, connection_id AS "connectionId", internet_message_id AS "internetMessageId",
+             best_guess_ticket_id AS "bestGuessTicketId", received_at AS "receivedAt",
+             email_payload->>'conversationId' AS "conversationId",
+             email_payload->>'inReplyTo' AS "inReplyTo",
+             email_payload->>'references' AS "references"
+      FROM mailbox_held_messages
+      WHERE workspace_id = ${Number(workspaceId)} AND id = ANY(${ids})`, []);
+    if (!Array.isArray(facts) || !facts.length) return items;
+    const groups = groupHeldConversations(facts.map((f) => ({ ...f, id: Number(f.id), connectionId: Number(f.connectionId) })));
+    if (!groups.size) return items;
+    const byId = new Map(facts.map((f) => [Number(f.id), f]));
+    const itemById = new Map(items.map((i) => [i.heldId, i]));
+    const ticketFor = new Map();
+    for (const group of new Set(groups.values())) {
+      ticketFor.set(group.key, groupTicketId(group.ids.map((id) => ({
+        id,
+        receivedAt: byId.get(id)?.receivedAt,
+        bestGuessTicketId: byId.get(id)?.bestGuessTicketId,
+        suggestedTicketId: itemById.get(id)?.suggestion?.action === 'attach' ? itemById.get(id)?.suggestion?.ticket?.id : null,
+      }))));
+    }
+    const ticketIds = [...new Set([...ticketFor.values()].filter(Boolean))];
+    const tickets = ticketIds.length ? await soft(() => prisma.ticket.findMany({ where: { id: { in: ticketIds }, workspaceId: Number(workspaceId), status: { notIn: ['Deleted', 'Spam'] } }, select: TICKET_SELECT }), []) : [];
+    const bases = await this._bases(Number(workspaceId), (tickets || []).map((t) => t.status));
+    const briefs = new Map((tickets || []).map((t) => [t.id, this._ticketBrief(t, bases.get(t.status))]));
+    return items.map((item) => {
+      const group = groups.get(item.heldId);
+      if (!group) return item;
+      return { ...item, conversation: { key: group.key, ids: group.ids, size: group.size, ticket: briefs.get(ticketFor.get(group.key)) || null } };
+    });
   }
 
   /**

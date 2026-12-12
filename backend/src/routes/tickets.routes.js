@@ -947,6 +947,34 @@ router.post('/mailboxes/held/bulk', requireTicketingStaff, asyncHandler(async (r
   res.json({ success: true, data: result });
 }));
 
+// Mail thread gaps (Dec 2026), one-off repair: held mail that belongs to a ticket's
+// conversation (it answers the ticket's mail or held mail that does, or it shares the
+// ticket's Outlook conversation with someone on the ticket), added in received order.
+// Admin. { ticketId | ticketRef: 'TP-1234', dryRun = true, heldIds?, conversationIds?, useGraph = true }.
+// A dry run (the default) only reads; send dryRun: false to add what the plan lists.
+router.post('/mailboxes/held/conversation-backfill', requireTicketingAdmin, asyncHandler(async (req, res) => {
+  const body = req.body || {};
+  let ticketId = Number(body.ticketId);
+  if (!Number.isInteger(ticketId) || ticketId <= 0) {
+    const ref = String(body.ticketRef || '').trim().match(/^TP-(\d+)$/i);
+    if (ref) {
+      const found = await prisma.ticket.findFirst({ where: { workspaceId: req.workspaceId, origin: 'ticketpulse', nativeNumber: Number(ref[1]) }, select: { id: true } });
+      ticketId = found?.id || NaN;
+    }
+  }
+  if (!Number.isInteger(ticketId) || ticketId <= 0) throw new ValidationError('ticketId (or ticketRef like TP-1234) is required');
+  const list = (v) => (Array.isArray(v) ? v : []);
+  const { default: mailboxHoldService } = await import('../services/mailboxHoldService.js');
+  const data = await mailboxHoldService.conversationBackfill(ticketId, req.workspaceId, {
+    dryRun: body.dryRun !== false,
+    actor: req.ticketActor,
+    heldIds: list(body.heldIds).map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 200),
+    conversationIds: list(body.conversationIds).map((v) => String(v || '').trim()).filter(Boolean).slice(0, 20),
+    useGraph: body.useGraph !== false,
+  });
+  res.json({ success: true, data });
+}));
+
 // Repeat alerts in a burst: off | shadow (default) | on. Reading is staff, changing is admin.
 router.get('/mailboxes/burst-grouping', requireTicketingStaff, asyncHandler(async (req, res) => {
   const { default: mailboxHoldService } = await import('../services/mailboxHoldService.js');
@@ -1035,6 +1063,17 @@ router.get('/mail-review/ticket-search', requireTicketingStaff, asyncHandler(asy
 
 router.post('/mail-review/bulk-accept', requireTicketingStaff, asyncHandler(async (req, res) => {
   res.json({ success: true, data: await (await mailTriage()).bulkAccept(req.workspaceId, req.body?.heldIds, req.ticketActor) });
+}));
+
+// Mail thread gaps (Dec 2026): "Attach all N to TP-n" for one conversation's held mail.
+router.post('/mail-review/conversation-attach', requireTicketingStaff, asyncHandler(async (req, res) => {
+  const body = req.body || {};
+  res.json({
+    success: true,
+    data: await (await mailTriage()).attachConversation(req.workspaceId, body.heldIds, Number(body.ticketId), req.ticketActor, {
+      ...(typeof body.reopen === 'boolean' ? { reopen: body.reopen } : {}),
+    }),
+  });
 }));
 
 router.get('/mail-review/:heldId', requireTicketingStaff, asyncHandler(async (req, res) => {

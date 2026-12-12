@@ -875,8 +875,9 @@ describe('judging a held mail', () => {
   test('the narrow switch: reopen false reaches the reply ingest as keepClosed, which fires no "requester replied" event', () => {
     const hold = readFileSync(new URL('../src/services/mailboxHoldService.js', import.meta.url), 'utf8');
     const ingest = readFileSync(new URL('../src/services/mailboxIngestService.js', import.meta.url), 'utf8');
-    expect(hold).toMatch(/async attach\(id, ticketId, actor, \{ workspaceId = null, reopen = null \} = \{\}\)/);
-    expect(hold).toMatch(/'held_reply_attach', \{\s*\.\.\.\(agent \? \{ agent \} : \{\}\),[\s\S]{0,200}\.\.\.\(reopen === false \? \{ keepClosed: true, keptClosedBy: [^}]+\} : \{\}\),\s*\}\)/);
+    // Mail thread gaps (Dec 2026): attach also takes cascade / via / resolution; `via` defaults to 'held_reply_attach'.
+    expect(hold).toMatch(/async attach\(id, ticketId, actor, \{\s*workspaceId = null, reopen = null, cascade = true, via = 'held_reply_attach', resolution = null,\s*\} = \{\}\)/);
+    expect(hold).toMatch(/ingestReply\(held\.connection, ticket, email, via, \{\s*\.\.\.\(agent \? \{ agent \} : \{\}\),[\s\S]{0,200}\.\.\.\(reopen === false \? \{ keepClosed: true, keptClosedBy: [^}]+\} : \{\}\),\s*\}\)/);
     // MEGA 11-14 (A1): only Mail review's choice keeps a closed ticket closed; a workflow-mail match no longer does.
     expect(ingest).toMatch(/const keepClosed = addQuietly === true && closedOnArrival;/);
     expect(ingest).toMatch(/if \(requesterSide\) \{\s*if \(keepClosed\) \{[\s\S]{0,900}\} else \{[\s\S]{0,300}emitTicketEvent\('ticket\.reply_received'/);
@@ -1944,5 +1945,63 @@ describe('follow-up holds (22 Nov 2026): new tickets at "likely", and the fallba
       const forward = await svc.findCandidates(held({ subject: 'FW: Payment notice 2-756-67291', fromEmail: 'priya.nair@example.org', emailPayload: { bodyText: 'Forwarding the notice.' } }), { semantic: false });
       expect(forward.candidates.find((c) => c.ticket.id === invoice.id)).toMatchObject({ hard: true, strong: true, sources: expect.arrayContaining(['reference']) });
     });
+  });
+});
+
+describe('one conversation of held mail (mail thread gaps, Dec 2026)', () => {
+  const CONV = 'AAQkConversation-Northwind';
+  function conversation(t) {
+    const base = { fromEmail: 'dana.lee@northwind.example', subject: 'Re: [ext] *** Re: Incident follow-up', reason: 'unknown_reference', bestGuessTicketId: t?.id ?? null };
+    const a = held({ ...base, fromEmail: 'priya.nair@example.org', reason: 'ambiguous_sender', internetMessageId: '<owa-1@example.org>', receivedAt: ago(0.4), emailPayload: { conversationId: CONV } });
+    const b = held({ ...base, internetMessageId: '<v-1@northwind.example>', receivedAt: ago(0.3), emailPayload: { conversationId: CONV, inReplyTo: '<owa-1@example.org>' } });
+    const c = held({ ...base, internetMessageId: '<v-2@northwind.example>', receivedAt: ago(0.2), emailPayload: { inReplyTo: '<v-1@northwind.example>', references: '<owa-1@example.org> <v-1@northwind.example>' } });
+    const other = held({ subject: 'Something else', receivedAt: ago(0.1), emailPayload: { conversationId: 'another' } });
+    return { a, b, c, other };
+  }
+  const facts = () => db.mailboxHeldMessage.map((h) => ({
+    id: h.id, connectionId: h.connectionId, internetMessageId: h.internetMessageId, bestGuessTicketId: h.bestGuessTicketId, receivedAt: h.receivedAt,
+    conversationId: h.emailPayload?.conversationId ?? null, inReplyTo: h.emailPayload?.inReplyTo ?? null, references: h.emailPayload?.references ?? null,
+  }));
+
+  test('Waiting groups them, oldest first, with the ticket to add them all to', async () => {
+    const t = ticket({ origin: 'ticketpulse', nativeNumber: 4100, freshserviceTicketId: null, subject: 'RE: Incident follow-up' });
+    const { a, b, c, other } = conversation(t);
+    prismaMock.$queryRaw = jest.fn(async () => facts());
+    const { data } = await svc.list(WS, { tab: 'waiting' });
+    const byId = new Map(data.map((i) => [i.heldId, i]));
+    expect(byId.get(a.id).conversation).toMatchObject({ ids: [a.id, b.id, c.id], size: 3, ticket: { id: t.id, ref: 'TP-4100' } });
+    expect(byId.get(c.id).conversation.key).toBe(byId.get(a.id).conversation.key);
+    expect(byId.get(other.id).conversation).toBeUndefined();
+    delete prismaMock.$queryRaw;
+  });
+
+  test('without the header read the list is the same as before', async () => {
+    const t = ticket({ subject: 'RE: Incident follow-up' });
+    conversation(t);
+    const { data } = await svc.list(WS, { tab: 'waiting' });
+    expect(data.every((i) => i.conversation === undefined)).toBe(true);
+  });
+
+  test('"Attach all" adds each one oldest first as its own decision (undo works per mail), then lets followers follow', async () => {
+    const t = ticket({ origin: 'ticketpulse', nativeNumber: 4100, freshserviceTicketId: null, subject: 'RE: Incident follow-up' });
+    const { a, b, c } = conversation(t);
+    holdMock.releaseRelated = jest.fn(async () => []);
+    const out = await svc.attachConversation(WS, [c.id, a.id, b.id], t.id, AGENT);
+    expect(out).toMatchObject({ ticketId: t.id, attached: [a.id, b.id, c.id], skipped: [] });
+    expect(holdMock.attach.mock.calls.map((call) => call[0])).toEqual([a.id, b.id, c.id]);
+    for (const call of holdMock.attach.mock.calls) expect(call[3]).toMatchObject({ workspaceId: WS, cascade: false });
+    expect(db.mailTriageDecision.filter((d) => d.outcome === 'manual').map((d) => d.heldMessageId).sort()).toEqual([a.id, b.id, c.id].sort());
+    expect(holdMock.releaseRelated).toHaveBeenCalledTimes(3);
+    // An already decided mail is skipped with the reason, never added twice.
+    const again = await svc.attachConversation(WS, [a.id], t.id, AGENT);
+    expect(again).toMatchObject({ attached: [], skipped: [{ heldId: a.id, reason: 'Already attached' }] });
+    delete holdMock.releaseRelated;
+  });
+
+  test('mail that followed another one is named as such on Done', async () => {
+    const t = ticket({ subject: 'RE: Incident follow-up' });
+    held({ status: 'attached', resolvedTicketId: t.id, resolvedAt: new Date(), resolvedBy: 'cascade_from_held_41' });
+    const { data } = await svc.list(WS, { tab: 'done' });
+    expect(data[0].resolution.by).toBe('Ticket Pulse (same conversation)');
   });
 });

@@ -238,3 +238,26 @@ describe('mailbox connection routes (RL-2 / RL-4 / RL-7)', () => {
     expect(res.body.data).toMatchObject({ canRead: true, canSend: false, canThread: false, roles: ['Mail.Read'] });
   });
 });
+
+describe('POST /api/tickets/mailboxes/held/conversation-backfill (mail thread gaps, Dec 2026)', () => {
+  beforeEach(() => {
+    holdMock.conversationBackfill = jest.fn(async (ticketId, ws, opts) => ({ ticket: { id: ticketId }, dryRun: opts.dryRun, plan: [] }));
+  });
+  afterEach(() => { delete holdMock.conversationBackfill; });
+
+  test('admins only; a dry run unless dryRun is false; a TP reference finds the ticket', async () => {
+    await request(asAgent()).post('/api/tickets/mailboxes/held/conversation-backfill').send({ ticketId: 500 }).expect(403);
+    expect(holdMock.conversationBackfill).not.toHaveBeenCalled();
+
+    const dry = await request(buildApp(ADMIN)).post('/api/tickets/mailboxes/held/conversation-backfill').send({ ticketId: 500, heldIds: [41, 'x', 42] }).expect(200);
+    expect(dry.body.data.dryRun).toBe(true);
+    expect(holdMock.conversationBackfill).toHaveBeenLastCalledWith(500, 7, expect.objectContaining({ dryRun: true, heldIds: [41, 42], useGraph: true }));
+
+    prismaMock.ticket.findFirst.mockResolvedValueOnce({ id: 512 });
+    await request(buildApp(ADMIN)).post('/api/tickets/mailboxes/held/conversation-backfill').send({ ticketRef: 'TP-4100', dryRun: false }).expect(200);
+    expect(prismaMock.ticket.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { workspaceId: 7, origin: 'ticketpulse', nativeNumber: 4100 } }));
+    expect(holdMock.conversationBackfill).toHaveBeenLastCalledWith(512, 7, expect.objectContaining({ dryRun: false }));
+
+    await request(buildApp(ADMIN)).post('/api/tickets/mailboxes/held/conversation-backfill').send({}).expect(400);
+  });
+});

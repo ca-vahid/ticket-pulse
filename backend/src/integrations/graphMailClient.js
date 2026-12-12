@@ -691,6 +691,30 @@ class GraphMailClient {
   }
 
   /**
+   * The Outlook conversation id of a message in a mailbox, by its RFC
+   * Message-ID (mail thread gaps, Dec 2026: the one-off backfill looks up
+   * entries ingested before conversation ids were kept). Read-only. Null when
+   * the message is not there or the lookup fails.
+   */
+  async conversationIdForInternetMessageId(mailbox, internetMessageId) {
+    const id = String(internetMessageId || '').trim();
+    if (!id || !mailbox) return null;
+    try {
+      const client = this._getClient();
+      const response = await client
+        .api(`/users/${mailbox}/messages`)
+        .filter(`internetMessageId eq '${id.replace(/'/g, "''")}'`)
+        .select('id,conversationId')
+        .top(1)
+        .get();
+      return response?.value?.[0]?.conversationId || null;
+    } catch (error) {
+      logger.debug('Graph API: conversation id lookup failed', { mailbox, internetMessageId: id, error: error.message });
+      return null;
+    }
+  }
+
+  /**
    * Inbox delta round: follows @odata.nextLink pages until @odata.deltaLink.
    * `deltaLink` null = bootstrap round, filtered to receivedDateTime ge
    * `since` (the ONLY $filter delta supports; it must be on the initial

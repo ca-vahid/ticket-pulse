@@ -182,6 +182,7 @@ function NewTicketForm({ initial, busy, onCreate, onCancel }) {
 
 export default function WaitingRow({
   item, mode = 'off', focused = false, error = null, openForm = null, detail = null, detailError = null, viewerEmail = '',
+  inConversation = false,
   onFocus, onAccept, onOpenForm, onPick, onCreate, onNoTicket, onDetails,
 }) {
   const s = item.suggestion;
@@ -213,7 +214,8 @@ export default function WaitingRow({
       aria-current={focused ? 'true' : undefined}
       aria-label={`${sender}: ${item.subject || '(no subject)'}`}
       onFocus={() => onFocus?.(item)}
-      className={`relative border-t border-border/70 px-4 py-3 outline-none first:border-t-0 hover:bg-muted/40 focus-visible:bg-muted/40 ${focused ? 'shadow-[inset_2px_0_0_hsl(var(--primary))]' : ''}`}
+      data-in-conversation={inConversation || undefined}
+      className={`relative border-t border-border/70 py-3 pr-4 outline-none first:border-t-0 hover:bg-muted/40 focus-visible:bg-muted/40 ${inConversation ? 'pl-8 before:absolute before:bottom-0 before:left-[1.4rem] before:top-0 before:w-px before:bg-border' : 'pl-4'} ${focused ? 'shadow-[inset_2px_0_0_hsl(var(--primary))]' : ''}`}
     >
       {/* One table row: who wrote · the e-mail · what the AI suggests, with the buttons under it · when.
           Phones stack the same cells: sender and time, the e-mail, then the suggestion. */}
