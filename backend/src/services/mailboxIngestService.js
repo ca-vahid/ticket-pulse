@@ -33,7 +33,7 @@ import { wasRecentlySent } from '../utils/recentSentMessageIds.js';
 import { intakeMailboxRecord } from './intakeMailboxService.js';
 import { fsGate, isFreshServiceOff } from './fsModeService.js';
 import {
-  CONVERSATION_ACTOR, conversationIdOf, mailParticipants, mailThreadPayload, sharedParticipants, threadCandidates,
+  CONVERSATION_ACTOR, conversationIdOf, mailParticipants, mailThreadPayload, outsidePeople, sharedParticipants, threadCandidates,
   ticketCustomers, ticketsInConversation, ticketsOfFiledParents,
 } from './mailConversationService.js';
 import { isDistinctiveSubject, normalizeThreadSubject } from '../utils/threadSubject.js';
@@ -611,6 +611,8 @@ class MailboxIngestService {
           logger.warn(`Mailbox poll failed for ${connection.address} (non-fatal): ${err.message}`);
         });
       }
+      // Cascades carried over from the last poll (the per-poll cap) run now (review N2).
+      if (this._pendingReleases?.length && !this._batchDepth) await this._flushReleases();
       // Held mail whose "Add to ticket" died half-way (a crash, a restart) goes back
       // to the queue after 10 minutes (mail thread gaps review, Dec 2026). Once a minute at most.
       if (!this._lastClaimReset || now - this._lastClaimReset >= 60 * 1000) {
@@ -1709,9 +1711,16 @@ class MailboxIngestService {
       const people = mailParticipants(email);
       const customers = await ticketCustomers(workspaceId, found.map((f) => f.ticket.id), own);
       const subject = normalizeThreadSubject(email.subject);
+      // Review N1 (12 Dec 2026): the person in common must be outside the team. A ticket a
+      // technician raised for themselves has an agent as requester; two agents replying to
+      // each other in that conversation are an internal discussion, never a public reply.
+      // Agents-only mail is HELD (not filed as a private note: at intake nobody has looked
+      // at it, and a held row lets a person decide; the cascade's privateNote is for mail
+      // that answers a filed message by reference).
+      const outside = new Set(await outsidePeople(workspaceId, email, own));
       const scored = found.map((f) => ({
         ...f,
-        shared: sharedParticipants(people, customers.get(f.ticket.id) || new Set(), own),
+        shared: sharedParticipants(people, customers.get(f.ticket.id) || new Set(), own).filter((a) => outside.has(a)),
         sameSubject: isDistinctiveSubject(subject) && normalizeThreadSubject(f.ticket.subject) === subject,
       }));
       if (scored.length > 1) {
@@ -1771,28 +1780,40 @@ class MailboxIngestService {
     }
   }
 
-  /** Run the waiting cascades, at most `cap` held mails in all; the rest wait for a person or the next filing. Never throws. */
+  /**
+   * Run the waiting cascades, at most `cap` held mails in all. Review N2 (12 Dec
+   * 2026): nothing is dropped. A job the budget did not reach stays in the queue,
+   * and a job cut short goes back with the mail it already released as extra
+   * starting points (so a chain continues where it stopped); the mailbox tick
+   * runs the queue again on the next poll. Never throws.
+   */
   async _flushReleases({ cap = RELEASE_CAP_PER_FLUSH } = {}) {
     const jobs = this._pendingReleases || [];
     this._pendingReleases = [];
     if (!jobs.length) return [];
     const released = [];
+    const carry = [];
     try {
       const { default: holdService } = await import('./mailboxHoldService.js');
       if (typeof holdService?.releaseRelated !== 'function') return released;
       let budget = cap;
-      for (const [i, job] of jobs.entries()) {
-        if (budget <= 0) {
-          logger.info(`Mailbox ingest: cascade cap (${cap}) reached; ${jobs.length - i} more release(s) wait for a person or the next filing`);
-          break;
+      for (const job of jobs) {
+        if (budget <= 0) { carry.push(job); continue; }
+        const got = (await holdService.releaseRelated(job.source, job.ticketId, { ...job.opts, max: budget }).catch(() => [])) || [];
+        budget -= got.length;
+        released.push(...got);
+        if (got.length && budget <= 0) {
+          // Possibly cut short: try again next poll from where it stopped (a finished job finds nothing).
+          carry.push({ ...job, opts: { ...job.opts, extraSeeds: [...(job.opts.extraSeeds || []), ...got.map((r) => r.seed).filter(Boolean)] } });
+          logger.info(`Mailbox ingest: cascade for ticket ${job.ticketId} cut short at the cap (${cap}); it continues on the next poll`);
         }
-        const got = await holdService.releaseRelated(job.source, job.ticketId, { ...job.opts, max: budget }).catch(() => []);
-        budget -= (got || []).length;
-        released.push(...(got || []));
       }
+      if (carry.length) logger.info(`Mailbox ingest: ${carry.length} held-mail release(s) carried over to the next poll (cap ${cap})`);
     } catch (err) {
       logger.warn(`Mailbox ingest: held follow-ups not released (non-fatal): ${err.message}`);
     }
+    // Anything queued while this ran stays too.
+    this._pendingReleases = [...carry, ...(this._pendingReleases || [])];
     return released;
   }
 
@@ -3069,6 +3090,15 @@ class MailboxIngestService {
   async emitCascadeReply(ticket, entry, email, { via = 'held_cascade', releasedEntryIds = [] } = {}) {
     if (!ticket?.id || !entry?.id) return false;
     try {
+      // Review N4: the same facts a header match gives its "Requester replied": does the
+      // mail answer a workflow e-mail (In-Reply-To / References), and the hand-over in
+      // effect while the ticket is closed (the followers were added quietly, so the ticket
+      // is still as it was when they arrived).
+      const wfMail = await this._workflowMailInThread(ticket.workspaceId, email || {});
+      const closed = await this._isClosedOrResolved(ticket).catch(() => false);
+      const handOverAtArrival = closed && String(ticket.handedOverTo || '').trim()
+        ? { to: String(ticket.handedOverTo).trim(), by: ticket.handedOverBy || null, at: ticket.handedOverAt ? new Date(ticket.handedOverAt).toISOString() : null }
+        : null;
       const { default: lifecycle } = await import('./ticketLifecycleNotificationService.js');
       await lifecycle.emitTicketEvent('ticket.reply_received', ticket.id, {
         source: 'email_inbound',
@@ -3077,10 +3107,13 @@ class MailboxIngestService {
           entryId: entry.id,
           from: email?.from || entry.actorEmail || null,
           ...(email?.fromName ? { fromName: email.fromName } : {}),
+          ...(email?.onBehalfOf?.email ? { onBehalfOf: email.onBehalfOf.email } : {}),
           via,
           cascade: true,
           releasedEntryIds: [...new Set((releasedEntryIds || []).filter(Boolean))],
-          replyToWorkflowEmail: false,
+          replyToWorkflowEmail: Boolean(wfMail),
+          ...(wfMail?.name ? { replyToWorkflow: wfMail.name } : {}),
+          ...(handOverAtArrival ? { handOverAtArrival } : {}),
         },
       });
     } catch (err) {

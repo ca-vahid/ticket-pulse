@@ -150,6 +150,7 @@ beforeEach(() => {
   invalidateOwnMailboxCache();
   invalidateAliasCache();
   ingest._heldMessageIds.clear();
+  ingest._pendingReleases = [];
   tickets = [TICKET];
   heldRows = [];
   conversationEntries = [];
@@ -655,5 +656,75 @@ describe('review fixes (12 Dec 2026)', () => {
     const result = await holdService.conversationBackfill(500, 2, { dryRun: false, actor, reopen: true });
     expect(result.attached).toEqual([41, 42, 43, 44]);
     expect(replyEvents()).toHaveLength(1);
+  });
+});
+describe('round 4 (12 Dec 2026)', () => {
+  const SELF = { ...TICKET, id: 502, nativeNumber: 4102, requesterId: 9, requester: { id: 9, email: ALEX, name: 'Alex Kim' }, ccEmails: [], toEmails: [] };
+
+  test('N1: a technician\u2019s own ticket: two agents replying in the conversation are held, never a public reply', async () => {
+    tickets = [SELF];
+    conversationEntries = [{ ticketId: 502, occurredAt: new Date(Date.now() - 86400000) }];
+    const spy = jest.spyOn(ingest, 'ingestReply');
+    const outcome = await ingest.ingestSingleMessage(connection, owaReply({ to: [ALEX], cc: [MAILBOX], internetMessageId: '<agents-only@ourco.example>', bodyHtml: '<p>I can take this one.</p>' }));
+    expect(outcome).toBe('held');
+    expect(spy).not.toHaveBeenCalled();
+    expect(created()).toEqual([]);
+    spy.mockRestore();
+  });
+
+  test('N1: nor does such a mail follow a cascade by conversation', async () => {
+    tickets = [SELF];
+    heldRows = [
+      chain()[0],
+      heldRow({ id: 49, reason: 'agent_reply_no_requester', fromEmail: PRIYA, toEmails: [ALEX], ccEmails: [MAILBOX], subject: 'Re: Incident follow-up', internetMessageId: '<agents-2@ourco.example>', receivedAt: T(20) }),
+    ];
+    const result = await holdService.attach(41, 502, actor, { workspaceId: 2 });
+    expect(result.released).toBeUndefined();
+    expect(heldRows[1].status).toBe('held');
+  });
+
+  test('N2: 12 followers with a cap of 10: 10 now, the other 2 on the next poll', async () => {
+    heldRows = Array.from({ length: 12 }, (_, i) => heldRow({
+      id: 101 + i, reason: 'unknown_reference', fromEmail: DANA, toEmails: [PRIYA], ccEmails: [MAILBOX], subject: 'Re: [ext] *** Re: Incident follow-up',
+      internetMessageId: `<v-${101 + i}@northwind.example>`, receivedAt: T(19 + i / 100), emailPayload: { inReplyTo: '<owa-1@ourco.example>', references: '<owa-1@ourco.example>' },
+    }));
+    prismaMock.ticketThreadEntry.findFirst.mockImplementation(async ({ where }) => (where?.emailMessageId?.in?.includes('<standing-by@northwind.example>') ? { ticketId: 500 } : null));
+    expect(await ingest.ingestSingleMessage(connection, owaReply({ inReplyTo: '<standing-by@northwind.example>', references: '<standing-by@northwind.example>' }))).toBe('reply');
+    expect(heldRows.filter((r) => r.status === 'attached')).toHaveLength(10);
+    expect(ingest._pendingReleases).toHaveLength(1);
+    // The next poll (the mailbox tick runs the queue).
+    const more = await ingest._flushReleases();
+    expect(more).toHaveLength(2);
+    expect(heldRows.every((r) => r.status === 'attached')).toBe(true);
+    // A finished job leaves nothing behind.
+    expect(ingest._pendingReleases).toHaveLength(0);
+  });
+
+  test('N4: the one "Requester replied" carries the workflow-mail and hand-over facts a header match gives', async () => {
+    prismaMock.notificationDelivery.findFirst.mockResolvedValue({ workflowRun: { workflow: { name: 'Incident acknowledgement' } } });
+    const handedOverAt = new Date('2026-12-08T17:00:00Z');
+    const ticket = { ...TICKET, status: 'Closed', closedAt: new Date(Date.now() - 86400000), handedOverTo: 'Forensics Desk', handedOverBy: ALEX, handedOverAt };
+    await ingest.emitCascadeReply(ticket, { id: 9200, actorEmail: DANA }, { from: DANA, fromName: 'Dana Lee', inReplyTo: '<wf-1@ourco.example>', references: '<wf-1@ourco.example>' }, { releasedEntryIds: [9199, 9200] });
+    const [[event, id, payload]] = lifecycleMock.emitTicketEvent.mock.calls;
+    expect([event, id]).toEqual(['ticket.reply_received', 500]);
+    expect(payload.extra).toMatchObject({
+      replyToWorkflowEmail: true, replyToWorkflow: 'Incident acknowledgement',
+      handOverAtArrival: { to: 'Forensics Desk', by: ALEX, at: handedOverAt.toISOString() },
+      releasedEntryIds: [9199, 9200], cascade: true,
+    });
+  });
+
+  test('N7: with other tickets in the conversation, naming one mail adds that one only (and the dry run says so)', async () => {
+    heldRows = chain();
+    ticketEntries = [{ id: 7001, emailMessageId: '<standing-by@northwind.example>', source: 'email_inbound', rawPayload: {} }];
+    graphMock.conversationIdForInternetMessageId.mockResolvedValue(CONV);
+    tickets = [TICKET, OTHER];
+    conversationEntries = [{ ticketId: 501, occurredAt: new Date() }];
+    const dry = await holdService.conversationBackfill(500, 2, { dryRun: true, actor, heldIds: [41] });
+    expect(dry.onlyNamed).toBe(true);
+    expect(dry.plan.map((p) => [p.heldId, p.willAttach])).toEqual([[41, true], [42, false], [43, false], [44, false]]);
+    const real = await holdService.conversationBackfill(500, 2, { dryRun: false, actor, heldIds: [41] });
+    expect(real.attached).toEqual([41]);
+    expect(heldRows.map((r) => r.status)).toEqual(['attached', 'held', 'held', 'held']);
   });
 });

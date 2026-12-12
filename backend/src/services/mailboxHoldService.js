@@ -972,6 +972,8 @@ class MailboxHoldService {
    */
   async releaseRelated(source, ticketId, {
     cause = null, triggeredBy = null, actor = CONVERSATION_ACTOR, max = CASCADE_MAX, reopen = null,
+    // Review N2: a cascade cut short at the per-poll cap continues from the mail it released.
+    extraSeeds = [],
   } = {}) {
     const released = [];
     try {
@@ -1001,9 +1003,10 @@ class MailboxHoldService {
           connectionId: Number(row?.connectionId) || null,
         };
       };
-      const visited = new Set(source?.id ? [Number(source.id)] : []);
+      const carried = (Array.isArray(extraSeeds) ? extraSeeds : []).filter((s) => s && (s.messageId || s.conversationId));
+      const visited = new Set([...(source?.id ? [Number(source.id)] : []), ...carried.map((s) => Number(s.id)).filter(Boolean)]);
       const picked = new Map();
-      let frontier = [seedOf(source)];
+      let frontier = [seedOf(source), ...carried];
       for (let round = 0; round < CASCADE_ROUNDS && frontier.length && picked.size < max; round += 1) {
         const rows = await this._heldFollowersOf(workspaceId, frontier, [...visited]);
         const next = [];
@@ -1027,7 +1030,9 @@ class MailboxHoldService {
             const subject = normalizeThreadSubject(row.subject || payload.subject);
             if (!ticketRow || !isDistinctiveSubject(subject) || normalizeThreadSubject(ticketRow.subject) !== subject) continue;
             if (!customers) customers = (await ticketCustomers(workspaceId, [tid], await ownList())).get(tid) || new Set();
-            const shared = sharedParticipants(mailParticipants(mail), customers, await ownList());
+            // Review N1: the person in common must be outside the team (an agent-requester does not count).
+            const outsideHere = new Set(await outsidePeople(workspaceId, mail, await ownList()));
+            const shared = sharedParticipants(mailParticipants(mail), customers, await ownList()).filter((a) => outsideHere.has(a));
             if (!shared.length) continue;
             link = { kind: 'conversation', fromHeldId: sameConversation.id ?? null, shared: shared.slice(0, 5) };
           }
@@ -1065,7 +1070,7 @@ class MailboxHoldService {
             },
           });
           const entry = res?.entry || null;
-          released.push({ id: row.id, link: link.kind, entryId: entry?.id ?? null });
+          released.push({ id: row.id, link: link.kind, entryId: entry?.id ?? null, seed: seedOf(row) });
           if (entry && entry.authorType === 'requester' && entry.incoming !== false && !entry.isPrivate) newestRequester = { row, entry };
         } catch (err) {
           logger.warn(`Held #${row.id} not released to ticket ${ticketId} (${cause || 'cascade'}): ${err.message} — it stays for a person`);
@@ -1079,7 +1084,10 @@ class MailboxHoldService {
             activityType: 'held_mail_released',
             performedBy: actor?.name || 'Ticket Pulse',
             performedAt: new Date(),
-            details: { source: 'mail_review', cause: cause || null, triggeredBy: triggeredBy || null, heldIds: released.map((r) => r.id), links: released, ...(keepClosed ? { keptClosed: true } : {}) },
+            details: {
+              source: 'mail_review', cause: cause || null, triggeredBy: triggeredBy || null, heldIds: released.map((r) => r.id),
+              links: released.map((r) => ({ id: r.id, link: r.link, entryId: r.entryId })), ...(keepClosed ? { keptClosed: true } : {}),
+            },
           }))
           .catch((err) => logger.warn(`Held-mail release history not written for ticket ${ticketId} (non-fatal): ${err.message}`));
         // ONE "Requester replied" for the lot (review I4), never after "add without reopening" (C2).
@@ -1230,7 +1238,8 @@ class MailboxHoldService {
         let link = null;
         if (ref) link = { kind: 'reference', messageId: ref };
         else if (pair) {
-          const shared = sharedParticipants(mailParticipants(mail), customers, own);
+          const outsideHere = new Set(await outsidePeople(ws, mail, own));
+          const shared = sharedParticipants(mailParticipants(mail), customers, own).filter((a) => outsideHere.has(a));
           const sameSubject = isDistinctiveSubject(ticketSubject) && normalizeThreadSubject(row.subject || payload.subject) === ticketSubject;
           if ((shared.length && sameSubject) || isNamed) link = { kind: 'conversation', shared: shared.slice(0, 5), from: pair.from };
           else if (!unlinked.includes(row.id)) unlinked.push(row.id);
@@ -1251,10 +1260,14 @@ class MailboxHoldService {
         if (Number(f.ticket.id) !== ticket.id) others.set(f.ticket.id, { id: f.ticket.id, displayRef: ticketDisplayRef(f.ticket), subject: f.ticket.subject || null });
       }
     }
-    const ordered = [...linked.values()].sort((a, b) => (new Date(a.row.receivedAt || 0) - new Date(b.row.receivedAt || 0)) || a.row.id - b.row.id);
-    const plan = ordered.map(({ row, link }) => ({
+    const linkedOrdered = [...linked.values()].sort((a, b) => (new Date(a.row.receivedAt || 0) - new Date(b.row.receivedAt || 0)) || a.row.id - b.row.id);
+    // Review N7: when the conversation is on other tickets too, only the mails a person named are added.
+    const onlyNamed = others.size > 0;
+    const plan = linkedOrdered.map(({ row, link }) => ({
       heldId: row.id, receivedAt: row.receivedAt, from: row.fromEmail, fromName: row.fromName || null, subject: row.subject, reason: row.reason, link,
+      willAttach: !onlyNamed || explicit.has(row.id),
     }));
+    const ordered = linkedOrdered.filter(({ row }) => !onlyNamed || explicit.has(row.id));
     const result = {
       ticket: { id: ticket.id, displayRef: ticketDisplayRef(ticket), subject: ticket.subject, status: ticket.status },
       dryRun: Boolean(dryRun),
@@ -1264,6 +1277,7 @@ class MailboxHoldService {
       failed: [],
       unlinked: unlinked.filter((id) => !linked.has(id)),
       otherTickets: [...others.values()],
+      ...(onlyNamed ? { onlyNamed: true, note: 'This conversation is on other tickets too: a real run adds only the e-mails named in heldIds (plan rows with willAttach: true).' } : {}),
       heldIdsNotFound,
       heldIdsNotHeld,
       conversations: [...pairs.values()].map((p) => ({ connectionId: p.connectionId, conversationId: `${p.conversationId.slice(0, 12)}…`, from: p.from })),
