@@ -257,21 +257,21 @@ export default function WaitingRow({
               )}
             </p>
           ) : (
-          <div className="relative mt-2 flex items-center gap-1.5" data-testid="mr-actions">
-            {plan.primary && (
-              <button type="button" onClick={() => run(plan.primary)} aria-label={label(plan.primary)} aria-expanded={expanded(plan.primary)} className={PRIMARY} data-testid="mr-primary" data-action={plan.primary}>
-                {LABEL[plan.primary]}
-                {plan.primary === 'pick' && <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />}
-              </button>
-            )}
-            {plan.quiet.map((k) => (
-              <button key={k} type="button" onClick={() => run(k)} aria-label={label(k)} aria-expanded={expanded(k)} className={k === lead ? QUIET_LEAD : QUIET} data-testid="mr-secondary" data-action={k}>
-                {LABEL[k]}
-                {k === 'pick' && <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />}
-              </button>
-            ))}
-            <MoreMenu items={more} onChoose={run} />
-          </div>
+            <div className="relative mt-2 flex items-center gap-1.5" data-testid="mr-actions">
+              {plan.primary && (
+                <button type="button" onClick={() => run(plan.primary)} aria-label={label(plan.primary)} aria-expanded={expanded(plan.primary)} className={PRIMARY} data-testid="mr-primary" data-action={plan.primary}>
+                  {LABEL[plan.primary]}
+                  {plan.primary === 'pick' && <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />}
+                </button>
+              )}
+              {plan.quiet.map((k) => (
+                <button key={k} type="button" onClick={() => run(k)} aria-label={label(k)} aria-expanded={expanded(k)} className={k === lead ? QUIET_LEAD : QUIET} data-testid="mr-secondary" data-action={k}>
+                  {LABEL[k]}
+                  {k === 'pick' && <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />}
+                </button>
+              ))}
+              <MoreMenu items={more} onChoose={run} />
+            </div>
           )}
 
           {!item.filing && openForm === 'pick' && (

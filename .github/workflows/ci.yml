@@ -119,6 +119,11 @@ jobs:
           TZ: America/Vancouver
           ICU_TIMEZONE_FILES_DIR: ${{ github.workspace }}/backend/tzdata/2026e
 
+      # Errors fail the build; warnings are reported only (there are ~500 old
+      # ones). Keeps "unused eslint-disable" and indent errors from piling up.
+      - name: ESLint
+        run: npm run lint --prefix frontend
+
       - name: Dark-token lint
         run: npm run lint:dark --prefix frontend
 
