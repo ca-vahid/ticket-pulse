@@ -1068,6 +1068,11 @@ router.post('/mail-review/bulk-accept', requireTicketingStaff, asyncHandler(asyn
   res.json({ success: true, data: await (await mailTriage()).bulkAccept(req.workspaceId, req.body?.heldIds, req.ticketActor) });
 }));
 
+// "Discard N as junk": only "Found in Junk" holds; same staff gate as the single discard.
+router.post('/mail-review/discard-junk', requireTicketingStaff, asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await (await mailTriage()).discardJunk(req.workspaceId, req.body?.heldIds, req.ticketActor) });
+}));
+
 // Mail thread gaps (Dec 2026): "Attach all N to TP-n" for one conversation's held mail.
 router.post('/mail-review/conversation-attach', requireTicketingStaff, asyncHandler(async (req, res) => {
   const body = req.body || {};
