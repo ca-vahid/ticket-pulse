@@ -108,7 +108,13 @@ class WatcherNotificationService {
         const budget = createInlineBudget();
         if (eventKind === 'created') {
           bodyHtml = descriptionHtmlForEmail(ticket.description || ticket.descriptionText || '').html;
-          if (bodyHtml) bodyHtml = await inlinePictures(bodyHtml, { budget, ticketId: ticket.id, maxWidth: 600 });
+          if (bodyHtml) {
+            // The opening mail's entry holds the size each picture was drawn at (13 Dec 2026).
+            const opening = await Promise.resolve()
+              .then(() => prisma.ticketThreadEntry.findFirst({ where: { ticketId: ticket.id, eventType: 'original_email' }, select: { rawPayload: true }, orderBy: { id: 'asc' } }))
+              .catch(() => null);
+            bodyHtml = await inlinePictures(bodyHtml, { budget, ticketId: ticket.id, maxWidth: 600, sizes: opening?.rawPayload?.inlineSizes || null });
+          }
         } else {
           const { stripQuotedHtml } = await import('../utils/replyQuoteStripper.js');
           const text = entry?.bodyText || entry?.content || entryPreview || '';

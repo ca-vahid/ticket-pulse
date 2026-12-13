@@ -35,6 +35,7 @@ jest.unstable_mockModule('../src/services/replyEmailPictures.js', () => ({
   inlinePictures: async (html) => html,
   inlineAttachments: () => [],
   faceFor: async () => null,
+  plainTextPictures: (text) => text,
 }));
 jest.unstable_mockModule('../src/services/noiseRuleService.js', () => ({ default: { evaluate: jest.fn() } }));
 jest.unstable_mockModule('../src/services/ticketActivityRepository.js', () => ({ default: { create: jest.fn() } }));

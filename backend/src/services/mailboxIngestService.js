@@ -2827,7 +2827,9 @@ class MailboxIngestService {
       } : {}),
       ...(partnerCopied ? { partnerCopied: { teamForwardId: partnerCopied.team.id, teamLabel: partnerCopied.team.label, matched: partnerCopied.matched } } : {}),
       // The size the writer drew each pasted picture at (13 Dec 2026), for the reply e-mails.
-      ...(inline?.sizes && Object.keys(inline.sizes).length ? { inlineSizes: inline.sizes } : {}),
+      // Always present (even {}) once the pictures were read: it marks the entry as recorded,
+      // so a picture without a size is drawn at its natural width, not guessed at.
+      ...(inline ? { inlineSizes: inline.sizes || {} } : {}),
     };
     // Part D's note says what it is above what they wrote.
     const copiedText = (text) => (copiedPrefix ? `${copiedPrefix}\n\n${text || ''}`.trim() : text);
@@ -3712,8 +3714,9 @@ class MailboxIngestService {
     const openingText = String(ticket?.descriptionText || email.bodyText || '').trim().slice(0, ORIGINAL_TEXT_KEEP)
       || email.bodyPreview || null;
     const mailThread = mailThreadPayload(connection, email);
-    // The size the writer drew each pasted picture at (13 Dec 2026), for the reply e-mails.
-    const inlineSizes = inline?.sizes && Object.keys(inline.sizes).length ? inline.sizes : null;
+    // The size the writer drew each pasted picture at (13 Dec 2026), for the reply e-mails;
+    // {} still marks the entry as recorded (see the reply path).
+    const inlineSizes = inline ? (inline.sizes || {}) : null;
     if (email.internetMessageId) {
       await prisma.ticketThreadEntry.create({
         data: {

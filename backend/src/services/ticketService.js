@@ -58,7 +58,7 @@ import {
 } from './handOverForward.js';
 import { EMAIL_SANITIZE_OPTIONS } from './notificationWorkflowSignatureService.js';
 import { appendSignatureToEmail, getEnabledSignatureForSend, signatureAsSent, trimTrailingBlankHtml, closeLastParagraphTight } from './userSignatureService.js';
-import { createInlineBudget, inlinePictures, faceFor, inlineAttachments } from './replyEmailPictures.js';
+import { createInlineBudget, inlinePictures, faceFor, inlineAttachments, plainTextPictures } from './replyEmailPictures.js';
 import { stripQuotedHtml } from '../utils/replyQuoteStripper.js';
 import { inlineAnswersHtml, inlineAnswersText, withoutOriginalBody } from '../utils/inlineAnswers.js';
 import { sseManager } from '../routes/sse.routes.js';
@@ -8702,7 +8702,7 @@ class TicketService {
     const between = '<hr style="border:none;border-top:1px dashed #d0d5dd;margin:20px 0;" />';
     const html = '<hr style="border:none;border-top:1px solid #d0d5dd;margin:28px 0 22px;" />'
       + `<div class="gmail_quote">${heading}${blocks.join(between)}</div>`;
-    const text = `\n\n${textBlocks.join('\n\n')}`;
+    const text = plainTextPictures(`\n\n${textBlocks.join('\n\n')}`);
     return { html, text };
   }
 
@@ -8774,6 +8774,8 @@ class TicketService {
     } catch (err) {
       logger.debug(`Reply quote skipped for ticket ${ticket.id}: ${err.message}`);
     }
+    // The plain-text part never shows an internal picture file name (13 Dec 2026).
+    text = plainTextPictures(text);
     const dedupeKey = `native-reply:${entry.id}`;
     // Sender display name (Phase SN1, QA 08-28 #2): the replying agent's own
     // name — "Susan Xu <ticketpulse@…>", matching FreshService — unless the

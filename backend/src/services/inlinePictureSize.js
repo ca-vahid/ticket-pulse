@@ -8,15 +8,17 @@
  * from the tag before it is replaced, so it can be kept beside the entry
  * (raw_payload.inlineSizes) and used again when the picture is put back.
  *
- * Where the size comes from, per dimension (the first that gives one wins):
+ * Where the size comes from: the first of these that gives a width or a height, both values
+ * from that one source (mixing sources distorts the picture: Outlook obeys the height attribute):
  *   1. the tag's inline style (width / height in px, pt, in, cm, mm, or unitless): CSS wins
  *      over the attributes in every renderer, and Outlook writes e.g.
  *      style="width:.6923in;height:.7708in";
  *   2. the width / height attributes (px or unitless; "100%" and other relative values ignored);
  *   3. the Word VML shape drawn for the same picture (<v:shape style='width:49.5pt;…'>), found
  *      by the tag's v:shapes="<id>" or by the shape's <v:imagedata src="cid:…">.
- * Inches, points and centimetres are converted at 96 dpi. A dimension outside 1-4000 px is
- * ignored. Never throws.
+ * A dimension the source leaves out (height:auto) is worked out from the picture's own shape
+ * when it is drawn (replyEmailPictures.pictureTag). Inches, points and centimetres are
+ * converted at 96 dpi. A dimension outside 1-4000 px is ignored. Never throws.
  */
 
 const PX_PER = { px: 1, pt: 96 / 72, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4 };
@@ -31,10 +33,21 @@ export function parseLength(value) {
   return Math.round(px);
 }
 
-const attr = (tag, name) => {
-  const m = new RegExp(String.raw`[\s"']${name}\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))`, 'i').exec(String(tag || ''));
-  return m ? (m[1] ?? m[2] ?? m[3] ?? '') : null;
-};
+/**
+ * The attributes of one tag, lower-cased names, first occurrence wins. Read left to right, so a
+ * quoted value (alt="logo width=900") is never mistaken for an attribute.
+ */
+export function tagAttributes(tag) {
+  const out = new Map();
+  const source = String(tag || '').replace(/^<\s*[^\s>/]+/, '').replace(/\/?>\s*$/, '');
+  const re = /([^\s=/>"']+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+  let m;
+  while ((m = re.exec(source))) {
+    const name = m[1].toLowerCase();
+    if (!out.has(name)) out.set(name, m[2] ?? m[3] ?? m[4] ?? '');
+  }
+  return out;
+}
 
 /** width / height from a style string ("width:.69in;height:74px"). Either may be null. */
 export function sizeFromStyle(style) {
@@ -49,24 +62,38 @@ export function sizeFromStyle(style) {
   return out;
 }
 
+const hasSize = (s) => Boolean(s) && (s.w !== null || s.h !== null);
+
 /**
  * The Word VML shapes of a mail body: shape id -> size, and cid -> size (by the shape's
- * <v:imagedata src="cid:…">). Built once per body.
+ * <v:imagedata src="cid:…">); the first shape wins for a repeated id or cid. One forward scan
+ * that stops at the first shape with no closing tag, so a broken body costs linear time.
  */
 export function vmlShapeSizes(html) {
   const byId = new Map();
   const byCid = new Map();
   const source = String(html || '');
-  if (!/<v:shape\b/i.test(source)) return { byId, byCid };
-  const re = /<v:shape\b([^>]*)>([\s\S]*?)<\/v:shape>/gi;
-  let m;
-  while ((m = re.exec(source))) {
-    const size = sizeFromStyle(attr(` ${m[1]}`, 'style'));
-    if (size.w === null && size.h === null) continue;
-    const id = attr(` ${m[1]}`, 'id');
-    if (id) byId.set(id.trim().toLowerCase(), size);
-    const cid = /<v:imagedata\b[^>]*\bsrc\s*=\s*["']\s*cid:([^"']+)["']/i.exec(m[2]);
-    if (cid) byCid.set(cid[1].trim().toLowerCase(), size);
+  const lower = source.toLowerCase();
+  let pos = 0;
+  for (;;) {
+    const start = lower.indexOf('<v:shape', pos);
+    if (start < 0) break;
+    const next = lower.charAt(start + 8);
+    if (!/[\s>/]/.test(next)) { pos = start + 8; continue; } // <v:shapetype …>
+    const openEnd = lower.indexOf('>', start);
+    if (openEnd < 0) break;
+    const close = lower.indexOf('</v:shape>', openEnd);
+    if (close < 0) break;
+    const attrs = tagAttributes(source.slice(start, openEnd + 1));
+    const size = sizeFromStyle(attrs.get('style'));
+    if (hasSize(size)) {
+      const id = String(attrs.get('id') || '').trim().toLowerCase();
+      if (id && !byId.has(id)) byId.set(id, size);
+      const cid = /<v:imagedata\b[^>]*\bsrc\s*=\s*["']\s*cid:([^"']+)["']/i.exec(source.slice(openEnd + 1, close));
+      const key = cid ? cid[1].trim().toLowerCase() : '';
+      if (key && !byCid.has(key)) byCid.set(key, size);
+    }
+    pos = close + 10;
   }
   return { byId, byCid };
 }
@@ -76,16 +103,17 @@ export function vmlShapeSizes(html) {
  * gives none. `vml` is vmlShapeSizes(body); `cid` the tag's content id.
  */
 export function displaySizeOf(tag, { vml = null, cid = null } = {}) {
-  const style = sizeFromStyle(attr(tag, 'style'));
-  const attrs = { w: parseLength(attr(tag, 'width')), h: parseLength(attr(tag, 'height')) };
-  let shape = { w: null, h: null };
+  const attrs = tagAttributes(tag);
+  const style = sizeFromStyle(attrs.get('style'));
+  if (hasSize(style)) return style;
+  const fromAttrs = { w: parseLength(attrs.get('width')), h: parseLength(attrs.get('height')) };
+  if (hasSize(fromAttrs)) return fromAttrs;
   if (vml) {
-    const shapeId = String(attr(tag, 'v:shapes') || '').split(/[\s,]+/)[0].trim().toLowerCase();
-    shape = (shapeId && vml.byId.get(shapeId)) || (cid && vml.byCid.get(String(cid).trim().toLowerCase())) || shape;
+    const shapeId = String(attrs.get('v:shapes') || '').split(/[\s,]+/)[0].trim().toLowerCase();
+    const shape = (shapeId && vml.byId.get(shapeId)) || (cid && vml.byCid.get(String(cid).trim().toLowerCase())) || null;
+    if (hasSize(shape)) return { w: shape.w, h: shape.h };
   }
-  const w = style.w ?? attrs.w ?? shape.w ?? null;
-  const h = style.h ?? attrs.h ?? shape.h ?? null;
-  return w === null && h === null ? null : { w, h };
+  return null;
 }
 
 /** The recorded size for a marker name in an entry's raw_payload.inlineSizes, or null. */
@@ -98,4 +126,4 @@ export function recordedSize(sizes, name) {
   return w === null && h === null ? null : { w, h };
 }
 
-export default { parseLength, sizeFromStyle, vmlShapeSizes, displaySizeOf, recordedSize };
+export default { parseLength, tagAttributes, sizeFromStyle, vmlShapeSizes, displaySizeOf, recordedSize };

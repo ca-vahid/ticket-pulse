@@ -1,3 +1,4 @@
+import zlib from 'node:zlib';
 import { jest, describe, expect, test, beforeEach, afterEach } from '@jest/globals';
 
 /**
@@ -15,9 +16,10 @@ import { jest, describe, expect, test, beforeEach, afterEach } from '@jest/globa
 const attachments = jest.fn();
 const bufferFor = jest.fn();
 const warn = jest.fn();
+const debug = jest.fn();
 jest.unstable_mockModule('../src/services/prisma.js', () => ({ default: { ticketAttachment: { findMany: attachments } } }));
 jest.unstable_mockModule('../src/utils/logger.js', () => ({
-  default: { info: jest.fn(), warn, error: jest.fn(), debug: jest.fn() },
+  default: { info: jest.fn(), warn, error: jest.fn(), debug },
 }));
 jest.unstable_mockModule('../src/services/attachmentService.js', () => ({
   default: { bufferFor, isConfigured: () => true },
@@ -60,7 +62,7 @@ async function bigPng(width = 1600, height = 900, channels = 3) {
 }
 
 beforeEach(() => {
-  for (const fn of [attachments, bufferFor, warn]) fn.mockReset();
+  for (const fn of [attachments, bufferFor, warn, debug]) fn.mockReset();
   attachments.mockResolvedValue([]);
 });
 afterEach(() => pictures._setSharpImporter(null));
@@ -81,11 +83,22 @@ describe('reading the size the writer gave a picture', () => {
     expect(size.displaySizeOf(tag)).toEqual({ w: 66, h: 74 });
   });
 
-  test('attributes alone, unquoted or quoted; one from each source; none at all', () => {
+  test('attributes alone, unquoted or quoted; none at all', () => {
     expect(size.displaySizeOf('<img width=90 height=72 src="cid:a">')).toEqual({ w: 90, h: 72 });
-    expect(size.displaySizeOf("<img style='width:120px' height='40' src='cid:a'>")).toEqual({ w: 120, h: 40 });
     expect(size.displaySizeOf('<img style="max-width:100%;line-height:2" src="cid:a">')).toBeNull();
     expect(size.displaySizeOf('<img width="100%" src="cid:a">')).toBeNull();
+  });
+
+  test('both values come from one source, never a mix (Outlook obeys the height attribute)', () => {
+    expect(size.displaySizeOf("<img style='width:120px' height='40' src='cid:a'>")).toEqual({ w: 120, h: null });
+    const tag = '<img width=1024 height=768 style="width:300px;height:auto" src="cid:a">';
+    expect(size.displaySizeOf(tag)).toEqual({ w: 300, h: null });
+    expect(pictures.pictureTag('c', 'a', pngHeader(1024, 768), 600, { display: size.displaySizeOf(tag) })).toContain('width="300" height="225"');
+  });
+
+  test('a width inside a quoted value is not an attribute', () => {
+    expect(size.displaySizeOf('<img alt="Northwind logo width=900 height=900" src="cid:a" width="66">')).toEqual({ w: 66, h: null });
+    expect(size.displaySizeOf('<img title=\'style="width:900px"\' src="cid:a">')).toBeNull();
   });
 
   test("Word's VML shape gives the size when the tag has none (by v:shapes or by the image's cid)", () => {
@@ -95,7 +108,22 @@ describe('reading the size the writer gave a picture', () => {
     const vml = size.vmlShapeSizes(html);
     expect(size.displaySizeOf('<img src="cid:x" v:shapes="Picture_x0020_1">', { vml })).toEqual({ w: 66, h: 74 });
     expect(size.displaySizeOf('<img src="cid:image002.png@01DB">', { vml, cid: 'image002.png@01DB' })).toEqual({ w: 66, h: 74 });
-    expect(size.displaySizeOf('<img width="80" src="cid:image002.png@01DB">', { vml, cid: 'image002.png@01DB' })).toEqual({ w: 80, h: 74 });
+    expect(size.displaySizeOf('<img width="80" src="cid:image002.png@01DB">', { vml, cid: 'image002.png@01DB' })).toEqual({ w: 80, h: null });
+  });
+
+  test('a repeated VML id keeps its first shape; <v:shapetype> is not a shape', () => {
+    const html = '<v:shapetype id="s1" style="width:9pt"></v:shapetype>'
+      + '<v:shape id="s1" style="width:49.5pt;height:55.5pt"></v:shape><v:shape id="S1" style="width:300pt;height:300pt"></v:shape>';
+    expect(size.vmlShapeSizes(html).byId.get('s1')).toEqual({ w: 66, h: 74 });
+  });
+
+  test('a megabyte of unclosed VML shapes is read in linear time', () => {
+    const html = '<v:shape id="x" style="width:10pt;height:10pt">'.repeat(22000);
+    expect(html.length).toBeGreaterThan(1000000);
+    const started = Date.now();
+    const vml = size.vmlShapeSizes(html);
+    expect(Date.now() - started).toBeLessThan(500);
+    expect(vml.byId.size).toBe(0);
   });
 
   test('a recorded size is read back by the lower-cased name; junk is ignored', () => {
@@ -120,6 +148,12 @@ describe('drawing the picture in the e-mail', () => {
     expect(pictures.pictureTag('c', 'a', pngHeader(2000, 1000), 480, { display: { w: 960, h: 480 } })).toContain('width="480" height="240"');
   });
 
+  test('a recorded pair that disagrees with the picture by more than 5% keeps the width, not the distortion', () => {
+    expect(pictures.pictureTag('c', 'a', pngHeader(1024, 768), 600, { display: { w: 300, h: 300 } })).toContain('width="300" height="225"');
+    expect(pictures.pictureTag('c', 'a', pngHeader(1024, 768), 600, { display: { w: 300, h: 230 } })).toContain('width="300" height="230"');
+    expect(pictures.pictureTag('c', 'a', pngHeader(1024, 768), 600, { display: { w: null, h: 150 } })).toContain('width="200" height="150"');
+  });
+
   test('without a record: natural width capped at maxWidth, as before; capped logos get a height too', () => {
     expect(pictures.pictureTag('c', 'a', pngHeader(1600, 900), 480)).toMatch(/width="480"(?! height)/);
     expect(pictures.pictureTag('c', 'a', pngHeader(512, 570), 480, { cap: 160 })).toContain('width="160" height="178"');
@@ -127,39 +161,52 @@ describe('drawing the picture in the e-mail', () => {
 });
 
 describe('the fallback for older entries (no recorded size)', () => {
-  const logo = { source: 'email', bytes: 40 * 1024, natural: { w: 512, h: 570 } };
+  const sig = '<p>The printer on 3 is jammed again.</p><p>Kind regards,</p><p>Rowan Field</p><p>Northwind Geo | 604 555 0100</p><p><em>[Image: picture-2-AbCdEf-image002.png]</em></p>';
+  const atSig = { html: sig, index: sig.indexOf('[Image:') };
+  const logo = { source: 'email', bytes: 40 * 1024, natural: { w: 512, h: 570 }, ...atSig };
 
-  test('a small, near-square picture from an e-mail is a logo: 160 px', () => {
+  test('a small, near-square picture from an e-mail, in the signature block at the end, is a logo: 160 px', () => {
     expect(pictures.signatureCap(logo)).toBe(160);
   });
 
-  test('not for pictures pasted in Ticket Pulse, nor for screenshots, nor for logos already small', () => {
+  test('both tests must hold: position alone or shape alone is not enough', () => {
+    expect(pictures.signatureCap({ ...logo, html: '', index: -1 })).toBeNull();
+    expect(pictures.signatureCap({ ...logo, bytes: 90 * 1024, natural: { w: 900, h: 300 } })).toBeNull();
+  });
+
+  test('not for pictures pasted in Ticket Pulse, nor screenshots, nor logos already small', () => {
     expect(pictures.signatureCap({ ...logo, source: 'upload' })).toBeNull();
-    expect(pictures.signatureCap({ source: 'email', bytes: 2.4 * 1024 * 1024, natural: { w: 1900, h: 1000 } })).toBeNull();
-    expect(pictures.signatureCap({ source: 'email', bytes: 30 * 1024, natural: { w: 700, h: 300 } })).toBeNull();
+    expect(pictures.signatureCap({ ...logo, bytes: 2.4 * 1024 * 1024, natural: { w: 1900, h: 1000 } })).toBeNull();
     expect(pictures.signatureCap({ ...logo, natural: { w: 120, h: 130 } })).toBeNull();
   });
 
-  test('a wider picture under the sign-off and name is a signature logo; under a bare "Thanks" it is not', () => {
-    const wide = { source: 'email', bytes: 90 * 1024, natural: { w: 900, h: 300 } };
-    const sig = '<p>The printer on 3 is jammed again.</p><p>Kind regards,</p><p>Rowan Field</p><p>Northwind Geo | 604 555 0100</p><p><em>[Image: picture-2-x-logo.png]</em></p>';
-    expect(pictures.signatureCap({ ...wide, html: sig, index: sig.indexOf('[Image:') })).toBe(160);
+  test('a small square screenshot in the middle of a message is not shrunk; nor under a bare "Thanks"', () => {
+    const mid = '<p>The licence screen shows this:</p><p><em>[Image: picture-1-x-shot.png]</em></p>'
+      + `<p>${'It started after the update on Monday and nobody in the office can log in. '.repeat(10)}</p><p>Thanks,</p><p>Rowan</p>`;
+    expect(pictures.signatureCap({ source: 'email', bytes: 30 * 1024, natural: { w: 400, h: 400 }, html: mid, index: mid.indexOf('[Image:') })).toBeNull();
     const shot = '<p>It fails here.</p><p>Thanks</p><p><em>[Image: picture-1-x-shot.png]</em></p>';
-    expect(pictures.signatureCap({ ...wide, html: shot, index: shot.indexOf('[Image:') })).toBeNull();
-    const mid = `${sig}<p>${'And here is a long paragraph after it. '.repeat(20)}</p>`;
-    expect(pictures.signatureCap({ ...wide, html: mid, index: mid.indexOf('[Image:') })).toBeNull();
+    expect(pictures.signatureCap({ ...logo, html: shot, index: shot.indexOf('[Image:') })).toBeNull();
   });
 
-  test('inlinePictures: an old entry\'s logo comes out 160 px; a recorded size wins over the fallback', async () => {
+  test("inlinePictures: an old entry's signature logo comes out 160 px; a recorded entry draws at its record, or natural", async () => {
     attachments.mockResolvedValue([emailFile()]);
     bufferFor.mockResolvedValue(pngHeader(512, 570, 40 * 1024));
-    const html = '<p>Rowan</p><p><em>[Image: picture-2-AbCdEf-image002.png]</em></p>';
-    const old = await pictures.inlinePictures(html, { budget: pictures.createInlineBudget(), ticketId: 1, entryId: 50, maxWidth: 480 });
+    const old = await pictures.inlinePictures(sig, { budget: pictures.createInlineBudget(), ticketId: 1, entryId: 50, maxWidth: 480 });
     expect(old).toContain('width="160" height="178"');
-    const sized = await pictures.inlinePictures(html, {
+    const sized = await pictures.inlinePictures(sig, {
       budget: pictures.createInlineBudget(), ticketId: 1, entryId: 50, maxWidth: 480, sizes: { 'picture-2-abcdef-image002.png': { w: 66, h: 74 } },
     });
     expect(sized).toContain('width="66" height="74"');
+    // Recorded at intake with no size in the mail: the writer gave none, so no guess.
+    const none = await pictures.inlinePictures(sig, { budget: pictures.createInlineBudget(), ticketId: 1, entryId: 50, maxWidth: 480, sizes: {} });
+    expect(none).toMatch(/width="480"(?! height)/);
+  });
+});
+
+describe('the plain-text part', () => {
+  test('never shows an internal picture file name', () => {
+    expect(pictures.plainTextPictures('See below\n[Image: picture-1-AbCdEf-image001.png]\n> [Image:&nbsp;logo.png]'))
+      .toBe('See below\n[picture]\n> [picture]');
   });
 });
 
@@ -210,8 +257,88 @@ describe('a picture too big for the e-mail', () => {
     expect(warn.mock.calls[0][0]).toContain('sharp did not load');
   });
 
+  test('when the e-mail has no room left (the picture itself is fine) the line does not say "too large"', async () => {
+    pictures._setSharpImporter(() => Promise.reject(new Error('no sharp here')));
+    attachments.mockResolvedValue([emailFile({ id: 9, fileName: 'picture-3-x-shot.png', sizeBytes: 500 * 1024 })]);
+    bufferFor.mockResolvedValue(pngHeader(1200, 800, 500 * 1024));
+    const budget = pictures.createInlineBudget();
+    budget.used = pictures.INLINE_BUDGET_BYTES - 50 * 1024;
+    const html = await pictures.inlinePictures('<p><em>[Image: picture-3-x-shot.png]</em></p>', { budget, ticketId: 1, entryId: 50 });
+    expect(html).toContain('(picture not included &mdash; it is on the ticket)');
+  });
+
   test('a file that is not on the ticket keeps its marker (it may be words, not a picture)', async () => {
     const html = await pictures.inlinePictures('<p>[Image: gone.png]</p>', { budget: pictures.createInlineBudget(), ticketId: 1 });
     expect(html).toBe('<p>[Image: gone.png]</p>');
+  });
+});
+
+describe('sharp only gets pictures it should read (anyone can e-mail the helpdesk)', () => {
+  // A real PNG header claiming 10000 x 10000 (100 M pixels), padded past 1.5 MB.
+  const hugePng = () => {
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(10000, 0);
+    ihdr.writeUInt32BE(10000, 4);
+    ihdr[8] = 8; ihdr[9] = 2; // 8-bit RGB
+    const chunk = (type, data) => {
+      const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+      const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+      const crc = Buffer.alloc(4); crc.writeUInt32BE(zlib.crc32(body) >>> 0);
+      return Buffer.concat([len, body, crc]);
+    };
+    const idat = zlib.deflateSync(Buffer.alloc(10001 * 40));
+    return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', idat), chunk('IEND', Buffer.alloc(0)), Buffer.alloc(1.6 * 1024 * 1024)]);
+  };
+  // A fake sharp: reads metadata, then fails (or counts) when asked for the picture.
+  const fakeSharp = (toBuffer) => {
+    const pipeline = {
+      metadata: async () => ({ format: 'png', width: 2000, height: 1000, hasAlpha: false }),
+      timeout() { return pipeline; }, rotate() { return pipeline; }, resize() { return pipeline; },
+      jpeg() { return pipeline; }, png() { return pipeline; }, toBuffer,
+    };
+    const fn = () => pipeline;
+    fn.cache = jest.fn();
+    fn.concurrency = jest.fn();
+    return fn;
+  };
+
+  test('more pixels than the cap: refused before decoding, and the e-mail says so', async () => {
+    const buffer = hugePng();
+    expect(await pictures.shrinkPicture(buffer, { maxBytes: 1024 * 1024 })).toBeNull();
+    expect(debug.mock.calls.map((c) => c[0]).join('\n')).toMatch(/resize (refused \(png 10000x10000\)|failed \(Input image exceeds pixel limit\))/);
+    attachments.mockResolvedValue([emailFile({ id: 11, fileName: 'picture-1-x-huge.png', sizeBytes: buffer.length })]);
+    bufferFor.mockResolvedValue(buffer);
+    const html = await pictures.inlinePictures('<p><em>[Image: picture-1-x-huge.png]</em></p>', { budget: pictures.createInlineBudget(), ticketId: 1, entryId: 50 });
+    expect(html).toContain('(picture not included &mdash; too large; it is on the ticket)');
+  });
+
+  test('an SVG stored as image/png is never rasterised', async () => {
+    const svg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="3000" height="3000"><rect width="3000" height="3000" fill="red"/></svg><!--${'x'.repeat(4096)}-->`);
+    expect(await pictures.shrinkPicture(svg, { maxBytes: 1024 })).toBeNull();
+    expect(debug.mock.calls.map((c) => c[0]).join('\n')).toContain('resize refused (svg');
+  });
+
+  test('sharp throwing in the middle of a resize costs the picture only (the friendly line)', async () => {
+    const sharpStub = fakeSharp(async () => { throw new Error('VipsJpeg: Premature end of input file'); });
+    pictures._setSharpImporter(async () => ({ default: sharpStub }));
+    attachments.mockResolvedValue([emailFile({ id: 12, fileName: 'picture-1-x-shot.png', sizeBytes: 2 * 1024 * 1024 })]);
+    bufferFor.mockResolvedValue(pngHeader(2000, 1000, 2 * 1024 * 1024));
+    const html = await pictures.inlinePictures('<p><em>[Image: picture-1-x-shot.png]</em></p>', { budget: pictures.createInlineBudget(), ticketId: 1, entryId: 50 });
+    expect(html).toContain('(picture not included &mdash; too large; it is on the ticket)');
+    expect(sharpStub.cache).toHaveBeenCalledWith(false);
+    expect(sharpStub.concurrency).toHaveBeenCalledWith(2);
+  });
+
+  test('a picture resized once is reused for the next e-mail (same file, same width)', async () => {
+    const toBuffer = jest.fn(async () => Buffer.alloc(300 * 1024, 1));
+    pictures._setSharpImporter(async () => ({ default: fakeSharp(toBuffer) }));
+    attachments.mockResolvedValue([emailFile({ id: 13, fileName: 'picture-1-x-shot.png', sizeBytes: 2 * 1024 * 1024 })]);
+    bufferFor.mockResolvedValue(pngHeader(2000, 1000, 2 * 1024 * 1024));
+    const body = '<p><em>[Image: picture-1-x-shot.png]</em></p>';
+    for (let i = 0; i < 2; i += 1) {
+      const html = await pictures.inlinePictures(body, { budget: pictures.createInlineBudget(), ticketId: 1, entryId: 50 });
+      expect(html).toContain('<img src="cid:tp-pic-1"');
+    }
+    expect(toBuffer).toHaveBeenCalledTimes(1);
   });
 });
