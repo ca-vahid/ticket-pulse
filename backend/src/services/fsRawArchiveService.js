@@ -34,6 +34,10 @@ const FINAL_IMPORT_KEY = 'fs_final_import_state';
 const TICK_MS = 20 * 1000;
 export const MIN_GAP_MS = process.env.NODE_ENV === 'test' ? 0 : 400;
 export const TICKETS_PER_TICK = 20;
+// Tickets archived side by side (Vahid, 13 Dec 2026: speed it up). One at a time ran at ~14 a minute
+// because each FreshService read takes about a second; three overlap that wait while MIN_GAP_MS still
+// spaces the calls (at most ~150 a minute) and the yield checks still give way to people.
+export const ARCHIVE_CONCURRENCY = 3;
 export const INCLUDED_CONVERSATIONS = 10;
 const MAX_PAGES = 30;
 // Activity pages are 20 each; 50 keeps 1,000 (alert tickets can have more: then `activitiesTruncated`).
@@ -97,7 +101,7 @@ class FsRawArchiveService {
     this.timer = null;
     this.running = false;
     this._clients = new Map();
-    this._lastCallAt = 0;
+    this._nextCallAt = 0;
   }
 
   start() {
@@ -166,10 +170,12 @@ class FsRawArchiveService {
     try { return client?.limiter?.getStats?.() || null; } catch { return null; }
   }
 
+  /** Space every FreshService call MIN_GAP_MS apart, also when several tickets are read at once (each reserves its slot). */
   async _paced(fn) {
-    const wait = this._lastCallAt + MIN_GAP_MS - Date.now();
-    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-    this._lastCallAt = Date.now();
+    const now = Date.now();
+    const slot = Math.max(now, this._nextCallAt);
+    this._nextCallAt = slot + MIN_GAP_MS;
+    if (slot > now) await new Promise((r) => setTimeout(r, slot - now));
     return fn();
   }
 
@@ -373,10 +379,24 @@ class FsRawArchiveService {
       const totals = { ...emptyTotals(), ...(item.totals || {}) };
       let cursor = item.beforeId;
       let yielded = false;
-      for (const row of rows) {
+      // ARCHIVE_CONCURRENCY tickets at a time. The cursor only moves past tickets that are done in order:
+      // a failure stops the batch there, and anything after it in the group is taken again next tick
+      // (an overwrite of the same file, counted once).
+      for (let i = 0; i < rows.length; i += ARCHIVE_CONCURRENCY) {
         if (cursor !== item.beforeId && shouldYield(this._limiterStats(client))) { yielded = true; break; }
-        try {
-          const r = await this.archiveTicket(row, client);
+        const group = rows.slice(i, i + ARCHIVE_CONCURRENCY);
+        const results = await Promise.allSettled(group.map((row) => this.archiveTicket(row, client)));
+        let failed = false;
+        for (let j = 0; j < group.length; j += 1) {
+          const res = results[j];
+          if (res.status === 'rejected') {
+            // A FreshService or storage hiccup: stop here and take this ticket again next tick.
+            totals.failed += 1;
+            logger.warn(`FS raw archive: ticket ${group[j].id} (FS #${group[j].fsId}) failed, will retry: ${res.reason?.message}`);
+            failed = true;
+            break;
+          }
+          const r = res.value;
           totals.tickets += 1;
           if (r.gone) totals.gone += 1;
           else {
@@ -387,13 +407,9 @@ class FsRawArchiveService {
             totals.csat += r.csat;
             totals.bytes += r.bytes;
           }
-          cursor = row.id;
-        } catch (err) {
-          // A FreshService or storage hiccup: stop here and take this ticket again next tick.
-          totals.failed += 1;
-          logger.warn(`FS raw archive: ticket ${row.id} (FS #${row.fsId}) failed, will retry: ${err.message}`);
-          break;
+          cursor = group[j].id;
         }
+        if (failed) break;
       }
       const plan = state.plan.map((p, i) => (i === state.current ? { ...p, beforeId: cursor, totals } : p));
       await this._save({ ...state, plan });

@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.4.73-preview';
+export const APP_VERSION = '4.4.74-preview';
 
 export const changelog = [
+  {
+    version: '4.4.74-preview',
+    date: 'December 13, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>FreshService archive: about twice as fast</strong> &mdash; the night-time archive of FreshService now works on three tickets at a time instead of one, still giving way to people using FreshService, so it finishes well before FreshService ends.' },
+    ],
+  },
   {
     version: '4.4.73-preview',
     date: 'December 12, 2026',

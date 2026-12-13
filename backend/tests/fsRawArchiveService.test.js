@@ -41,7 +41,7 @@ jest.unstable_mockModule('../src/integrations/freshservice.js', () => ({ createF
 jest.unstable_mockModule('../src/services/attachmentService.js', () => ({ default: attachmentService }));
 jest.unstable_mockModule('axios', () => ({ default: { get: axiosGet } }));
 
-const { FsRawArchiveService, blobNameFor, accountBlobName, startTokenFrom, INCLUDED_CONVERSATIONS, TICKETS_PER_TICK, TICKET_INCLUDE, ACCOUNT_LISTS, MAX_ACTIVITY_PAGES } = await import('../src/services/fsRawArchiveService.js');
+const { FsRawArchiveService, blobNameFor, accountBlobName, startTokenFrom, INCLUDED_CONVERSATIONS, TICKETS_PER_TICK, TICKET_INCLUDE, ACCOUNT_LISTS, MAX_ACTIVITY_PAGES, ARCHIVE_CONCURRENCY } = await import('../src/services/fsRawArchiveService.js');
 
 const NIGHT = new Date('2026-12-09T05:00:00Z'); // Tue 22:00 PT
 const NOON = new Date('2026-12-08T20:00:00Z'); // Tue 13:00 PT
@@ -219,6 +219,40 @@ describe('the account, once', () => {
     // Next tick goes on to the tickets.
     tickets.push({ id: 4, workspaceId: 1, fsId: '404' });
     expect(await svc.tick(NIGHT)).toMatchObject({ workspaceId: 1, cursor: 4 });
+  });
+});
+
+describe(`${ARCHIVE_CONCURRENCY} at a time (13 Dec 2026)`, () => {
+  test('reads several tickets at once, and stores each of them', async () => {
+    await svc.arm([1], { account: false });
+    for (const id of [30, 29, 28, 27, 26, 25]) tickets.push({ id, workspaceId: 1, fsId: String(3000 + id) });
+    fakeFreshService();
+    const real = fsRead.getMockImplementation();
+    let inFlight = 0;
+    let most = 0;
+    fsRead.mockImplementation(async (path, opts) => {
+      if (/^\/tickets\/\d+$/.test(path)) {
+        inFlight += 1; most = Math.max(most, inFlight);
+        await new Promise((r) => setTimeout(r, 5));
+        inFlight -= 1;
+      }
+      return real(path, opts);
+    });
+    const r = await svc.tick(NIGHT);
+    expect(most).toBe(ARCHIVE_CONCURRENCY);
+    expect(r).toMatchObject({ cursor: 25, totals: { tickets: 6, failed: 0 } });
+    for (const id of [30, 29, 28, 27, 26, 25]) expect(blobs.has(blobNameFor(1, String(3000 + id)))).toBe(true);
+  });
+
+  test('a failure in a group stops the cursor before it; the ones after it are not counted twice', async () => {
+    await svc.arm([1], { account: false });
+    for (const id of [9, 8, 7]) tickets.push({ id, workspaceId: 1, fsId: String(900 + id) });
+    fakeFreshService({ fail: [908] });
+    const first = await svc.tick(NIGHT);
+    expect(first).toMatchObject({ cursor: 9, totals: { tickets: 1, failed: 1 } });
+    fakeFreshService();
+    const again = await svc.tick(NIGHT);
+    expect(again).toMatchObject({ cursor: 7, totals: { tickets: 3, failed: 1 } });
   });
 });
 
