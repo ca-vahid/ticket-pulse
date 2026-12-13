@@ -108,6 +108,8 @@ export function loadSharp() {
         if (sharp) {
           // No libvips operation cache (memory) and two threads per picture.
           try { sharp.cache?.(false); sharp.concurrency?.(SHRINK_CONCURRENCY); } catch { /* defaults are fine */ }
+          // Once per process: proves in the logs that the prebuilt binary loaded on this host.
+          logger.info(`Image resizing ready (sharp ${sharp.versions?.sharp || '?'}, libvips ${sharp.versions?.vips || '?'}, ${process.platform}-${process.arch})`);
         }
         return sharp;
       })

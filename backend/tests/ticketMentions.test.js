@@ -30,9 +30,10 @@ jest.unstable_mockModule('../src/utils/logger.js', () => ({
 }));
 jest.unstable_mockModule('../src/services/transactionalEmailService.js', () => ({ sendTransactionalEmail }));
 jest.unstable_mockModule('../src/services/teamsNotificationService.js', () => ({ default: { sendAgentAlert } }));
+const inlinePicturesCalls = [];
 jest.unstable_mockModule('../src/services/replyEmailPictures.js', () => ({
   createInlineBudget: () => ({}),
-  inlinePictures: async (html) => html,
+  inlinePictures: async (html, options) => { inlinePicturesCalls.push(options); return html; },
   inlineAttachments: () => [],
   faceFor: async () => null,
   plainTextPictures: (text) => text,
@@ -113,6 +114,19 @@ describe('recording a mention', () => {
     expect(mail.html).toContain('please pay for the subscription');
     expect(mail.html).toContain('Only agents can see it');
     expect(prismaMock.ticketMention.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ notifiedVia: 'email' }) }));
+  });
+
+  test("the mention e-mail draws pictures at the entry's recorded sizes (13 Dec 2026)", async () => {
+    prismaMock.technician.findMany.mockResolvedValue([gaby]);
+    inlinePicturesCalls.length = 0;
+    const sized = { ...entry, rawPayload: { inlineSizes: { 'picture-1-x-logo.png': { w: 66, h: 74 } } } };
+    await mentions.recordForNote({ ticket, entry: sized, actor: alexey, ids: [20], bodyText: note, bodyHtml: `<p>${note}</p>` });
+    await flush();
+    expect(inlinePicturesCalls[0]).toEqual(expect.objectContaining({ entryId: 900, sizes: { 'picture-1-x-logo.png': { w: 66, h: 74 } } }));
+    inlinePicturesCalls.length = 0;
+    await mentions.recordForNote({ ticket, entry, actor: alexey, ids: [20], bodyText: note, bodyHtml: `<p>${note}</p>` });
+    await flush();
+    expect(inlinePicturesCalls[0].sizes).toBeNull();
   });
 
   test('the author, a removed name and someone outside the workspace are never told', async () => {

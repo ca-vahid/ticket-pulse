@@ -17,9 +17,10 @@ const attachments = jest.fn();
 const bufferFor = jest.fn();
 const warn = jest.fn();
 const debug = jest.fn();
+const info = jest.fn();
 jest.unstable_mockModule('../src/services/prisma.js', () => ({ default: { ticketAttachment: { findMany: attachments } } }));
 jest.unstable_mockModule('../src/utils/logger.js', () => ({
-  default: { info: jest.fn(), warn, error: jest.fn(), debug },
+  default: { info, warn, error: jest.fn(), debug },
 }));
 jest.unstable_mockModule('../src/services/attachmentService.js', () => ({
   default: { bufferFor, isConfigured: () => true },
@@ -62,7 +63,7 @@ async function bigPng(width = 1600, height = 900, channels = 3) {
 }
 
 beforeEach(() => {
-  for (const fn of [attachments, bufferFor, warn, debug]) fn.mockReset();
+  for (const fn of [attachments, bufferFor, warn, debug, info]) fn.mockReset();
   attachments.mockResolvedValue([]);
 });
 afterEach(() => pictures._setSharpImporter(null));
@@ -255,6 +256,16 @@ describe('a picture too big for the e-mail', () => {
     await pictures.inlinePictures(body, { budget: pictures.createInlineBudget(), ticketId: 1, entryId: 50 });
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0][0]).toContain('sharp did not load');
+    expect(info).not.toHaveBeenCalled();
+  });
+
+  test('the first successful load logs one line naming sharp, libvips and the platform', async () => {
+    pictures._setSharpImporter(null);
+    expect(await pictures.loadSharp()).toBe(sharp);
+    await pictures.loadSharp();
+    const ready = info.mock.calls.map((c) => c[0]).filter((m) => m.startsWith('Image resizing ready'));
+    expect(ready).toEqual([`Image resizing ready (sharp ${sharp.versions.sharp}, libvips ${sharp.versions.vips}, ${process.platform}-${process.arch})`]);
+    expect(warn).not.toHaveBeenCalled();
   });
 
   test('when the e-mail has no room left (the picture itself is fine) the line does not say "too large"', async () => {

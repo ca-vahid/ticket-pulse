@@ -149,7 +149,11 @@ class TicketMentionService {
       const { createInlineBudget, inlinePictures, inlineAttachments } = await import('./replyEmailPictures.js');
       const budget = createInlineBudget();
       html = bodyHtml
-        ? await inlinePictures(bodyHtml, { budget, ticketId: ticket.id, entryId: entry?.id || null, at: entry?.occurredAt || null, maxWidth: 600 })
+        ? await inlinePictures(bodyHtml, {
+          budget, ticketId: ticket.id, entryId: entry?.id || null, at: entry?.occurredAt || null, maxWidth: 600,
+          // The size each picture was drawn at (13 Dec 2026); an object, even {}, marks the entry as recorded.
+          sizes: entry?.rawPayload?.inlineSizes || null,
+        })
         : plainParagraphs(bodyText);
       attachments = inlineAttachments(budget);
     } catch (err) {
