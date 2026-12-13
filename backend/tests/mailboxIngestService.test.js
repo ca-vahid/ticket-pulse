@@ -1566,6 +1566,39 @@ describe('helpdesk mailbox: pictures pasted into the mail', () => {
     expect(prismaMock.ticketThreadEntry.create.mock.calls[0][0].data.bodyHtml).toContain('[Image: picture-1-AAMkr1-image001.png]');
     expect(mailboxIngestService._hourly.get(9)).toMatchObject({ read: 1, reply: 1, created: 0 });
   });
+
+  // 13 Dec 2026: a 40 KB high-resolution signature logo, drawn small by Outlook, came out 300+ px
+  // tall in our reply's quoted history: the size the writer gave each picture is now kept.
+  const sized = () => [
+    { name: 'image001.png', contentType: 'image/png', sizeBytes: big.length, buffer: big, contentId: 'img1@01DC', isInline: true },
+    { name: 'image002.png', contentType: 'image/png', sizeBytes: 40 * 1024, buffer: Buffer.alloc(40 * 1024, 3), contentId: 'image002.png@01DB', isInline: true },
+  ];
+  const sizedBody = '<p>See the error:</p><img width="600" src="cid:img1@01DC" alt="x"><p>Kind regards,</p><p>Rowan Field, Northwind Geo</p>'
+    + '<img width="512" height="570" style="width:.6923in;height:.7708in" src="cid:image002.png@01DB" alt="Northwind Geo">';
+
+  test('a new ticket records the size each picture was drawn at on the opening entry (style beats attributes)', async () => {
+    graphMock.getMessageAttachments.mockResolvedValue({ files: sized(), skipped: [] });
+    prismaMock.ticketThreadEntry.create.mockClear();
+    expect(await mailboxIngestService.processEmail(front, { ...baseEmail, id: 'AAMkAD-sz0001', internetMessageId: '<sz1@example.com>', bodyHtml: sizedBody, hasAttachments: true })).toBe('created');
+    const description = ticketServiceMock.createTicket.mock.calls[0][1].description;
+    // The markers are exactly as before: the readers of "[Image: name]" are unchanged.
+    expect(description).toContain('<p><em>[Image: picture-2-sz0001-image002.png]</em></p>');
+    const opening = prismaMock.ticketThreadEntry.create.mock.calls.map((c) => c[0].data).find((d) => d.eventType === 'original_email');
+    expect(opening.rawPayload.inlineSizes).toEqual({
+      'picture-1-sz0001-image001.png': { w: 600, h: null },
+      'picture-2-sz0001-image002.png': { w: 66, h: 74 },
+    });
+  });
+
+  test('a reply records them on its own entry', async () => {
+    graphMock.getMessageAttachments.mockResolvedValue({ files: sized(), skipped: [] });
+    prismaMock.ticket.findFirst.mockResolvedValue({ id: 800, workspaceId: 1, origin: 'ticketpulse', nativeNumber: 1900, status: 'Open', ccEmails: [] });
+    prismaMock.ticketThreadEntry.create.mockClear();
+    expect(await mailboxIngestService.processEmail(front, { ...baseEmail, id: 'AAMk-r2', subject: 'Re: thing TP-1900', bodyHtml: sizedBody, hasAttachments: true })).toBe('reply');
+    const data = prismaMock.ticketThreadEntry.create.mock.calls[0][0].data;
+    expect(data.bodyHtml).toContain('[Image: picture-2-AAMkr2-image002.png]');
+    expect(data.rawPayload.inlineSizes['picture-2-aamkr2-image002.png']).toEqual({ w: 66, h: 74 });
+  });
 });
 
 // 12 Oct 2026, minutes after IT's cut-over: TP-1870 came from a plain-text mail and had no description.

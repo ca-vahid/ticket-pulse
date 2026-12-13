@@ -1,7 +1,8 @@
 import prisma from './prisma.js';
 import logger from '../utils/logger.js';
 import attachmentService from './attachmentService.js';
-import { noteImageNames, replaceImageMarkers, imagePixelWidth } from './approvalNoteImages.js';
+import { noteImageNames, replaceImageMarkers, imagePixelSize } from './approvalNoteImages.js';
+import { recordedSize } from './inlinePictureSize.js';
 import { inlinePhotoAttachment } from './userPhotoService.js';
 
 /**
@@ -12,8 +13,20 @@ import { inlinePhotoAttachment } from './userPhotoService.js';
  * becomes the picture itself, carried inside the message (cid:), so Outlook shows it without a
  * "download pictures" bar. The quoted history's avatars use the person's Entra photo the same way.
  *
- * One budget per e-mail: when it runs out, the rest stay as text (and the reply's own files still
+ * One budget per e-mail: when it runs out, the rest stay out (and the reply's own files still
  * go as ordinary attachments). Never throws: a picture that cannot be had costs the picture only.
+ *
+ * 13 Dec 2026 (a requester's signature logo drawn 300+ px tall, her 2.4 MB screenshot left as
+ * "[Image: picture-1-…png]"):
+ *  - size: a picture is drawn at the size its writer gave it, recorded at intake
+ *    (raw_payload.inlineSizes, see inlinePictureSize.js) and passed here as `sizes`. Without a
+ *    record (mail that arrived before), a received picture that looks like a signature logo is
+ *    capped at SIGNATURE_MAX_WIDTH (signatureCap below); a screenshot keeps its natural width,
+ *    capped at maxWidth, as before. Outlook ignores max-width, so the width attribute carries it.
+ *  - weight: a picture over MAX_PICTURE_BYTES, or over what the e-mail has left, is resized and
+ *    re-encoded with sharp (loaded lazily; a missing native binary only costs the resizing).
+ *  - a picture that still cannot go in says so in a small italic line instead of showing the
+ *    internal file name to the requester.
  */
 export const INLINE_BUDGET_BYTES = Math.floor(2.5 * 1024 * 1024);
 export const MAX_PICTURE_BYTES = Math.floor(1.5 * 1024 * 1024);
@@ -22,13 +35,34 @@ export const MAX_FACES = 8;
 export const FACE_SIZE = '96x96';
 const FACE_TIMEOUT_MS = 4000;
 
+/** Resizing: never wider than this, and never read a stored file bigger than the second. */
+export const SHRINK_MAX_WIDTH = 1200;
+export const SHRINK_MAX_SOURCE_BYTES = 25 * 1024 * 1024;
+const SHRINK_MIN_ROOM = 8 * 1024;
+
+/** The fallback for received pictures without a recorded size (see signatureCap). */
+export const SIGNATURE_MAX_WIDTH = 160;
+const LOGO_MAX_BYTES = 64 * 1024;
+const SIGNATURE_BLOCK_MAX_BYTES = 200 * 1024;
+const SIGNATURE_LINES_AFTER_SIGN_OFF = 8;
+const SIGNATURE_TEXT_AFTER_MAX = 500;
+
 const escapeHtml = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const clean = (name) => String(name || '').replace(/&nbsp;|&#160;/gi, ' ').replace(/&amp;/gi, '&').trim().toLowerCase();
+const MARKER_RE = /\[Image:(?:\s|&nbsp;|&#160;)*([^\]<]+?)\]/gi;
+
+/** What the requester reads where a picture could not be carried. */
+export function notIncludedHtml(tooLarge) {
+  return '<span style="font-size:12px;font-style:italic;color:#64748b;">'
+    + `(picture not included${tooLarge ? ' &mdash; too large' : ''}; it is on the ticket)</span>`;
+}
 
 /** A fresh budget for one e-mail. `inline` collects the attachments to send; `reused` maps the reply's own file ids to their cid. */
 export function createInlineBudget() {
   return { used: 0, pictures: 0, seq: 0, inline: [], reused: new Map(), faces: new Map(), files: null };
 }
+
+const room = (budget) => Math.min(MAX_PICTURE_BYTES, INLINE_BUDGET_BYTES - budget.used);
 
 function take(budget, bytes) {
   if (budget.pictures >= MAX_PICTURES || bytes > MAX_PICTURE_BYTES || budget.used + bytes > INLINE_BUDGET_BYTES) return false;
@@ -36,6 +70,64 @@ function take(budget, bytes) {
   budget.pictures += 1;
   return true;
 }
+
+// ── sharp, loaded on first use ──────────────────────────────────────────────
+// A native module: if its binary is missing on a host, the app must still start and the e-mail
+// still go (with the big picture left out). The failure is logged once.
+const importSharp = () => import('sharp');
+let sharpImporter = importSharp;
+let sharpLoad = null;
+
+export function loadSharp() {
+  if (!sharpLoad) {
+    sharpLoad = Promise.resolve()
+      .then(() => sharpImporter())
+      .then((mod) => mod?.default || mod || null)
+      .catch((err) => {
+        logger.warn(`Reply pictures: resizing is unavailable (sharp did not load: ${err.message}); large pictures stay on the ticket only`);
+        return null;
+      });
+  }
+  return sharpLoad;
+}
+
+/** Test seam: replace how sharp is loaded (null restores the real import). */
+export function _setSharpImporter(fn) {
+  sharpImporter = fn || importSharp;
+  sharpLoad = null;
+}
+
+/**
+ * The picture made small enough for `maxBytes`: at most SHRINK_MAX_WIDTH wide (or twice the
+ * width it is drawn at, for sharp screens), JPEG q80 when it has no transparency, palette PNG
+ * when it does; one smaller try (800 px, q70) after that. Null when sharp is unavailable, the
+ * picture cannot be read, or it still does not fit.
+ */
+export async function shrinkPicture(buffer, { maxBytes, displayWidth = null } = {}) {
+  if (!buffer?.length || !(maxBytes > 0)) return null;
+  const sharp = await loadSharp();
+  if (!sharp) return null;
+  try {
+    const meta = await sharp(buffer, { failOn: 'none' }).metadata();
+    const alpha = Boolean(meta.hasAlpha);
+    const first = Math.max(1, Math.min(SHRINK_MAX_WIDTH, displayWidth ? Math.round(displayWidth * 2) : SHRINK_MAX_WIDTH));
+    const steps = [[first, 80], [Math.min(first, 800), 70]];
+    for (const [width, quality] of steps) {
+      const resized = sharp(buffer, { failOn: 'none' }).rotate().resize({ width, withoutEnlargement: true });
+      const out = alpha
+        ? await resized.png({ palette: true, quality, compressionLevel: 9, effort: 4 }).toBuffer()
+        : await resized.jpeg({ quality, mozjpeg: true }).toBuffer();
+      if (out.length <= maxBytes) {
+        return { buffer: out, contentType: alpha ? 'image/png' : 'image/jpeg', ext: alpha ? 'png' : 'jpg' };
+      }
+    }
+  } catch (err) {
+    logger.debug(`Reply pictures: resize failed (${err.message})`);
+  }
+  return null;
+}
+
+const renamed = (name, ext) => `${String(name || 'picture').replace(/\.[A-Za-z0-9]{1,5}$/, '')}.${ext}`;
 
 /** The ticket's image files, read once per e-mail. */
 async function ticketImageFiles(budget, ticketId) {
@@ -71,55 +163,176 @@ export function pickPicture(files, name, { entryId = null, at = null } = {}) {
   return before.length ? before[before.length - 1] : null;
 }
 
-function pictureTag(cid, alt, buffer, maxWidth) {
-  const natural = imagePixelWidth(buffer);
-  // Outlook ignores max-width, so a wide screenshot needs a width of its own.
-  const width = natural ? Math.min(natural, maxWidth) : null;
-  return `<img src="cid:${cid}" alt="${escapeHtml(alt)}"${width ? ` width="${width}"` : ''}`
+// ── The fallback for pictures without a recorded size ───────────────────────
+const SIGN_OFF_RE = /^(?:-{2,}|_{3,}|(?:(?:kind|best|warm|warmest|many|with)\s+)?(?:regards|thanks|thank you|thanks again|cheers|sincerely|best|best wishes|respectfully|yours truly|all the best|take care|talk soon)(?:\s+(?:so much|again|everyone|all))?)[\s,.!]*$/i;
+
+function textLines(html) {
+  return String(html || '')
+    .replace(/<(style|script)[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<br\s*\/?>|<\/(?:p|div|li|tr|h[1-6]|table)>/gi, '\n')
+    .replace(MARKER_RE, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;|&#160;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+}
+
+/**
+ * True when the marker at `index` sits in the message's signature block: a sign-off line of its
+ * own ("Thanks,", "Kind regards", "--") comes before it, followed by 1 to
+ * SIGNATURE_LINES_AFTER_SIGN_OFF short lines (the name, title, phone) and then the picture, with
+ * little text after it. "Thanks" straight above a screenshot is not a signature.
+ */
+export function inSignatureBlock(html, index) {
+  if (!(index >= 0)) return false;
+  const before = textLines(String(html || '').slice(0, index));
+  let signOff = -1;
+  for (let i = before.length - 2; i >= 0 && i >= before.length - 1 - SIGNATURE_LINES_AFTER_SIGN_OFF; i -= 1) {
+    if (SIGN_OFF_RE.test(before[i])) { signOff = i; break; }
+  }
+  if (signOff < 0) return false;
+  if (before.slice(signOff + 1).some((line) => line.length > 80)) return false;
+  const afterText = textLines(String(html || '').slice(index)).join(' ');
+  return afterText.length <= SIGNATURE_TEXT_AFTER_MAX;
+}
+
+/**
+ * The width cap for a received picture that has no recorded size, or null for none. A picture
+ * from an e-mail (source 'email') is treated as a signature logo, capped at SIGNATURE_MAX_WIDTH,
+ * when either
+ *   - it is under 64 KB and near-square (width / height 0.75-1.33), the shape of a logo; or
+ *   - it is under 200 KB and sits in the signature block (inSignatureBlock).
+ * Anything else, a screenshot above all, keeps today's natural width (capped by maxWidth).
+ */
+export function signatureCap({ source = null, bytes = 0, natural = null, html = '', index = -1 } = {}) {
+  if (source !== 'email') return null;
+  const w = natural?.w || null;
+  const h = natural?.h || null;
+  if (!w || w <= SIGNATURE_MAX_WIDTH) return null;
+  const aspect = h ? w / h : null;
+  if (bytes > 0 && bytes < LOGO_MAX_BYTES && aspect && aspect >= 0.75 && aspect <= 1.33) return SIGNATURE_MAX_WIDTH;
+  if (bytes > 0 && bytes < SIGNATURE_BLOCK_MAX_BYTES && inSignatureBlock(html, index)) return SIGNATURE_MAX_WIDTH;
+  return null;
+}
+
+/**
+ * The <img> for a picture. `display` ({ w, h }, CSS px) is the size its writer gave it; without
+ * one, its natural width capped at `maxWidth` (and at `cap` when given). Outlook ignores
+ * max-width, so the width attribute carries the size; height goes with it when it is known.
+ */
+export function pictureTag(cid, alt, buffer, maxWidth, { display = null, cap = null } = {}) {
+  const natural = imagePixelSize(buffer);
+  const ratio = natural.w && natural.h ? natural.h / natural.w : null;
+  let width = null;
+  let height = null;
+  if (display && (display.w || display.h)) {
+    width = display.w || (display.h && ratio ? Math.round(display.h / ratio) : null);
+    height = display.h || (width && ratio ? Math.round(width * ratio) : null);
+    if (width && width > maxWidth) {
+      if (height) height = Math.max(1, Math.round((height * maxWidth) / width));
+      width = maxWidth;
+    }
+  } else if (natural.w) {
+    width = Math.min(natural.w, maxWidth, cap || Infinity);
+    if (cap && width < natural.w && ratio) height = Math.max(1, Math.round(width * ratio));
+  }
+  return `<img src="cid:${cid}" alt="${escapeHtml(alt)}"${width ? ` width="${width}"` : ''}${width && height ? ` height="${height}"` : ''}`
     + ' style="display:block;max-width:100%;height:auto;margin:6px 0;border:0;">';
+}
+
+/** Where each marker name first appears in the html. */
+function markerPositions(html) {
+  const out = new Map();
+  for (const m of String(html || '').matchAll(MARKER_RE)) {
+    const name = clean(m[1]);
+    if (name && !out.has(name)) out.set(name, m.index);
+  }
+  return out;
+}
+
+/**
+ * The bytes to embed for a picture: as they are when they fit, otherwise resized. `{ fail }`
+ * ('count' | 'size') when the picture cannot go in.
+ */
+async function fitted(budget, buffer, displayWidth) {
+  if (budget.pictures >= MAX_PICTURES) return { fail: 'count' };
+  const left = room(budget);
+  if (buffer.length <= left) return { buffer, shrunk: null };
+  if (left < SHRINK_MIN_ROOM) return { fail: 'size' };
+  const small = await shrinkPicture(buffer, { maxBytes: left, displayWidth });
+  return small ? { buffer: small.buffer, shrunk: small } : { fail: 'size' };
 }
 
 /**
  * `html` with each "[Image: name]" it can afford replaced by the picture. `own` is the reply's
  * own files ({ attachment, buffer }): those are already going out as attachments, so they are
- * marked inline (budget.reused) instead of being sent twice.
+ * marked inline (budget.reused) instead of being sent twice — unless they had to be resized,
+ * when the smaller copy goes inline and the file stays an attachment. `sizes` is the message's
+ * raw_payload.inlineSizes ({ "<name>": { w, h } }), the size each picture was drawn at.
  */
-export async function inlinePictures(html, { budget, ticketId, entryId = null, at = null, own = [], maxWidth = 600 } = {}) {
+export async function inlinePictures(html, {
+  budget, ticketId, entryId = null, at = null, own = [], maxWidth = 600, sizes = null,
+} = {}) {
   const source = String(html || '');
   if (!budget || !/\[Image:/i.test(source)) return source;
   const names = noteImageNames(source);
+  const positions = markerPositions(source);
   const chosen = new Map();
   for (const name of names) {
     try {
+      const display = recordedSize(sizes, name);
       const mine = own.find((f) => clean(f?.attachment?.fileName) === name && f.buffer);
       if (mine) {
         const known = budget.reused.get(mine.attachment.id);
-        if (known) { chosen.set(name, pictureTag(known, mine.attachment.fileName, mine.buffer, maxWidth)); continue; }
-        if (!take(budget, mine.buffer.length)) continue;
+        if (known) { chosen.set(name, pictureTag(known, mine.attachment.fileName, mine.buffer, maxWidth, { display })); continue; }
+        const resizedBefore = budget.inline.find((a) => a.ownId === mine.attachment.id);
+        if (resizedBefore) { chosen.set(name, pictureTag(resizedBefore.contentId, mine.attachment.fileName, resizedBefore.buffer, maxWidth, { display })); continue; }
+        const fit = await fitted(budget, mine.buffer, display?.w || null);
+        if (fit.fail || !take(budget, fit.buffer.length)) { chosen.set(name, notIncludedHtml(fit.fail !== 'count')); continue; }
         budget.seq += 1;
         const cid = `tp-pic-${budget.seq}`;
-        budget.reused.set(mine.attachment.id, cid);
-        chosen.set(name, pictureTag(cid, mine.attachment.fileName, mine.buffer, maxWidth));
+        if (fit.shrunk) {
+          budget.inline.push({
+            ownId: mine.attachment.id,
+            buffer: fit.buffer,
+            name: renamed(mine.attachment.fileName, fit.shrunk.ext),
+            contentType: fit.shrunk.contentType,
+            contentBytes: fit.buffer.toString('base64'),
+            contentId: cid,
+          });
+        } else {
+          budget.reused.set(mine.attachment.id, cid);
+        }
+        chosen.set(name, pictureTag(cid, mine.attachment.fileName, fit.buffer, maxWidth, { display }));
         continue;
       }
       const file = pickPicture(await ticketImageFiles(budget, ticketId), name, { entryId, at });
       if (!file) continue;
-      if (file.sizeBytes && file.sizeBytes > MAX_PICTURE_BYTES) continue;
       const already = budget.inline.find((a) => a.fileId === file.id);
-      if (already) { chosen.set(name, pictureTag(already.contentId, file.fileName, already.buffer, maxWidth)); continue; }
-      const buffer = await attachmentService.bufferFor(file);
-      if (!buffer || !buffer.length || !take(budget, buffer.length)) continue;
+      if (already) { chosen.set(name, pictureTag(already.contentId, file.fileName, already.buffer, maxWidth, { display, cap: already.cap })); continue; }
+      if (budget.pictures >= MAX_PICTURES) { chosen.set(name, notIncludedHtml(false)); continue; }
+      if (file.sizeBytes && file.sizeBytes > SHRINK_MAX_SOURCE_BYTES) { chosen.set(name, notIncludedHtml(true)); continue; }
+      const original = await attachmentService.bufferFor(file);
+      if (!original || !original.length) { chosen.set(name, notIncludedHtml(false)); continue; }
+      const cap = display ? null : signatureCap({
+        source: file.source, bytes: original.length, natural: imagePixelSize(original), html: source, index: positions.get(name) ?? -1,
+      });
+      const fit = await fitted(budget, original, display?.w || cap || null);
+      if (fit.fail || !take(budget, fit.buffer.length)) { chosen.set(name, notIncludedHtml(fit.fail !== 'count')); continue; }
       budget.seq += 1;
       const cid = `tp-pic-${budget.seq}`;
       budget.inline.push({
         fileId: file.id,
-        buffer,
-        name: file.fileName,
-        contentType: file.contentType || 'image/png',
-        contentBytes: buffer.toString('base64'),
+        buffer: fit.buffer,
+        cap,
+        name: fit.shrunk ? renamed(file.fileName, fit.shrunk.ext) : file.fileName,
+        contentType: fit.shrunk ? fit.shrunk.contentType : (file.contentType || 'image/png'),
+        contentBytes: fit.buffer.toString('base64'),
         contentId: cid,
       });
-      chosen.set(name, pictureTag(cid, file.fileName, buffer, maxWidth));
+      chosen.set(name, pictureTag(cid, file.fileName, fit.buffer, maxWidth, { display, cap }));
     } catch (err) {
       logger.debug(`Reply pictures: "${name}" left as text (${err.message})`);
     }
@@ -158,4 +371,7 @@ export function inlineAttachments(budget) {
   return (budget?.inline || []).map(({ name, contentType, contentBytes, contentId }) => ({ name, contentType, contentBytes, contentId }));
 }
 
-export default { createInlineBudget, pickPicture, inlinePictures, faceFor, inlineAttachments };
+export default {
+  createInlineBudget, pickPicture, inlinePictures, faceFor, inlineAttachments, pictureTag, signatureCap, inSignatureBlock,
+  shrinkPicture, loadSharp, notIncludedHtml,
+};

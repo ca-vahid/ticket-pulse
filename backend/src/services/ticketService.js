@@ -8657,6 +8657,8 @@ class TicketService {
       const plainSource = quotedHtml;
       quotedHtml = await inlinePictures(quotedHtml, {
         budget, ticketId, entryId: isDescription ? null : (row.id ?? null), at: row.occurredAt, maxWidth: 480,
+        // The size each picture was drawn at in the mail (13 Dec 2026); none on older entries.
+        sizes: row.rawPayload?.inlineSizes || null,
       });
       const headerHtml = messageHeaderHtml({
         tag: isDescription ? 'Original request' : null,
