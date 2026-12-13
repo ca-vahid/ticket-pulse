@@ -148,6 +148,23 @@ describe('one ticket', () => {
     expect(unzip(blobNameFor(1, '808')).csatResponse).toBeNull();
   });
 
+  test('a deleted ticket that opens but whose activities and time entries are 404 is kept, with the gaps noted, and the walk goes on (13 Dec 2026)', async () => {
+    await svc.arm([1], { account: false });
+    tickets.push({ id: 9, workspaceId: 1, fsId: '909' }, { id: 8, workspaceId: 1, fsId: '808' });
+    fakeFreshService();
+    const real = fsRead.getMockImplementation();
+    fsRead.mockImplementation(async (path, opts) => {
+      if (/^\/tickets\/909\/(activities|time_entries)$/.test(path)) throw notFound();
+      if (path === '/tickets/909') return { data: { ticket: { id: 909, deleted: true, conversations: [] } } };
+      return real(path, opts);
+    });
+    const r = await svc.tick(NIGHT);
+    expect(r).toMatchObject({ cursor: 8, totals: { tickets: 2, failed: 0, gone: 0 } });
+    const doc = unzip(blobNameFor(1, '909'));
+    expect(doc).toMatchObject({ ticket: { id: 909, deleted: true }, activities: [], activitiesUnavailable: true, timeEntries: [], timeEntriesUnavailable: true });
+    expect(unzip(blobNameFor(1, '808')).activitiesUnavailable).toBeUndefined();
+  });
+
   test('gone from FreshService (404): counted, nothing stored, the walk goes on', async () => {
     await svc.arm([1], { account: false });
     tickets.push({ id: 9, workspaceId: 1, fsId: '909' }, { id: 8, workspaceId: 1, fsId: '808' });

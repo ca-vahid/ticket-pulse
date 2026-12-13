@@ -253,8 +253,13 @@ class FsRawArchiveService {
     }
     const ticketFields = { ...ticket };
     delete ticketFields.conversations; // kept in full below
-    const { activities, truncated: activitiesTruncated } = await this._activities(client, row.fsId);
-    const timeEntries = await this._pages(client, `/tickets/${row.fsId}/time_entries`);
+    // A deleted ticket still opens, but FreshService answers 404 for its activities and time
+    // entries (13 Dec 2026: IT #247711 stopped the walk for hours). Keep the ticket, note the gap.
+    const unless404 = (p) => p.catch((err) => (statusOf(err) === 404 ? null : Promise.reject(err)));
+    const act = await unless404(this._activities(client, row.fsId));
+    const { activities, truncated: activitiesTruncated } = act || { activities: [], truncated: false };
+    const timeList = await unless404(this._pages(client, `/tickets/${row.fsId}/time_entries`));
+    const timeEntries = timeList || [];
     let csatResponse = null;
     if (row.hasCsat) {
       csatResponse = await this._read(client, `/tickets/${row.fsId}/csat_response`).catch((err) => (statusOf(err) === 404 ? null : Promise.reject(err)));
@@ -269,7 +274,9 @@ class FsRawArchiveService {
       conversations,
       activities,
       activitiesTruncated,
+      ...(act === null ? { activitiesUnavailable: true } : {}),
       timeEntries,
+      ...(timeList === null ? { timeEntriesUnavailable: true } : {}),
       csatResponse,
     };
     const bytes = await this._upload(blobNameFor(row.workspaceId, row.fsId), doc);
