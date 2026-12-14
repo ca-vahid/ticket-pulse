@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.4.74-preview';
+export const APP_VERSION = '4.4.75-preview';
 
 export const changelog = [
+  {
+    version: '4.4.75-preview',
+    date: 'December 13, 2026',
+    entries: [
+      { type: 'fixed', html: '<strong>FreshService archive no longer stalls on deleted tickets</strong> &mdash; a deleted FreshService ticket still opens, but FreshService has no history for it, and the archive kept retrying the same ticket. It now keeps the deleted ticket, notes that its history was not available, and moves on.' },
+    ],
+  },
   {
     version: '4.4.74-preview',
     date: 'December 13, 2026',
