@@ -1,6 +1,14 @@
-export const APP_VERSION = '4.4.75-preview';
+export const APP_VERSION = '4.4.76-preview';
 
 export const changelog = [
+  {
+    version: '4.4.76-preview',
+    date: 'December 13, 2026',
+    entries: [
+      { type: 'fixed', html: '<strong>Pictures in reply e-mails are the right size again</strong> &mdash; when a reply quotes an earlier message, a signature logo now appears at the size the sender&rsquo;s e-mail gave it instead of filling the screen. Ticket Pulse now remembers that size for every picture in incoming mail.' },
+      { type: 'improved', html: '<strong>Big screenshots make it into reply e-mails</strong> &mdash; a large pasted screenshot is shrunk to fit the e-mail instead of being left out. When a picture still can&rsquo;t be included, the e-mail says so in plain words instead of showing an internal file name.' },
+    ],
+  },
   {
     version: '4.4.75-preview',
     date: 'December 13, 2026',

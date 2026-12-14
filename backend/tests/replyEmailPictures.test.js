@@ -126,11 +126,11 @@ describe('pictures in the body', () => {
     ]);
   });
 
-  test('over the budget, or with no file, the marker stays as text', async () => {
-    attachments.mockResolvedValue([file({ id: 8, fileName: 'big.png', sizeBytes: 5 * 1024 * 1024 })]);
+  test('a file too big to even read says so in a short line; with no file, the marker stays as text', async () => {
+    attachments.mockResolvedValue([file({ id: 8, fileName: 'big.png', sizeBytes: 30 * 1024 * 1024 })]);
     const budget = pictures.createInlineBudget();
     const html = await pictures.inlinePictures('<p>[Image: big.png] [Image: gone.png]</p>', { budget, ticketId: 1 });
-    expect(html).toBe('<p>[Image: big.png] [Image: gone.png]</p>');
+    expect(html).toBe('<p><span style="font-size:12px;font-style:italic;color:#64748b;">(picture not included &mdash; too large; it is on the ticket)</span> [Image: gone.png]</p>');
     expect(bufferFor).not.toHaveBeenCalled();
   });
 
@@ -181,6 +181,18 @@ describe('the quoted history', () => {
     expect(quote.html).not.toContain('[Image:');
     expect(quote.text).not.toContain('cid:');
     expect(pictures.inlineAttachments(budget).map((a) => a.contentId).sort()).toEqual(['tp-face-1', 'tp-pic-1']);
+  });
+
+  test('a quoted mail draws its signature logo at the size the writer gave it (raw_payload.inlineSizes)', async () => {
+    attachments.mockResolvedValue([file({ id: 8, fileName: 'picture-2-AbCdEf-image002.png', threadEntryId: 50, source: 'email' })]);
+    bufferFor.mockResolvedValue(png(512));
+    findMany.mockResolvedValue([entry({
+      bodyHtml: '<p>Kind regards,</p><p>Pat</p><p><em>[Image: picture-2-AbCdEf-image002.png]</em></p>',
+      rawPayload: { inlineSizes: { 'picture-2-abcdef-image002.png': { w: 66, h: 74 } } },
+    })]);
+    const budget = pictures.createInlineBudget();
+    const quote = await ticketService._lastInboundQuote(1, null, { budget });
+    expect(quote.html).toContain('<img src="cid:tp-pic-1" alt="picture-2-AbCdEf-image002.png" width="66" height="74"');
   });
 
   test('our quoted reply carries the signature it was sent with', async () => {

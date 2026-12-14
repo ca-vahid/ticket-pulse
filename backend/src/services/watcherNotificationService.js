@@ -100,7 +100,7 @@ class WatcherNotificationService {
       let entry = null;
       if (eventKind !== 'created' && entryId) {
         entry = await Promise.resolve()
-          .then(() => prisma.ticketThreadEntry.findUnique({ where: { id: entryId }, select: { id: true, bodyHtml: true, bodyText: true, content: true, actorName: true, actorEmail: true, occurredAt: true } }))
+          .then(() => prisma.ticketThreadEntry.findUnique({ where: { id: entryId }, select: { id: true, bodyHtml: true, bodyText: true, content: true, actorName: true, actorEmail: true, occurredAt: true, rawPayload: true } }))
           .catch(() => null);
       }
       try {
@@ -108,12 +108,18 @@ class WatcherNotificationService {
         const budget = createInlineBudget();
         if (eventKind === 'created') {
           bodyHtml = descriptionHtmlForEmail(ticket.description || ticket.descriptionText || '').html;
-          if (bodyHtml) bodyHtml = await inlinePictures(bodyHtml, { budget, ticketId: ticket.id, maxWidth: 600 });
+          if (bodyHtml) {
+            // The opening mail's entry holds the size each picture was drawn at (13 Dec 2026).
+            const opening = await Promise.resolve()
+              .then(() => prisma.ticketThreadEntry.findFirst({ where: { ticketId: ticket.id, eventType: 'original_email' }, select: { rawPayload: true }, orderBy: { id: 'asc' } }))
+              .catch(() => null);
+            bodyHtml = await inlinePictures(bodyHtml, { budget, ticketId: ticket.id, maxWidth: 600, sizes: opening?.rawPayload?.inlineSizes || null });
+          }
         } else {
           const { stripQuotedHtml } = await import('../utils/replyQuoteStripper.js');
           const text = entry?.bodyText || entry?.content || entryPreview || '';
           bodyHtml = entry?.bodyHtml
-            ? await inlinePictures(stripQuotedHtml(entry.bodyHtml) || entry.bodyHtml, { budget, ticketId: ticket.id, entryId: entry.id, at: entry.occurredAt || null, maxWidth: 600 })
+            ? await inlinePictures(stripQuotedHtml(entry.bodyHtml) || entry.bodyHtml, { budget, ticketId: ticket.id, entryId: entry.id, at: entry.occurredAt || null, maxWidth: 600, sizes: entry.rawPayload?.inlineSizes || null })
             : String(text).trim().split(/\n{2,}/).filter(Boolean).map((p) => `<p style="margin:0 0 10px;">${escapeHtml(p).replace(/\r?\n/g, '<br>')}</p>`).join('');
           const { default: ticketService } = await import('./ticketService.js');
           const quote = await ticketService._lastInboundQuote(ticket.id, entry?.id ?? null, {

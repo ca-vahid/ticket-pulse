@@ -145,6 +145,26 @@ export function imagePixelWidth(buffer) {
   return null;
 }
 
+/** Pixel width and height of a PNG, GIF or JPEG, read from its header; either may be null. */
+export function imagePixelSize(buffer) {
+  const b = buffer;
+  const w = imagePixelWidth(b);
+  if (!w) return { w: null, h: null };
+  let h = null;
+  if (b[0] === 0x89 && b[1] === 0x50) h = b.readUInt32BE(20);
+  else if (b[0] === 0x47 && b[1] === 0x49) h = b.readUInt16LE(8);
+  else if (b[0] === 0xff && b[1] === 0xd8) {
+    let i = 2;
+    while (i + 9 < b.length) {
+      if (b[i] !== 0xff) { i += 1; continue; }
+      const marker = b[i + 1];
+      if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) { h = b.readUInt16BE(i + 5); break; }
+      i += 2 + b.readUInt16BE(i + 2);
+    }
+  }
+  return { w, h: h > 0 ? h : null };
+}
+
 export default {
   noteImageNames, findNoteImages, noteHtmlWithImages, replaceImageMarkers, noteTextForPreview, noteTextWithoutMarkers,
   noteImagePath, tokenFromDecisionUrl, imagePixelWidth, MAX_NOTE_IMAGES,

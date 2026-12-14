@@ -37,6 +37,7 @@ import {
   ticketCustomers, ticketsInConversation, ticketsOfFiledParents,
 } from './mailConversationService.js';
 import { isDistinctiveSubject, normalizeThreadSubject } from '../utils/threadSubject.js';
+import { displaySizeOf, vmlShapeSizes } from './inlinePictureSize.js';
 
 /**
  * Intake kinds the conversation rung may file (mail thread gaps, Dec 2026):
@@ -2365,6 +2366,11 @@ class MailboxIngestService {
    * the description showed the bare text). Pictures under 8 KB are signature logos: since
    * 8 Dec 2026 they stay in place, embedded (data:, data-tp-logo), at most 4 / 40 KB a mail;
    * tracking dots are dropped. Returns null when the body has none.
+   *
+   * 13 Dec 2026: the size the writer drew each picture at (the tag's style / width / height, or
+   * Word's VML shape) is returned as `sizes` ({ "<lower-cased name>": { w, h } }, CSS px) and
+   * stored in the entry's raw_payload.inlineSizes, so a reply's quoted history draws a
+   * signature logo at its signature size, not its natural one (inlinePictureSize.js).
    */
   async _inlineImages(connection, email, html) {
     if (typeof html !== 'string' || !/\bsrc\s*=\s*["']\s*cid:/i.test(html)) return null;
@@ -2374,6 +2380,8 @@ class MailboxIngestService {
       let used = 0;
       let logos = 0;
       let logoBytes = 0;
+      const vml = vmlShapeSizes(html);
+      const sizes = {};
       const out = html.replace(/<img\b[^>]*?\bsrc\s*=\s*(["'])\s*cid:([^"']+)\1[^>]*>/gi, (match, _q, cid) => {
         const file = byCid.get(String(cid).trim().toLowerCase());
         if (!file) return '';
@@ -2394,9 +2402,14 @@ class MailboxIngestService {
           const base = String(file.name || 'image.png').replace(/[^\w.-]+/g, '-').slice(-60);
           file.inlineName = `picture-${used}-${String(email.id || '').replace(/[^A-Za-z0-9]/g, '').slice(-6) || 'mail'}-${base}`;
         }
+        const key = file.inlineName.toLowerCase();
+        if (!sizes[key]) {
+          const size = displaySizeOf(match, { vml, cid });
+          if (size) sizes[key] = size;
+        }
         return `<p><em>[Image: ${file.inlineName}]</em></p>`;
       });
-      return { html: out, fetched };
+      return { html: out, fetched, sizes };
     } catch (err) {
       logger.warn(`Inline pictures not resolved for "${email.subject}" (non-fatal): ${err.message}`);
       return null;
@@ -2813,6 +2826,10 @@ class MailboxIngestService {
         },
       } : {}),
       ...(partnerCopied ? { partnerCopied: { teamForwardId: partnerCopied.team.id, teamLabel: partnerCopied.team.label, matched: partnerCopied.matched } } : {}),
+      // The size the writer drew each pasted picture at (13 Dec 2026), for the reply e-mails.
+      // Always present (even {}) once the pictures were read: it marks the entry as recorded,
+      // so a picture without a size is drawn at its natural width, not guessed at.
+      ...(inline ? { inlineSizes: inline.sizes || {} } : {}),
     };
     // Part D's note says what it is above what they wrote.
     const copiedText = (text) => (copiedPrefix ? `${copiedPrefix}\n\n${text || ''}`.trim() : text);
@@ -3697,6 +3714,9 @@ class MailboxIngestService {
     const openingText = String(ticket?.descriptionText || email.bodyText || '').trim().slice(0, ORIGINAL_TEXT_KEEP)
       || email.bodyPreview || null;
     const mailThread = mailThreadPayload(connection, email);
+    // The size the writer drew each pasted picture at (13 Dec 2026), for the reply e-mails;
+    // {} still marks the entry as recorded (see the reply path).
+    const inlineSizes = inline ? (inline.sizes || {}) : null;
     if (email.internetMessageId) {
       await prisma.ticketThreadEntry.create({
         data: {
@@ -3717,13 +3737,14 @@ class MailboxIngestService {
           occurredAt: email.receivedAt || new Date(),
           emailMessageId: email.internetMessageId,
           title: 'Original email',
-          ...(recipients || heldReply || email.onBehalfOf || intakeMailbox || mailThread.mailThread ? {
+          ...(recipients || heldReply || email.onBehalfOf || intakeMailbox || mailThread.mailThread || inlineSizes ? {
             rawPayload: {
               ...(recipients || {}),
               ...(heldReply ? { heldReply } : {}),
               ...(email.onBehalfOf ? { onBehalfOf: email.onBehalfOf } : {}),
               ...(intakeMailbox ? { intakeMailbox } : {}),
               ...mailThread,
+              ...(inlineSizes ? { inlineSizes } : {}),
             },
           } : {}),
         },
