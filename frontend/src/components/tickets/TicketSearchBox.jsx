@@ -4,7 +4,6 @@ import {
 } from 'lucide-react';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import { searchAPI } from '../../services/api';
-import { decodeEntities } from '../../utils/decodeEntities';
 import { useSearchSettings } from '../search/useSearchSettings';
 import { PersonAvatar, StatusPill, timeAgoShort } from './ticketUi';
 import CombinedIntoMark from './CombinedIntoMark';
@@ -107,8 +106,7 @@ const writeFlag = (key, on) => { try { localStorage.setItem(key, on ? '1' : '0')
 
 /** ts_headline markers → <mark>. */
 function Snippet({ text }) {
-  // Older stored text can carry codes like "&quot;": decoded once, shown as text (Dec 2026).
-  const parts = decodeEntities(String(text || '')).split(/(\[\[.*?\]\])/g);
+  const parts = String(text || '').split(/(\[\[.*?\]\])/g);
   return parts.map((p, i) => (p.startsWith('[[') && p.endsWith(']]')
     ? <mark key={i} className="rounded-[3px] bg-amber-200/70 px-px text-inherit dark:bg-amber-400/30">{p.slice(2, -2)}</mark>
     : <span key={i}>{p}</span>));

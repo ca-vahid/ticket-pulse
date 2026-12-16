@@ -2,6 +2,7 @@ import prisma from './prisma.js';
 import settingsRepository from './settingsRepository.js';
 import { createFreshServiceClient } from '../integrations/freshservice.js';
 import { ConflictError, NotFoundError, ValidationError } from '../utils/errors.js';
+import { guardFormula } from '../utils/csv.js';
 import { fsGate } from './fsModeService.js';
 // Flag-split assignment (Phase PA): FS-SYNC set — this service is the
 // FS-coupled hierarchy machinery (legacy draft/publish editor, Summit import,
@@ -792,7 +793,8 @@ class SkillHierarchyService {
       && fieldReport.found.subskill?.field_type === 'custom_lookup'
       ? buildSubskillParentDrift(published, skillRecords, subskillRecords)
       : { missingParent: [], wrongParent: [], unresolved: [] };
-    const csv = (names) => ['value', ...names.map((name) => `"${String(name).replace(/"/g, '""')}"`)].join('\n');
+    // Every name quoted as before, plus the spreadsheet-formula guard (utils/csv.js).
+    const csv = (names) => ['value', ...names.map((name) => `"${String(guardFormula(String(name))).replace(/"/g, '""')}"`)].join('\n');
 
     return {
       configured: fieldReport.configured,

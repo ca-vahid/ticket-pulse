@@ -16,6 +16,7 @@ import { heartbeatPresence, leavePresence, presenceSnapshot } from '../services/
 import prisma from '../services/prisma.js';
 import { TICKET_SOURCE_LABELS, isRetiredInAppSource } from '../utils/ticketOrigin.js';
 import logger from '../utils/logger.js';
+import { csvCell } from '../utils/csv.js';
 import { scopeMentions } from '../utils/mentionScope.js';
 import {
   aiVisibilityFor, hideAiSuggestionsFor, scrubRunForLevel, ticketWithAiLevel, withoutAwaitingApproval, AI_VISIBILITY,
@@ -748,16 +749,15 @@ router.get('/export.csv', asyncHandler(async (req, res) => {
   // diffing exports than appearing only when a cf_* filter is active.
   const { default: customFieldService } = await import('../services/customFieldService.js');
   const cfDefs = (await customFieldService.listDefinitions(req.workspaceId)).slice(0, 10);
-  const esc = (v) => {
-    const s = v === null || v === undefined ? '' : String(v);
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-  };
+  // utils/csv.csvCell: quoting plus the spreadsheet-formula guard (a subject
+  // "=HYPERLINK(…)" is written as text). Numbers stay numbers.
+  const esc = csvCell;
   // "SLA State" = the clock-side stateChip (overdue/response_due/…) that this
   // column has always carried; "State" (Phase QX, QA 08-27 #3) = the queue's
   // FS-style "who acts next" state — appended so existing column positions
   // keep working for anyone diffing exports (custom fields still trail).
   const header = ['Ref', 'Subject', 'Status', 'Priority', 'Type', 'SLA State', 'Requester', 'Requester Email', 'Assignee', 'Category', 'Subcategory', 'Tags', 'Origin', 'Created', 'Last Activity', 'State', ...cfDefs.map((d) => d.label)];
-  const lines = [header.join(',')];
+  const lines = [header.map(esc).join(',')];
   for (const t of result.items) {
     lines.push([
       esc(t.displayRef), esc(t.subject), esc(t.status), esc(t.priority), esc(t.ticketType),

@@ -294,6 +294,27 @@ describe('POST idempotency (DR3/DR5)', () => {
     expect(data.bodyText).toBe('waiting on the vendor quote');
   });
 
+  // Review of #813 (Dec 2026): composerText decodes, so encoded markup in a text-only
+  // body is real "<…>" text by the time it is turned into HTML. It must stay inert.
+  test('text-only reply with encoded markup: the requester e-mail carries it escaped, never live', async () => {
+    await ticketService.addReply(501, 1, { bodyText: 'Try &lt;img src=x onerror=alert(1)&gt; and &#60;a href="https://evil.example"&#62;here&#60;/a&#62;' }, agent);
+    const { data } = prismaMock.ticketThreadEntry.create.mock.calls.at(-1)[0];
+    expect(data.bodyText).toBe('Try <img src=x onerror=alert(1)> and <a href="https://evil.example">here</a>');
+    const { html } = sendgridMock.sendEmail.mock.calls[0][0];
+    expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    expect(html).toContain('&lt;a href=&quot;https://evil.example&quot;&gt;');
+    expect(html).not.toMatch(/<img src=x/);
+    expect(html).not.toMatch(/<a href="https:\/\/evil/);
+  });
+
+  test('text-only FS-born reply with encoded markup: createReply gets it escaped', async () => {
+    prismaMock.ticket.findFirst.mockResolvedValue({ ...fsTicket });
+    await ticketService.addReply(501, 1, { bodyText: 'Try &lt;img src=x onerror=alert(1)&gt;' }, agent);
+    const html = fsClientMock.createReply.mock.calls[0][1];
+    expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    expect(html).not.toContain('<img');
+  });
+
   test('a failed dedupe lookup never blocks the send (fail-open)', async () => {
     prismaMock.ticketThreadEntry.findMany.mockRejectedValue(new Error('db hiccup'));
     const result = await ticketService.addReply(501, 1, { bodyText: 'still goes' }, agent);

@@ -922,10 +922,17 @@ function recommendationList(recommendation) {
  * Three or more newlines collapse to one blank line (QA 09-22 #1): the
  * composer's innerText counted a paragraph boundary as two breaks, so ONE
  * empty line between paragraphs arrived as five <br/>s in the requester's mail.
+ * The text is escaped (& < > " ') once (review of #813, Dec 2026): it arrives
+ * decoded (composerText / stripHtml), so an encoded "&lt;img onerror…&gt;" in a
+ * text-only body must stay inert text, never become live markup.
  */
 export function textToReplyHtml(text) {
-  const clean = String(text || '').replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n');
+  const clean = escapeHtmlText(String(text || '')).replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n');
   return `<p>${clean.replace(/\n/g, '<br/>')}</p>`;
+}
+
+function escapeHtmlText(value) {
+  return value.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 }
 
 const TICKET_INCLUDE = {

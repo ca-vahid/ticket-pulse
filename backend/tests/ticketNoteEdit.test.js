@@ -242,6 +242,17 @@ describe('ticketService.updateNote re-mirroring', () => {
     expect(mirrorServiceMock.enqueueThreadEntryUpdate).not.toHaveBeenCalled();
   });
 
+  test('a text-only edit with encoded markup reaches FreshService escaped, never live (review of #813)', async () => {
+    prismaMock.ticket.findFirst.mockResolvedValue({ ...nativeTicket, origin: 'freshservice', freshserviceTicketId: BigInt(9) });
+    prismaMock.ticketThreadEntry.findFirst.mockResolvedValue({ ...baseNote, externalEntryId: 'fs-conv-555', mirrorState: 'mirrored' });
+
+    await ticketService.updateNote(501, 1, 9002, { bodyText: 'see &lt;img src=x onerror=alert(1)&gt;' }, author);
+
+    const { body } = fsClientMock.updateConversation.mock.calls[0][1];
+    expect(body).toContain('see &lt;img src=x onerror=alert(1)&gt;');
+    expect(body).not.toContain('<img');
+  });
+
   // QA 09-23 #6: Gaby could not edit notes she wrote IN FreshService — they
   // sync in as 'private_note' with her FreshService id, not her e-mail.
   test('a note written in FreshService (private_note) can be edited by its author, matched by FreshService id', async () => {

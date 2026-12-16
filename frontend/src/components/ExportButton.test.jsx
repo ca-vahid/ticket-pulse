@@ -40,15 +40,29 @@ describe('ExportButton with on-demand xlsx', () => {
     expect(xlsx.utils.book_append_sheet.mock.calls.map((c) => c[2])).toEqual(['Tickets', 'Summary']);
   });
 
-  test('the dropdown exports CSV', async () => {
-    render(<ExportButton tickets={tickets} viewMode="weekly" selectedWeek={new Date('2026-11-30T12:00:00')} />);
+  // Dec 2026: the CSV is written with utils/csv.csvCell (formula guard), not through xlsx.
+  test('the dropdown exports CSV, with spreadsheet formulas neutralised', async () => {
+    const blobs = [];
+    const downloads = [];
+    const saved = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+    URL.createObjectURL = vi.fn((blob) => { blobs.push(blob); return 'blob:tickets'; });
+    URL.revokeObjectURL = vi.fn();
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function record() { downloads.push(this.download); });
+    const risky = [{ ...tickets[0], subject: '=HYPERLINK("https://evil.example","x")', requesterName: '+Example, Person' }];
+
+    render(<ExportButton tickets={risky} viewMode="weekly" selectedWeek={new Date('2026-11-30T12:00:00')} />);
     fireEvent.click(screen.getByTitle('More export options'));
     fireEvent.click(screen.getByText('Export as CSV'));
 
-    await waitFor(() => expect(xlsx.writeFile).toHaveBeenCalledTimes(1));
-    const [, filename, opts] = xlsx.writeFile.mock.calls[0];
-    expect(filename).toMatch(/\.csv$/);
-    expect(opts).toEqual({ bookType: 'csv' });
+    await waitFor(() => expect(downloads).toHaveLength(1));
+    expect(downloads[0]).toMatch(/\.csv$/);
+    expect(xlsx.writeFile).not.toHaveBeenCalled();
+    const csv = await blobs[0].text();
+    expect(csv).toContain('"\'=HYPERLINK(""https://evil.example"",""x"")"');
+    expect(csv).toContain('"\'+Example, Person"');
+    click.mockRestore();
+    URL.createObjectURL = saved.create;
+    URL.revokeObjectURL = saved.revoke;
   });
 
   test('nothing to export: the button is disabled and xlsx is never loaded', () => {

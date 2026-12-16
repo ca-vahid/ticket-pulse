@@ -8,6 +8,7 @@ import { decodeBasicEntities, plainTextToHtml, escapeHtml } from '../src/utils/h
 import { htmlToCardMarkdown } from '../src/services/teamsCards.js';
 import { textExcerpt } from '../src/services/approvalEmailTemplate.js';
 import { textToHtml, htmlToText } from '../src/utils/forwardedMailParser.js';
+import { descriptionAlreadyContains } from '../src/utils/descriptionRevisions.js';
 
 const NBSP = String.fromCharCode(160);
 
@@ -105,6 +106,15 @@ describe('htmlToDescriptionText (stored description_text / body_text)', () => {
   test('empty input', () => {
     expect(htmlToDescriptionText('')).toBe('');
     expect(htmlToDescriptionText(null)).toBe('');
+  });
+});
+
+describe('descriptionAlreadyContains vs older rows (review of #813)', () => {
+  test('an older description still holding &quot; codes already contains the decoded resubmission', () => {
+    expect(descriptionAlreadyContains('Optional claim &quot;acct&quot; is &#39;on&#39;', 'claim "acct" is \'on\'')).toBe(true);
+    expect(descriptionAlreadyContains('Optional claim "acct"', 'claim &quot;acct&quot;')).toBe(true);
+    expect(descriptionAlreadyContains('Optional claim &quot;acct&quot;', 'something else')).toBe(false);
+    expect(descriptionAlreadyContains(null, '')).toBe(true);
   });
 });
 

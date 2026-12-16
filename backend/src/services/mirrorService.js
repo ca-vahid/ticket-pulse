@@ -1689,8 +1689,10 @@ class MirrorService {
         const fsUpdatedAt = conv.updated_at || null;
         // FreshService's body_text keeps codes like &quot;: stored decoded (Dec 2026).
         const convText = decodeEntities(conv.body_text || null) || null;
+        // Our older copy may still hold the codes (sandboxes are never backfilled):
+        // compared decoded, so it is not stamped "edited in FreshService" for that alone.
         const bodyChanged = (conv.body || null) !== (exists.bodyHtml || null)
-          || convText !== (exists.bodyText || null);
+          || convText !== (decodeEntities(exists.bodyText || null) || null);
         const newer = fsUpdatedAt && heldAt ? new Date(fsUpdatedAt) > new Date(heldAt) : bodyChanged;
         if (bodyChanged && newer) {
           await prisma.ticketThreadEntry.update({

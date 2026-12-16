@@ -78,4 +78,10 @@ describe('textToReplyHtml (#1)', () => {
     expect(textToReplyHtml('a\r\n\r\nb')).toBe('<p>a<br/><br/>b</p>');
     expect(textToReplyHtml(null)).toBe('<p></p>');
   });
+
+  test('the text is escaped once: decoded markup stays inert (review of #813)', async () => {
+    const { textToReplyHtml } = await import('../src/services/ticketService.js');
+    expect(textToReplyHtml('<img src=x onerror=alert(1)> & "q" \'s'))
+      .toBe('<p>&lt;img src=x onerror=alert(1)&gt; &amp; &quot;q&quot; &#39;s</p>');
+  });
 });

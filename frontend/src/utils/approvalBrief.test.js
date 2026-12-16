@@ -16,12 +16,6 @@ describe('approval brief text', () => {
     expect(briefDescription(ticket)).toBe('Request: a work phone.\n\nNext step: order it');
     expect(briefDescription(null)).toBe('');
   });
-
-  test('codes like &quot; in older stored text read as characters, decoded once (Dec 2026)', () => {
-    expect(briefDescription({ descriptionText: 'Optional ID token claim &quot;acct&quot; &amp; it&#39;s on' }))
-      .toBe('Optional ID token claim "acct" & it\'s on');
-    expect(briefDescription({ descriptionText: 'Literal &amp;quot; stays one level' })).toBe('Literal &quot; stays one level');
-  });
 });
 
 // Vahid, 7 Oct 2026: one request to several approvers is one row, and a

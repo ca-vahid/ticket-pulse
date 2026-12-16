@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ValidationError } from '../utils/errors.js';
+import { rawOutsiderErrors } from '../utils/workflowTemplateEscaping.js';
 import { formatHumanTime, isIsoTimestamp } from '../utils/humanTime.js';
 import { CONFIRMED_DONE_MODES } from './conditionRuleShared.js';
 import { NEXT_STEP_CHECK_MODES, NEXT_STEP_TRIGGER } from './nextStepGuardRules.js';
@@ -1684,6 +1685,13 @@ export function validateWorkflowDefinition(rawDefinition, { triggerType } = {}) 
   const graphErrors = validateGraph(parsed.data, triggerType);
   if (graphErrors.length > 0) {
     return { success: false, errors: graphErrors, data: parsed.data };
+  }
+
+  // Review of #813 (Dec 2026): `| raw` on text an outsider can write is refused —
+  // the engine shows it as text anyway (utils/workflowTemplateEscaping.js).
+  const rawErrors = rawOutsiderErrors(parsed.data);
+  if (rawErrors.length > 0) {
+    return { success: false, errors: rawErrors, data: parsed.data };
   }
 
   return { success: true, errors: [], data: parsed.data };

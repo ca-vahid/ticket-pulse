@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { decodeEntities } from './decodeEntities';
 import { cleanNoteText } from './noteText';
-import { snippetText } from '../components/search/highlight';
 
 // Dec 2026: stored plain text showed codes like "&quot;". The display-side
 // decoder is pure (no DOM) and decodes exactly once. Invented text only.
@@ -41,13 +40,5 @@ describe('cleanNoteText', () => {
 
   test('a double-escaped no-break space is still a space (as before)', () => {
     expect(cleanNoteText('a &amp;nbsp; b')).toBe('a b');
-  });
-});
-
-describe('search snippets', () => {
-  test('a snippet with codes reads as characters and keeps its marks', () => {
-    const out = snippetText('Claim &quot;[[acct]]&quot;');
-    const text = out.map((node) => (typeof node === 'string' ? node : node.props.children)).join('');
-    expect(text).toBe('Claim "acct"');
   });
 });

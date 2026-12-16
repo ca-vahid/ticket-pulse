@@ -6,6 +6,8 @@ export const changelog = [
     date: 'December 16, 2026',
     entries: [
       { type: 'fixed', html: '<strong>Quotes and other symbols no longer show as codes</strong> like &amp;quot; in ticket descriptions, approval pages, conversations and e-mails.' },
+      { type: 'improved', html: '<strong>API: plain text is plain text</strong> &mdash; a ticket&rsquo;s <code>description</code>, a conversation&rsquo;s <code>body</code> and search <code>snippet</code>s now carry the characters themselves (<code>&quot;</code>, <code>&amp;</code>, <code>&lt;</code>), never codes like <code>&amp;quot;</code>. Escape them before putting them in HTML.' },
+      { type: 'fixed', html: '<strong>Safer mail and exports</strong> &mdash; a workflow e-mail shows ticket text exactly as written, never as markup; text-only replies do the same; and CSV exports write a cell that starts like a spreadsheet formula (<code>=</code>, <code>+</code>, <code>-</code>, <code>@</code>) as text.' },
     ],
   },
   {

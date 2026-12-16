@@ -505,12 +505,14 @@ describe('ticketApprovalService.getByToken (Phase AP payload)', () => {
     prismaMock.approvalCategory.findUnique.mockResolvedValue({ name: 'Laptop purchase', description: 'Hardware over $1k' });
   });
 
-  test('the description text shows entities as characters (FreshService &nbsp;, 1 Oct 2026)', async () => {
-    prismaMock.ticket.findUnique.mockResolvedValue({ ...fullTicket, descriptionText: 'TEst&nbsp;' });
+  // Dec 2026 (review of #813): description_text is decoded on write and by the
+  // backfill, so the page gets it as stored — never decoded a second time.
+  test('the description text is passed as stored, not decoded again', async () => {
+    prismaMock.ticket.findUnique.mockResolvedValue({ ...fullTicket, descriptionText: 'Claim "acct" — the code &quot; explained' });
     prismaMock.ticketApproval.findUnique.mockResolvedValue(row());
     prismaMock.ticketApproval.findMany.mockResolvedValue([]);
     const data = await ticketApprovalService.getByToken(TOKEN);
-    expect(data.ticket.descriptionText).toBe('TEst ');
+    expect(data.ticket.descriptionText).toBe('Claim "acct" — the code &quot; explained');
   });
 
   test('shapes the contract: resolved names, category path, priority label, sanitized description, no sibling emails', async () => {

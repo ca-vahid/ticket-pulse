@@ -4,6 +4,7 @@ import MetricHint from './MetricHint';
 import { analyticsAPI } from '../../services/api';
 import { chartPalette } from '../../utils/highchartsTheme';
 import { motionReduced } from '../../utils/motionPreference';
+import { csvCell } from '../../utils/csv';
 
 /**
  * Analytics → Automation Ops, first section: "How often the AI's pick stands"
@@ -142,13 +143,8 @@ export function buildPickTrendOptions(weeks = [], mode = 'auto', palette = {}) {
   };
 }
 
-function csvCell(value) {
-  let text = value === null || value === undefined ? '' : String(value);
-  // A subject is typed by a requester: never let a spreadsheet run it as a formula.
-  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
-  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-}
-
+// A subject is typed by a requester: never let a spreadsheet run it as a formula.
+// The shared utils/csv.csvCell does that (and keeps real numbers as numbers).
 export function rowsToCsv(rows = []) {
   if (!rows.length) return '';
   const headers = Object.keys(rows[0]);

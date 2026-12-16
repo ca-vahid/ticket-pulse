@@ -92,6 +92,7 @@ import WorkflowPreviewPage, {
 } from './workflowRun/WorkflowPreviewPage';
 import { useTheme } from '../../contexts/ThemeContext';
 import { compactTemplateHtml, formatTemplateHtml } from '../../utils/templateHtmlFormat';
+import { rawOutsiderErrors } from '../../utils/workflowTemplateEscaping';
 import { groupWorkflowsByStage } from '../../utils/workflowStages';
 import { swapFsTicketId, usesFsTicketId } from './fsTicketIdLint';
 import { Switch, SwitchCue, SwitchRow } from '../ui/switch';
@@ -2469,6 +2470,8 @@ export function validateWorkflowDefinitionClient(definition, triggerType = null)
     if (!ids.has(edge.source)) errors.push(`Edge ${edge.id || '(new edge)'} has unknown source ${edge.source}`);
     if (!ids.has(edge.target)) errors.push(`Edge ${edge.id || '(new edge)'} has unknown target ${edge.target}`);
   }
+  // Review of #813 (Dec 2026): `| raw` on text from outside BGC is refused (mirrors the server).
+  errors.push(...rawOutsiderErrors(definition));
   if (errors.length > 0) return errors;
 
   const maps = graphMaps(definition);

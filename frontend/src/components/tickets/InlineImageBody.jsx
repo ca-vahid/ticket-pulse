@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { ticketsAPI } from '../../services/api';
 import { plainTextToHtml } from '../../utils/plainTextToHtml';
-import { decodeEntities } from '../../utils/decodeEntities';
 import { looksLikeRealHtml } from '../../utils/htmlContent';
 import { entryMeta } from '../../utils/threadEntryMeta';
 import { SafeHtml } from './ticketUi';
@@ -212,8 +211,7 @@ export function RichBody({ html, text, onImageRef, className = '', shownImages =
     // FR 09-11 #3: a text-only body becomes paragraphs, not one <br> per line.
     return (html && looksLikeRealHtml(html))
       ? injectRefs(html)
-      // Older stored text can carry codes like "&quot;": decoded once, then escaped once (Dec 2026).
-      : injectRefs(plainTextToHtml(decodeEntities(text || html || '')));
+      : injectRefs(plainTextToHtml(text || html || ''));
   }, [html, text, inlineByName, shownImages]);
 
   // Put the pictures in. Runs after every render and skips what is already

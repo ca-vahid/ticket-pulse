@@ -10,6 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { WS, SOURCE, APPLY, mode, readSnap, REPORT_DIR } from './lib.mjs';
+import { csvCell } from '../../src/utils/csv.js';
 
 const CONCURRENCY = 3; // low-priority lane + modest parallelism: rate-limit safe
 const { default: prisma } = await import('../../src/services/prisma.js');
@@ -88,7 +89,7 @@ await Promise.all(Array.from({ length: CONCURRENCY }, worker));
 
 console.log(`\nwriteback done: ${done - failed} ok, ${failed} failed`);
 if (failures.length) {
-  const csvEsc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const csvEsc = csvCell; // quoting + spreadsheet-formula guard (utils/csv.js)
   fs.writeFileSync(path.join(REPORT_DIR, 'fs-writeback-failures.csv'), [
     'ticket_id,fs_ticket_id,http_status,error',
     ...failures.map((f) => [f.id, f.fsid, f.status, csvEsc(f.error)].join(',')),

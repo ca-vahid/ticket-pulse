@@ -1,4 +1,4 @@
-import { Liquid } from 'liquidjs';
+import { Liquid, Value } from 'liquidjs';
 import jsonLogic from 'json-logic-js';
 import sanitizeHtml from 'sanitize-html';
 import { createHash, randomUUID } from 'node:crypto';
@@ -7,6 +7,8 @@ import { ticketDisplayRef } from '../utils/ticketOrigin.js';
 import { handOverClearedOnReopen } from '../utils/handOverMarker.js';
 import logger from '../utils/logger.js';
 import { decodeEntities } from '../utils/htmlText.js';
+import { escapeHtmlValue, isHtmlVariable, prepareHtmlTemplate, variablePath } from '../utils/workflowTemplateEscaping.js';
+import { looksLikeRealHtml } from '../utils/htmlContent.js';
 import providerGateway from './aiProviders/providerGateway.js';
 import { processDelivery } from './notificationDeliveryService.js';
 import notificationWorkflowRepository from './notificationWorkflowRepository.js';
@@ -102,7 +104,40 @@ const machineLiquid = new Liquid({
   strictFilters: false,
   strictVariables: false,
 });
-for (const engine of [liquid, machineLiquid]) {
+// HTML bodies (review of #813, Dec 2026): every printed value is HTML-escaped
+// unless it is an engine-built HTML variable or carries an allowed `| raw`. The
+// allow-list, the outsider deny-list and the rules live in
+// utils/workflowTemplateEscaping.js; prepareHtmlTemplate applies them first.
+function htmlOutputValue(value, context) {
+  if (value === null || value === undefined) return value;
+  if (value instanceof Date || isIsoTimestamp(value)) {
+    return escapeHtmlValue(formatHumanTime(value, workspaceZone(context)) ?? value);
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') return value;
+  if (Array.isArray(value)) return escapeHtmlValue(value.map((item) => (item === null || item === undefined ? '' : String(item))).join(''));
+  return escapeHtmlValue(value);
+}
+const htmlLiquid = new Liquid({
+  strictFilters: false,
+  strictVariables: false,
+  outputEscape(value) {
+    return htmlOutputValue(value, this?.context);
+  },
+});
+// {% echo %} skips outputEscape in liquidjs: in HTML bodies it escapes too,
+// unless it prints an engine-built HTML variable.
+htmlLiquid.registerTag('echo', {
+  parse(token) {
+    this.path = variablePath(String(token.args || '').split('|')[0]);
+    this.value = new Value(String(token.args || ''), this.liquid);
+  },
+  * render(ctx, emitter) {
+    if (!this.value) return;
+    const val = yield this.value.value(ctx, false);
+    emitter.write(isHtmlVariable(this.path) ? val : htmlOutputValue(val, ctx));
+  },
+});
+for (const engine of [liquid, machineLiquid, htmlLiquid]) {
   engine.registerFilter('local_time', function localTime(value, zone) {
     return formatHumanTime(value, zone || workspaceZone(this?.context)) ?? value;
   });
@@ -2078,10 +2113,17 @@ function recordLlmOutput(state, node, llm, email = null) {
   return key;
 }
 
-async function renderLiquid(template, context, { machine = false } = {}) {
+/**
+ * `html: true` for a template whose output IS HTML (e-mail HTML body, add-note
+ * body, an HTML child-ticket description): printed values are escaped there
+ * (see utils/workflowTemplateEscaping.js). Everything else renders as text.
+ */
+async function renderLiquid(template, context, { machine = false, html = false } = {}) {
   if (!template) return null;
+  if (html) return htmlLiquid.parseAndRender(prepareHtmlTemplate(String(template)), context);
   return (machine ? machineLiquid : liquid).parseAndRender(String(template), context);
 }
+export { renderLiquid as renderWorkflowTemplate };
 
 function nodeById(definition) {
   return new Map(definition.nodes.map((node) => [node.id, node]));
@@ -2822,8 +2864,9 @@ async function executeNode({
     state.addNoteExecutions = priorExecutions + 1;
 
     const { executeAddNoteNode } = await import('./notificationWorkflowActionNodes.js');
+    // The text-mode body is stored as note HTML: printed values are escaped.
     const renderedBody = node.data?.mode === 'text'
-      ? await renderLiquid(node.data?.bodyTemplate || '', scope)
+      ? await renderLiquid(node.data?.bodyTemplate || '', scope, { html: true })
       : null;
     const renderedTitle = await renderLiquid(node.data?.title || '', scope);
     const renderedIntro = await renderLiquid(node.data?.intro || '', scope);
@@ -2927,7 +2970,10 @@ async function executeNode({
   if (node.type === 'create_child_ticket') {
     const { executeCreateChildTicketNode } = await import('./notificationWorkflowActionNodes.js');
     const renderedSubject = await renderLiquid(node.data?.subjectTemplate || '', scope);
-    const renderedDescription = await renderLiquid(node.data?.descriptionTemplate || '', scope);
+    // An HTML description template escapes what it prints; a plain-text one stays text
+    // (createTicket escapes plain text itself).
+    const descriptionTemplate = node.data?.descriptionTemplate || '';
+    const renderedDescription = await renderLiquid(descriptionTemplate, scope, { html: looksLikeRealHtml(descriptionTemplate) });
     return executeCreateChildTicketNode(node, eventContext, {
       renderedSubject,
       renderedDescription,
@@ -3211,7 +3257,8 @@ async function executeNode({
     // anyway rather than dropping the notification on the floor.
     const shouldRenderTemplate = contentSource !== 'llm_only' || !llmHasContent;
     let subject = shouldRenderTemplate ? await renderLiquid(node.data?.subject, scope) : null;
-    const rawHtml = shouldRenderTemplate ? await renderLiquid(node.data?.html, scope) : null;
+    // The HTML body escapes every printed value except engine-built HTML (review of #813).
+    const rawHtml = shouldRenderTemplate ? await renderLiquid(node.data?.html, scope, { html: true }) : null;
     const rawText = shouldRenderTemplate && node.data?.plainTextMode !== 'auto'
       ? await renderLiquid(node.data?.text, scope)
       : null;

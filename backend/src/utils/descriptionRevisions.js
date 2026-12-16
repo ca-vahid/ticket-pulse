@@ -1,5 +1,5 @@
 import { escapeHtml, looksLikeRealHtml, plainTextToHtml } from './htmlContent.js';
-import { htmlToDescriptionText } from './htmlText.js';
+import { decodeEntities, htmlToDescriptionText } from './htmlText.js';
 
 /**
  * Description "added later" blocks — ONE visual language for content that
@@ -63,9 +63,14 @@ export function htmlToText(html) {
   return htmlToDescriptionText(html);
 }
 
-/** Whitespace-insensitive "does this text already appear in the description?". */
+/**
+ * Whitespace-insensitive "does this text already appear in the description?".
+ * Both sides are entity-decoded first (Dec 2026): an older stored
+ * description_text can still hold "&quot;" where the new text has '"', and the
+ * same words must not be appended again as a "revision".
+ */
 export function descriptionAlreadyContains(descriptionText, candidateText) {
-  const norm = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const norm = (s) => String(decodeEntities(String(s ?? ''))).replace(/\s+/g, ' ').trim().toLowerCase();
   const hay = norm(descriptionText);
   const needle = norm(candidateText);
   if (!needle) return true;

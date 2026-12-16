@@ -13,8 +13,9 @@ import path from 'node:path';
 import {
   WS, SOURCE, APPLY, mode, DETERMINISTIC_MAP, readSnap, writeReport, REPORT_DIR,
 } from './lib.mjs';
+import { csvCell } from '../../src/utils/csv.js';
 
-const UNDO = process.argv.includes('--undo');
+const UNDO =process.argv.includes('--undo');
 const CONCURRENCY = 8;
 const MODEL = 'claude-haiku-4-5-20251001';
 const { default: prisma } = await import('../../src/services/prisma.js');
@@ -52,7 +53,7 @@ const arTickets = await prisma.$queryRawUnsafe(
   `SELECT id, freshservice_ticket_id, subject, status, created_at FROM tickets
    WHERE workspace_id=$1 AND internal_category_id = ANY($2::int[]) ORDER BY created_at DESC`, WS, arIds,
 );
-const csvEsc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+const csvEsc = csvCell; // quoting + spreadsheet-formula guard (utils/csv.js)
 fs.writeFileSync(path.join(REPORT_DIR, 'ar-tickets.csv'), [
   'ticket_id,fs_ticket_id,subject,status,created_at',
   ...arTickets.map((t) => [t.id, t.freshservice_ticket_id, csvEsc(t.subject), t.status, new Date(t.created_at).toISOString()].join(',')),

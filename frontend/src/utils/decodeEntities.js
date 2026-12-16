@@ -1,10 +1,10 @@
 /**
  * HTML entities → characters for text the app shows as TEXT (Dec 2026).
  *
- * Stored plain text (a ticket's description_text, a thread entry's body_text,
- * snippets) could carry codes like "&quot;" that read as-is on screen. The
- * backend now decodes on write (backend/src/utils/htmlText.js, keep the two in
- * sync); this is the display-side safety net for rows written before that.
+ * Stored plain text is decoded on write by the backend (backend/src/utils/
+ * htmlText.js, keep the two in sync) and older rows by the backfill script, so
+ * display code does NOT decode it again (that would decode twice). This is used
+ * where text is known to carry codes: approval notes (noteText.cleanNoteText).
  *
  * Pure (no DOM, works in tests). Decodes every named and numeric entity
  * exactly ONCE: "&amp;quot;" reads "&quot;", never '"'. Unknown names and
