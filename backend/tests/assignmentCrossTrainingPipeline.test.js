@@ -26,8 +26,11 @@ const prismaMock = {
   technicianCompetency: { findMany: jest.fn() },
   technicianLeave: { findMany: jest.fn() },
   competencyCategory: { findFirst: jest.fn(), findMany: jest.fn() },
+  ticketHandBack: { findFirst: jest.fn() },
   $queryRaw: jest.fn(),
 };
+const sdrEvaluate = jest.fn();
+const sdrRoute = jest.fn();
 const store = new Map();
 const settingsRepositoryMock = {
   get: jest.fn(async (key) => (store.has(key) ? store.get(key) : null)),
@@ -44,7 +47,7 @@ const assignmentRepositoryMock = {
   touchPipelineRun: jest.fn(),
 };
 const promptRepositoryMock = { getPublished: jest.fn() };
-const providerGatewayMock = { runToolTurn: jest.fn() };
+const providerGatewayMock = { runToolTurn: jest.fn(), sendJson: jest.fn() };
 const freshServiceActionServiceMock = {
   execute: jest.fn().mockResolvedValue({}),
   executePriorityWriteback: jest.fn().mockResolvedValue(null),
@@ -101,6 +104,9 @@ jest.unstable_mockModule('../src/services/assignmentShares/sharesService.js', ()
 jest.unstable_mockModule('../src/services/assignmentLevelMatch/levelMatchService.js', () => ({ default: { guard: levelGuard, isActive: levelIsActive } }));
 jest.unstable_mockModule('../src/services/assignmentTimezoneFit/timezoneFitService.js', () => ({ default: { guard: tzGuard } }));
 jest.unstable_mockModule('../src/services/escalation/escalationService.js', () => ({ default: { guard: escalationGuardFn, contextFor: jest.fn(async () => null) } }));
+jest.unstable_mockModule('../src/services/assignmentFollowUp/sameDayRepeatService.js', () => ({
+  default: { evaluate: sdrEvaluate, route: sdrRoute, addMergeNote: jest.fn(async () => true) },
+}));
 
 const { default: pipeline } = await import('../src/services/assignmentPipelineService.js');
 const { default: noiseRuleService } = await import('../src/services/noiseRuleService.js');
@@ -197,6 +203,10 @@ function setDefaults() {
   levelGuard.mockResolvedValue(null);
   tzGuard.mockResolvedValue(null);
   escalationGuardFn.mockResolvedValue(null);
+  prismaMock.ticketHandBack.findFirst.mockResolvedValue(null);
+  sdrEvaluate.mockResolvedValue(null);
+  sdrRoute.mockResolvedValue(null);
+  providerGatewayMock.sendJson.mockResolvedValue({ parsed: { requiredLevel: 'basic', requiredLevelReason: 'A routine invoice.' } });
   executeTool.mockResolvedValue({ candidates: [] });
   submit(REAL);
 }
@@ -256,14 +266,56 @@ describe('off: the run is exactly as before', () => {
     expect(prismaMock.$queryRaw).not.toHaveBeenCalled();
   });
 
-  test('a rule for another category: the run is the same apart from the level being asked', async () => {
-    await run();
-    const off = finalRunUpdate();
+  test('a rule in Shadow for category A: a category-B ticket’s prompt and run are identical', async () => {
+    const a = snapshot(await run());
     fresh();
-    saveRule({ categoryIds: [99] });
+    saveRule({ mode: 'shadow', categoryIds: [99] });
+    const b = snapshot(await run());
+    expect(b).toEqual(a);
+    expect(providerGatewayMock.sendJson).not.toHaveBeenCalled();
+  });
+
+  test('a rule in Shadow: a Live time-zone fit is asked exactly as without it', async () => {
+    submit({ ...REAL, requiredLevel: undefined, requiredLevelReason: undefined });
     await run();
-    const on = finalRunUpdate();
-    expect(on).toEqual(off);
+    const offArgs = tzGuard.mock.calls[0][0];
+    fresh();
+    submit({ ...REAL, requiredLevel: undefined, requiredLevelReason: undefined });
+    saveRule({ mode: 'shadow' });
+    await run();
+    const onArgs = tzGuard.mock.calls[0][0];
+    // The level is cross-training's: tagged, so time-zone fit (and Level match) ignore it.
+    expect(onArgs.recommendation).toMatchObject({ requiredLevel: 'basic', requiredLevelSource: 'cross_training' });
+    expect(onArgs.techId).toBe(offArgs.techId);
+    expect(onArgs.locked).toBe(offArgs.locked);
+  });
+});
+
+describe('the level for a ticket classified during the run', () => {
+  test('no category before the run, covered after it: one short question, for this ticket only', async () => {
+    saveRule({ mode: 'shadow' });
+    prismaMock.ticket.findUnique.mockResolvedValue({
+      id: TICKET_ID, groupId: null, origin: 'ticketpulse', subject: 'Invoice 4410', description: null, descriptionText: 'please pay', category: null, status: 'Open',
+      internalCategoryId: null, internalSubcategoryId: null, internalCategory: null, internalSubcategory: null, priority: 2, assessedPriorityId: null,
+    });
+    submit({ ...REAL, requiredLevel: undefined, requiredLevelReason: undefined });
+    await run();
+    expect(systemPrompt()).not.toContain('Level Needed For This Request');
+    expect(providerGatewayMock.sendJson).toHaveBeenCalledTimes(1);
+    expect(providerGatewayMock.sendJson.mock.calls[0][0]).toMatchObject({ operation: 'assignment_pipeline', workspaceId: WS_ID, runLinks: { assignmentPipelineRunId: RUN_ID } });
+    const update = finalRunUpdate();
+    expect(update.recommendation).toMatchObject({ requiredLevel: 'basic', requiredLevelSource: 'cross_training' });
+    expect(update.recommendation.crossTraining).toMatchObject({ outcome: 'trained', requiredLevel: 'basic' });
+  });
+
+  test('the question fails: no level, no learner, nothing else changes', async () => {
+    saveRule();
+    submit({ ...REAL, requiredLevel: undefined, requiredLevelReason: undefined });
+    providerGatewayMock.sendJson.mockRejectedValue(new Error('provider down'));
+    await run();
+    const update = finalRunUpdate();
+    expect(update.assignedTechId).toBe(OMAR);
+    expect(update.recommendation.crossTraining.outcome).toBe('no_level');
   });
 });
 
@@ -396,6 +448,59 @@ describe('never changes these: the same assignee on and off', () => {
     expect(on.assignedTechId).toBe(off.assignedTechId);
     expect(on.assignedTechId).toBe(OMAR);
     expect(on.recommendation.crossTraining).toMatchObject({ outcome: 'yielded' });
+  });
+
+  test('priority assessment off, the ticket Urgent, the AI saying Medium: no learner', async () => {
+    const setup = () => {
+      config({ priorityAssessmentEnabled: false });
+      prismaMock.ticket.findUnique.mockResolvedValue({
+        id: TICKET_ID, groupId: null, origin: 'ticketpulse', subject: 'Invoice 4410', description: null, descriptionText: 'please pay', category: null, status: 'Open',
+        internalCategoryId: 10, internalSubcategoryId: null, internalCategory: { name: 'Vendor Invoices' }, internalSubcategory: null, priority: 4, assessedPriorityId: null,
+      });
+      submit({ ...REAL, assessedPriority: 'Medium' });
+    };
+    const { off, on } = await onAndOff(setup);
+    expect(on.assignedTechId).toBe(off.assignedTechId);
+    expect(on.recommendation.crossTraining).toMatchObject({ outcome: 'priority', pick: null });
+  });
+
+  test('an escalation hand-back even when the escalation guard has nothing to say', async () => {
+    const escalate = () => {
+      prismaMock.assignmentPipelineRun.findUnique.mockResolvedValue({ reboundFrom: { previousTechId: 33, reason: { code: 'escalate' } } });
+      escalationGuardFn.mockResolvedValue(null);
+    };
+    const { off, on } = await onAndOff(escalate);
+    expect(on.assignedTechId).toBe(off.assignedTechId);
+    expect(on.recommendation.crossTraining).toMatchObject({ outcome: 'yielded', sentence: 'Left as the escalation rule chose.' });
+  });
+
+  test('suggest-only: a same-day follow-up whose owner can take it wins over a learner', async () => {
+    const followUp = () => {
+      config({ autoAssign: false });
+      sdrEvaluate.mockResolvedValue({ related: { ticketId: 650, ref: 'TP-650', owner: { techId: ADA, techName: 'Ada Brook' } }, bump: false, record: null, origin: 'ticketpulse' });
+      sdrRoute.mockResolvedValue({
+        techId: OMAR, applied: false, sentence: null, step: null,
+        record: { mode: 'live', outcome: 'would_route', applied: false, notAppliedReason: 'suggest_only', to: { techId: ADA, techName: 'Ada Brook' }, sentence: 'Would send to Ada Brook.' },
+      });
+    };
+    const { off, on } = await onAndOff(followUp);
+    expect(on.recommendation.recommendations).toEqual(off.recommendation.recommendations);
+    expect(on.recommendation.crossTraining).toMatchObject({ outcome: 'yielded', sentence: 'Left as the same-day follow-up rule chose.' });
+  });
+
+  test('the run cannot be saved: the learner’s turn is taken back and the share pick is not released', async () => {
+    saveRule();
+    shareLive();
+    const forget = jest.spyOn(crossTraining, 'forget');
+    assignmentRepositoryMock.updatePipelineRun.mockImplementation(async (id, data) => {
+      if (data && Object.prototype.hasOwnProperty.call(data, 'decision')) throw new Error('db down');
+      return {};
+    });
+    prismaMock.assignmentPipelineRun.findUnique.mockResolvedValue({ reboundFrom: null, id: RUN_ID, status: 'running' });
+    await run().catch(() => {});
+    expect(forget).toHaveBeenCalledWith(WS_ID, TICKET_ID);
+    expect(releaseShare).not.toHaveBeenCalled();
+    forget.mockRestore();
   });
 
   test('the learner on leave', async () => {

@@ -60,6 +60,18 @@ test('Live moves an automatic assignment to the closer person', async () => {
   expect(out.sentence).toMatch(/so Dana was put first\.$/);
 });
 
+test('a level asked only for cross-training never narrows it (QA 12-15 #2)', async () => {
+  settingsStore.set(settingsKey(1), JSON.stringify({ mode: 'live' }));
+  // Level match's level: Dana (intermediate) does not meet "advanced", nobody moves.
+  const lm = await run({ recommendation: { ...REC, requiredLevel: 'advanced' } });
+  expect(lm).toMatchObject({ techId: 10, applied: false });
+  // The same level, asked for cross-training: ignored, the same move as with no level.
+  const ct = await run({ recommendation: { ...REC, requiredLevel: 'advanced', requiredLevelSource: 'cross_training' } });
+  const none = await run();
+  expect(ct).toMatchObject({ techId: 14, applied: true });
+  expect(ct.record.to).toEqual(none.record.to);
+});
+
 test('Live never moves a locked pick, a suggest-only decision, or a dry-run pipeline', async () => {
   settingsStore.set(settingsKey(1), JSON.stringify({ mode: 'live' }));
   const locked = await run({ locked: true });

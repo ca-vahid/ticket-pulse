@@ -65,7 +65,7 @@ const PRIORITY_WORDS = { 3: 'High', 4: 'Urgent' };
 
 export const OUTCOMES = Object.freeze({
   TRAINED: 'trained',          // a learner gets it (Shadow: would get it)
-  KEPT: 'kept_learner',        // the pick already is a learner: counted as their training ticket
+  KEPT: 'kept_learner',        // the pick already is a learner: nothing changes, no training turn used
   NOT_TURN: 'not_turn',        // routine, but the 1-in-N budget is used this week
   NO_LEARNER: 'no_learner',    // routine, but no learner can take it now
   NOT_ROUTINE: 'not_routine',  // the request needs more than the rule allows a learner
@@ -73,10 +73,18 @@ export const OUTCOMES = Object.freeze({
   PRIORITY: 'priority',        // Urgent or High: handled exactly as without the rule
   YIELDED: 'yielded',          // an urgent, escalation or follow-up rule chose first
 });
-/** Outcomes of a routine ticket (what the 1-in-N budget counts). */
-export const ELIGIBLE_OUTCOMES = Object.freeze([OUTCOMES.TRAINED, OUTCOMES.KEPT, OUTCOMES.NOT_TURN, OUTCOMES.NO_LEARNER]);
-/** Outcomes that are a learner's training ticket. */
-export const TRAINING_OUTCOMES = Object.freeze([OUTCOMES.TRAINED, OUTCOMES.KEPT]);
+/**
+ * Routine tickets the 1-in-N budget counts. A ticket whose usual pick already
+ * is a learner (KEPT) is not counted: the rule did nothing for it, so it
+ * neither earns nor spends a training turn (review of QA 12-15 #2).
+ */
+export const ELIGIBLE_OUTCOMES = Object.freeze([OUTCOMES.TRAINED, OUTCOMES.NOT_TURN, OUTCOMES.NO_LEARNER]);
+/** A learner's training turn (the weekly limit and the budget count these). */
+export const TRAINING_OUTCOMES = Object.freeze([OUTCOMES.TRAINED]);
+/** Outcomes whose record names a learner. */
+export const PICK_OUTCOMES = Object.freeze([OUTCOMES.TRAINED, OUTCOMES.KEPT]);
+/** Every routine outcome, for the report. */
+export const ROUTINE_OUTCOMES = Object.freeze([OUTCOMES.TRAINED, OUTCOMES.KEPT, OUTCOMES.NOT_TURN, OUTCOMES.NO_LEARNER]);
 
 const RULE_ID = /^r\d{1,6}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -359,8 +367,21 @@ export function turnAllowed({ eligibleSeen = 0, trained = 0, oneInEvery = DEFAUL
   return trained < Math.ceil((eligibleSeen + 1) / n);
 }
 
+/**
+ * The category on the rule that covers this ticket: the ticket's subcategory
+ * when the rule names it, else its top category. Learning is measured per
+ * category ON THE RULE (one definition for the pipeline and the progress view).
+ */
+export function ruleCategoryFor(rule, { categoryId = null, subcategoryId = null } = {}) {
+  const set = new Set(asList(rule?.categoryIds).map(Number));
+  if (subcategoryId && set.has(Number(subcategoryId))) return Number(subcategoryId);
+  if (categoryId && set.has(Number(categoryId))) return Number(categoryId);
+  return null;
+}
+
 /** Why this learner cannot take a ticket now, or null. Order = the most telling reason first. */
 export function learnerOut(l, rule) {
+  if (l.unknown) return l.unknown;
   if (l.active === false) return 'not active';
   if (l.finished) return `finished: ${l.finished}`;
   if (l.onLeave) return 'on leave';
@@ -431,7 +452,7 @@ export function decide({ rule, requiredLevel = null, priorityId = null, pick = n
       techId: pickLearner.techId,
       techName: pickLearner.techName || null,
       considered,
-      sentence: `Needs ${need}: ${pickLearner.techName || 'the pick'} is learning ${cat} and already has it, so it counts as their training ticket.`,
+      sentence: `Needs ${need}: ${pickLearner.techName || 'the pick'} is learning ${cat} and already has it. Nothing changes, and it does not use a training turn.`,
     });
   }
 
@@ -477,7 +498,8 @@ export function recordFor(result, {
     requiredLevelReason: requiredLevelReason ? String(requiredLevelReason).slice(0, 400) : null,
     priorityId: priorityId || null,
     category: category || null,
-    pick: result.techId && TRAINING_OUTCOMES.includes(result.outcome) ? { techId: result.techId, name: result.techName || null } : null,
+    routine: ROUTINE_OUTCOMES.includes(result.outcome),
+    pick: result.techId && PICK_OUTCOMES.includes(result.outcome) ? { techId: result.techId, name: result.techName || null } : null,
     from: from?.techId ? { techId: Number(from.techId), name: from.techName || from.name || null, source: from.source || 'ai' } : null,
     aiPick: aiPick?.techId ? { techId: Number(aiPick.techId), name: aiPick.techName || aiPick.name || null } : null,
     cadence: cadence ? {
@@ -525,7 +547,7 @@ export function summarizeRuns(runs = []) {
   };
   for (const r of runs) {
     const ct = r.crossTraining || {};
-    if (ct.eligible) tally.eligible += 1;
+    if (ROUTINE_OUTCOMES.includes(ct.outcome)) tally.eligible += 1;
     if (ct.outcome === OUTCOMES.TRAINED) tally.trained += 1;
     else if (ct.outcome === OUTCOMES.KEPT) tally.kept += 1;
     else if (ct.outcome === OUTCOMES.NOT_TURN) tally.notTurn += 1;

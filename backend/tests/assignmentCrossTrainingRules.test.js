@@ -1,6 +1,6 @@
 import {
   OUTCOMES, DEFAULTS, applyPatch, decide, finishedReason, lastWeeks, normalizeRule, normalizeSettings, orderLearners, priorityOf,
-  promoteSuggestion, recordFor, ruleFor, ruleReady, skillInCategory, summarizeRuns, toStored, turnAllowed, validateRule, weekOf,
+  promoteSuggestion, recordFor, ruleCategoryFor, ruleFor, ruleReady, skillInCategory, summarizeRuns, toStored, turnAllowed, validateRule, weekOf,
 } from '../src/services/assignmentCrossTraining/rules.js';
 
 /**
@@ -143,6 +143,7 @@ describe('who learns', () => {
     ['active', false, 'not active'],
     ['turns', 3, 'had 3 of 3 this week'],
     ['finished', 'reached intermediate', 'finished: reached intermediate'],
+    ['unknown', 'closed tickets could not be read', 'closed tickets could not be read'],
   ])('a learner with %s=%s is skipped (%s)', (field, value, why) => {
     const out = decide({ rule: rule({ expertsStepBack: true }), requiredLevel: 'basic', pick: PICK, learners: [learner(NORA, { [field]: value })], cadence: {} });
     expect(out.outcome).toBe(OUTCOMES.NO_LEARNER);
@@ -151,9 +152,18 @@ describe('who learns', () => {
     expect(out.sentence).toMatch(why);
   });
 
-  test('the pick already is a learner: kept, and counted as their training ticket', () => {
+  test('the pick already is a learner: kept, and NOT a training turn (no budget, no weekly count)', () => {
     const out = decide({ rule: rule(), requiredLevel: 'basic', pick: { techId: RAVI, techName: 'Ravi Holt' }, learners: [learner(NORA), learner(RAVI)], cadence: { eligibleSeen: 1, trained: 1 } });
-    expect(out).toMatchObject({ outcome: OUTCOMES.KEPT, techId: RAVI });
+    expect(out).toMatchObject({ outcome: OUTCOMES.KEPT, techId: RAVI, eligible: false });
+    expect(out.sentence).toMatch(/does not use a training turn/);
+    const rec = recordFor(out, { rule: rule(), mode: 'shadow' });
+    expect(rec).toMatchObject({ routine: true, eligible: false, pick: { techId: RAVI } });
+  });
+
+  test('the rule category that covers a ticket: its subcategory when named, else its top category', () => {
+    expect(ruleCategoryFor(rule({ categoryIds: [10] }), { categoryId: 10, subcategoryId: 101 })).toBe(10);
+    expect(ruleCategoryFor(rule({ categoryIds: [101] }), { categoryId: 10, subcategoryId: 101 })).toBe(101);
+    expect(ruleCategoryFor(rule({ categoryIds: [11] }), { categoryId: 10 })).toBeNull();
   });
 });
 

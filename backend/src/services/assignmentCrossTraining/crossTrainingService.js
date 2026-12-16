@@ -5,11 +5,11 @@ import statusService from '../statusService.js';
 import logger from '../../utils/logger.js';
 import { ticketDisplayRef } from '../../utils/ticketOrigin.js';
 import { countAssignedToday } from '../assignmentTodayCount.js';
-import { normalizeLevel, skillFor } from '../assignmentLevelMatch/rules.js';
+import { normalizeLevel } from '../assignmentLevelMatch/rules.js';
 import { onLeaveAt, periodOf, workingAt } from '../assignmentShares/rules.js';
 import {
   OUTCOMES, ELIGIBLE_OUTCOMES, TRAINING_OUTCOMES, applyPatch, decide, finishedReason, lastWeeks, localDate, normalizeSettings,
-  priorityOf, promoteSuggestion, recordFor, ruleFor, ruleLabel, ruleReady, skillInCategory, summarizeRuns, toStored, weekOf,
+  priorityOf, promoteSuggestion, recordFor, ruleCategoryFor, ruleFor, ruleLabel, ruleReady, skillInCategory, summarizeRuns, toStored, weekOf,
 } from './rules.js';
 
 /**
@@ -46,8 +46,9 @@ const LEDGER_KEEP_MS = 30 * MINUTE_MS;
 const LOCK_TIMEOUT_MS = 15 * 1000;
 const TERMINAL_BASE = ['Resolved', 'Closed'];
 const AUTOMATION_KINDS = ['workflow', 'api', 'automation', 'auto_help'];
-const PRIORITY_IDS = { low: 1, medium: 2, high: 3, urgent: 4 };
 const ROWS = 5000;
+/** A Live suggestion nobody has decided yet counts as the learner's turn for this long (like Shares' reservation). */
+const PENDING_TURN_MS = 24 * 60 * MINUTE_MS;
 
 const soft = (fn, fallback = null) => Promise.resolve().then(fn).catch((err) => {
   logger.debug?.(`Cross-training read degraded: ${err.message}`);
@@ -85,7 +86,7 @@ class CrossTrainingService {
     return value;
   }
 
-  /** Should the AI be asked for the level a request needs (for this rule's sake)? */
+  /** Is any rule switched on in this workspace? */
   async isActive(workspaceId) {
     try {
       if (SANDBOX_WORKSPACES.includes(Number(workspaceId))) return false;
@@ -93,6 +94,41 @@ class CrossTrainingService {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Does a rule in Shadow or Live cover these categories? Only then is the AI
+   * asked for the level a request needs (review of QA 12-15 #2: a rule must
+   * not change the prompt of tickets it does not cover). Never throws.
+   */
+  async coversCategory(workspaceId, { categoryId = null, subcategoryId = null } = {}) {
+    try {
+      if (SANDBOX_WORKSPACES.includes(Number(workspaceId))) return false;
+      const settings = await this.getSettings(workspaceId);
+      if (!settings.rules.some(ruleReady)) return false;
+      return Boolean(ruleFor(settings, { categoryId: toId(categoryId), subcategoryId: toId(subcategoryId) }));
+    } catch {
+      return false;
+    }
+  }
+
+  /** The same, for a ticket's saved category (before the AI classifies it). No rule on = nothing read. */
+  async coversTicket(workspaceId, ticketId) {
+    try {
+      if (SANDBOX_WORKSPACES.includes(Number(workspaceId))) return false;
+      if (!(await this.getSettings(workspaceId)).rules.some(ruleReady)) return false;
+      const t = await prisma.ticket.findUnique({ where: { id: Number(ticketId) }, select: { internalCategoryId: true, internalSubcategoryId: true } });
+      return this.coversCategory(workspaceId, { categoryId: t?.internalCategoryId, subcategoryId: t?.internalSubcategoryId });
+    } catch {
+      return false;
+    }
+  }
+
+  /** Forget a decision noted a moment ago (its run could not be saved). */
+  forget(workspaceId, ticketId) {
+    const ws = Number(workspaceId);
+    const list = this._ledger.get(ws);
+    if (list) this._ledger.set(ws, list.filter((e) => e.ticketId !== Number(ticketId)));
   }
 
   /** People who can learn (active members) and the categories, for the editor and the checks. */
@@ -116,7 +152,13 @@ class CrossTrainingService {
       name: t.name,
       subcategories: (cats || []).filter((c) => c.parentId === t.id).map((c) => ({ id: c.id, name: c.name })),
     }));
-    return { people: (people || []).map((p) => ({ id: p.id, name: p.name })), categories };
+    // The skills learner can be switched off per workspace: then a "reach a level" end never comes.
+    const config = await soft(() => prisma.assignmentConfig.findUnique({ where: { workspaceId: ws }, select: { competencyFeedbackEnabled: true } }), null);
+    return {
+      people: (people || []).map((p) => ({ id: p.id, name: p.name })),
+      categories,
+      skillsLearnerOn: !(config && config.competencyFeedbackEnabled === false),
+    };
   }
 
   /**
@@ -200,49 +242,63 @@ class CrossTrainingService {
 
   /**
    * This week's decisions of one rule, in one mode: how many routine tickets
-   * it saw, how many went to learners, and each learner's count.
+   * it saw, how many training turns learners had, and each learner's count.
+   *
+   * A turn is counted honestly (review of QA 12-15 #2):
+   *   - Shadow: every would-be training ticket (a separate count: only Shadow
+   *     records are read in Shadow);
+   *   - Live: only when the learner holds the ticket (assigned, or a person
+   *     confirmed the suggestion), or nobody holds it yet and the suggestion
+   *     is under 24 hours old. A suggestion the confirmer overrode is no turn.
+   *   - decisions made here a moment ago, not saved on their run yet.
    */
-  async _cadence(ws, rule, { period, mode, excludeTicketId = null }) {
+  async _cadence(ws, rule, { period, mode, excludeTicketId = null, now = new Date() }) {
     const rows = await prisma.$queryRaw(Prisma.sql`
       SELECT DISTINCT ON (r.ticket_id) r.ticket_id AS "ticketId", r.created_at AS "at",
         r.recommendation -> 'crossTraining' ->> 'outcome' AS "outcome",
         r.recommendation -> 'crossTraining' ->> 'mode' AS "mode",
-        r.recommendation -> 'crossTraining' -> 'pick' ->> 'techId' AS "techId"
+        r.recommendation -> 'crossTraining' -> 'pick' ->> 'techId' AS "techId",
+        t.assigned_tech_id AS "holderId"
       FROM assignment_pipeline_runs r
+      JOIN tickets t ON t.id = r.ticket_id
       WHERE r.workspace_id = ${ws} AND r.created_at >= ${period.start}
         AND r.recommendation -> 'crossTraining' ->> 'ruleId' = ${rule.id}
       ORDER BY r.ticket_id, r.created_at DESC
       LIMIT ${ROWS}`);
     const byTicket = new Map();
     for (const r of rows || []) {
-      byTicket.set(Number(r.ticketId), { outcome: r.outcome, mode: r.mode, techId: toId(r.techId), at: new Date(r.at).getTime() });
+      byTicket.set(Number(r.ticketId), {
+        outcome: r.outcome, mode: r.mode, techId: toId(r.techId), holderId: toId(r.holderId), at: new Date(r.at).getTime(), saved: true,
+      });
     }
-    // Decisions made here a moment ago, not saved on their run yet.
     for (const e of this._ledger.get(ws) || []) {
       if (e.ruleId !== rule.id || new Date(e.at).getTime() < period.start.getTime()) continue;
-      byTicket.set(e.ticketId, { outcome: e.outcome, mode: e.mode, techId: e.techId, at: new Date(e.at).getTime() });
+      byTicket.set(e.ticketId, { outcome: e.outcome, mode: e.mode, techId: e.techId, holderId: null, at: new Date(e.at).getTime(), saved: false });
     }
+    const pendingSince = now.getTime() - PENDING_TURN_MS;
     let eligibleSeen = 0;
     let trained = 0;
+    let overridden = 0;
     const turns = new Map();
     const last = new Map();
     for (const [ticketId, d] of byTicket) {
       if (ticketId === Number(excludeTicketId) || d.mode !== mode) continue;
       if (ELIGIBLE_OUTCOMES.includes(d.outcome)) eligibleSeen += 1;
-      if (TRAINING_OUTCOMES.includes(d.outcome) && d.techId) {
-        trained += 1;
-        turns.set(d.techId, (turns.get(d.techId) || 0) + 1);
-        if (!last.has(d.techId) || last.get(d.techId) < d.at) last.set(d.techId, d.at);
-      }
+      if (!TRAINING_OUTCOMES.includes(d.outcome) || !d.techId) continue;
+      const counts = mode === 'shadow' || !d.saved || d.holderId === d.techId || (!d.holderId && d.at >= pendingSince);
+      if (!counts) { overridden += 1; continue; }
+      trained += 1;
+      turns.set(d.techId, (turns.get(d.techId) || 0) + 1);
+      if (!last.has(d.techId) || last.get(d.techId) < d.at) last.set(d.techId, d.at);
     }
-    return { eligibleSeen, trained, turns, last };
+    return { eligibleSeen, trained, overridden, turns, last };
   }
 
-  /** Closed tickets the learners hold in the rule's categories (what the skills learner counts). */
+  /** Closed tickets the learners hold in the rule's categories (what the skills learner counts). Throws when unreadable. */
   async _closedTickets(ws, ids, categoryIds) {
     if (!ids.length || !categoryIds.length) return [];
     const statuses = await this._terminalStatuses(ws);
-    const rows = await soft(() => prisma.ticket.findMany({
+    const rows = await prisma.ticket.findMany({
       where: {
         workspaceId: ws,
         assignedTechId: { in: ids },
@@ -255,7 +311,7 @@ class CrossTrainingService {
         resolvedByKind: true, resolutionReason: true,
       },
       take: ROWS,
-    }), []);
+    });
     return (rows || [])
       .filter((t) => t.resolutionReason !== 'duplicate' && !AUTOMATION_KINDS.includes(String(t.resolvedByKind || '')))
       .map((t) => ({
@@ -267,18 +323,33 @@ class CrossTrainingService {
       }));
   }
 
-  /** Everything decide() needs about each learner on the rule, as of `now`. Throws when people or leave cannot be read. */
+  /**
+   * The rule category that covers the ticket and its subcategories: the skill
+   * that counts for learning is the learner's row on that category, else
+   * their highest row in one of its subcategories — the same definition the
+   * progress view uses (rules.skillInCategory). Throws when unreadable.
+   */
+  async _ruleCategory(ws, rule, { categoryId, subcategoryId }) {
+    const ruleCat = ruleCategoryFor(rule, { categoryId, subcategoryId });
+    if (!ruleCat) return { ruleCat: null, subsOf: new Map(), skillCats: [] };
+    const subs = await prisma.competencyCategory.findMany({ where: { workspaceId: ws, parentId: ruleCat }, select: { id: true }, take: 500 });
+    const subIds = (subs || []).map((s) => s.id);
+    return { ruleCat, subsOf: new Map([[ruleCat, subIds]]), skillCats: [ruleCat, ...subIds] };
+  }
+
+  /** Everything decide() needs about each learner on the rule, as of `now`. Throws when people, skills or leave cannot be read. */
   async _learners(ws, rule, { ticketId, categoryId, subcategoryId, now, timeZone, cadence }) {
     const ids = rule.learners.map((l) => l.techId);
     const thisTicket = toId(ticketId);
-    const catIds = [categoryId, subcategoryId].filter(Boolean);
+    const { ruleCat, subsOf, skillCats } = await this._ruleCategory(ws, rule, { categoryId, subcategoryId });
+    let closedFailed = false;
     const [techs, skills, leaves, rejections, today, closed] = await Promise.all([
       prisma.technician.findMany({
         where: { id: { in: ids }, workspaceId: ws },
         select: { id: true, name: true, isActive: true, timezone: true, workStartTime: true, workEndTime: true },
       }),
-      catIds.length ? prisma.technicianCompetency.findMany({
-        where: { workspaceId: ws, technicianId: { in: ids }, competencyCategoryId: { in: catIds } },
+      skillCats.length ? prisma.technicianCompetency.findMany({
+        where: { workspaceId: ws, technicianId: { in: ids }, competencyCategoryId: { in: skillCats } },
         select: { technicianId: true, competencyCategoryId: true, proficiencyLevel: true },
       }) : [],
       prisma.technicianLeave.findMany({
@@ -292,7 +363,13 @@ class CrossTrainingService {
       }),
       thisTicket ? prisma.ticketAssignmentEpisode.findMany({ where: { ticketId: thisTicket, endMethod: 'rejected' }, select: { technicianId: true } }) : [],
       soft(() => countAssignedToday({ workspaceId: ws, technicianIds: ids, timezone: timeZone, now, excludeTicketId: thisTicket }), new Map()),
-      this._closedTickets(ws, ids, rule.categoryIds),
+      // Closed tickets that cannot be read are never "none": a closed-count
+      // end then fails closed (nobody learns on this ticket), logged.
+      this._closedTickets(ws, ids, rule.categoryIds).catch((err) => {
+        closedFailed = true;
+        logger.warn('Cross-training: closed tickets could not be read', { workspaceId: ws, ticketId: thisTicket, ruleId: rule.id, error: err.message });
+        return [];
+      }),
     ]);
     const byId = new Map((techs || []).map((t) => [t.id, t]));
     const skillsBy = new Map();
@@ -307,14 +384,15 @@ class CrossTrainingService {
 
     return rule.learners.map((l) => {
       const t = byId.get(l.techId) || null;
-      const skill = skillFor(skillsBy.get(l.techId) || [], { categoryId, subcategoryId });
+      const skill = ruleCat ? skillInCategory(skillsBy.get(l.techId) || [], ruleCat, subsOf) : null;
       const mine = (closed || []).filter((c) => c.techId === l.techId);
-      const closedHere = mine.filter((c) => (subcategoryId ? c.subcategoryId === subcategoryId : c.categoryId === categoryId)).length;
+      const closedHere = mine.filter((c) => c.categoryId === ruleCat || c.subcategoryId === ruleCat).length;
       const since = Date.parse(l.since || rule.enabledSince || '') || null;
       const closedWhileLearning = since ? mine.filter((c) => c.at >= since).length : mine.length;
       return {
         techId: l.techId,
         techName: t?.name || null,
+        unknown: closedFailed && rule.end?.kind === 'closed' ? 'closed tickets could not be read' : null,
         active: Boolean(t) && t.isActive !== false,
         onLeave: onLeaveAt(leavesBy.get(l.techId), now, timeZone),
         working: t ? workingAt(t, now, timeZone) : false,
@@ -340,11 +418,15 @@ class CrossTrainingService {
    * @param {{techId, techName?, source?}} p.pick  who gets the ticket without this rule
    * @param {{techId, techName?}} p.aiPick          the AI's own first choice
    * @param {string|null} p.lockedBy               an earlier rule that chose (urgent, escalation, follow-up): record only
-   * @returns {null | { mode, applied, techId, techName, sentence, record, step, recommendations? }}
+   * @param {number|null} p.assessedPriorityId     the priority the pipeline gives the urgent rule (null when
+   *   priority assessment is off); the ticket's own priority is read too, and either High/Urgent = no learner
+   * @returns {null | { mode, applied, techId, techName, sentence, record, step, recommendations?, reserved }}
    *   null = no rule covers this ticket (off, other category, sandbox, error): nothing recorded.
+   *   `reserved` = the decision was noted for the next tickets; call forget() if the run is not saved.
    */
   async guard({
-    workspaceId, ticketId, runId = null, decision, recommendation = null, pick = null, aiPick = null, lockedBy = null, dryRun = false, now = new Date(),
+    workspaceId, ticketId, runId = null, decision, recommendation = null, pick = null, aiPick = null, lockedBy = null,
+    assessedPriorityId = null, dryRun = false, now = new Date(),
   } = {}) {
     try {
       const ws = Number(workspaceId);
@@ -366,20 +448,28 @@ class CrossTrainingService {
       const live = rule.mode === 'live' && !dryRun;
       const mode = live ? 'live' : 'shadow';
       const requiredLevel = normalizeLevel(recommendation?.requiredLevel);
-      const priorityId = priorityOf(
-        PRIORITY_IDS[String(recommendation?.assessedPriority || '').trim().toLowerCase()],
-        recommendation?.assessedPriorityId, saved?.assessedPriorityId, saved?.priority,
-      );
+      // The same priority the urgent rule reads (its assessed one only when
+      // priority assessment is on), and the ticket's own: either High or
+      // Urgent and no learner gets it.
+      const assessed = priorityOf(assessedPriorityId, saved?.assessedPriorityId);
+      const own = priorityOf(saved?.priority);
+      const priorityId = Math.max(assessed || 0, own || 0) || null;
       const category = await this._category(ws, { categoryId, subcategoryId });
       const from = pick?.techId ? { techId: Number(pick.techId), techName: pick.techName || null, source: pick.source || 'ai' } : null;
       const base = {
         rule, mode, requiredLevel, requiredLevelReason: recommendation?.requiredLevelReason || null, priorityId, category, from, aiPick, now,
       };
-      const recordOnly = (result) => ({ mode, applied: false, techId: null, techName: null, sentence: null, record: recordFor(result, base), step: null });
+      const recordOnly = (result) => ({ mode, applied: false, techId: null, techName: null, sentence: null, record: recordFor(result, base), step: null, reserved: false });
+      const yielded = (who) => recordOnly({ outcome: OUTCOMES.YIELDED, eligible: false, techId: null, considered: [], sentence: `Left as the ${who} chose.` });
 
-      if (lockedBy) {
-        return recordOnly({ outcome: OUTCOMES.YIELDED, eligible: false, techId: null, considered: [], sentence: `Left as the ${lockedBy} chose.` });
-      }
+      if (lockedBy) return yielded(lockedBy);
+      // An escalation anywhere in the ticket's hand-backs: a person asked for
+      // someone more advanced, never a learner. A read that fails counts as one.
+      const escalated = await Promise.resolve()
+        .then(() => prisma.ticketHandBack.findFirst({ where: { ticketId: id, reasonCode: 'escalate' }, select: { id: true } }))
+        .then(Boolean)
+        .catch(() => true);
+      if (escalated) return yielded('escalation rule');
       // The gates that need no learner data: priority, no level, above routine.
       const gate = decide({ rule, requiredLevel, priorityId, learners: [], cadence: {} });
       if ([OUTCOMES.PRIORITY, OUTCOMES.NO_LEVEL, OUTCOMES.NOT_ROUTINE].includes(gate.outcome)) return recordOnly(gate);
@@ -387,20 +477,25 @@ class CrossTrainingService {
       return await this._withLock(ws, async () => {
         const timeZone = await this._timeZone(ws);
         const period = periodOf(now, 'week', timeZone);
-        const cadence = await this._cadence(ws, rule, { period, mode, excludeTicketId: id });
+        const cadence = await this._cadence(ws, rule, { period, mode, excludeTicketId: id, now });
         const learners = await this._learners(ws, rule, { ticketId: id, categoryId, subcategoryId, now, timeZone, cadence });
         const result = decide({ rule, requiredLevel, priorityId, pick: from, learners, cadence, categoryName: category?.name || null });
         const applied = live && result.outcome === OUTCOMES.TRAINED && Boolean(result.techId);
         let sentence = result.sentence;
         if (result.outcome === OUTCOMES.TRAINED && !live) sentence = `Shadow: would go to ${result.techName || `Technician ${result.techId}`}. ${result.sentence}`;
         const record = recordFor({ ...result, sentence }, { ...base, applied, cadence, period });
+        // Noted inside the lock, so the next ticket sees it before this run is
+        // saved; the pipeline calls forget() if the save fails.
         if (result.eligible) {
           this._note(ws, {
             ticketId: id, ruleId: rule.id, mode, outcome: result.outcome, at: now.toISOString(),
             techId: TRAINING_OUTCOMES.includes(result.outcome) ? result.techId : null,
           });
         }
-        const out = { mode, applied, techId: applied ? result.techId : null, techName: applied ? result.techName : null, sentence: applied ? result.sentence : null, record, step: null };
+        const out = {
+          mode, applied, techId: applied ? result.techId : null, techName: applied ? result.techName : null, sentence: applied ? result.sentence : null, record, step: null,
+          reserved: Boolean(result.eligible),
+        };
         if (applied && decision === 'pending_review') {
           out.recommendations = promoteSuggestion(recommendation?.recommendations, { techId: result.techId, techName: result.techName, sentence: result.sentence });
         }
@@ -520,13 +615,16 @@ class CrossTrainingService {
           AND (t.internal_category_id = ANY(${cats}::int[]) OR t.internal_subcategory_id = ANY(${cats}::int[]))
         GROUP BY e.technician_id, e.ticket_id, t.internal_category_id, t.internal_subcategory_id
         LIMIT ${ROWS}`), []),
-      this._closedTickets(ws, ids, cats),
+      soft(() => this._closedTickets(ws, ids, cats), null),
       soft(() => prisma.$queryRaw(Prisma.sql`
         SELECT DISTINCT ON (r.ticket_id) r.ticket_id AS "ticketId", r.created_at AS "at",
           r.recommendation -> 'crossTraining' ->> 'ruleId' AS "ruleId",
           r.recommendation -> 'crossTraining' ->> 'mode' AS "mode",
-          r.recommendation -> 'crossTraining' -> 'pick' ->> 'techId' AS "techId"
+          r.recommendation -> 'crossTraining' ->> 'outcome' AS "outcome",
+          r.recommendation -> 'crossTraining' -> 'pick' ->> 'techId' AS "techId",
+          t.assigned_tech_id AS "holderId"
         FROM assignment_pipeline_runs r
+        JOIN tickets t ON t.id = r.ticket_id
         WHERE r.workspace_id = ${ws} AND r.created_at >= ${from}
           AND r.recommendation -> 'crossTraining' -> 'pick' ->> 'techId' IS NOT NULL
         ORDER BY r.ticket_id, r.created_at DESC
@@ -546,6 +644,7 @@ class CrossTrainingService {
         updatedAt: s.updatedAt,
       });
     }
+    const closedOk = Array.isArray(closed);
     const inCategory = (row, categoryId) => row.categoryId === categoryId || row.subcategoryId === categoryId;
     const weekKey = (ms) => weekOf(localDate(new Date(ms), timeZone));
     const receivedRows = (received || []).map((r) => ({
@@ -576,19 +675,22 @@ class CrossTrainingService {
               changedAt: skill.updatedAt || skill.createdAt || null,
             } : null,
             received: got.length,
-            closed: done.length,
+            closed: closedOk ? done.length : null,
             weekly,
-            finished: finishedReason(rule, { skillNum: skill?.num || 0, closedWhileLearning, today }),
+            finished: !closedOk && rule.end?.kind === 'closed' ? null : finishedReason(rule, { skillNum: skill?.num || 0, closedWhileLearning, today }),
           };
         });
-        const myPicks = (picks || []).filter((p) => p.ruleId === rule.id && toId(p.techId) === l.techId && (!since || new Date(p.at).getTime() >= since));
+        const myPicks = (picks || []).filter((p) => p.ruleId === rule.id && p.outcome === OUTCOMES.TRAINED && toId(p.techId) === l.techId
+          && (!since || new Date(p.at).getTime() >= since));
+        const live = myPicks.filter((p) => p.mode === 'live');
         return {
           techId: l.techId,
           name: nameOf.get(l.techId) || `Technician ${l.techId}`,
           active: activeOf.get(l.techId) !== false,
           since: l.since || rule.enabledSince || null,
-          closedWhileLearning,
-          picks: { live: myPicks.filter((p) => p.mode === 'live').length, shadow: myPicks.filter((p) => p.mode === 'shadow').length },
+          closedWhileLearning: closedOk ? closedWhileLearning : null,
+          // Live: suggested or assigned, and how many the learner really holds; Shadow: would-be picks, counted apart.
+          picks: { live: live.length, held: live.filter((p) => toId(p.holderId) === l.techId).length, shadow: myPicks.filter((p) => p.mode === 'shadow').length },
           finished: categories.length > 0 && categories.every((c) => c.finished),
           categories,
         };

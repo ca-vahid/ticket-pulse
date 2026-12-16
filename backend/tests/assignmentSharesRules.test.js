@@ -214,6 +214,17 @@ describe('the Shadow report', () => {
     expect(rows.find((r) => r.techId === A)).toMatchObject({ got: 1, gotPct: 25, rulePicked: 2, ruleMatched: 1 });
     expect(totals).toMatchObject({ tickets: 6, toMembers: 4, outside: 1, unassigned: 1, compared: 3, agreed: 2, aiCompared: 3, aiAgreed: 2 });
   });
+
+  test('a ticket Cross-training gave a learner is counted apart, never as an override (QA 12-15 #2)', () => {
+    const tickets = [{ id: 1, holderId: S }, { id: 7, holderId: 77 }];
+    const runs = [
+      { ticketId: 1, holderId: S, share: { pick: { techId: S } } },
+      { ticketId: 7, holderId: 77, share: { pick: { techId: A }, applied: false, yieldedTo: 'cross_training' } },
+    ];
+    const { rows, totals } = summarizeReport({ members: MEMBERS, tickets, runs, names: NAMES });
+    expect(totals).toMatchObject({ compared: 1, agreed: 1, crossTraining: 1 });
+    expect(rows.find((r) => r.techId === A)).toMatchObject({ rulePicked: 0, ruleMatched: 0 });
+  });
 });
 
 // QA 10-20 #4: people in three time zones. Invented people again:

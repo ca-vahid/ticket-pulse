@@ -15,6 +15,8 @@ const prismaMock = {
   technicianLeave: { findMany: jest.fn() },
   ticketAssignmentEpisode: { findMany: jest.fn() },
   competencyCategory: { findMany: jest.fn(), findFirst: jest.fn() },
+  ticketHandBack: { findFirst: jest.fn() },
+  assignmentConfig: { findUnique: jest.fn() },
   $queryRaw: jest.fn(),
 };
 const store = new Map();
@@ -69,7 +71,12 @@ beforeEach(() => {
   prismaMock.technicianLeave.findMany.mockResolvedValue([]);
   prismaMock.ticketAssignmentEpisode.findMany.mockResolvedValue([]);
   prismaMock.competencyCategory.findFirst.mockResolvedValue({ id: 10, name: 'Vendor Invoices' });
-  prismaMock.competencyCategory.findMany.mockResolvedValue([{ id: 10, name: 'Vendor Invoices', parentId: null }]);
+  // Vendor Invoices (10) has one subcategory, Approvals (101).
+  prismaMock.competencyCategory.findMany.mockImplementation(async ({ where } = {}) => (where?.parentId
+    ? [{ id: 101 }]
+    : [{ id: 10, name: 'Vendor Invoices', parentId: null }, { id: 101, name: 'Approvals', parentId: 10 }]));
+  prismaMock.ticketHandBack.findFirst.mockResolvedValue(null);
+  prismaMock.assignmentConfig.findUnique.mockResolvedValue(null);
   prismaMock.$queryRaw.mockResolvedValue([]);
 });
 
@@ -97,6 +104,18 @@ describe('off', () => {
   test('a ticket outside the rule’s categories: null', async () => {
     saveRule();
     expect(await guard({ recommendation: { ...REC, internalCategoryId: 77 } })).toBeNull();
+  });
+
+  test('coverage: only categories a Shadow/Live rule covers (that is when the level is asked)', async () => {
+    expect(await ct.coversTicket(WS, 501)).toBe(false);
+    expect(prismaMock.ticket.findUnique).not.toHaveBeenCalled();
+    saveRule();
+    ct._reset(); // the settings cache (a save through the service clears it)
+    expect(await ct.coversCategory(WS, { categoryId: 10, subcategoryId: 101 })).toBe(true);
+    expect(await ct.coversCategory(WS, { categoryId: 77 })).toBe(false);
+    expect(await ct.coversTicket(WS, 501)).toBe(true);
+    prismaMock.ticket.findUnique.mockResolvedValue({ internalCategoryId: null, internalSubcategoryId: null });
+    expect(await ct.coversTicket(WS, 501)).toBe(false);
   });
 
   test('integration sandboxes never', async () => {
@@ -128,17 +147,47 @@ describe('Shadow', () => {
     expect(prismaMock.technician.findMany).not.toHaveBeenCalled();
   });
 
-  test('Urgent or High: recorded as left alone', async () => {
+  test('Urgent or High, as the urgent rule reads it: recorded as left alone', async () => {
     saveRule();
-    expect((await guard({ recommendation: { ...REC, assessedPriority: 'Urgent' } })).record.outcome).toBe('priority');
-    expect((await guard({ recommendation: { ...REC, assessedPriority: 'High' } })).record.outcome).toBe('priority');
+    expect((await guard({ assessedPriorityId: 4 })).record.outcome).toBe('priority');
+    expect((await guard({ assessedPriorityId: 3 })).record.outcome).toBe('priority');
+    expect((await guard({ assessedPriorityId: 2 })).record.outcome).toBe('trained');
+  });
+
+  test('priority assessment off, the ticket Urgent, the AI saying Medium: no learner', async () => {
+    saveRule();
+    prismaMock.ticket.findUnique.mockResolvedValue({ id: 501, internalCategoryId: 10, internalSubcategoryId: null, priority: 4, assessedPriorityId: null });
+    // The pipeline passes no assessed priority when assessment is off; the AI's "Medium" is never read.
+    const out = await guard({ assessedPriorityId: null, recommendation: { ...REC, assessedPriority: 'Medium' } });
+    expect(out.record).toMatchObject({ outcome: 'priority', pick: null, priorityId: 4 });
+  });
+
+  test('the ticket’s own priority High beats an assessed Medium', async () => {
+    saveRule();
+    prismaMock.ticket.findUnique.mockResolvedValue({ id: 501, internalCategoryId: 10, internalSubcategoryId: null, priority: 3, assessedPriorityId: null });
+    expect((await guard({ assessedPriorityId: 2 })).record.outcome).toBe('priority');
   });
 
   test('locked by an earlier rule: a record only', async () => {
     saveRule();
     const out = await guard({ lockedBy: 'urgent response rule' });
-    expect(out).toMatchObject({ applied: false, techId: null, step: null });
+    expect(out).toMatchObject({ applied: false, techId: null, step: null, reserved: false });
     expect(out.record).toMatchObject({ outcome: 'yielded', pick: null });
+  });
+
+  test('an escalation in the ticket’s hand-backs: yielded, even with no escalation guard on the run', async () => {
+    saveRule({ mode: 'live' });
+    prismaMock.ticketHandBack.findFirst.mockResolvedValue({ id: 77 });
+    const out = await guard();
+    expect(out).toMatchObject({ applied: false, techId: null });
+    expect(out.record).toMatchObject({ outcome: 'yielded', sentence: 'Left as the escalation rule chose.' });
+    expect(prismaMock.ticketHandBack.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { ticketId: 501, reasonCode: 'escalate' } }));
+  });
+
+  test('hand-backs that cannot be read count as an escalation (fail closed)', async () => {
+    saveRule({ mode: 'live' });
+    prismaMock.ticketHandBack.findFirst.mockRejectedValue(new Error('timeout'));
+    expect((await guard()).record.outcome).toBe('yielded');
   });
 });
 
@@ -216,6 +265,31 @@ describe('who can take it', () => {
     expect(out.record.learners.find((l) => l.techId === RAVI)).toMatchObject({ closedWhileLearning: 0, closed: 2 });
   });
 
+  test('one definition of "reached": the rule names the top category, Nora is intermediate in its subcategory — finished', async () => {
+    saveRule();
+    prismaMock.technicianCompetency.findMany.mockResolvedValue([{ technicianId: NORA, competencyCategoryId: 101, proficiencyLevel: 'intermediate' }]);
+    // A ticket in the top category, with no subcategory: the learner's best subcategory row still counts.
+    const out = await guard();
+    expect(out.record.pick.techId).toBe(RAVI);
+    expect(out.record.learners.find((l) => l.techId === NORA)).toMatchObject({ level: 'intermediate', out: 'finished: reached intermediate' });
+    expect(prismaMock.technicianCompetency.findMany.mock.calls[0][0].where.competencyCategoryId).toEqual({ in: [10, 101] });
+  });
+
+  test('closed tickets that cannot be read: a closed-count end fails closed (nobody), logged', async () => {
+    saveRule({ end: { kind: 'closed', count: 5 } });
+    prismaMock.ticket.findMany.mockRejectedValue(new Error('timeout'));
+    const out = await guard();
+    expect(out.record).toMatchObject({ outcome: 'no_learner', pick: null });
+    expect(out.record.learners.every((l) => l.out === 'closed tickets could not be read')).toBe(true);
+    expect(loggerMock.warn).toHaveBeenCalledWith('Cross-training: closed tickets could not be read', expect.any(Object));
+  });
+
+  test('…while a level end does not depend on them', async () => {
+    saveRule();
+    prismaMock.ticket.findMany.mockRejectedValue(new Error('timeout'));
+    expect((await guard()).record.outcome).toBe('trained');
+  });
+
   test('end condition: a date that passed', async () => {
     saveRule({ end: { kind: 'date', date: '2026-12-14' } });
     expect((await guard()).record.outcome).toBe('no_learner');
@@ -247,6 +321,43 @@ describe('how often and whose turn', () => {
     cadenceRows([{ ticketId: 400, at: new Date('2026-12-14T18:00:00Z'), outcome: 'trained', mode: 'shadow', techId: String(NORA) }]);
     const out = await guard();
     expect(out.record).toMatchObject({ outcome: 'not_turn', pick: null, cadence: { eligibleSeen: 1, trained: 1, oneInEvery: 3 } });
+  });
+
+  test('a ticket whose pick already was a learner uses no turn and no budget', async () => {
+    saveRule({ oneInEvery: 3 });
+    cadenceRows([{ ticketId: 400, at: new Date('2026-12-14T18:00:00Z'), outcome: 'kept_learner', mode: 'shadow', techId: String(NORA) }]);
+    const out = await guard();
+    expect(out.record).toMatchObject({ outcome: 'trained', pick: { techId: NORA }, cadence: { eligibleSeen: 0, trained: 0 } });
+    const kept = await guard({ ticketId: 502, pick: { techId: RAVI, techName: 'Ravi Holt', source: 'ai' } });
+    expect(kept).toMatchObject({ reserved: false });
+    expect(kept.record).toMatchObject({ outcome: 'kept_learner', pick: { techId: RAVI } });
+  });
+
+  test('Live: a suggestion the confirmer overrode is no turn; a held or a fresh undecided one is', async () => {
+    saveRule({ mode: 'live', learners: [{ techId: NORA, since: '2026-12-01T08:00:00Z' }], perWeek: 2, expertsStepBack: true });
+    const turn = (ticketId, holderId, at = '2026-12-15T15:00:00Z') => ({ ticketId, at: new Date(at), outcome: 'trained', mode: 'live', techId: String(NORA), holderId });
+    // Overridden twice (Omar holds them): Nora still has both turns this week.
+    cadenceRows([turn(401, OMAR), turn(402, OMAR)]);
+    const free = await guard();
+    expect(free.record).toMatchObject({ outcome: 'trained', cadence: { trained: 0 } });
+    ct._reset();
+    // One she holds, one nobody holds yet (suggested an hour ago): limit reached.
+    cadenceRows([turn(401, NORA), turn(402, null, '2026-12-15T17:00:00Z')]);
+    const full = await guard();
+    expect(full.record.outcome).toBe('no_learner');
+    expect(full.record.learners[0].out).toBe('had 2 of 2 this week');
+    ct._reset();
+    // An undecided one from Monday morning (over a day old) no longer holds a turn.
+    cadenceRows([turn(401, NORA), turn(402, null, '2026-12-14T08:00:00Z')]);
+    expect((await guard()).record.outcome).toBe('trained');
+  });
+
+  test('forget(): a decision whose run was not saved is taken back', async () => {
+    saveRule({ learners: [{ techId: NORA, since: '2026-12-01T08:00:00Z' }], perWeek: 1, expertsStepBack: true });
+    const a = await guard({ ticketId: 501 });
+    expect(a.reserved).toBe(true);
+    ct.forget(WS, 501);
+    expect((await guard({ ticketId: 502 })).record.pick.techId).toBe(NORA);
   });
 
   test('the weekly limit per learner', async () => {
@@ -312,12 +423,15 @@ describe('the report and progress', () => {
           { techId: NORA, ticketId: 3, at: new Date('2026-11-20T17:00:00Z'), categoryId: 10, subcategoryId: null },
         ];
       }
-      return [{ ticketId: 2, at: new Date('2026-12-15T17:00:00Z'), ruleId: 'r1', mode: 'shadow', techId: String(NORA) }];
+      return [
+        { ticketId: 2, at: new Date('2026-12-15T17:00:00Z'), ruleId: 'r1', mode: 'shadow', outcome: 'trained', techId: String(NORA), holderId: OMAR },
+        { ticketId: 4, at: new Date('2026-12-15T17:00:00Z'), ruleId: 'r1', mode: 'shadow', outcome: 'kept_learner', techId: String(NORA), holderId: NORA },
+      ];
     });
     const out = await ct.progress(WS, { weeks: 4, now: NOW });
     expect(out.weeks).toEqual(['2026-11-23', '2026-11-30', '2026-12-07', '2026-12-14']);
     const nora = out.rules[0].learners.find((l) => l.techId === NORA);
-    expect(nora).toMatchObject({ name: 'Nora Vance', closedWhileLearning: 1, picks: { shadow: 1, live: 0 }, finished: false });
+    expect(nora).toMatchObject({ name: 'Nora Vance', closedWhileLearning: 1, picks: { shadow: 1, live: 0, held: 0 }, finished: false });
     expect(nora.categories[0]).toMatchObject({
       categoryId: 10, name: 'Vendor Invoices', received: 2, closed: 1, finished: null,
       skill: { level: 'basic', auto: true },

@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Activity, GraduationCap, Plus, RefreshCw, X } from 'lucide-react';
+import { Activity, AlertTriangle, GraduationCap, Plus, RefreshCw, X } from 'lucide-react';
 import { assignmentCrossTrainingAPI } from '../../services/api';
 import { formatDateTimeInTimezone } from '../../utils/dateHelpers';
 import { categoryOwners, ruleLabel } from '../../utils/assignmentShares';
 import { draftProblems, endWords, shortDate } from '../../utils/assignmentCrossTraining';
-import { CategoryPicker, Choice } from './SharesTab';
+import { CategoryPicker, Choice } from './RulePickers';
 
 /**
  * Assignment Review → Cross-training (QA 12-15 item 2). An admin names the
@@ -24,7 +24,8 @@ const MODE_WORDS = {
   shadow: { label: 'Shadow', note: 'Each ticket in these categories records which learner would have got it and why. Nothing changes. Watch the report below for a week or two before going Live.' },
   live: { label: 'Live', note: 'A learner’s training ticket is suggested first, with the reason, and the previous first choice second. Where the AI assigns by itself, the learner is assigned. It never overrides an urgent ticket, an escalation or a same-day follow-up.' },
 };
-const MODE_DOT = { off: 'bg-muted-foreground/40', shadow: 'bg-amber-500', live: 'bg-load-light' };
+// Mode marks: hollow = watching, filled = acting. Primary, never a workload colour.
+const MODE_DOT = { off: 'bg-muted-foreground/40', shadow: 'border border-primary bg-transparent', live: 'bg-primary' };
 const OUTCOME_WORDS = {
   trained: 'To a learner',
   kept_learner: 'Already with a learner',
@@ -103,7 +104,8 @@ export default function CrossTrainingTab({ workspaceTimezone = 'America/Vancouve
   const [saveError, setSaveError] = useState(null);
   const [saved, setSaved] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [onlyLearners, setOnlyLearners] = useState(true);
+  // Off by default: QA reads the tickets that stayed with someone experienced too.
+  const [onlyLearners, setOnlyLearners] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true); setError(null);
@@ -424,6 +426,15 @@ function RuleEditor({
             <span className="text-xs text-muted-foreground">(the skills learner reaches intermediate at 10 closed tickets)</span>
           </label>
         ) : null}
+        {draft.end.kind === 'level' && data.skillsLearnerOn === false ? (
+          <p className="flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-300" role="note" data-testid="ct-skills-learner-off">
+            <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
+            The skills learner is switched off for this workspace, so nobody’s skill rises from closed tickets and this end never comes. Choose a number of closed tickets or a date instead.
+          </p>
+        ) : null}
+        <p className="text-xs text-muted-foreground">
+          Measured per category on this rule: for a top category, the learner’s skill there or their highest in any of its subcategories; closed tickets count in all the rule’s categories since they started.
+        </p>
         {draft.end.kind === 'closed' ? (
           <label className="flex items-center gap-1.5 text-sm text-foreground/85">
             Until they have closed
@@ -603,8 +614,12 @@ function Progress({ progress, workspaceTimezone }) {
                     closed: acc.closed + (c.weekly?.[i]?.closed || 0),
                   }), { received: 0, closed: 0 }));
                   const received = l.categories.reduce((n, c) => n + c.received, 0);
-                  const closed = l.categories.reduce((n, c) => n + c.closed, 0);
-                  const picks = (l.picks?.live || 0) + (l.picks?.shadow || 0);
+                  // null = closed tickets could not be read just now (never shown as 0).
+                  const closed = l.categories.some((c) => c.closed === null) ? null : l.categories.reduce((n, c) => n + c.closed, 0);
+                  const picksLine = [
+                    l.picks?.live ? `${plural(l.picks.live, 'training ticket')} given, ${l.picks.held || 0} still with them` : '',
+                    l.picks?.shadow ? `${l.picks.shadow} in Shadow (would have)` : '',
+                  ].filter(Boolean).join(' · ');
                   return (
                     <tr key={l.techId} className="border-b border-border/60 align-top" data-testid={`ct-learner-${rule.id}-${l.techId}`}>
                       <td className="py-1 pr-3 text-foreground">
@@ -629,7 +644,7 @@ function Progress({ progress, workspaceTimezone }) {
                         ))}
                       </td>
                       <td className="py-1 pr-3 text-right tabular-nums text-foreground/85">{received}</td>
-                      <td className="py-1 pr-3 text-right tabular-nums text-foreground/85">{closed}</td>
+                      <td className="py-1 pr-3 text-right tabular-nums text-foreground/85">{closed === null ? <span title="Could not be read just now">—</span> : closed}</td>
                       {weekly.map((w, i) => (
                         <td key={weeks[i]} className="py-1 pr-2 text-right tabular-nums text-muted-foreground" aria-label={`Week of ${shortDate(weeks[i])}: ${w.received} received, ${w.closed} closed`}>
                           {w.received || w.closed ? <><span className="text-foreground/85">{w.received}</span>/{w.closed}</> : '·'}
@@ -638,9 +653,9 @@ function Progress({ progress, workspaceTimezone }) {
                       <td className="py-1 text-foreground/85">
                         {l.finished ? 'Finished' : 'Learning'}
                         <span className="block text-muted-foreground">
-                          {l.finished ? l.categories.map((c) => c.finished).filter(Boolean)[0] : rule.end?.kind === 'closed' ? `${l.closedWhileLearning} of ${rule.end.count} closed` : endWords(rule.end)}
+                          {l.finished ? l.categories.map((c) => c.finished).filter(Boolean)[0] : rule.end?.kind === 'closed' ? `${l.closedWhileLearning ?? '—'} of ${rule.end.count} closed` : endWords(rule.end)}
                         </span>
-                        {picks ? <span className="block text-muted-foreground">{plural(picks, 'training pick')}{l.picks?.shadow ? ` (${l.picks.shadow} in Shadow)` : ''}</span> : null}
+                        {picksLine ? <span className="block text-muted-foreground">{picksLine}</span> : null}
                       </td>
                     </tr>
                   );

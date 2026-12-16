@@ -196,14 +196,18 @@ class AssignmentSharesService {
    * other: held by a learner who is not on the rule, it sits outside the split
    * and earns nobody a share; held by a learner who is on it, it is theirs.
    */
-  release(workspaceId, ticketId) {
+  // Called after the run is saved, inside the same lock as the decisions, so
+  // a share decision in progress never reads a half-changed ledger.
+  async release(workspaceId, ticketId) {
     const ws = Number(workspaceId);
     const id = Number(ticketId);
-    const list = this._ledger.get(ws);
-    if (!list) return false;
-    const next = list.filter((e) => e.ticketId !== id);
-    this._ledger.set(ws, next);
-    return next.length !== list.length;
+    return this._withLock(ws, async () => {
+      const list = this._ledger.get(ws);
+      if (!list) return false;
+      const next = list.filter((e) => e.ticketId !== id);
+      this._ledger.set(ws, next);
+      return next.length !== list.length;
+    });
   }
 
   async _withLock(workspaceId, fn) {
@@ -642,6 +646,8 @@ class AssignmentSharesService {
         aiPick: r.share.aiPick?.name || null,
         wentTo: holder ? (names.get(holder) || `Technician ${holder}`) : null,
         agreed: Boolean(holder && r.share.pick?.techId && Number(r.share.pick.techId) === Number(holder)),
+        // QA 12-15 #2: given to a learner by Cross-training, not an override.
+        crossTraining: r.share.yieldedTo === 'cross_training',
       };
     });
 

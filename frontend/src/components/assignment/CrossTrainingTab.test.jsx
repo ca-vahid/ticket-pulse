@@ -70,14 +70,15 @@ describe('CrossTrainingTab', () => {
     mount();
     expect(await screen.findByTestId('cross-training-tab')).toBeInTheDocument();
     const table = screen.getByTestId('ct-runs');
-    // Only tickets for a learner by default.
+    // Every ticket by default, the not-routine ones included (QA reads those).
+    expect(screen.getByLabelText('Only tickets for a learner')).not.toBeChecked();
     expect(within(table).getByText('TP-88')).toBeInTheDocument();
-    expect(within(table).queryByText('TP-89')).toBeNull();
+    expect(within(table).getByText('Needs more than routine')).toBeInTheDocument();
     expect(within(table).getByText('Nora Vance')).toBeInTheDocument();
     expect(within(table).getByText('the share rule')).toBeInTheDocument();
-    expect(within(table).getByTestId('ct-sentence')).toHaveTextContent('Nora Vance is learning Vendor Invoices');
+    expect(within(table).getAllByTestId('ct-sentence')[0]).toHaveTextContent('Nora Vance is learning Vendor Invoices');
     fireEvent.click(screen.getByLabelText('Only tickets for a learner'));
-    expect(within(screen.getByTestId('ct-runs')).getByText('Needs more than routine')).toBeInTheDocument();
+    expect(within(screen.getByTestId('ct-runs')).queryByText('TP-89')).toBeNull();
     expect(screen.getByTestId('ct-tally')).toHaveTextContent('Would go to a learner');
   });
 
@@ -107,6 +108,14 @@ describe('CrossTrainingTab', () => {
     });
     expect(body.rule.__for).toBeUndefined();
     expect(await screen.findByText('Saved. It applies to the next ticket.')).toBeInTheDocument();
+  });
+
+  test('the skills learner switched off: a "reach a level" end is warned about', async () => {
+    getSpy.mockResolvedValue({ data: { ...DATA, skillsLearnerOn: false } });
+    mount();
+    expect(await screen.findByTestId('ct-skills-learner-off')).toHaveTextContent('Choose a number of closed tickets or a date instead');
+    fireEvent.click(screen.getByLabelText('They have closed a number of tickets'));
+    expect(screen.queryByTestId('ct-skills-learner-off')).toBeNull();
   });
 
   test('a non-admin sees the rule but cannot change it', async () => {
