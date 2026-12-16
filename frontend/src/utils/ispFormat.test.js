@@ -99,5 +99,8 @@ describe('lists and the secret rule', () => {
     // Review 15 Dec: the wider rule, kept in step with the server.
     for (const s of ['Key holder PIN', 'Alarm code', 'VPN key', 'Community string', 'PUK', 'Router pwd', 'Mot de passe', 'NIP', 'Clé WPA', 'Pass phrase']) expect(isSecretName(s)).toBe(true);
     for (const s of ['Key holders', 'Pass-through mode', 'Login URL (IP Address)', 'Clean room']) expect(isSecretName(s)).toBe(false);
+    // Round 2.
+    for (const s of ['Pin-out', 'RJ45 pin 1', 'Hall pass', 'Parking pass', 'Token ring']) expect(isSecretName(s)).toBe(false);
+    for (const s of ['Clés', 'Lockbox code']) expect(isSecretName(s)).toBe(true);
   });
 });

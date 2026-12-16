@@ -68,7 +68,7 @@ export function cleanText(s) {
   return decodeEntities(String(s ?? '')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/\\\|/g, '|')
-    .replace(/\*\*(?=[^*\s])(.+?)(?<=[^*\s])\*\*/g, '$1'))
+    .replace(/(?<!\*)\*\*(?=[^*\s])(.+?)(?<=[^*\s])\*\*(?!\*)/g, '$1'))
     .split('\n')
     .map((line) => line.replace(/\s+$/g, '').replace(/^\s+/g, ''))
     .join('\n')
@@ -353,17 +353,21 @@ export function parseIspExport(input, { extraSecrets = [] } = {}) {
     }
 
     if (isListItem(line)) {
-      // Nesting is kept: `levels[i]` is how deep item i sits (two spaces or a tab per level).
+      // Nesting is kept: `levels[i]` is how deep item i sits.
       const items = [];
       const levels = [];
       const indentOf = (l) => l.match(/^[ \t]*/)[0].replace(/\t/g, '  ').length;
       const base = indentOf(line);
+      // One level = the first nested item's extra indent (2 or 4 spaces), so 4-space lists nest right too.
+      let unit = 0;
       while (i < lines.length && (isListItem(lines[i]) || (/^\s{2,}\S/.test(lines[i]) && items.length))) {
         if (isListItem(lines[i])) {
           const t = listText(lines[i]);
           if (t) {
             items.push(t);
-            levels.push(Math.min(6, Math.max(0, Math.floor((indentOf(lines[i]) - base) / 2))));
+            const extra = Math.max(0, indentOf(lines[i]) - base);
+            if (!unit && extra > 0) unit = Math.min(4, Math.max(2, extra));
+            levels.push(Math.min(6, unit ? Math.round(extra / unit) : 0));
           } else blankRowsSkipped += 1;
         } else if (items.length) {
           items[items.length - 1] = `${items[items.length - 1]}\n${cleanText(lines[i])}`;
@@ -408,6 +412,7 @@ export function parseIspExport(input, { extraSecrets = [] } = {}) {
       .map((s, k) => ({ id: `s${k + 1}`, title: s.title, number: s.number, heading: s.heading, kind: 'other', blocks: s.blocks }));
     for (const s of sectionsRaw) s.kind = kindOf(s);
     // Names an admin ticked "also treat as secret" for this import (site and section optional).
+    const siteExtras = new Map(); // what they matched on THIS site (names and counts only)
     const extraSecret = (sectionTitle, fieldName, { count = true } = {}) => {
       const f = norm(fieldName);
       let hit = false;
@@ -415,13 +420,17 @@ export function parseIspExport(input, { extraSecrets = [] } = {}) {
         if (x.field !== f) return;
         if (x.siteSlug && x.siteSlug !== slug) return;
         if (x.section && x.section !== norm(sectionTitle)) return;
-        if (count) extraApplied.set(k, (extraApplied.get(k) || 0) + 1);
+        if (count) {
+          extraApplied.set(k, (extraApplied.get(k) || 0) + 1);
+          const key = `${sectionTitle}|${fieldName}`;
+          siteExtras.set(key, { section: sectionTitle, field: fieldName, matched: (siteExtras.get(key)?.matched || 0) + 1 });
+        }
         hit = true;
       });
       return hit;
     };
     const sections = redactSections(sectionsRaw, (d) => {
-      const marked = d.reason === 'secret field name' && !isSecretName(d.field) && extraSecret(d.section, d.field, { count: false });
+      const marked = (d.reason === 'secret field name' || d.reason === 'secret column name') && !isSecretName(d.field) && extraSecret(d.section, d.field, { count: false });
       dropped.push({ site: heading, ...d, ...(marked ? { reason: 'marked secret at import' } : {}) });
     }, extraSecret);
     if (!region) region = regionFromAddress(sections);
@@ -455,6 +464,7 @@ export function parseIspExport(input, { extraSecrets = [] } = {}) {
       lastVerifiedAt: parseLooseDate(info.lastVerified),
       nextReviewAt: parseLooseDate(info.nextReview),
       sections,
+      extraSecrets: [...siteExtras.values()],
     };
   });
   const extraSecretsReport = extras.map((x, k) => ({

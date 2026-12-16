@@ -102,6 +102,11 @@ function HistorySheet({ open, site, canEdit = false, onClose, onScrubbed }) {
                   {r.field ? <span className="text-muted-foreground"> · {r.field}</span> : null}
                   {r.sectionTitle ? <span className="text-muted-foreground"> · {r.sectionTitle}</span> : null}
                 </p>
+                {r.extraSecrets?.length > 0 && (
+                  <p className="text-xs text-foreground/85" data-testid="isp-history-extras">
+                    Marked secret at import: {r.extraSecrets.map((x) => `${x.field} (${x.matched})`).join(', ')}
+                  </p>
+                )}
                 <p className="text-xs text-muted-foreground">{r.actor || 'Someone'} · {formatWhen(r.at)}</p>
               </li>
             ))}

@@ -1,4 +1,4 @@
-import { parseIspExport, droppedFieldNames, parseLooseDate, slugify } from '../src/services/ispInfo/ispImportParser.js';
+import { parseIspExport, droppedFieldNames, parseLooseDate, slugify, cleanText } from '../src/services/ispInfo/ispImportParser.js';
 import {
   isSecretName, findInlineSecret, vaultEntryName, findSecretsInSection, redactSections, scrubField, REMOVED_LABEL,
 } from '../src/services/ispInfo/ispSecrets.js';
@@ -549,6 +549,46 @@ describe('scrubField', () => {
     expect(JSON.stringify(value)).not.toContain('SYNTH');
     expect(JSON.stringify(value)).toContain('Northwind');
     expect(scrubField(sections, 'Service ID', 'Other section').count).toBe(0);
+  });
+});
+
+describe('review round 2: a placeholder can not hide a value', () => {
+  test.each([
+    'Password: <vault entry> Hunter2', 'Password: (in vault) Hunter2', 'PIN: n/a Hunter2', 'PIN: TBD Hunter2', 'Password: — Hunter2',
+    'Password: 🔐 Hunter2', 'Password: vault: x Hunter2', 'Password: use Hunter2', 'Password: check Summer2026', 'PIN: N/A | 4455',
+    'Login: admin / Hunter 2',
+  ])('%s is a secret', (text) => expect(findInlineSecret(text)).not.toBeNull());
+
+  test.each([
+    'Password: In the vault', 'Password: See vault entry ISP-Calgary', 'PIN: N/A', 'PIN: Not used', 'Password: 🔐 Vault: <entry name>',
+    'PIN: <entry name> — never store it on this page.', 'Password: Vault: Northwind portal', 'PIN: n/a · see the vault',
+    'Login: 192.0.2.1/admin', 'Login: portal.example.com/admin', 'Username: admin / see vault',
+  ])('%s is a placeholder', (text) => expect(findInlineSecret(text)).toBeNull());
+
+  test.each(['Pin-out', 'RJ45 pin 1', 'Hall pass', 'Parking pass', 'Token ring'])('%s is not a secret', (name) => {
+    expect(isSecretName(name)).toBe(false);
+    expect(findInlineSecret(`${name}: 1-2`)).toBeNull();
+  });
+  test.each(['Clés', 'Lockbox code', 'Padlock combination'])('%s is a secret', (name) => expect(isSecretName(name)).toBe(true));
+});
+
+describe('review round 2: parser details', () => {
+  test('masked runs survive next to bold', () => {
+    expect(cleanText('Card ****1234 exp **12/27**')).toBe('Card ****1234 exp 12/27');
+  });
+
+  test('four-space nested lists nest by the first nested item', () => {
+    const out = parseIspExport('## Contents\n\n- [Riverton, BC](#r)\n\n## Riverton, BC\n\n#### 1) Notes\n\n- One\n    - Two\n        - Three\n- Four\n');
+    const list = out.sites[0].sections[0].blocks[0];
+    expect(list.levels).toEqual([0, 1, 2, 0]);
+  });
+
+  test('extras on a table column are reported as marked at import, and each site lists what it matched', () => {
+    const md = '## Contents\n\n- [Riverton, BC](#r)\n\n## Riverton, BC\n\n#### 1) Firewall\n\n| Port | Service ID |\n| --- | --- |\n| 1 | SVC-SYNTH |\n';
+    const out = parseIspExport(md, { extraSecrets: [{ field: 'Service ID' }] });
+    expect(out.dropped).toEqual([expect.objectContaining({ field: 'Service ID', reason: 'marked secret at import' })]);
+    expect(out.sites[0].extraSecrets).toEqual([{ section: 'Firewall', field: 'Service ID', matched: 1 }]);
+    expect(JSON.stringify(out)).not.toContain('SVC-SYNTH');
   });
 });
 

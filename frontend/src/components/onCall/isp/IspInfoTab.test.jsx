@@ -177,11 +177,11 @@ describe('the ISP tab', () => {
     const preview = await screen.findByTestId('isp-import-preview');
     expect(preview).toHaveTextContent('2 sites');
     expect(preview).toHaveTextContent('PPPoE password (only if PPPoE), Support PIN / verification info');
-    expect(isp.importText).toHaveBeenCalledWith('# synthetic export', { dryRun: true, extraSecrets: [], overwriteEdited: false });
+    expect(isp.importText).toHaveBeenCalledWith('# synthetic export', { dryRun: true, extraSecrets: [], forgetSecrets: [], overwriteEdited: false });
     isp.importText.mockResolvedValueOnce({ data: { dryRun: false, imported: true, sites: 2 } });
     fireEvent.click(screen.getByRole('button', { name: 'Import 2 sites' }));
     expect(await screen.findByTestId('isp-import-done')).toHaveTextContent('Imported 2 sites');
-    expect(isp.importText).toHaveBeenLastCalledWith('# synthetic export', { dryRun: false, extraSecrets: [], overwriteEdited: false });
+    expect(isp.importText).toHaveBeenLastCalledWith('# synthetic export', { dryRun: false, extraSecrets: [], forgetSecrets: [], overwriteEdited: false });
   });
 
   test('an empty workspace invites the admin to import', async () => {
@@ -211,7 +211,7 @@ describe('review 15 Dec', () => {
     isp.importText.mockResolvedValueOnce({ data: { ...base, extraSecrets: [{ siteSlug: 'riverton-bc', section: 'isp a – northwind (failover)', field: 'service id', matched: 1 }] } });
     fireEvent.click(screen.getByLabelText('Treat Service ID in Riverton, BC, ISP A – Northwind (Failover) as secret'));
     await waitFor(() => expect(screen.getByTestId('isp-import-extra-applied')).toHaveTextContent('left out (1)'));
-    expect(isp.importText).toHaveBeenLastCalledWith('# synthetic', { dryRun: true, extraSecrets: [{ siteSlug: 'riverton-bc', section: 'ISP A – Northwind (Failover)', field: 'Service ID' }], overwriteEdited: false });
+    expect(isp.importText).toHaveBeenLastCalledWith('# synthetic', { dryRun: true, extraSecrets: [{ siteSlug: 'riverton-bc', section: 'ISP A – Northwind (Failover)', field: 'Service ID' }], forgetSecrets: [], overwriteEdited: false });
     isp.importText.mockResolvedValueOnce({ data: { ...base, perSite: [{ ...base.perSite[0], willSkip: false }] } });
     fireEvent.click(screen.getByLabelText(/Overwrite edited sites too/));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Import 1 site' })).toBeEnabled());
@@ -261,6 +261,36 @@ describe('review 15 Dec', () => {
   });
 });
 
+describe('review round 2', () => {
+  test('a remembered scrub starts ticked; unticking it sends forgetSecrets', async () => {
+    renderTab({ canEdit: true });
+    await screen.findByTestId('isp-site');
+    const base = {
+      dryRun: true, sites: 1, contents: 1, sections: 1, rows: 2, creates: 0, replaces: 1, missingFromContents: [], notInFile: [], headingWarnings: [],
+      perSite: [{ slug: 'riverton-bc', name: 'Riverton, BC', sections: 1, rows: 2, existing: true }], dropped: { count: 1, fieldNames: ['Service ID'] },
+      editedSinceImport: [], extraSecrets: [], fieldsBySite: [],
+      rememberedSecrets: [{ siteSlug: 'riverton-bc', section: 'ISP A', field: 'Service ID', applied: true }],
+    };
+    isp.importText.mockResolvedValue({ data: base });
+    fireEvent.click(screen.getAllByRole('button', { name: /Import from Confluence export/ })[0]);
+    fireEvent.change(await screen.findByLabelText('Confluence export file'), { target: { files: [new File(['# synthetic'], 'isp.md')] } });
+    const box = await screen.findByLabelText('Keep Service ID out of riverton-bc, ISP A');
+    expect(box).toBeChecked();
+    fireEvent.click(box);
+    await waitFor(() => expect(isp.importText).toHaveBeenLastCalledWith('# synthetic', {
+      dryRun: true, extraSecrets: [], forgetSecrets: [expect.objectContaining({ field: 'Service ID' })], overwriteEdited: false,
+    }));
+  });
+
+  test('the History sheet names fields marked secret at import', async () => {
+    isp.history.mockResolvedValueOnce({ data: [{ id: 3, action: 'import', actor: 'Admin Person', at: '2026-12-15T18:00:00Z', extraSecrets: [{ section: 'ISP A', field: 'Service ID', matched: 1 }] }] });
+    renderTab();
+    await screen.findByTestId('isp-site');
+    fireEvent.click(screen.getByRole('button', { name: 'History' }));
+    expect(await screen.findByTestId('isp-history-extras')).toHaveTextContent('Marked secret at import: Service ID (1)');
+  });
+});
+
 describe('on the On-call page', () => {
   beforeEach(() => {
     urgent.getOnCall.mockResolvedValue({ data: { now: '2026-12-15T18:00:00.000Z', timezone: 'America/Vancouver', handoverDay: 1, handoverTime: '17:00', current: {}, weeks: [], order: [], me: {} } });
@@ -292,12 +322,21 @@ describe('on the On-call page', () => {
       isp.access.mockResolvedValueOnce({ data: { canRead: true, canEdit: false, count: 3 } });
       renderPage('/on-call');
       expect(await screen.findByTestId('isp-access-retry')).toHaveTextContent('Retrying');
-      await vi.advanceTimersByTimeAsync(5100);
+      await vi.advanceTimersByTimeAsync(30100);
       expect(await screen.findByRole('tab', { name: /Emergency ISP information/ })).toHaveTextContent('3 sites');
       expect(screen.queryByTestId('isp-access-retry')).toBeNull();
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  test('a refusal (403) hides the tab quietly: no retry line, no second ask', async () => {
+    isp.access.mockRejectedValueOnce(Object.assign(new Error('No'), { status: 403 }));
+    renderPage('/on-call');
+    expect(await screen.findByText('No on-call rotation yet')).toBeInTheDocument();
+    await waitFor(() => expect(isp.access).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('isp-access-retry')).toBeNull();
+    expect(screen.queryByRole('tab')).toBeNull();
   });
 
   test('everyone else sees the rotation alone, even with ?tab=isp', async () => {

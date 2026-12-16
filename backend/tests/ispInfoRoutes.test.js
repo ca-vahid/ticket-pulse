@@ -21,7 +21,7 @@ const later = () => { last = Math.max(Date.now(), last + 1); return new Date(las
 const changeRows = ({ where = {} } = {}) => changes
   .filter((c) => (where.siteId === undefined || c.siteId === where.siteId)
     && (where.workspaceId === undefined || c.workspaceId === where.workspaceId)
-    && (!where.action?.in || where.action.in.includes(c.action)))
+    && (where.action === undefined || (typeof where.action === 'string' ? c.action === where.action : where.action.in.includes(c.action))))
   .map((c) => structuredClone(c))
   .sort((a, b) => b.createdAt - a.createdAt);
 const changeModel = {
@@ -385,5 +385,32 @@ describe('review 15 Dec', () => {
     expect(res.status).toBe(400);
     expect(res.body.message).toContain('a row label');
     expect(JSON.stringify(res.body)).not.toMatch(/SYNTH/);
+  });
+});
+
+describe('review round 2', () => {
+  test('a scrubbed field stays out of later imports, even when edited sites are overwritten, unless unticked', async () => {
+    await seed();
+    const scrub = await request(app(WS_ADMIN)).post('/isp/sites/1/scrub').send({ field: 'Key holder', section: 'Site Summary' });
+    expect(scrub.status).toBe(200);
+    const preview = await request(app(WS_ADMIN)).post('/isp/import').send({ text: EXPORT, overwriteEdited: true });
+    expect(preview.body.data.rememberedSecrets).toEqual([{ siteSlug: 'riverton-bc', section: 'Site Summary', field: 'Key holder', applied: true }]);
+    expect(preview.body.data.extraSecrets).toEqual([expect.objectContaining({ field: 'key holder', matched: 1 })]);
+    await request(app(WS_ADMIN)).post('/isp/import').send({ text: EXPORT, dryRun: false, overwriteEdited: true });
+    expect(JSON.stringify(rows)).not.toContain('Facilities desk');
+    // Explicitly unticked: the value comes back.
+    const forget = [{ siteSlug: 'riverton-bc', section: 'Site Summary', field: 'Key holder' }];
+    const again = await request(app(WS_ADMIN)).post('/isp/import').send({ text: EXPORT, dryRun: false, overwriteEdited: true, forgetSecrets: forget });
+    expect(again.body.data.rememberedSecrets[0].applied).toBe(false);
+    expect(JSON.stringify(rows)).toContain('Facilities desk');
+  });
+
+  test('"also treat as secret" leaves a trace: the import history row names the field and its count', async () => {
+    await request(app(WS_ADMIN)).post('/isp/import').send({ text: EXPORT, dryRun: false, extraSecrets: [{ siteSlug: 'riverton-bc', field: 'Key holder' }] });
+    const importRow = changes.find((c) => c.action === 'import' && c.siteId === 1);
+    expect(importRow.after.extraSecrets).toEqual([{ section: 'Site Summary', field: 'Key holder', matched: 1 }]);
+    const history = await request(app(ROTATION)).get('/isp/sites/1/history');
+    expect(history.body.data.find((h) => h.action === 'import').extraSecrets).toEqual([{ section: 'Site Summary', field: 'Key holder', matched: 1 }]);
+    expect(JSON.stringify(history.body)).not.toContain('Facilities desk');
   });
 });

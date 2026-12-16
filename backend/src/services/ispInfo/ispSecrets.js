@@ -27,10 +27,17 @@
  * Keep frontend/src/utils/ispFormat.js (isSecretName) in step with this file.
  */
 
-const NOT_SECRET_PHRASES = [/\bkey\s*holders?\b/gi, /\bno secrets\b/gi, /\bpass[\s-]?through\b/gi, /\bby-?pass(?:es|ed|ing)?\b/gi];
+// Phrases that are not credentials, taken out before a name or a text is tested (the REST is still tested).
+const NOT_SECRET_PHRASES = [
+  /\bkey\s*holders?\b/gi, /\bno secrets\b/gi, /\bpass[\s-]?through\b/gi, /\bby-?pass(?:es|ed|ing)?\b/gi,
+  /\bpin[\s-]?outs?\b/gi, /\bpins?\s+\d{1,2}\b/gi, /\bpin\s*(?:assignments?|layouts?|headers?|counts?)\b/gi,
+  /\b(?:hall|parking|boarding|visitor|bus|transit|day|season)\s+pass(?:es)?\b/gi, /\btoken[\s-]?rings?\b/gi,
+];
+const exempt = (text) => NOT_SECRET_PHRASES.reduce((t, re) => t.replace(re, (m) => ' '.repeat(m.length)), String(text ?? ''));
 
 const KEY_WORDS = 'api|access|private|secret|license|licence|product|activation|recovery|encryption|ssh|wep|wpa2?|wpa3|wi-?fi|wireless|network|vpn|ike|tunnel|auth(?:entication)?|shared|security';
-const CODE_WORDS = 'security|verification|alarm|door|gate|access|unlock|entry|keypad|disarm|lock';
+const CODE_WORDS = 'security|verification|alarm|door|gate|access|unlock|entry|keypad|disarm|lockbox|lock\\s*box|padlock|safe|lock';
+const CODE_SUFFIX = '(?:codes?|answers?|combinations?|combos?)';
 
 const SECRET_NAME_PATTERNS = [
   /\bpass(?:word|code|phrase|wd|wrd)s?\b/i,
@@ -48,16 +55,14 @@ const SECRET_NAME_PATTERNS = [
   /\bcommunity\s*strings?\b/i,
   /\bsnmp\s+community\b/i,
   /\bmot\s+de\s+passe\b/i,
-  /\bcl[ée](?![a-z])/i,
-  new RegExp(`\\b(?:${CODE_WORDS})[\\s_-]*(?:codes?|answers?)\\b`, 'i'),
+  /\bcl[ée]s?(?![a-z])/i,
+  new RegExp(`\\b(?:${CODE_WORDS})[\\s_-]*${CODE_SUFFIX}\\b`, 'i'),
   new RegExp(`\\b(?:${KEY_WORDS})[\\s_-]*keys?\\b`, 'i'),
 ];
 
 /** Is a field / column / row with this name a credential? */
 export function isSecretName(name) {
-  let text = String(name || '').replace(/\*+/g, ' ');
-  for (const re of NOT_SECRET_PHRASES) text = text.replace(re, ' ');
-  text = text.trim();
+  const text = exempt(String(name || '').replace(/\*+/g, ' ')).trim();
   if (!text) return false;
   return SECRET_NAME_PATTERNS.some((re) => re.test(text));
 }
@@ -65,38 +70,82 @@ export function isSecretName(name) {
 // Labels that, followed by ":", "=", " is " or a spaced dash, introduce a credential.
 const INLINE_LABEL = [
   'pass(?:word|code|phrase|wd|wrd)s?', 'pass\\s+phrases?', 'pwd', 'pw', 'pass', 'pins?', 'nip', 'puk\\d?', 'psks?',
-  'pre-?shared(?:\\s+keys?)?', 'secrets?', 'tokens?', 'credentials?', 'creds', 'community\\s+strings?', 'snmp\\s+community', 'mot\\s+de\\s+passe', 'cl[ée]',
-  `(?:${CODE_WORDS})\\s*codes?`, `(?:${KEY_WORDS})\\s+keys?`,
+  'pre-?shared(?:\\s+keys?)?', 'secrets?', 'tokens?', 'credentials?', 'creds', 'community\\s+strings?', 'snmp\\s+community', 'mot\\s+de\\s+passe', 'cl[ée]s?',
+  `(?:${CODE_WORDS})\\s*${CODE_SUFFIX}`, `(?:${KEY_WORDS})\\s+keys?`,
 ].join('|');
 const INLINE_RE = new RegExp(`(?:^|[^\\p{L}\\p{N}])(${INLINE_LABEL})\\s*(?::|=|\\bis\\b|\\s[-–—]\\s)\\s*`, 'giu');
-const LOGIN_RE = /\b(?:log[io]n|user(?:name)?)\s*(?::|=|\bis\b)\s*(?!https?:)([^\s/:]+)\s*\/\s*(?!\/)(\S+)/gi;
+const LOGIN_RE = /(?:^|[^\p{L}\p{N}])(?:log[io]n|user(?:name)?)\s*(?::|=|\bis\b)\s*/giu;
 
-/** Does what follows a credential label read as a placeholder, not as a value? */
-export function isPlaceholder(rest) {
+// Two or more words of letters only (no digits, no symbols): an instruction, not a value.
+const SENTENCE_RE = /^[\p{L}'’]+(?:[\s,;:]+[\p{L}'’]+)+[\s.!]*$/u;
+// A vault entry's name: words of letters with - _ . inside (no digits: "ISP-Calgary", not "Hunter2").
+const VAULT_NAME_RE = /^[\p{L}][\p{L}._-]*(?:\s+[\p{L}][\p{L}._-]*)*/u;
+const INSTRUCTION_RE = /^(?:never|see|stored|kept|ask|refer|request|obtain|contact|held|managed|available|provided|use|check|do\s+not|don'?t)\b/iu;
+
+/** What may follow a placeholder: nothing, punctuation, a separator and another placeholder, or a letters-only sentence. */
+function restIsHarmless(rest, depth) {
+  const t = String(rest ?? '').trim();
+  if (/^[\s.,;:!)\]]*$/.test(t)) return true;
+  if (depth > 6) return false;
+  const sep = t.match(/^(?:[·|—–,;:]|-(?=\s))\s*/);
+  const after = sep ? t.slice(sep[0].length) : t;
+  return SENTENCE_RE.test(after) || isPlaceholder(after, depth + 1);
+}
+
+/**
+ * Does what follows a credential label read as a placeholder, not as a value?
+ * Only when the WHOLE text is harmless: a placeholder ("<entry name>", "(in
+ * the vault)", "n/a", "not used", "—", "in the vault", "🔐 …", "Vault: Name",
+ * "see vault entry ISP-Calgary") followed by nothing, punctuation, a separator
+ * and another placeholder, or a sentence of letters-only words; or a
+ * letters-only instruction ("never store it here"). "n/a Hunter2", "use
+ * Hunter2" and "<vault entry> Hunter2" are values.
+ */
+export function isPlaceholder(rest, depth = 0) {
   const r = String(rest ?? '').trim();
   if (!r) return true;
-  if (/^<[^<>]*>(?=$|[\s.,;:)—–-])/.test(r)) return true;
-  if (/^\((?:in|see|stored|kept|ask|vault|n\/a|none|not)\b[^()]*\)(?=$|[\s.,;])/i.test(r)) return true;
-  if (/^(?:n\/a|none|tbd|tba|unknown|not\s+(?:set|applicable|used|recorded|stored|documented)|-+|—|–)(?=$|[\s.,;)])/i.test(r)) return true;
-  if (/^(?:in\s+(?:the\s+)?vault\b|vault\s*:|🔐)/iu.test(r)) return true;
-  // A sentence: an instruction word followed by more words ("never store it here", "see the vault").
-  if (/^(?:never|see|stored|kept|ask|refer|request|obtain|contact|held|managed|available|provided|use|check)\s+[\p{L}]/iu.test(r)) return true;
+  if (depth > 6) return false;
+  let m;
+  // "see (the) vault (entry) Name" / "Vault: Name" — the name may hold - _ . but no digits.
+  if ((m = r.match(/^(?:(?:see|use|check|refer\s+to)\s+)?(?:the\s+)?(?:vault|1password|keepass|bitwarden)(?![\p{L}\p{N}])(?:\s+entry)?\s*:?\s*/iu)) && m[0].trim()) {
+    const tail = r.slice(m[0].length);
+    const name = tail.match(VAULT_NAME_RE);
+    return restIsHarmless(name ? tail.slice(name[0].length) : tail, depth);
+  }
+  if ((m = r.match(/^<[^<>]*>/))) return restIsHarmless(r.slice(m[0].length), depth);
+  // "(in the vault)", "(n/a)": letters only inside the brackets.
+  if ((m = r.match(/^\((?:in|see|stored|kept|ask|vault|n\/a|none|not)(?![\p{L}])[\p{L}\s/'’]*\)/iu))) return restIsHarmless(r.slice(m[0].length), depth);
+  if ((m = r.match(/^(?:n\/a|none|tbd|tba|unknown|not\s+(?:set|applicable|used|recorded|stored|documented))(?![\p{L}\p{N}])/iu))) return restIsHarmless(r.slice(m[0].length), depth);
+  if ((m = r.match(/^(?:-+|—|–)/))) return restIsHarmless(r.slice(m[0].length), depth);
+  if ((m = r.match(/^in\s+(?:the\s+)?vault\b/i))) return restIsHarmless(r.slice(m[0].length), depth);
+  if ((m = r.match(/^🔐\s*/u))) {
+    const tail = r.slice(m[0].length);
+    return !tail.trim() || isPlaceholder(tail, depth + 1);
+  }
+  if (INSTRUCTION_RE.test(r)) return SENTENCE_RE.test(r);
   return false;
 }
 
+/** A "host/path" (an address or a URL path), not a "user/value" pair. */
+const looksLikeHost = (s) => /^https?:/i.test(s) || s.includes('.') || s.includes(':');
+
 /** Does a free text spell out a credential? Returns the label it used (never the value), or null. */
 export function findInlineSecret(value) {
-  const text = String(value ?? '');
-  if (!text) return null;
+  const text = exempt(String(value ?? ''));
+  if (!text.trim()) return null;
   INLINE_RE.lastIndex = 0;
   let m;
   while ((m = INLINE_RE.exec(text))) {
     const rest = text.slice(m.index + m[0].length);
     if (!isPlaceholder(rest)) return m[1].replace(/\s+/g, ' ').toLowerCase();
   }
+  // "Login: admin/value", "Username = admin / value": the whole remainder after the slash is the value.
   LOGIN_RE.lastIndex = 0;
   while ((m = LOGIN_RE.exec(text))) {
-    if (!isPlaceholder(m[2])) return 'login';
+    const rest = text.slice(m.index + m[0].length);
+    const pair = rest.match(/^([^\s/]+)\s*\/\s*([\s\S]*)$/);
+    if (!pair || looksLikeHost(pair[1]) || pair[2].startsWith('/')) continue;
+    if (!isPlaceholder(pair[2])) return 'login';
   }
   return null;
 }

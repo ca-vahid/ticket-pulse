@@ -30,7 +30,9 @@ import { findInlineSecret, findSecretsInSection, redactSections, scrubField } fr
  * placeholder) and the previous version is kept in isp_site_changes (action
  * 'import'). Sites that are not in the file are left alone. An import may
  * also mark more names as secret (`extraSecrets`), applied before anything
- * is stored.
+ * is stored and recorded (names and counts) in each site's import row. Fields
+ * scrubbed before are remembered and applied to every later import of that
+ * site, overwrite or not, unless unticked (`forgetSecrets`).
  */
 
 const MAX_SITES = 300;
@@ -128,6 +130,8 @@ export function cleanSection(input, existing = {}) {
     blocks,
   };
 }
+
+const extraKey = (x) => [x.siteSlug || '', x.section || '', x.field || ''].map((s) => String(s).trim().toLowerCase()).join('|');
 
 /** `extraSecrets` from a request: [{ siteSlug?, section?, field }], cut to shape. */
 export function cleanExtraSecrets(input) {
@@ -230,10 +234,57 @@ class IspInfoService {
   }
 
   /** What an import would do. Writes nothing; names dropped fields, never their values. */
-  async preview(workspaceId, text, { extraSecrets = [], overwriteEdited = false } = {}) {
-    const parsed = this._parse(text, extraSecrets);
+  async preview(workspaceId, text, { extraSecrets = [], forgetSecrets = [], overwriteEdited = false } = {}) {
     const existing = await this._existing(workspaceId);
-    return this._previewJson(parsed, existing, { overwriteEdited });
+    const { extras, remembered } = await this._effectiveExtras(workspaceId, existing, extraSecrets, forgetSecrets);
+    const parsed = this._parse(text, extras);
+    return { ...this._previewJson(parsed, existing, { overwriteEdited }), rememberedSecrets: remembered };
+  }
+
+  /**
+   * Fields an admin scrubbed from a site are remembered (read from the 'scrub'
+   * history rows) and treated as secret by every later import of that site —
+   * also when edited sites are overwritten — unless the admin unticks them for
+   * an import (`forgetSecrets`).
+   */
+  async _rememberedSecrets(workspaceId, existing) {
+    const slugById = new Map(existing.map((r) => [r.id, r.slug]));
+    let rows = [];
+    try {
+      rows = await prisma.ispSiteChange.findMany({
+        where: { workspaceId: Number(workspaceId), action: 'scrub' },
+        select: { siteId: true, sectionTitle: true, after: true },
+        take: 2000,
+      });
+    } catch (err) {
+      if (!isMissingTable(err)) throw err;
+    }
+    const seen = new Set();
+    const out = [];
+    for (const r of rows || []) {
+      const field = r.after && typeof r.after === 'object' ? String(r.after.field || '').trim() : '';
+      const siteSlug = slugById.get(r.siteId);
+      if (!field || !siteSlug) continue;
+      const item = { siteSlug, ...(r.sectionTitle ? { section: r.sectionTitle } : {}), field };
+      const k = extraKey(item);
+      if (!seen.has(k)) { seen.add(k); out.push(item); }
+    }
+    return out;
+  }
+
+  /** The ticks of this import plus the remembered scrubs not unticked; `remembered` says which were applied. */
+  async _effectiveExtras(workspaceId, existing, extraSecrets, forgetSecrets) {
+    const asked = cleanExtraSecrets(extraSecrets);
+    const forget = new Set(cleanExtraSecrets(forgetSecrets).map(extraKey));
+    const remembered = (await this._rememberedSecrets(workspaceId, existing)).map((x) => ({ ...x, applied: !forget.has(extraKey(x)) }));
+    const keys = new Set(asked.map(extraKey));
+    const extras = [...asked];
+    for (const x of remembered) {
+      if (!x.applied || keys.has(extraKey(x))) continue;
+      keys.add(extraKey(x));
+      extras.push({ siteSlug: x.siteSlug, ...(x.section ? { section: x.section } : {}), field: x.field });
+    }
+    return { extras, remembered };
   }
 
   _parse(text, extraSecrets = []) {
@@ -308,11 +359,12 @@ class IspInfoService {
    * their last import are skipped unless `overwriteEdited`; the previous
    * version of each replaced site is kept in its history.
    */
-  async importText(workspaceId, text, actor, { extraSecrets = [], overwriteEdited = false } = {}) {
+  async importText(workspaceId, text, actor, { extraSecrets = [], forgetSecrets = [], overwriteEdited = false } = {}) {
     const ws = Number(workspaceId);
-    const parsed = this._parse(text, extraSecrets);
     const existing = await this._existing(ws);
-    const preview = this._previewJson(parsed, existing, { overwriteEdited });
+    const { extras, remembered } = await this._effectiveExtras(ws, existing, extraSecrets, forgetSecrets);
+    const parsed = this._parse(text, extras);
+    const preview = { ...this._previewJson(parsed, existing, { overwriteEdited }), rememberedSecrets: remembered };
     const skip = new Set(preview.perSite.filter((s) => s.willSkip).map((s) => s.slug));
     const now = new Date();
     const by = actorEmail(actor);
@@ -353,7 +405,8 @@ class IspInfoService {
             actorEmail: by,
             actorName: actorName(actor),
             before: before ? { sections: redactSections(before.sections), owner: before.owner, pageInfo: before.pageInfo } : null,
-            after: { sourceHash: parsed.sourceHash, sections: data.sections.length },
+            // Names only: which "also treat as secret" ticks matched on this site, and how often.
+            after: { sourceHash: parsed.sourceHash, sections: data.sections.length, ...(site.extraSecrets?.length ? { extraSecrets: site.extraSecrets } : {}) },
           },
         });
       }
@@ -516,6 +569,9 @@ class IspInfoService {
       sectionId: r.sectionId,
       sectionTitle: r.sectionTitle,
       ...(r.action === 'scrub' && r.after && typeof r.after === 'object' ? { field: r.after.field ?? null } : {}),
+      ...(r.action === 'import' && Array.isArray(r.after?.extraSecrets) && r.after.extraSecrets.length
+        ? { extraSecrets: r.after.extraSecrets.map((x) => ({ section: x.section ?? null, field: String(x.field ?? ''), matched: Number(x.matched) || 0 })) }
+        : {}),
       actor: r.actorName || r.actorEmail || null,
       at: r.createdAt,
     }));

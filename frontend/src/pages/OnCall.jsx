@@ -194,8 +194,9 @@ export default function OnCall() {
   const [ispAccess, setIspAccess] = useState(null); // { canRead, canEdit, count } — null while asking
   const [ispCount, setIspCount] = useState(null);
 
-  // The ISP tab is for the rotation, covers and admins only. A failed check is not a "no":
-  // say so and ask again (5 s, 15 s, then every 30 s) instead of hiding the tab.
+  // The ISP tab is for the rotation, covers and admins only. A busy server (503) or a lost
+  // connection is not a "no": say so and ask again (30 s, 1 min, then every 2 min). Any other
+  // answer (401, 403, …) hides the tab quietly.
   const [ispCheckFailed, setIspCheckFailed] = useState(false);
   useEffect(() => {
     let live = true;
@@ -211,11 +212,17 @@ export default function OnCall() {
           setIspCheckFailed(false);
           if (typeof access.count === 'number') setIspCount(access.count);
         })
-        .catch(() => {
+        .catch((err) => {
           if (!live) return;
+          const status = Number(err?.status) || 0;
+          if (status && status !== 503) {
+            setIspCheckFailed(false);
+            setIspAccess({ canRead: false, canEdit: false });
+            return;
+          }
           setIspCheckFailed(true);
           attempt += 1;
-          timer = window.setTimeout(ask, attempt === 1 ? 5000 : attempt === 2 ? 15000 : 30000);
+          timer = window.setTimeout(ask, attempt === 1 ? 30000 : attempt === 2 ? 60000 : 120000);
         });
     };
     ask();

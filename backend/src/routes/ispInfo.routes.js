@@ -15,7 +15,8 @@ import ispInfoService, { cleanExtraSecrets } from '../services/ispInfo/ispInfoSe
  *   POST /import                    editors: Confluence export as multipart `file` (.md / .txt) or JSON { text };
  *                                   dryRun defaults to TRUE (preview only); dryRun=false writes.
  *                                   extraSecrets [{ siteSlug?, section?, field }] = more names to treat as
- *                                   secret for this import; overwriteEdited = also replace sites edited here
+ *                                   secret for this import; overwriteEdited = also replace sites edited here;
+ *                                   fields scrubbed before are applied too unless listed in forgetSecrets
  *   POST /sites/:id/scrub           editors: { field, section? } — remove that field's values from the
  *                                   site and from every history row of it
  *   PUT  /sites/:id/sections/:sid   editors: replace one section ('new' adds one); a credential is refused
@@ -81,6 +82,8 @@ router.post('/import', gate('edit'), upload.single('file'), asyncHandler(async (
   const dryRun = !isFalse(dryRunRaw);
   const options = {
     extraSecrets: cleanExtraSecrets(req.body?.extraSecrets),
+    // Remembered scrubs apply to every import unless an admin unticks them here.
+    forgetSecrets: cleanExtraSecrets(req.body?.forgetSecrets),
     overwriteEdited: isTrue(req.body?.overwriteEdited ?? req.query.overwriteEdited),
   };
   const data = dryRun

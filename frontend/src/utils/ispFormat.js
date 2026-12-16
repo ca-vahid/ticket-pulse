@@ -9,7 +9,8 @@
  */
 
 const KEY_WORDS = 'api|access|private|secret|license|licence|product|activation|recovery|encryption|ssh|wep|wpa2?|wpa3|wi-?fi|wireless|network|vpn|ike|tunnel|auth(?:entication)?|shared|security';
-const CODE_WORDS = 'security|verification|alarm|door|gate|access|unlock|entry|keypad|disarm|lock';
+const CODE_WORDS = 'security|verification|alarm|door|gate|access|unlock|entry|keypad|disarm|lockbox|lock\\s*box|padlock|safe|lock';
+const CODE_SUFFIX = '(?:codes?|answers?|combinations?|combos?)';
 const SECRET_NAME_PATTERNS = [
   /\bpass(?:word|code|phrase|wd|wrd)s?\b/i,
   /\bpass\s+phrases?\b/i,
@@ -26,12 +27,16 @@ const SECRET_NAME_PATTERNS = [
   /\bcommunity\s*strings?\b/i,
   /\bsnmp\s+community\b/i,
   /\bmot\s+de\s+passe\b/i,
-  /\bcl[ée](?![a-z])/i,
-  new RegExp(`\\b(?:${CODE_WORDS})[\\s_-]*(?:codes?|answers?)\\b`, 'i'),
+  /\bcl[ée]s?(?![a-z])/i,
+  new RegExp(`\\b(?:${CODE_WORDS})[\\s_-]*${CODE_SUFFIX}\\b`, 'i'),
   new RegExp(`\\b(?:${KEY_WORDS})[\\s_-]*keys?\\b`, 'i'),
 ];
 // Taken out before testing, so "Key holder PIN" is still a secret.
-const NOT_SECRET_PHRASES = [/\bkey\s*holders?\b/gi, /\bno secrets\b/gi, /\bpass[\s-]?through\b/gi, /\bby-?pass(?:es|ed|ing)?\b/gi];
+const NOT_SECRET_PHRASES = [
+  /\bkey\s*holders?\b/gi, /\bno secrets\b/gi, /\bpass[\s-]?through\b/gi, /\bby-?pass(?:es|ed|ing)?\b/gi,
+  /\bpin[\s-]?outs?\b/gi, /\bpins?\s+\d{1,2}\b/gi, /\bpin\s*(?:assignments?|layouts?|headers?|counts?)\b/gi,
+  /\b(?:hall|parking|boarding|visitor|bus|transit|day|season)\s+pass(?:es)?\b/gi, /\btoken[\s-]?rings?\b/gi,
+];
 
 export function isSecretName(name) {
   let text = String(name || '').replace(/\*+/g, ' ');

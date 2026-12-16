@@ -14,7 +14,7 @@ import { ispInfoAPI } from '../../../services/ispInfoApi';
  * too, before anything is stored, and the preview says what it matched.
  */
 
-const keyOf = (x) => `${x.siteSlug}\u0001${x.section}\u0001${x.field}`;
+const keyOf = (x) => [x.siteSlug || '', x.section || '', x.field || ''].map((s) => String(s).trim().toLowerCase()).join('\u0001');
 
 function statusOf(s) {
   if (!s.existing) return 'new';
@@ -30,21 +30,22 @@ export default function IspImportSheet({ open, onClose, onImported }) {
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(null);
-  const [extra, setExtra] = useState([]); // [{ siteSlug, section, field }]
+  const [extra, setExtra] = useState([]); // [{ siteSlug, section, field }] ticked for this import
+  const [forget, setForget] = useState([]); // remembered (scrubbed) fields unticked for this import
   const [overwriteEdited, setOverwriteEdited] = useState(false);
   const asked = useRef(0);
 
   useEffect(() => {
     if (!open) return;
-    setFileName(''); setText(''); setPreview(null); setError(null); setBusy(false); setDone(null); setExtra([]); setOverwriteEdited(false);
+    setFileName(''); setText(''); setPreview(null); setError(null); setBusy(false); setDone(null); setExtra([]); setForget([]); setOverwriteEdited(false);
   }, [open]);
 
-  const runPreview = async (body, nextExtra, nextOverwrite) => {
+  const runPreview = async (body, nextExtra, nextForget, nextOverwrite) => {
     const ask = ++asked.current;
     setBusy(true);
     setError(null);
     try {
-      const res = await ispInfoAPI.importText(body, { dryRun: true, extraSecrets: nextExtra, overwriteEdited: nextOverwrite });
+      const res = await ispInfoAPI.importText(body, { dryRun: true, extraSecrets: nextExtra, forgetSecrets: nextForget, overwriteEdited: nextOverwrite });
       if (ask === asked.current) setPreview(res?.data || null);
     } catch (err) {
       if (ask === asked.current) setError(err?.message || 'Could not read that file.');
@@ -54,36 +55,46 @@ export default function IspImportSheet({ open, onClose, onImported }) {
   };
 
   const pick = async (file) => {
-    setPreview(null); setError(null); setDone(null); setExtra([]); setOverwriteEdited(false);
+    setPreview(null); setError(null); setDone(null); setExtra([]); setForget([]); setOverwriteEdited(false);
     if (!file) return;
     setFileName(file.name);
     try {
       const body = await file.text();
       setText(body);
-      await runPreview(body, [], false);
+      await runPreview(body, [], [], false);
     } catch (err) {
       setError(err?.message || 'Could not read that file.');
     }
   };
 
+  const remembered = preview?.rememberedSecrets || [];
+  const isRemembered = (item) => remembered.some((x) => keyOf(x) === keyOf(item));
+  const isTicked = (item) => extra.some((x) => keyOf(x) === keyOf(item)) || (isRemembered(item) && !forget.some((x) => keyOf(x) === keyOf(item)));
   const toggleExtra = (item) => {
     const k = keyOf(item);
+    // A remembered (scrubbed) field is on unless unticked; anything else is off unless ticked.
+    if (isRemembered(item)) {
+      const next = forget.some((x) => keyOf(x) === k) ? forget.filter((x) => keyOf(x) !== k) : [...forget, item];
+      setForget(next);
+      runPreview(text, extra, next, overwriteEdited);
+      return;
+    }
     const next = extra.some((x) => keyOf(x) === k) ? extra.filter((x) => keyOf(x) !== k) : [...extra, item];
     setExtra(next);
-    runPreview(text, next, overwriteEdited);
+    runPreview(text, next, forget, overwriteEdited);
   };
 
   const toggleOverwrite = () => {
     const next = !overwriteEdited;
     setOverwriteEdited(next);
-    runPreview(text, extra, next);
+    runPreview(text, extra, forget, next);
   };
 
   const runImport = async () => {
     setBusy(true);
     setError(null);
     try {
-      const res = await ispInfoAPI.importText(text, { dryRun: false, extraSecrets: extra, overwriteEdited });
+      const res = await ispInfoAPI.importText(text, { dryRun: false, extraSecrets: extra, forgetSecrets: forget, overwriteEdited });
       setDone(res?.data || {});
       onImported?.();
     } catch (err) {
@@ -156,7 +167,7 @@ export default function IspImportSheet({ open, onClose, onImported }) {
 
             <details className="rounded-xl border border-border px-3 py-2.5 text-sm" data-testid="isp-import-extra">
               <summary className="cursor-pointer font-medium text-foreground">
-                Also treat as secret{extra.length ? ` (${extra.length} ticked)` : ''}
+                Also treat as secret{extra.length + remembered.length - forget.length ? ` (${extra.length + remembered.length - forget.length} ticked)` : ''}
               </summary>
               <p className="mt-1.5 text-xs text-muted-foreground">Tick a field the rule does not know is a secret; its values are left out of this import, like a password.</p>
               {applied.length > 0 && (
@@ -165,6 +176,17 @@ export default function IspImportSheet({ open, onClose, onImported }) {
                     <li key={i}>{x.field} · {x.siteSlug || 'every site'}{x.section ? ` · ${x.section}` : ''}: {x.matched ? `left out (${x.matched})` : 'not found'}</li>
                   ))}
                 </ul>
+              )}
+              {remembered.length > 0 && (
+                <fieldset className="mt-2" data-testid="isp-import-remembered">
+                  <legend className="text-xs font-semibold text-muted-foreground">Removed before with &ldquo;Remove a value everywhere&rdquo; (kept out unless you untick)</legend>
+                  {remembered.map((item) => (
+                    <label key={keyOf(item)} className="flex items-center gap-2 py-0.5 text-xs text-foreground">
+                      <input type="checkbox" checked={isTicked(item)} onChange={() => toggleExtra(item)} disabled={busy} className="tp-focus-ring h-3.5 w-3.5 rounded border-input" aria-label={`Keep ${item.field} out of ${item.siteSlug}${item.section ? `, ${item.section}` : ''}`} />
+                      {item.field} · {item.siteSlug}{item.section ? ` · ${item.section}` : ''}
+                    </label>
+                  ))}
+                </fieldset>
               )}
               <div className="mt-2 max-h-80 space-y-1 overflow-y-auto pr-1 settings-scrollbar">
                 {(preview.fieldsBySite || []).map((site) => (
@@ -175,7 +197,7 @@ export default function IspImportSheet({ open, onClose, onImported }) {
                         <legend className="text-xs font-semibold text-muted-foreground">{sec.title}</legend>
                         {sec.fields.map((field) => {
                           const item = { siteSlug: site.slug, section: sec.title, field };
-                          const on = extra.some((x) => keyOf(x) === keyOf(item));
+                          const on = isTicked(item);
                           return (
                             <label key={field} className="flex items-center gap-2 py-0.5 text-xs text-foreground">
                               <input type="checkbox" checked={on} onChange={() => toggleExtra(item)} disabled={busy} className="tp-focus-ring h-3.5 w-3.5 rounded border-input" aria-label={`Treat ${field} in ${site.name}, ${sec.title} as secret`} />
