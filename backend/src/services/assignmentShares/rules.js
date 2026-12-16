@@ -991,10 +991,13 @@ export function summarizeReport({ members = [], tickets = [], runs = [], names =
   let aiCompared = 0;
   let aiAgreed = 0;
   let noPick = 0;
+  let crossTraining = 0;
   for (const r of runs) {
     const holder = Number(r.holderId) || null;
     const pick = Number(r.share?.pick?.techId) || null;
     if (!pick) { noPick += 1; continue; }
+    // QA 12-15 #2: a learner took this one on purpose (Cross-training): not an override of the rule.
+    if (r.share?.yieldedTo === 'cross_training') { crossTraining += 1; continue; }
     if (!holder) continue;
     compared += 1;
     if (pick === holder) agreed += 1;
@@ -1019,7 +1022,7 @@ export function summarizeReport({ members = [], tickets = [], runs = [], names =
     }));
   return {
     rows,
-    totals: { tickets: tickets.length, toMembers, outside, unassigned, runs: runs.length, compared, agreed, aiCompared, aiAgreed, noPick },
+    totals: { tickets: tickets.length, toMembers, outside, unassigned, runs: runs.length, compared, agreed, aiCompared, aiAgreed, noPick, crossTraining },
   };
 }
 

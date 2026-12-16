@@ -104,7 +104,9 @@ class TimezoneFitService {
       const needsPeople = Boolean(requester?.timezone) && requester.confidence !== 'low' && !siteBound;
       const candidates = needsPeople ? await this.loadCandidates({ workspaceId: ws, ticketId, recommendation, now }) : [];
       const result = decide({
-        requester, siteBound, requiredLevel: recommendation?.requiredLevel || null, aiPickId: pickId, candidates, now,
+        requester, siteBound, aiPickId: pickId, candidates, now,
+        // A level asked only for cross-training's sake never narrows this rule (QA 12-15 #2).
+        requiredLevel: recommendation?.requiredLevelSource === 'cross_training' ? null : (recommendation?.requiredLevel || null),
       });
       const live = settings.mode === 'live' && !dryRun;
       const wouldMove = result.outcome === OUTCOMES.MOVED;

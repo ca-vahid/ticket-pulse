@@ -189,7 +189,8 @@ class LevelMatchService {
       const settings = await this.getSettings(ws);
       if (!MODES.includes(settings.mode) || settings.mode === 'off') return null;
 
-      const requiredLevel = normalizeLevel(recommendation?.requiredLevel);
+      // A level asked only for cross-training's sake is not Level match's (QA 12-15 #2).
+      const requiredLevel = recommendation?.requiredLevelSource === 'cross_training' ? null : normalizeLevel(recommendation?.requiredLevel);
       const candidates = requiredLevel ? await this.loadCandidates({ workspaceId: ws, ticketId, recommendation, now }) : [];
       const result = decide({ requiredLevel, aiPickId: pickId, candidates });
       const live = settings.mode === 'live' && !dryRun;

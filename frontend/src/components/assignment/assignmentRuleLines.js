@@ -75,6 +75,19 @@ export function assignmentRuleLines(run) {
     });
   }
 
+  // Cross-training (QA 12-15 #2): who would get / got a routine ticket to learn, and why.
+  const training = (rec.crossTraining && typeof rec.crossTraining === 'object' ? rec.crossTraining : null)
+    || stepRecord(run, (s) => s.stepName === 'cross_training' || s.output.kind === 'cross_training');
+  if (training && text(training.sentence)) {
+    lines.push({
+      key: 'cross_training',
+      label: 'Cross-training',
+      sentence: text(training.sentence),
+      note: String(training.mode || '').toLowerCase() === 'shadow' ? 'Shadow: nothing was changed.' : null,
+      extra: [],
+    });
+  }
+
   // The same-day repeat priority bump (it raises whatever the routing mode).
   const repeat = rec.repeatReport && typeof rec.repeatReport === 'object' ? rec.repeatReport : null;
   if (repeat && text(repeat.sentence)) {
