@@ -1,6 +1,15 @@
-export const APP_VERSION = '4.4.76-preview';
+export const APP_VERSION = '4.4.77-preview';
 
 export const changelog = [
+  {
+    version: '4.4.77-preview',
+    date: 'December 15, 2026',
+    entries: [
+      { type: 'feature', html: '<strong>Emergency ISP information on the On-call page</strong> &mdash; a new tab with every office&rsquo;s internet providers, circuits, support numbers (tap to call), failover and equipment details, so whoever is on call can act fast in an outage. Passwords, PINs and keys are never stored &mdash; the page names the vault entry instead. Visible to the after-hours roster and admins; admins edit it, with history.' },
+      { type: 'feature', html: '<strong>Cross-training</strong> (Assignment Review &rarr; Cross-training) &mdash; give easy tickets in a category to people who are learning it, including someone with no experience yet, while tickets that need advanced skill still go to someone who has it. Urgent tickets, escalations, leave and shifts are untouched. Starts in Shadow with a report of who would have received each ticket and why, plus a progress view per learner. Off unless a workspace switches it on.' },
+      { type: 'improved', html: '<strong>Keyboard language filter when reserving a laptop</strong> &mdash; Reserve from Assetron has a Keyboard language filter (French, English). It fills in once Assetron sends the keyboard language for each device.' },
+    ],
+  },
   {
     version: '4.4.76-preview',
     date: 'December 13, 2026',
