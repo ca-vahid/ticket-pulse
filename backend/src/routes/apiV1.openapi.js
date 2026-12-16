@@ -26,9 +26,9 @@ const T = {
     properties: {
       id: { type: 'integer' }, ref: { type: 'string', example: 'TP-1042' },
       url: { type: 'string', nullable: true, description: 'The ticket in the Ticket Pulse app, for people.' },
-      description: { type: 'string', nullable: true, description: 'GET /tickets/{id} only: the opening message as plain text. A picture copied from FreshService reads [Image: picture-N.png]: that file is in GET /tickets/{id}/attachments (same fileName) and downloads from GET /tickets/{id}/attachments/{attachmentId}, subject to the private-note filter.' },
+      description: { type: 'string', nullable: true, description: 'GET /tickets/{id} only: the opening message as plain text. Plain-text fields carry decoded characters; escape them before putting them in HTML. A picture copied from FreshService reads [Image: picture-N.png]: that file is in GET /tickets/{id}/attachments (same fileName) and downloads from GET /tickets/{id}/attachments/{attachmentId}, subject to the private-note filter.' },
       matchedIn: { type: 'string', enum: ['subject', 'description', 'conversations'], description: 'GET /search/tickets with `in` only: where the best match was.' },
-      snippet: { type: 'string', nullable: true, description: 'GET /search/tickets with `in` only: about 300 characters of the description around the first query word.' },
+      snippet: { type: 'string', nullable: true, description: 'GET /search/tickets with `in` only: about 300 characters of the description around the first query word. Plain-text fields carry decoded characters; escape them before putting them in HTML.' },
       externalRef: {
         type: 'string', nullable: true, maxLength: 200, example: 'sp-projectrequests-1260',
         description: 'The caller’s stable per-RECORD key (set at creation or once via PATCH). A later POST /tickets carrying the same externalRef UPDATES this ticket (200, resubmitted:true) instead of creating a duplicate. null when the ticket was created without one.',
@@ -87,7 +87,7 @@ const T = {
     properties: {
       id: { type: 'integer' }, type: { type: 'string' }, author: { type: 'string' },
       authorType: { type: 'string', nullable: true }, isPrivate: { type: 'boolean' },
-      body: { type: 'string', description: 'Plain text. A picture copied from FreshService reads [Image: picture-N.png]: that file is in GET /tickets/{id}/attachments (same fileName) and downloads from GET /tickets/{id}/attachments/{attachmentId}, subject to the private-note filter.' }, at: { type: 'string', format: 'date-time' },
+      body: { type: 'string', description: 'Plain text. Plain-text fields carry decoded characters; escape them before putting them in HTML. A picture copied from FreshService reads [Image: picture-N.png]: that file is in GET /tickets/{id}/attachments (same fileName) and downloads from GET /tickets/{id}/attachments/{attachmentId}, subject to the private-note filter.' }, at: { type: 'string', format: 'date-time' },
     },
   },
   CreateTicket: {
@@ -250,7 +250,7 @@ const T = {
       dueBy: { type: 'string', format: 'date-time', nullable: true },
       externalRef: { type: 'string', nullable: true },
       externalReferences: { type: 'array', items: { type: 'object', properties: { system: { type: 'string' }, id: { type: 'string' } } } },
-      url: { type: 'string' }, snippet: { type: 'string', nullable: true },
+      url: { type: 'string' }, snippet: { type: 'string', nullable: true, description: 'Plain-text fields carry decoded characters; escape them before putting them in HTML.' },
     },
   },
   SimilarMeta: {

@@ -492,6 +492,21 @@ describe('mirrorService.reconcile — an EDITED FreshService note is re-imported
     expect(result.imported).toBe(0);
     expect(prismaMock.ticketThreadEntry.update).not.toHaveBeenCalled();
   });
+
+  // Review of #813: our older copy may still hold codes (never backfilled in the sandboxes);
+  // compared decoded, it is not "edited in FreshService" just for that.
+  test('an older entry still holding &quot; codes is the same note, not an edit', async () => {
+    prismaMock.ticket.findMany.mockResolvedValue([{ ...baseTicket, freshserviceTicketId: BigInt(90001), status: 'Open', assignedTech: null }]);
+    clientMock.fetchTicketSafe.mockResolvedValue({ id: 90001, status: 2, responder_id: null });
+    clientMock.fetchTicketConversations.mockResolvedValue([
+      { id: 9, body: '<p>Claim "acct"</p>', body_text: 'Claim &quot;acct&quot;', private: true, created_at: '2026-09-14T16:21:38Z', updated_at: '2026-09-14T16:40:00Z' },
+    ]);
+    prismaMock.ticketThreadEntry.findFirst.mockResolvedValue({ id: 2, bodyHtml: '<p>Claim "acct"</p>', bodyText: 'Claim &quot;acct&quot;', rawPayload: null });
+
+    const result = await mirrorService.reconcile(1);
+    expect(result.imported).toBe(0);
+    expect(prismaMock.ticketThreadEntry.update).not.toHaveBeenCalled();
+  });
 });
 
 // Phase 8c: TP custom labels reach FreshService through their BASE status.

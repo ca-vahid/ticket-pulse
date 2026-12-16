@@ -15,6 +15,7 @@ import { TICKET_ORIGIN, TICKET_SOURCE, ticketDisplayRef } from '../utils/ticketO
 import { sseManager } from '../routes/sse.routes.js';
 import agentIntake from './agentIntakeService.js';
 import { PARSER_VERSION, htmlToText, textToHtml } from '../utils/forwardedMailParser.js';
+import { decodeEntities } from '../utils/htmlText.js';
 import { looksLikeHelpdeskAck } from '../utils/helpdeskAck.js';
 import { looksLikeLoopMail } from '../utils/loopMail.js';
 import { fsConversationEntryId } from '../utils/fsEntryId.js';
@@ -2800,7 +2801,8 @@ class MailboxIngestService {
     const original = await this._originalAndInlineAnswers(ticket, email, writtenHtml, {
       detect: requesterSide && !isForward && !workflowRef,
     });
-    const writtenText = stripQuotedText(email.bodyText || email.bodyPreview || null);
+    // Entities decoded once (Dec 2026): a mail's text part can carry &quot; codes.
+    const writtenText = stripQuotedText(decodeEntities(email.bodyText || email.bodyPreview || null));
     // Searchable (and readable by the AI helpers) through body_text. HTML mail only:
     // a plain-text entry shows its body_text, and the pairs have their own section.
     const answersText = original.answers && /<[a-z][^>]*>/i.test(String((inline ? inline.html : writtenHtml) || ''))

@@ -179,6 +179,34 @@ describe('workflow validation with add_note', () => {
       expect.stringContaining('must include at least one action node'),
     ]));
   });
+
+  // Review of #813 (Dec 2026): | raw on text from outside BGC can't be saved.
+  test('| raw on outsider text is refused with a plain message; on other values it saves', () => {
+    const withBody = (bodyTemplate) => ({
+      version: 1,
+      nodes: [
+        { id: 'trigger', type: 'trigger', data: { triggerType: 'ticket.created' } },
+        { id: 'add-note', type: 'add_note', data: { mode: 'text', bodyTemplate } },
+        { id: 'stop', type: 'stop', data: {} },
+      ],
+      edges: [
+        { id: 'trigger-to-add-note', source: 'trigger', target: 'add-note' },
+        { id: 'add-note-to-stop', source: 'add-note', target: 'stop' },
+      ],
+      metadata: {},
+    });
+    expect(validateWorkflowDefinitionClient(withBody('<p>{{ ticket.subject | raw }}</p>'), 'ticket.created'))
+      .toEqual(["{{ ticket.subject | raw }} can't be used: this text can come from outside BGC, so it is always shown as text."]);
+    expect(validateWorkflowDefinitionClient(withBody('<p>{{ ticket.customFields.bst_number|raw }}</p>'), 'ticket.created'))
+      .toEqual(["{{ ticket.customFields.bst_number | raw }} can't be used: this text can come from outside BGC, so it is always shown as text."]);
+    expect(validateWorkflowDefinitionClient(withBody('<p>{{ workspace.name | raw }} {{ ticket.subject }}</p>'), 'ticket.created')).toEqual([]);
+    // Round 2: an outsider value passed as a filter argument counts too.
+    expect(validateWorkflowDefinitionClient(withBody('<p>{{ "" | append: ticket.subject | raw }}{{ workspace.name | prepend: event.extra.onBehalfOf | raw }}</p>'), 'ticket.created'))
+      .toEqual([
+        "{{ ticket.subject | raw }} can't be used: this text can come from outside BGC, so it is always shown as text.",
+        "{{ event.extra.onBehalfOf | raw }} can't be used: this text can come from outside BGC, so it is always shown as text.",
+      ]);
+  });
 });
 
 describe('unknown node types (frontend/backend version skew)', () => {

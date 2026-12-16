@@ -31,6 +31,8 @@
  * see backend/tests/fixtures/forwards/README.md.
  */
 
+import { decodeEntities as sharedDecodeEntities, htmlToPlainText } from './htmlText.js';
+
 export const PARSER_VERSION = 'v1';
 
 const FORWARD_PREFIX_RE = /^\s*(?:\[[^\]]{1,40}\]\s*)?(fw|fwd|wg|tr|rv|enc|vs|vb|doorst|ilt)\s*:/i;
@@ -85,51 +87,29 @@ function escapeRe(s) {
 /* HTML → text                                                              */
 /* ------------------------------------------------------------------------ */
 
-const ENTITIES = {
-  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'", '#160': ' ',
-  eacute: 'é', egrave: 'è', agrave: 'à', auml: 'ä', ouml: 'ö', uuml: 'ü', szlig: 'ß', ccedil: 'ç', ntilde: 'ñ',
-};
-
+/** Entities decoded once, through the shared decoder (Dec 2026); '' for empty input. */
 export function decodeEntities(s) {
-  return String(s || '').replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, code) => {
-    const lower = code.toLowerCase();
-    if (ENTITIES[lower] !== undefined) return ENTITIES[lower];
-    if (lower.startsWith('#x')) return safeChar(parseInt(lower.slice(2), 16), m);
-    if (lower.startsWith('#')) return safeChar(parseInt(lower.slice(1), 10), m);
-    return m;
-  });
-}
-
-function safeChar(cp, fallback) {
-  if (!Number.isFinite(cp) || cp < 9 || cp > 0x10ffff) return fallback;
-  try { return String.fromCodePoint(cp); } catch { return fallback; }
+  return sharedDecodeEntities(String(s || ''));
 }
 
 /**
  * Flatten HTML to plain text lines: block closers and <br> become newlines,
  * tags are stripped, entities decoded, whitespace collapsed per line. Head/
- * style/script content is dropped.
+ * style/script content is dropped. The shared converter since Dec 2026
+ * (utils/htmlText.js), which this file's version became.
  */
 export function htmlToText(html) {
-  if (!html) return '';
-  let s = String(html);
-  s = s.replace(/<!--[\s\S]*?-->/g, '');
-  s = s.replace(/<(script|style|head|title)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
-  // A <br> followed by a source newline is ONE line break, not two.
-  s = s.replace(/<br\s*\/?>[ \t]*\r?\n?/gi, '\n');
-  s = s.replace(/<\/(p|div|tr|li|h[1-6]|blockquote|table|pre|section|article|header|footer)\s*>/gi, '\n');
-  s = s.replace(/<(p|div|tr|li|h[1-6]|blockquote|table|pre|hr)\b[^>]*>/gi, '\n');
-  s = s.replace(/<td\b[^>]*>/gi, ' ');
-  s = s.replace(/<[^>]+>/g, '');
-  s = decodeEntities(s);
-  s = s.replace(new RegExp(String.fromCharCode(160), 'g'), ' ').replace(/\r\n?/g, '\n');
-  return s.split('\n').map((l) => l.replace(/[ \t\f\v]+/g, ' ').trim()).join('\n').replace(/\n{3,}/g, '\n\n');
+  return htmlToPlainText(html, { trim: false });
 }
 
-/** Minimal text → HTML for text-only forwards (paragraph per blank line). */
+/**
+ * Minimal text → HTML for text-only forwards (paragraph per blank line). Entities
+ * the text already carries are decoded first (Dec 2026), so the HTML is escaped
+ * exactly once: a text part's `&quot;` used to be stored as `&amp;quot;`.
+ */
 export function textToHtml(text) {
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  return String(text || '')
+  return decodeEntities(text)
     .replace(/\r\n?/g, '\n')
     .split(/\n{2,}/)
     .map((p) => `<p>${esc(p).replace(/\n/g, '<br>')}</p>`)

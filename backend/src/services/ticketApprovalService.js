@@ -8,7 +8,6 @@ import logger from '../utils/logger.js';
 import { ValidationError, NotFoundError, ConflictError } from '../utils/errors.js';
 import { recordApprovalActivity, person, excerpt } from './approvalActivityLog.js';
 import { ticketDisplayRef } from '../utils/ticketOrigin.js';
-import { decodeBasicEntities } from '../utils/htmlContent.js';
 import { renderApproverRequestEmail, renderApproverRequestCard, renderRequesterDecisionEmail, renderRequesterClarificationEmail, renderRequesterHandoffEmail, normalizeNoteHtmlForEmail } from './approvalEmailTemplate.js';
 import { categoryTiers } from '../utils/approvalTiers.js';
 import {
@@ -768,8 +767,9 @@ class TicketApprovalService {
         createdAt: ticket.createdAt,
         dueBy: ticket.dueBy || null,
         descriptionHtml: ticket.description ? sanitizeDescriptionHtml(ticket.description) : null,
-        // Stored plain text can carry entities (&nbsp; from FreshService or an API sender).
-        descriptionText: ticket.descriptionText ? decodeBasicEntities(ticket.descriptionText) : null,
+        // Stored plain text is decoded on write since Dec 2026 (older rows by the backfill):
+        // not decoded again here, which would decode it twice.
+        descriptionText: ticket.descriptionText || null,
         requester: requester ? {
           name: requester.name || null,
           email: showEmail ? (requester.email || null) : null,

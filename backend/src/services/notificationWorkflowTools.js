@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import prisma from './prisma.js';
+import { decodeEntities } from '../utils/htmlText.js';
 import {
   buildNotificationLlmContext,
   summarizeNotificationLlmContext,
@@ -101,11 +102,12 @@ function safeJson(value) {
   }));
 }
 
+// Entities decoded once, after the tags go (shared decoder, Dec 2026).
 function stripHtml(value) {
-  return String(value || '')
+  return decodeEntities(String(value || '')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/p>/gi, '\n\n')
-    .replace(/<[^>]+>/g, ' ')
+    .replace(/<[^>]+>/g, ' '))
     .replace(/\s+/g, ' ')
     .trim();
 }

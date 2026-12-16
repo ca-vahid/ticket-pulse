@@ -23,6 +23,7 @@
 import crypto from 'node:crypto';
 import prisma from './prisma.js';
 import logger from '../utils/logger.js';
+import { decodeEntities as sharedDecodeEntities } from '../utils/htmlText.js';
 import bot from '../integrations/teamsBotClient.js';
 import { autofillCard, textCard, textToCardMarkdown } from './teamsCards.js';
 import { resolvePublicBaseUrl } from '../utils/publicBaseUrl.js';
@@ -50,11 +51,8 @@ const validEmail = (s) => (EMAIL_RE.test(lc(s)) ? lc(s) : null);
 
 // ------------------------------------------------------------------ pure helpers
 
-function decodeEntities(s) {
-  return String(s || '')
-    .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'").replace(/&amp;/g, '&');
-}
+// The shared decoder (Dec 2026): every entity once; '' for empty input.
+const decodeEntities = (s) => sharedDecodeEntities(String(s || ''));
 
 /** Teams HTML / text → plain text with line breaks kept. */
 export function htmlToPlain(html) {

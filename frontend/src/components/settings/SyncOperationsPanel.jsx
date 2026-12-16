@@ -5,6 +5,7 @@ import {
   BarChart3, Zap, Timer, Star,
 } from 'lucide-react';
 import { syncAPI, healthCheck } from '../../services/api';
+import { csvLine } from '../../utils/csv';
 
 const STATUS_PILLS = [
   { value: null, label: 'All' },
@@ -362,8 +363,10 @@ export default function SyncOperationsPanel() {
 
   const exportCSV = () => {
     const header = 'ID,Status,Type,Started,Completed,Duration,Records,Error\n';
+    // utils/csv.csvLine: quoting plus the spreadsheet-formula guard (an error message
+    // can echo text from FreshService). Ids and record counts are real numbers.
     const rows = logs.map(l =>
-      [
+      csvLine([
         l.id,
         l.status,
         l.syncType,
@@ -371,8 +374,8 @@ export default function SyncOperationsPanel() {
         l.completedAt || '',
         formatDuration(l.startedAt, l.completedAt),
         l.recordsProcessed,
-        `"${(l.errorMessage || '').replace(/"/g, '""')}"`,
-      ].join(','),
+        l.errorMessage || '',
+      ]),
     ).join('\n');
     const blob = new Blob([header + rows], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);

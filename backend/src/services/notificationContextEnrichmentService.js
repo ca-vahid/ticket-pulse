@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import prisma from './prisma.js';
 import { isMirrorEcho } from '../utils/mirrorEcho.js';
 import { ticketDisplayRef } from '../utils/ticketOrigin.js';
+import { decodeEntities } from '../utils/htmlText.js';
 import {
   getNotificationLlmToolPolicy,
   normalizeNotificationLlmToolPolicy,
@@ -123,13 +124,14 @@ function dateIso(value) {
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
+// Entities decoded once, after the tags go (shared decoder, Dec 2026).
 function stripHtml(value = '') {
-  return String(value || '')
+  return decodeEntities(String(value || '')
     .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?>[\s\S]*?<\/style>/gi, ' ')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/p>/gi, '\n\n')
-    .replace(/<[^>]+>/g, ' ')
+    .replace(/<[^>]+>/g, ' '))
     .replace(/\s+/g, ' ')
     .trim();
 }

@@ -18,6 +18,7 @@
  */
 import prisma from './prisma.js';
 import logger from '../utils/logger.js';
+import { decodeEntities } from '../utils/htmlText.js';
 import { NotFoundError, ValidationError } from '../utils/errors.js';
 import { AUTO_HELP_TOOL_NAMES } from './autoHelpTools.js';
 import { containsWordVariant, wordTokens } from '../utils/wordMatch.js';
@@ -51,13 +52,13 @@ export const SIGNATURE_SPACINGS = Object.freeze(['tight', 'normal', 'relaxed', '
 export const SIGNATURE_WITH = Object.freeze(['replace', 'both']);
 const SIGNATURE_MARGIN = Object.freeze({ tight: '0', normal: '0 0 4px', relaxed: '0 0 10px' });
 
+// The signature's plain-text part. Entities decoded once, after the tags go (shared decoder, Dec 2026).
 function htmlToPlain(html) {
-  return String(html || '')
+  return decodeEntities(String(html || '')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|div|li|tr|h[1-6])>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
+    .replace(/<[^>]+>/g, ''))
+    .replace(/\u00a0/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }

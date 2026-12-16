@@ -167,6 +167,18 @@ describe('GET /api/tickets/export.csv custom-field columns', () => {
     expect(res.text.split('\n')[0].split(',')).toHaveLength(16);
   });
 
+  // Review of #813: a subject or custom field typed by a requester never runs as a formula.
+  test('cells that start like a spreadsheet formula are written as text', async () => {
+    prismaMock.customFieldDefinition.findMany.mockResolvedValue(defs(3));
+    prismaMock.ticket.findMany.mockResolvedValue([{
+      ...TICKET_ROW, subject: '=HYPERLINK("https://evil.example","x")', customFields: { client_name: '@SUM(A1)', expedite: '-2+3', amount: -3 },
+    }]);
+    const res = await request(buildApp()).get('/api/tickets/export.csv').expect(200);
+    const row = res.text.trim().split('\n')[1];
+    expect(row).toContain('"\'=HYPERLINK(""https://evil.example"",""x"")"');
+    expect(row.endsWith(",'@SUM(A1),'-2+3,-3")).toBe(true);
+  });
+
   test('missing values render as empty cells', async () => {
     prismaMock.customFieldDefinition.findMany.mockResolvedValue(defs(3));
     prismaMock.ticket.findMany.mockResolvedValue([{ ...TICKET_ROW, customFields: null }]);

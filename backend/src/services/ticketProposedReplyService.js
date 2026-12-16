@@ -1,5 +1,6 @@
 import prisma from './prisma.js';
 import logger from '../utils/logger.js';
+import { decodeEntities } from '../utils/htmlText.js';
 import { NotFoundError, ValidationError } from '../utils/errors.js';
 import { REPLY_OWNERS, claimInTx, claimReplyOwner, mayClaim, rankOf, releaseReplyOwner } from './autoHelpReplyOwner.js';
 
@@ -46,13 +47,13 @@ async function readOwner(db, ticketId) {
 }
 
 
+// Entities decoded once, after the tags go (shared decoder, Dec 2026).
 function htmlToPlain(html) {
-  return String(html || '')
+  return decodeEntities(String(html || '')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|div|li|h[1-6])>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
+    .replace(/<[^>]+>/g, ''))
+    .replace(/\u00a0/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }

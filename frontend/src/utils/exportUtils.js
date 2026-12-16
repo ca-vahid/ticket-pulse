@@ -6,6 +6,7 @@
 // xlsx (~430 KB) is fetched on the first export click, not with the page
 // (perf plan Phase 2C). The export functions are async because of it.
 import { getTicketCategoryLabel } from './ticketFilter';
+import { csvLine } from './csv';
 
 const loadXLSX = () => import('xlsx');
 
@@ -230,15 +231,25 @@ export const exportToCSV = async (tickets, technicians, filename) => {
     return;
   }
 
-  // Create worksheet and workbook
-  const XLSX = await loadXLSX();
-  const ws = XLSX.utils.json_to_sheet(data);
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'Tickets');
-
-  // Generate CSV and download
-  XLSX.writeFile(wb, `${filename}.csv`, { bookType: 'csv' });
+  // Written with utils/csv.csvCell (Dec 2026): quoting plus the spreadsheet-formula
+  // guard, so a subject or description like "=HYPERLINK(…)" opens as text.
+  const blob = new Blob([String.fromCharCode(0xfeff) + ticketsToCsv(data)], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `${filename}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
 };
+
+/** Export rows (formatTicketsForExport) → CSV text, every cell through csvCell. */
+export function ticketsToCsv(rows = []) {
+  if (!rows.length) return '';
+  const headers = Object.keys(rows[0]);
+  return [csvLine(headers), ...rows.map((row) => csvLine(headers.map((h) => row[h])))].join('\r\n');
+}
 
 /**
  * Apply conditional formatting styles to cells

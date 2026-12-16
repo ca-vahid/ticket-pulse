@@ -331,6 +331,14 @@ describe('_recordReplyOnFreshService', () => {
     expect(fsClient.addNote).not.toHaveBeenCalled();
     expect(prismaMock.ticketThreadEntry.update).not.toHaveBeenCalled();
   });
+
+  test('a text-only body whose decoded text holds markup reaches FreshService as inert text (review of #813)', async () => {
+    fsClient.addNote.mockResolvedValue({ conversation: { id: 5 } });
+    await ticketService._recordReplyOnFreshService(fsBorn(), { id: 1, bodyText: 'see <img src=x onerror=alert(1)> & "this"' }, actor);
+    const html = fsClient.addNote.mock.calls[0][1];
+    expect(html).toContain('see &lt;img src=x onerror=alert(1)&gt; &amp; &quot;this&quot;');
+    expect(html).not.toContain('<img');
+  });
 });
 
 test('FreshServiceOffError is a 409 with code freshservice_off (kept for actions that truly need FreshService)', () => {

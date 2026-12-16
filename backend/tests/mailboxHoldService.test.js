@@ -79,6 +79,11 @@ describe('contract surface', () => {
     expect(snippetFor({ bodyHtml: '<p>Hello <b>there</b></p>' })).toBe('Hello there');
     expect(snippetFor({ bodyPreview: 'x'.repeat(900) })).toHaveLength(500);
   });
+
+  test('snippetFor decodes entities once (Dec 2026): no "&quot;" on the review card', () => {
+    expect(snippetFor({ bodyHtml: '<p>Claim &quot;acct&quot; &amp;quot;</p>' })).toBe('Claim "acct" &quot;');
+    expect(snippetFor({ bodyPreview: 'it&#39;s &ldquo;done&rdquo;' })).toBe('it\'s “done”');
+  });
 });
 
 describe('holdMessage', () => {

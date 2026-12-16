@@ -10,6 +10,7 @@ import {
   ALL_COLS, AllRow, FOR_YOU_COLS, ForYouRow, GroupRow, RequestConversation, STATUS_LOOK, TableHead,
 } from '../components/approvals/ApprovalRows';
 import { groupApprovals } from '../utils/approvalBrief';
+import { csvCell } from '../utils/csv';
 import { closedWords, closedByTicketClose, TICKET_CLOSED_TITLE, TICKET_CLOSED_LINE } from '../utils/approvalCloseReasons';
 import AppHeader from '../components/AppHeader';
 import PullToRefresh from '../components/common/PullToRefresh';
@@ -256,10 +257,8 @@ function paramsFromFilters(f) {
   return sp;
 }
 
-function csvEscape(v) {
-  const s = v === null || v === undefined ? '' : String(v);
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-}
+// utils/csv.csvCell: quoting plus the spreadsheet-formula guard (Dec 2026).
+const csvEscape = csvCell;
 
 /**
  * Opening and closing a row glides (grid-rows 0fr ↔ 1fr) instead of snapping;
@@ -492,7 +491,7 @@ export default function ApprovalsInbox() {
   const exportCsv = () => {
     const rows = overview?.items || [];
     const header = ['Status', 'Category', 'Ticket', 'Subject', 'Approver', 'Approver e-mail', 'Requested by', 'Amount', 'Tier', 'Requested at', 'Decided at', 'Decision note', 'Condition'];
-    const lines = [header.join(',')].concat(rows.map((a) => [
+    const lines = [header.map(csvEscape).join(',')].concat(rows.map((a) => [
       STATUS_META[a.status]?.label || a.status, a.categoryName, a.displayRef, a.subject, a.approverName, a.approverEmail, a.requestedBy,
       a.amountLabel || '', a.tierName, a.createdAt ? new Date(a.createdAt).toISOString() : '', a.decidedAt ? new Date(a.decidedAt).toISOString() : '',
       a.decisionNote, a.conditionNote,

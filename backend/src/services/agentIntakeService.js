@@ -22,6 +22,7 @@
 import prisma from './prisma.js';
 import { freshserviceTicketNumbers } from '../utils/freshserviceRefs.js';
 import logger from '../utils/logger.js';
+import { decodeEntities } from '../utils/htmlText.js';
 import { parseForwardedMail, stripSubjectPrefixes } from '../utils/forwardedMailParser.js';
 import { looksLikeLoopMail } from '../utils/loopMail.js';
 import { looksLikeHelpdeskAck } from '../utils/helpdeskAck.js';
@@ -164,21 +165,19 @@ function bodyHead(email) {
 }
 
 function stripTags(html) {
-  return String(html || '')
+  const text = String(html || '')
     .replace(/<(script|style|head)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|div|tr|li)>/gi, '\n')
     .replace(/<[^>]+>/g, '')
-    // Numeric entities first (Outlook writes an emoji as "&#128522;"), then &amp; last so
-    // "&amp;#123;" stays the literal text "&#123;".
-    .replace(/&#(\d+);/g, (m, n) => codePoint(Number(n)))
-    .replace(/&#x([0-9a-f]+);/gi, (m, n) => codePoint(parseInt(n, 16)))
-    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');
-}
-
-// An out-of-range code point is dropped to a space, never left as digits.
-function codePoint(n) {
-  try { return String.fromCodePoint(n); } catch { return ' '; }
+    // An out-of-range code point is dropped to a space, never left as digits.
+    .replace(/&#(x[0-9a-f]+|\d+);/gi, (m, code) => {
+      const n = code[0].toLowerCase() === 'x' ? parseInt(code.slice(1), 16) : Number(code);
+      return Number.isFinite(n) && n <= 0x10ffff ? m : ' ';
+    });
+  // Every entity decoded once by the shared decoder (Dec 2026): Outlook's "&#128522;"
+  // emoji, &quot; and the rest; "&amp;#123;" stays the literal text "&#123;".
+  return decodeEntities(text);
 }
 
 /**

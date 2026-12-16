@@ -1,6 +1,7 @@
 import sanitizeHtml from 'sanitize-html';
 import prisma from './prisma.js';
 import { NotFoundError, ValidationError } from '../utils/errors.js';
+import { decodeEntities } from '../utils/htmlText.js';
 
 const MAX_SIGNATURE_HTML_BYTES = 512 * 1024;
 const MAX_BLOCK_NAME_LENGTH = 160;
@@ -28,14 +29,17 @@ function byteLength(value) {
   return Buffer.byteLength(String(value || ''), 'utf8');
 }
 
+// The e-mail's plain-text part. Entities decoded once, after the tags go (shared
+// decoder, Dec 2026): this used to decode none.
 export function stripHtml(value) {
-  return String(value || '')
+  return decodeEntities(String(value || '')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/p>/gi, '\n\n')
     .replace(/<\/div>/gi, '\n')
     .replace(/<\/tr>/gi, '\n')
     .replace(/<\/td>/gi, ' ')
-    .replace(/<[^>]+>/g, '')
+    .replace(/<[^>]+>/g, ''))
+    .replace(/\u00a0/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .replace(/[ \t]{2,}/g, ' ')
     .trim();

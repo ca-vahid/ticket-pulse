@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import prisma from './prisma.js';
 import logger from '../utils/logger.js';
+import { decodeEntities } from '../utils/htmlText.js';
 import { resolveAfterHoursActiveContact } from './urgentEscalationContactService.js';
 import { AuthorizationError, NotFoundError, ValidationError } from '../utils/errors.js';
 import { getTodayRange } from '../utils/timezone.js';
@@ -189,11 +190,13 @@ function cleanFeedbackEmailTheme(value) {
   return FEEDBACK_EMAIL_THEMES.has(theme) ? theme : 'earth';
 }
 
+// The public page's request summary, shown as text (React). Entities decoded once,
+// after the tags go (shared decoder, Dec 2026).
 function stripHtml(value) {
-  return String(value || '')
+  return decodeEntities(String(value || '')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/p>/gi, '\n\n')
-    .replace(/<[^>]+>/g, ' ')
+    .replace(/<[^>]+>/g, ' '))
     .replace(/\s+/g, ' ')
     .trim();
 }
