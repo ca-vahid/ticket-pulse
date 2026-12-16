@@ -1,5 +1,7 @@
 import { parseIspExport, droppedFieldNames, parseLooseDate, slugify } from '../src/services/ispInfo/ispImportParser.js';
-import { isSecretName, findInlineSecret, vaultEntryName, findSecretsInSection, redactSections } from '../src/services/ispInfo/ispSecrets.js';
+import {
+  isSecretName, findInlineSecret, vaultEntryName, findSecretsInSection, redactSections, scrubField, REMOVED_LABEL,
+} from '../src/services/ispInfo/ispSecrets.js';
 
 /**
  * Emergency ISP information (QA 12-15 item 3): the Confluence export parser.
@@ -371,6 +373,182 @@ describe('the secret rule', () => {
     const [sec] = redactSections([{ id: 's1', title: 'X', blocks: [{ id: 'b1', type: 'fields', fields: [{ key: 'Support PIN', value: 'stored-SYNTH' }] }] }]);
     expect(JSON.stringify(sec)).not.toContain('stored-SYNTH');
     expect(sec.blocks[0].fields[0]).toEqual({ key: 'Support PIN', redacted: true, vault: null });
+  });
+});
+
+describe('review 15 Dec: a wider secret rule', () => {
+  test.each([
+    'Key holder PIN', 'Key holder / alarm password', 'Alarm code', 'Door code', 'Gate code', 'Access code', 'Unlock code',
+    'WEP key', 'VPN key', 'IKE key', 'Tunnel key', 'SNMP community string', 'Community string', 'PUK', 'PUK2', 'PPPoE pw', 'Router pwd',
+    'Admin pass', 'Pass phrase', 'Mot de passe', 'NIP', 'Clé WPA', 'Clé', 'Login credentials', 'API token',
+  ])('%s is a secret', (name) => expect(isSecretName(name)).toBe(true));
+  test.each([
+    'Key holder', 'Key holders', 'Pass-through mode', 'Passthrough', 'Bypass', 'Login URL (IP Address)', 'Passport office', 'Clean room', 'Community centre', 'Spinning disk',
+  ])('%s is not a secret', (name) => expect(isSecretName(name)).toBe(false));
+
+  test.each([
+    ['Gate code: 4321', 'gate code'], ['Alarm code is 9911', 'alarm code'], ['pwd=abc', 'pwd'], ['PW: x1', 'pw'], ['Pass phrase: correct horse', 'pass phrase'],
+    ['Mot de passe : soleil', 'mot de passe'], ['NIP: 1234', 'nip'], ['Clé : abc', 'clé'], ['VPN key = k1', 'vpn key'], ['SNMP community: pub1', 'snmp community'],
+    ['PUK: 12345678', 'puk'], ['Login: admin/abc123', 'login'], ['Password: Never$ay1', 'password'], ['PIN: (abc)x', 'pin'], ['Contact Pat, PIN - 7788', 'pin'],
+  ])('the value shape catches %s', (text, label) => expect(findInlineSecret(text)).toBe(label));
+
+  test.each([
+    'Password: <in the vault>', 'PIN: never stored on this page', 'Password: see the vault entry', 'PIN: n/a', 'Password: (in the vault)', 'PIN -', 'Login URL: https://portal.example.com/login',
+    'Login: https://portal.example.com/a/b', 'Request access with reception; obtain the alarm password through the approved channel.',
+  ])('placeholders and sentences are not values: %s', (text) => expect(findInlineSecret(text)).toBeNull());
+
+  test('vault names are cut before a secret tail and must not read as a credential', () => {
+    expect(vaultEntryName('🔐 Vault: Contoso PPPoE, password hunter2-SYNTH')).toBe('Contoso PPPoE');
+    expect(vaultEntryName('🔐 Vault: Contoso PPPoE; PIN 1234')).toBe('Contoso PPPoE');
+    expect(vaultEntryName('🔐 Vault: Router password')).toBeNull();
+    expect(vaultEntryName('🔐 Vault: Password: abc')).toBeNull();
+  });
+});
+
+const FIXTURE_2 = `## Contents
+
+- [Riverton, BC](#riverton-bc)
+
+## Riverton, BC
+
+> **Page info**
+> *Owner:* J_Doe_Example · *Last verified:* 2026-02-11 · *Next review:* YYYY-MM-DD
+> Moved floors in 2025; see the floor plan.
+> Router password: pi-SYNTH-1
+
+#### 1) Site Summary
+
+| Field | Value |
+| --- | --- |
+| Circuit | NWF_0001_A |
+| Card on file | ****1234 |
+| Empty bold | **** |
+| Note | _keep_ these *stars* and **bold** |
+| Building &amp; landlord | Smith &amp; Sons &lt;front desk&gt; &#8212; ok |
+| Wi-Fi password: SYNTH-label | x |
+| Key holder PIN | 9999-SYNTH |
+
+> A note with NWF_0001_A and _underscores_ kept.
+
+##### WAN mapping
+
+| Interface | Gate code: 1111-SYNTH |
+| --- | --- |
+| Port 1 | a |
+
+##### Rows
+
+| Name | Value | Notes |
+| --- | --- | --- |
+| Wi-Fi password | 🔐 Vault: Guest Wi-Fi | rotated monthly |
+| Wi-Fi password | plain-SYNTH | keep me |
+
+- Parent item
+  - Child item
+    - Grandchild
+- Second parent
+
+## Riverton Annex
+
+> **Page info**
+> *Owner:* <Name> · *Last verified:* 2026-01-01 · *Next review:* YYYY-MM-DD
+
+#### 1) Site Summary
+
+| Field | Value |
+| --- | --- |
+| Site / Office name | Annex |
+`;
+
+describe('review 15 Dec: verbatim values, labels, page info, lists, warnings, extra secrets', () => {
+  const out = parseIspExport(`${String.fromCharCode(0xfeff)}${FIXTURE_2}`, { extraSecrets: [{ siteSlug: 'riverton-bc', section: 'Site Summary', field: 'Circuit' }, { field: 'Nothing like this' }] });
+  const site = out.sites[0];
+  const summary = site.sections[0];
+  const fields = summary.blocks.find((b) => b.type === 'fields').fields;
+  const field = (key) => fields.find((f) => f.key === key);
+
+  test('a byte-order mark does not hide the Contents list', () => {
+    expect(out.counts.contents).toBe(1);
+    expect(out.sites).toHaveLength(1);
+  });
+
+  test('underscores, masked numbers, single markers stay; ** unwraps only around text; entities decode', () => {
+    expect(field('Card on file').value).toBe('****1234');
+    expect(field('Empty bold').value).toBe('****');
+    expect(field('Note').value).toBe('_keep_ these *stars* and bold');
+    expect(field('Building & landlord').value).toBe('Smith & Sons <front desk> — ok');
+    const note = summary.blocks.find((b) => b.type === 'note');
+    expect(note.text).toBe('A note with NWF_0001_A and _underscores_ kept.');
+  });
+
+  test('page info keeps underscores and its other lines; a line with a secret is dropped', () => {
+    expect(site.owner).toBe('J_Doe_Example');
+    expect(site.lastVerifiedAt).toBe('2026-02-11');
+    expect(site.pageInfo.notes).toEqual(['Moved floors in 2025; see the floor plan.']);
+    expect(out.dropped).toEqual(expect.arrayContaining([expect.objectContaining({ field: 'a page info line' })]));
+  });
+
+  test('a label that spells out a secret is replaced and reported by kind only', () => {
+    expect(fields.some((f) => /SYNTH-label/.test(f.key))).toBe(false);
+    expect(field(REMOVED_LABEL)).toBeDefined();
+    const table = summary.blocks.find((b) => b.type === 'table' && b.title?.startsWith('WAN'));
+    expect(table.columns).toEqual(['Interface']);
+    expect(table.redactedColumns).toEqual(['a column']);
+    expect(out.dropped.map((d) => d.field)).toEqual(expect.arrayContaining(['a row label', 'a column label']));
+  });
+
+  test('"Key holder PIN" is a secret: the key-holder exemption does not short-circuit', () => {
+    expect(field('Key holder PIN')).toEqual({ key: 'Key holder PIN', redacted: true, vault: null });
+  });
+
+  test('a secret row in a table blanks only its value cell; a vault name and other cells stay', () => {
+    const rows = summary.blocks.find((b) => b.title === 'Rows').rows;
+    expect(rows[0]).toEqual(['Wi-Fi password', '🔐 Vault: Guest Wi-Fi', 'rotated monthly']);
+    expect(rows[1]).toEqual(['Wi-Fi password', '', 'keep me']);
+  });
+
+  test('nested lists keep their levels', () => {
+    const list = summary.blocks.find((b) => b.type === 'list');
+    expect(list.items).toEqual(['Parent item', 'Child item', 'Grandchild', 'Second parent']);
+    expect(list.levels).toEqual([0, 1, 2, 0]);
+  });
+
+  test('a page-like heading missing from Contents is merged and warned about', () => {
+    expect(out.counts.headingWarnings).toEqual([{ heading: 'Riverton Annex', mergedInto: 'Riverton, BC' }]);
+  });
+
+  test('extra secrets are applied before anything is returned and reported', () => {
+    expect(field('Circuit')).toEqual({ key: 'Circuit', redacted: true, vault: null });
+    expect(out.extraSecrets).toEqual([
+      { siteSlug: 'riverton-bc', section: 'site summary', field: 'circuit', matched: 1 },
+      { siteSlug: null, section: null, field: 'nothing like this', matched: 0 },
+    ]);
+    expect(out.dropped).toEqual(expect.arrayContaining([expect.objectContaining({ field: 'Circuit', reason: 'marked secret at import' })]));
+  });
+
+  test('the checklist names the sheet’s fields by site and section', () => {
+    expect(out.fieldsBySite[0].slug).toBe('riverton-bc');
+    expect(out.fieldsBySite[0].sections[0].title).toBe('Site Summary');
+    expect(out.fieldsBySite[0].sections[0].fields).toEqual(expect.arrayContaining(['Card on file', 'Interface', 'Name']));
+  });
+
+  test('no secret value or secret label appears anywhere', () => {
+    expect(JSON.stringify(out)).not.toMatch(/SYNTH/);
+  });
+});
+
+describe('scrubField', () => {
+  test('removes a field from fields, tables (column and row) and nested history snapshots', () => {
+    const sections = [{ id: 's1', title: 'ISP A', blocks: [
+      { id: 'b1', type: 'fields', fields: [{ key: 'Service ID', value: 'X-SYNTH' }, { key: 'Provider', value: 'Northwind' }] },
+      { id: 'b2', type: 'table', columns: ['Port', 'Service ID'], rows: [['1', 'Y-SYNTH']] },
+      { id: 'b3', type: 'table', columns: ['Name', 'Value'], rows: [['Service ID', 'Z-SYNTH']] },
+    ] }];
+    const { value, count } = scrubField({ before: { sections }, after: sections[0] }, 'service id');
+    expect(count).toBe(6);
+    expect(JSON.stringify(value)).not.toContain('SYNTH');
+    expect(JSON.stringify(value)).toContain('Northwind');
+    expect(scrubField(sections, 'Service ID', 'Other section').count).toBe(0);
   });
 });
 

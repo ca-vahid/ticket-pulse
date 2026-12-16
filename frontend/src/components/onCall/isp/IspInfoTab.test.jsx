@@ -15,6 +15,7 @@ const isp = vi.hoisted(() => ({
   saveSection: vi.fn(),
   saveDetails: vi.fn(),
   verify: vi.fn(),
+  scrub: vi.fn(),
 }));
 const urgent = vi.hoisted(() => ({ getOnCall: vi.fn(), myCoverRequests: vi.fn(), respondCoverRequest: vi.fn() }));
 vi.mock('../../../services/ispInfoApi', () => ({ ispInfoAPI: isp, default: isp }));
@@ -176,11 +177,11 @@ describe('the ISP tab', () => {
     const preview = await screen.findByTestId('isp-import-preview');
     expect(preview).toHaveTextContent('2 sites');
     expect(preview).toHaveTextContent('PPPoE password (only if PPPoE), Support PIN / verification info');
-    expect(isp.importText).toHaveBeenCalledWith('# synthetic export', { dryRun: true });
+    expect(isp.importText).toHaveBeenCalledWith('# synthetic export', { dryRun: true, extraSecrets: [], overwriteEdited: false });
     isp.importText.mockResolvedValueOnce({ data: { dryRun: false, imported: true, sites: 2 } });
     fireEvent.click(screen.getByRole('button', { name: 'Import 2 sites' }));
     expect(await screen.findByTestId('isp-import-done')).toHaveTextContent('Imported 2 sites');
-    expect(isp.importText).toHaveBeenLastCalledWith('# synthetic export', { dryRun: false });
+    expect(isp.importText).toHaveBeenLastCalledWith('# synthetic export', { dryRun: false, extraSecrets: [], overwriteEdited: false });
   });
 
   test('an empty workspace invites the admin to import', async () => {
@@ -188,6 +189,75 @@ describe('the ISP tab', () => {
     render(<MemoryRouter><IspInfoTab selectedSlug={null} onSelect={vi.fn()} onCount={vi.fn()} /></MemoryRouter>);
     expect(await screen.findByText('No ISP information yet')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Import from Confluence export/ })).toBeInTheDocument();
+  });
+});
+
+describe('review 15 Dec', () => {
+  test('import: "also treat as secret" re-runs the preview with the ticked name and shows what it matched; edited sites need an explicit overwrite', async () => {
+    renderTab({ canEdit: true });
+    await screen.findByTestId('isp-site');
+    const base = {
+      dryRun: true, sites: 1, contents: 1, sections: 2, rows: 5, creates: 0, replaces: 0, missingFromContents: [], notInFile: [], headingWarnings: [{ heading: 'Riverton Annex', mergedInto: 'Riverton, BC' }],
+      perSite: [{ slug: 'riverton-bc', name: 'Riverton, BC', sections: 2, rows: 5, existing: true, editedSinceImport: true, willSkip: true }],
+      dropped: { count: 0, fieldNames: [] }, editedSinceImport: ['Riverton, BC'], extraSecrets: [],
+      fieldsBySite: [{ slug: 'riverton-bc', name: 'Riverton, BC', sections: [{ title: 'ISP A – Northwind (Failover)', fields: ['Provider', 'Service ID'] }] }],
+    };
+    isp.importText.mockResolvedValueOnce({ data: base });
+    fireEvent.click(screen.getAllByRole('button', { name: /Import from Confluence export/ })[0]);
+    fireEvent.change(await screen.findByLabelText('Confluence export file'), { target: { files: [new File(['# synthetic'], 'isp.md')] } });
+    await screen.findByTestId('isp-import-preview');
+    expect(screen.getByTestId('isp-import-heading-warnings')).toHaveTextContent('Riverton Annex');
+    expect(screen.getByRole('button', { name: /^Import/ })).toBeDisabled(); // the only site would be skipped
+    isp.importText.mockResolvedValueOnce({ data: { ...base, extraSecrets: [{ siteSlug: 'riverton-bc', section: 'isp a – northwind (failover)', field: 'service id', matched: 1 }] } });
+    fireEvent.click(screen.getByLabelText('Treat Service ID in Riverton, BC, ISP A – Northwind (Failover) as secret'));
+    await waitFor(() => expect(screen.getByTestId('isp-import-extra-applied')).toHaveTextContent('left out (1)'));
+    expect(isp.importText).toHaveBeenLastCalledWith('# synthetic', { dryRun: true, extraSecrets: [{ siteSlug: 'riverton-bc', section: 'ISP A – Northwind (Failover)', field: 'Service ID' }], overwriteEdited: false });
+    isp.importText.mockResolvedValueOnce({ data: { ...base, perSite: [{ ...base.perSite[0], willSkip: false }] } });
+    fireEvent.click(screen.getByLabelText(/Overwrite edited sites too/));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Import 1 site' })).toBeEnabled());
+    isp.importText.mockResolvedValueOnce({ data: { dryRun: false, imported: true, sites: 1, importedSites: 1, skipped: [] } });
+    fireEvent.click(screen.getByRole('button', { name: 'Import 1 site' }));
+    await screen.findByTestId('isp-import-done');
+    expect(isp.importText).toHaveBeenLastCalledWith('# synthetic', expect.objectContaining({ dryRun: false, overwriteEdited: true, extraSecrets: [expect.objectContaining({ field: 'Service ID' })] }));
+  });
+
+  test('the table editor shows a secret cell as "will be removed" with Clear, and empties it on save', async () => {
+    const site = SITE();
+    site.sections[2].blocks[1] = { id: 'b4', type: 'table', title: 'Wi-Fi', columns: ['Name', 'Value'], rows: [['Guest password', 'typed-SYNTH'], ['Staff password', '🔐 Vault: Staff Wi-Fi']] };
+    isp.sites.mockResolvedValue({ data: { sites: [site], canEdit: true } });
+    render(<MemoryRouter><IspInfoTab selectedSlug={null} onSelect={vi.fn()} onCount={vi.fn()} /></MemoryRouter>);
+    await screen.findByTestId('isp-site');
+    fireEvent.click(screen.getByRole('button', { name: 'Edit ISP A (Primary)' }));
+    const cell = await screen.findByTestId('isp-secret-cell');
+    expect(cell).toHaveTextContent('Secret — will be removed on save');
+    expect(screen.queryByDisplayValue('typed-SYNTH')).toBeNull();
+    expect(screen.getByDisplayValue('🔐 Vault: Staff Wi-Fi')).toBeInTheDocument();
+    isp.saveSection.mockResolvedValueOnce({ data: site });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(isp.saveSection).toHaveBeenCalled());
+    const sent = isp.saveSection.mock.calls[0][2];
+    expect(JSON.stringify(sent)).not.toContain('typed-SYNTH');
+    expect(sent.blocks[1].rows[1][1]).toBe('🔐 Vault: Staff Wi-Fi');
+  });
+
+  test('admins can remove a value everywhere from the History sheet', async () => {
+    renderTab({ canEdit: true });
+    await screen.findByTestId('isp-site');
+    fireEvent.click(screen.getByRole('button', { name: 'History' }));
+    isp.scrub.mockResolvedValueOnce({ data: { site: SITE(), removed: 1, historyRows: 2, historyValues: 3 } });
+    fireEvent.change(await screen.findByLabelText('Field name to remove'), { target: { value: 'Service ID' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Remove everywhere' }));
+    expect(await screen.findByText(/Removed 1 from the sheet and 3 from 2 history entries/)).toBeInTheDocument();
+    expect(isp.scrub).toHaveBeenCalledWith(1, { field: 'Service ID', section: null });
+  });
+
+  test('tel: links only in phone-ish fields; not in lists', async () => {
+    const site = SITE();
+    site.sections[3].blocks[0].items = ['Call 1-800-555-0123 for the LOA'];
+    isp.sites.mockResolvedValue({ data: { sites: [site], canEdit: false } });
+    render(<MemoryRouter><IspInfoTab selectedSlug={null} onSelect={vi.fn()} onCount={vi.fn()} /></MemoryRouter>);
+    await screen.findByTestId('isp-site');
+    expect(screen.getByText('Call 1-800-555-0123 for the LOA').closest('a')).toBeNull();
   });
 });
 
@@ -213,6 +283,21 @@ describe('on the On-call page', () => {
     fireEvent.click(tab);
     expect(await screen.findByTestId('isp-site')).toBeInTheDocument();
     expect(screen.getByTestId('location')).toHaveTextContent('tab=isp');
+  });
+
+  test('a failed access check says so and asks again instead of hiding the tab', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      isp.access.mockRejectedValueOnce(Object.assign(new Error('Busy'), { status: 503 }));
+      isp.access.mockResolvedValueOnce({ data: { canRead: true, canEdit: false, count: 3 } });
+      renderPage('/on-call');
+      expect(await screen.findByTestId('isp-access-retry')).toHaveTextContent('Retrying');
+      await vi.advanceTimersByTimeAsync(5100);
+      expect(await screen.findByRole('tab', { name: /Emergency ISP information/ })).toHaveTextContent('3 sites');
+      expect(screen.queryByTestId('isp-access-retry')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test('everyone else sees the rotation alone, even with ?tab=isp', async () => {

@@ -8,26 +8,46 @@
  */
 export const KEYBOARD_KEYS = ['keyboardLanguage', 'keyboardLayout', 'keyboard'];
 
-/** "French (Canada)", "FR-CA", "CSA" → "French"; "English (US)", "US", "EN" → "English"; else the trimmed text. */
+/**
+ * The text of a keyboard value: a string, or the first string among an
+ * object's name / label / language / value. Numbers, booleans, arrays and
+ * anything else are ignored (null).
+ */
+function keyboardText(raw) {
+  if (typeof raw === 'string') return raw.trim() || null;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const k of ['name', 'label', 'language', 'value']) {
+      if (typeof raw[k] === 'string' && raw[k].trim()) return raw[k].trim();
+    }
+  }
+  return null;
+}
+
+const FRENCH_RE = /french|fran[cç]|(^|[^a-z])fr([^a-z]|$)|azerty|canadian multilingual/;
+const ENGLISH_RE = /english|anglais|(^|[^a-z])(en|us|uk|gb|eng)([^a-z]|$)|qwerty|international/;
+const CSA_RE = /(^|[^a-z])csa([^a-z]|$)/;
+
+/**
+ * "French (Canada)", "FR-CA" → "French"; "English (US)", "US", "EN" → "English";
+ * "CSA" / "Canadian (CSA)" → "French" only when no English word is there;
+ * else the trimmed text. Non-string values → null.
+ */
 export function normalizeKeyboardLanguage(raw) {
-  if (raw === null || raw === undefined) return null;
-  const text = (typeof raw === 'object' ? (raw.name ?? raw.label ?? raw.language ?? raw.value ?? '') : raw);
-  const s = String(text).trim();
+  const s = keyboardText(raw);
   if (!s) return null;
   const l = s.toLowerCase();
-  if (/french|fran[cç]|(^|[^a-z])fr([^a-z]|$)|(^|[^a-z])csa([^a-z]|$)|azerty|canadian multilingual/.test(l)) return 'French';
-  if (/english|anglais|(^|[^a-z])(en|us|uk|gb|eng)([^a-z]|$)|qwerty|international/.test(l)) return 'English';
+  if (FRENCH_RE.test(l)) return 'French';
+  if (ENGLISH_RE.test(l)) return 'English';
+  if (CSA_RE.test(l)) return 'French';
   return s;
 }
 
-/** First keyboard value the device carries, under any of the likely key names. */
+/** First keyboard value the device carries, under any of the likely key names (strings only). */
 export function keyboardRawOf(asset) {
   if (!asset || typeof asset !== 'object') return null;
   for (const k of KEYBOARD_KEYS) {
-    const v = asset[k];
-    if (v === null || v === undefined || v === '') continue;
-    const t = typeof v === 'object' ? (v.name ?? v.label ?? v.language ?? v.value ?? '') : v;
-    if (String(t).trim()) return String(t).trim();
+    const t = keyboardText(asset[k]);
+    if (t) return t;
   }
   return null;
 }

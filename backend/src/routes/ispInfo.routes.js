@@ -2,7 +2,7 @@ import express from 'express';
 import multer from 'multer';
 import { asyncHandler } from '../middleware/errorHandler.js';
 import { AuthorizationError, ValidationError } from '../utils/errors.js';
-import ispInfoService from '../services/ispInfo/ispInfoService.js';
+import ispInfoService, { cleanExtraSecrets } from '../services/ispInfo/ispInfoService.js';
 
 /**
  * Emergency ISP information (QA 12-15 item 3). Mounted inside the urgent
@@ -12,19 +12,35 @@ import ispInfoService from '../services/ispInfo/ispInfoService.js';
  *   GET  /access                    anyone: { canRead, canEdit, count (readers only) }
  *   GET  /sites                     readers: every site (redacted again on the way out)
  *   GET  /sites/:id/history         readers: who changed what, when
- *   POST /import                    editors: Confluence export as multipart `file` or JSON { text };
- *                                   dryRun defaults to TRUE (preview only); dryRun=false writes
+ *   POST /import                    editors: Confluence export as multipart `file` (.md / .txt) or JSON { text };
+ *                                   dryRun defaults to TRUE (preview only); dryRun=false writes.
+ *                                   extraSecrets [{ siteSlug?, section?, field }] = more names to treat as
+ *                                   secret for this import; overwriteEdited = also replace sites edited here
+ *   POST /sites/:id/scrub           editors: { field, section? } — remove that field's values from the
+ *                                   site and from every history row of it
  *   PUT  /sites/:id/sections/:sid   editors: replace one section ('new' adds one); a credential is refused
  *   PUT  /sites/:id/details         editors: owner, next review date
  *   POST /sites/:id/verify          editors: "Mark as verified"
  *
  * Readers: workspace / global admins, the people in the saved on-call
- * rotation, and whoever is on call right now. Editors: admins.
+ * rotation, and anyone holding an on-call cover that is on now or to come.
+ * Editors: admins. A failed access lookup answers 503 (try again), not 403.
  */
 const router = express.Router();
 
 const sessionUser = (req) => req.session?.user ?? req.user ?? null;
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1 } });
+const TEXT_TYPES = new Set(['text/markdown', 'text/x-markdown', 'text/plain']);
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  // The Confluence export only: Markdown or plain text, by type or by name (.md / .markdown / .txt).
+  fileFilter: (_req, file, cb) => {
+    const okName = /\.(?:md|markdown|txt)$/i.test(file.originalname || '');
+    const okType = TEXT_TYPES.has(String(file.mimetype || '').toLowerCase());
+    if (okName || okType) cb(null, true);
+    else cb(new ValidationError('Upload the Confluence export as a .md or .txt file'));
+  },
+});
 
 function gate(need) {
   return asyncHandler(async (req, _res, next) => {
@@ -55,6 +71,7 @@ router.get('/sites/:id/history', gate('read'), asyncHandler(async (req, res) => 
 }));
 
 const isFalse = (v) => v === false || v === 'false' || v === '0' || v === 0;
+const isTrue = (v) => v === true || v === 'true' || v === '1' || v === 1;
 
 router.post('/import', gate('edit'), upload.single('file'), asyncHandler(async (req, res) => {
   const text = req.file ? req.file.buffer.toString('utf8') : (typeof req.body?.text === 'string' ? req.body.text : null);
@@ -62,10 +79,18 @@ router.post('/import', gate('edit'), upload.single('file'), asyncHandler(async (
   const dryRunRaw = req.body?.dryRun ?? req.query.dryRun;
   // A preview unless the caller says, in so many words, to write.
   const dryRun = !isFalse(dryRunRaw);
+  const options = {
+    extraSecrets: cleanExtraSecrets(req.body?.extraSecrets),
+    overwriteEdited: isTrue(req.body?.overwriteEdited ?? req.query.overwriteEdited),
+  };
   const data = dryRun
-    ? { ...(await ispInfoService.preview(req.workspaceId, text)), dryRun: true }
-    : { ...(await ispInfoService.importText(req.workspaceId, text, sessionUser(req))), dryRun: false };
+    ? { ...(await ispInfoService.preview(req.workspaceId, text, options)), dryRun: true }
+    : { ...(await ispInfoService.importText(req.workspaceId, text, sessionUser(req), options)), dryRun: false };
   res.json({ success: true, data });
+}));
+
+router.post('/sites/:id/scrub', gate('edit'), asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await ispInfoService.scrub(req.workspaceId, req.params.id, { field: req.body?.field, section: req.body?.section || null }, sessionUser(req)) });
 }));
 
 router.put('/sites/:id/sections/:sectionId', gate('edit'), asyncHandler(async (req, res) => {

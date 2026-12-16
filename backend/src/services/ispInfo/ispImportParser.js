@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { isSecretName, redactSections } from './ispSecrets.js';
+import { findInlineSecret, isSecretName, redactSections } from './ispSecrets.js';
 
 /**
  * Emergency ISP information (QA 12-15 item 3): the Confluence export parser.
@@ -37,19 +37,38 @@ const CANADA = {
 const BLOCK_TITLE_RE = /(interface mapping|^firewall$|provider\s*&\s*circuit|technical details|optional|conditional)/i;
 const NUMBERED_RE = /^(\d+)\s*[).:-]\s*(.+)$/;
 
+const clamp = (s, max) => String(s ?? '').slice(0, max);
+
 export const normalizeName = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
 export function slugify(s) {
-  return String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 120) || 'site';
+  return String(s || '').toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 120).replace(/-+$/, '') || 'site';
 }
 
-/** A markdown cell or line as plain verbatim text. */
-export function cleanText(s) {
+// A UTF-8 byte-order mark at the start of an uploaded file.
+const BOM_RE = new RegExp('^' + String.fromCharCode(0xfeff));
+
+const NAMED_ENTITIES = { nbsp: ' ', lt: '<', gt: '>', quot: '"', apos: "'", ndash: '–', mdash: '—', middot: '·', hellip: '…', rsquo: '’', lsquo: '‘', rdquo: '”', ldquo: '“', eacute: 'é', egrave: 'è', agrave: 'à', ccedil: 'ç', amp: '&' };
+
+/** Common HTML entities as characters (&amp; last, so "&amp;lt;" stays "&lt;"). */
+export function decodeEntities(s) {
   return String(s ?? '')
+    .replace(/&#(\d{1,6});/g, (m, n) => { const c = Number(n); return c > 0 && c < 0x110000 ? String.fromCodePoint(c) : m; })
+    .replace(/&#x([0-9a-f]{1,6});/gi, (m, h) => { const c = parseInt(h, 16); return c > 0 && c < 0x110000 ? String.fromCodePoint(c) : m; })
+    .replace(/&([a-z]+);/gi, (m, name) => (name.toLowerCase() !== 'amp' && NAMED_ENTITIES[name.toLowerCase()] !== undefined ? NAMED_ENTITIES[name.toLowerCase()] : m))
+    .replace(/&amp;/gi, '&');
+}
+
+/**
+ * A markdown cell or line as plain verbatim text: <br> → line break, "\|" →
+ * "|", entities decoded, and "**" unwrapped only around non-empty text (so
+ * masked numbers like "****1234" and IDs like "NWF_0001_A" stay as written).
+ */
+export function cleanText(s) {
+  return decodeEntities(String(s ?? '')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/\\\|/g, '|')
-    .replace(/\*\*(.*?)\*\*/g, '$1')
-    .replace(/&nbsp;/gi, ' ')
+    .replace(/\*\*(?=[^*\s])(.+?)(?<=[^*\s])\*\*/g, '$1'))
     .split('\n')
     .map((line) => line.replace(/\s+$/g, '').replace(/^\s+/g, ''))
     .join('\n')
@@ -103,20 +122,42 @@ function contentsNames(lines) {
   return names;
 }
 
-function parsePageInfo(text) {
-  const plain = String(text || '').replace(/[*_]/g, '').replace(/\s+/g, ' ').trim();
-  const grab = (label) => {
-    const m = plain.match(new RegExp(`${label}:\\s*(.*?)\\s*(?:·|$)`, 'i'));
-    return m ? m[1].trim() : null;
-  };
-  const ownerRaw = grab('Owner');
-  const owner = ownerRaw ? ownerRaw.replace(/^<\s*|\s*>$/g, '').trim() : null;
-  return {
-    owner: owner && !/^name$/i.test(owner) ? owner : null,
-    ownerText: ownerRaw,
-    lastVerified: grab('Last verified'),
-    nextReview: grab('Next review'),
-  };
+const PAGE_INFO_LABEL_RE = /[*_]*[ \t]*(Owner|Last verified|Next review)[ \t]*[*_]*[ \t]*:[ \t]*[*_]*/gi;
+// Emphasis markers and separators at the edges of a value only; inside a value they stay.
+const trimEdges = (s) => String(s ?? '').replace(/^[\s*_·]+|[\s*_·]+$/g, '');
+
+/**
+ * The "Page info" quote: owner / last verified / next review, read without
+ * touching * or _ inside the values (only the markers around the labels and
+ * at a value's edges go). Every other line of the quote is kept in `notes`.
+ */
+function parsePageInfo(lines) {
+  const info = { owner: null, ownerText: null, lastVerified: null, nextReview: null, notes: [] };
+  for (const raw of lines) {
+    const line = String(raw ?? '');
+    if (!line.trim() || /^[\s*_]*page info[\s*_:]*$/i.test(line)) continue;
+    const labels = [...line.matchAll(PAGE_INFO_LABEL_RE)];
+    if (!labels.length) {
+      const note = cleanText(line);
+      if (note) info.notes.push(note);
+      continue;
+    }
+    const before = trimEdges(line.slice(0, labels[0].index));
+    if (before) info.notes.push(cleanText(before));
+    labels.forEach((m, k) => {
+      const end = k + 1 < labels.length ? labels[k + 1].index : line.length;
+      const value = trimEdges(cleanText(line.slice(m.index + m[0].length, end)));
+      const label = m[1].toLowerCase();
+      if (label === 'owner') info.ownerText = value || null;
+      else if (label === 'last verified') info.lastVerified = value || null;
+      else info.nextReview = value || null;
+    });
+  }
+  if (info.ownerText) {
+    const owner = trimEdges(info.ownerText.replace(/^<|>$/g, '').replace(/^<\s*[*_]*|[*_]*\s*>$/g, ''));
+    info.owner = owner && !/^name$/i.test(owner) ? owner.slice(0, 200) : null;
+  }
+  return info;
 }
 
 const MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, sept: 8, oct: 9, nov: 10, dec: 11 };
@@ -164,8 +205,8 @@ function regionFromAddress(sections) {
  * Parse a Confluence export.
  * @returns {{ sites: object[], dropped: {site,section,field,reason}[], counts: object, sourceHash: string }}
  */
-export function parseIspExport(input) {
-  const text = String(input ?? '').replace(/\r\n?/g, '\n');
+export function parseIspExport(input, { extraSecrets = [] } = {}) {
+  const text = String(input ?? '').replace(BOM_RE, '').replace(/\r\n?/g, '\n');
   const lines = text.split('\n');
   const names = contentsNames(lines);
   const nameSet = new Set(names.map(normalizeName));
@@ -180,15 +221,22 @@ export function parseIspExport(input) {
     }
     return '';
   };
+  // A level 1–2 unnumbered heading followed by a "Page info" quote looks like a site page.
+  const looksLikeSitePage = (i) => {
+    const h = headingOf(lines[i]);
+    if (!h || h.level > 2 || NUMBERED_RE.test(h.text) || /^contents$/i.test(h.text)) return false;
+    let j = i + 1;
+    while (j < lines.length && (!lines[j].trim() || isRule(lines[j]))) j += 1;
+    return /^\s*>/.test(lines[j] || '') && /page info/i.test(`${lines[j]} ${nextMeaningful(j + 1)}`);
+  };
   const isSiteStart = (i) => {
     const h = headingOf(lines[i]);
     if (!h || /^contents$/i.test(h.text)) return false;
     if (nameSet.size) return nameSet.has(normalizeName(h.text));
-    if (h.level > 2 || NUMBERED_RE.test(h.text)) return false;
-    let j = i + 1;
-    while (j < lines.length && (!lines[j].trim() || isRule(lines[j]))) j += 1;
-    return /^>/.test(lines[j] || '') && /page info/i.test(`${lines[j]} ${nextMeaningful(j + 1)}`);
+    return looksLikeSitePage(i);
   };
+  // With a Contents list, a page-like heading it does not name is merged into the site before it: say so.
+  const headingWarnings = [];
 
   const rawSites = [];
   let site = null;
@@ -241,12 +289,12 @@ export function parseIspExport(input) {
         i += 1;
       }
       const joined = quote.join('\n');
-      if (/page info/i.test(joined) && /owner\s*:?/i.test(joined.replace(/[*_]/g, ''))) {
-        site.pageInfo = parsePageInfo(quote.filter((q) => !/page info/i.test(q)).join(' '));
-      } else if (/no secrets on this page/i.test(joined)) {
-        // The sheet's own reminder; the tab shows its own.
+      if (/page info/i.test(joined) && /owner[\s*_]*:/i.test(joined) && !site.pageInfo) {
+        site.pageInfo = parsePageInfo(quote);
+      } else if (/no secrets on this page/i.test(joined) && /do not store/i.test(joined)) {
+        // The sheet's own boilerplate reminder; the tab shows its own.
       } else {
-        const note = cleanText(quote.join('\n').replace(/[*_]{1,2}([^*_]+)[*_]{1,2}/g, '$1'));
+        const note = cleanText(quote.join('\n'));
         if (note) pushBlock({ type: 'note', text: note });
       }
       continue;
@@ -254,6 +302,7 @@ export function parseIspExport(input) {
 
     if (isHeading(line)) {
       const h = headingOf(line);
+      if (nameSet.size && looksLikeSitePage(i)) headingWarnings.push({ heading: h.text, mergedInto: site.heading });
       const numbered = h.text.match(NUMBERED_RE);
       const forceBlock = !numbered && BLOCK_TITLE_RE.test(h.text) && section;
       flushPending();
@@ -304,17 +353,24 @@ export function parseIspExport(input) {
     }
 
     if (isListItem(line)) {
+      // Nesting is kept: `levels[i]` is how deep item i sits (two spaces or a tab per level).
       const items = [];
+      const levels = [];
+      const indentOf = (l) => l.match(/^[ \t]*/)[0].replace(/\t/g, '  ').length;
+      const base = indentOf(line);
       while (i < lines.length && (isListItem(lines[i]) || (/^\s{2,}\S/.test(lines[i]) && items.length))) {
         if (isListItem(lines[i])) {
           const t = listText(lines[i]);
-          if (t) items.push(t); else blankRowsSkipped += 1;
-        } else {
+          if (t) {
+            items.push(t);
+            levels.push(Math.min(6, Math.max(0, Math.floor((indentOf(lines[i]) - base) / 2))));
+          } else blankRowsSkipped += 1;
+        } else if (items.length) {
           items[items.length - 1] = `${items[items.length - 1]}\n${cleanText(lines[i])}`;
         }
         i += 1;
       }
-      if (items.length) pushBlock({ type: 'list', items });
+      if (items.length) pushBlock({ type: 'list', items, ...(levels.some((l) => l > 0) ? { levels } : {}) });
       continue;
     }
 
@@ -332,37 +388,78 @@ export function parseIspExport(input) {
   // Finish: ids, kinds, names, regions, secrets.
   const dropped = [];
   const usedSlugs = new Set();
+  const norm = (s) => String(s ?? '').trim().toLowerCase();
+  const extras = (Array.isArray(extraSecrets) ? extraSecrets : [])
+    .filter((x) => x && String(x.field || '').trim())
+    .map((x) => ({ siteSlug: x.siteSlug ? norm(x.siteSlug) : null, section: x.section ? norm(x.section) : null, field: norm(x.field) }));
+  const extraApplied = new Map(); // index in extras -> count of names matched
+  const fieldsBySite = [];
   const sites = rawSites.map((raw, index) => {
-    let name = raw.heading;
+    const heading = clamp(raw.heading, 200);
+    let name = heading;
     let region = null;
-    const m = raw.heading.match(/^(.*?),\s*([A-Za-z]{2,4})\s*$/);
+    const m = heading.match(/^(.*?),\s*([A-Za-z]{2,4})\s*$/);
     if (m) { name = m[1].trim(); region = m[2].toUpperCase(); }
+    let slug = slugify(raw.heading);
+    while (usedSlugs.has(slug)) slug = `${slug.slice(0, 110)}-${index + 1}`;
+    usedSlugs.add(slug);
     const sectionsRaw = raw.sections
       .filter((s) => s.blocks.length || s.title)
       .map((s, k) => ({ id: `s${k + 1}`, title: s.title, number: s.number, heading: s.heading, kind: 'other', blocks: s.blocks }));
     for (const s of sectionsRaw) s.kind = kindOf(s);
-    const sections = redactSections(sectionsRaw, (d) => dropped.push({ site: raw.heading, ...d }));
+    // Names an admin ticked "also treat as secret" for this import (site and section optional).
+    const extraSecret = (sectionTitle, fieldName, { count = true } = {}) => {
+      const f = norm(fieldName);
+      let hit = false;
+      extras.forEach((x, k) => {
+        if (x.field !== f) return;
+        if (x.siteSlug && x.siteSlug !== slug) return;
+        if (x.section && x.section !== norm(sectionTitle)) return;
+        if (count) extraApplied.set(k, (extraApplied.get(k) || 0) + 1);
+        hit = true;
+      });
+      return hit;
+    };
+    const sections = redactSections(sectionsRaw, (d) => {
+      const marked = d.reason === 'secret field name' && !isSecretName(d.field) && extraSecret(d.section, d.field, { count: false });
+      dropped.push({ site: heading, ...d, ...(marked ? { reason: 'marked secret at import' } : {}) });
+    }, extraSecret);
     if (!region) region = regionFromAddress(sections);
     const group = region ? (CANADA[region] ? 'canada' : 'international') : 'other';
-    let slug = slugify(raw.heading);
-    while (usedSlugs.has(slug)) slug = `${slug}-${index + 1}`;
-    usedSlugs.add(slug);
-    const info = raw.pageInfo || { owner: null, ownerText: null, lastVerified: null, nextReview: null };
+    const info = raw.pageInfo || { owner: null, ownerText: null, lastVerified: null, nextReview: null, notes: [] };
+    const notes = [];
+    for (const note of info.notes || []) {
+      if (findInlineSecret(note)) dropped.push({ site: heading, section: 'Page info', field: 'a page info line', reason: 'the line spelled out a secret' });
+      else notes.push(note);
+    }
+    const pageInfo = { ...info, notes, ownerText: findInlineSecret(info.ownerText) ? null : info.ownerText };
+    // The names on the sheet (field rows and table columns), for the "also treat as secret" checklist.
+    fieldsBySite.push({
+      slug,
+      name: heading,
+      sections: sections.map((s) => ({
+        title: s.title,
+        fields: [...new Set(s.blocks.flatMap((b) => (b.type === 'fields' ? b.fields.filter((f) => !f.redacted).map((f) => f.key) : b.type === 'table' ? b.columns : [])).filter((x) => String(x).trim()))],
+      })).filter((s) => s.fields.length),
+    });
     return {
       slug,
-      name,
-      heading: raw.heading,
-      region,
-      country: region ? (CANADA[region] ? 'Canada' : region) : null,
+      name: clamp(name, 200),
+      heading,
+      region: region ? clamp(region, 40) : null,
+      country: region ? clamp(CANADA[region] ? 'Canada' : region, 80) : null,
       group,
       sortOrder: index + 1,
-      owner: info.owner,
-      pageInfo: info,
+      owner: findInlineSecret(info.owner) ? null : (info.owner ? clamp(info.owner, 200) : null),
+      pageInfo,
       lastVerifiedAt: parseLooseDate(info.lastVerified),
       nextReviewAt: parseLooseDate(info.nextReview),
       sections,
     };
   });
+  const extraSecretsReport = extras.map((x, k) => ({
+    siteSlug: x.siteSlug, section: x.section, field: x.field, matched: extraApplied.get(k) || 0,
+  }));
 
   const count = (site) => {
     let rows = 0;
@@ -384,9 +481,10 @@ export function parseIspExport(input) {
     dropped: dropped.length,
     blankRowsSkipped,
     missingFromContents: names.filter((n) => !sites.some((s) => normalizeName(s.heading) === normalizeName(n))),
+    headingWarnings: headingWarnings.map((w) => ({ heading: findInlineSecret(w.heading) ? 'a heading' : clamp(w.heading, 200), mergedInto: w.mergedInto })),
     perSite,
   };
-  return { sites, dropped, counts, sourceHash: createHash('sha256').update(text).digest('hex') };
+  return { sites, dropped, counts, fieldsBySite, extraSecrets: extraSecretsReport, sourceHash: createHash('sha256').update(text).digest('hex') };
 }
 
 /** The distinct names of what was dropped (for the preview and the report). */

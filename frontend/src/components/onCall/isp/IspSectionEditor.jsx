@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Lock, Plus, Trash2 } from 'lucide-react';
 import { Button, Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../../ui';
-import { isSecretName } from '../../../utils/ispFormat';
+import { isSecretCell, isSecretName } from '../../../utils/ispFormat';
 
 /**
  * Edit one section of an ISP sheet (admins). Fields are key/value rows,
@@ -113,13 +113,22 @@ function BlockEditor({ block, onChange, onRemove }) {
       )}
 
       {block.type === 'list' && (
-        <textarea
-          aria-label="List items, one per line"
-          rows={Math.max(3, (block.items || []).length + 1)}
-          className={`${inputCls} resize-y`}
-          value={(block.items || []).join('\n')}
-          onChange={(e) => set({ items: e.target.value.split('\n') })}
-        />
+        <>
+          <textarea
+            aria-label="List items, one per line"
+            rows={Math.max(3, (block.items || []).length + 1)}
+            className={`${inputCls} resize-y font-mono text-[13px]`}
+            value={(block.items || []).map((x, i) => `${'  '.repeat(Number(block.levels?.[i]) || 0)}${x}`).join('\n')}
+            onChange={(e) => {
+              const lines = e.target.value.split('\n');
+              set({
+                items: lines.map((l) => l.replace(/^ +/, '')),
+                levels: lines.map((l) => Math.min(6, Math.floor((l.match(/^ */)[0].length) / 2))),
+              });
+            }}
+          />
+          <p className="text-xs text-muted-foreground">One item per line; two spaces in front make it a sub-item.</p>
+        </>
       )}
 
       {(block.type === 'text' || block.type === 'note') && (
@@ -130,14 +139,23 @@ function BlockEditor({ block, onChange, onRemove }) {
 }
 
 function RowCells({ row, columns, onChange, onRemove }) {
+  const setCell = (k, value) => onChange(columns.map((_, j) => (j === k ? value : (row[j] ?? ''))));
   return (
     <>
       {columns.map((c, k) => {
-        const secret = isSecretName(c) || (k > 0 && isSecretName(row[0]));
-        return secret ? (
-          <span key={k} className="inline-flex items-center gap-1 px-1 text-xs text-muted-foreground"><Lock className="h-3 w-3" aria-hidden="true" />Vault</span>
-        ) : (
-          <textarea key={k} aria-label={`${c || `Column ${k + 1}`}`} rows={1} className={`${inputCls} resize-y`} value={row[k] ?? ''} onChange={(e) => onChange(columns.map((_, j) => (j === k ? e.target.value : (row[j] ?? ''))))} />
+        if (!isSecretCell(columns, row, k)) {
+          return <textarea key={k} aria-label={`${c || `Column ${k + 1}`}`} rows={1} className={`${inputCls} resize-y`} value={row[k] ?? ''} onChange={(e) => setCell(k, e.target.value)} />;
+        }
+        if (!String(row[k] ?? '').trim()) {
+          return <span key={k} className="inline-flex items-center gap-1 px-1 text-xs text-muted-foreground"><Lock className="h-3 w-3" aria-hidden="true" />Vault</span>;
+        }
+        // A value in a secret cell is never shown: say what happens to it and let the admin clear it.
+        return (
+          <span key={k} className="inline-flex flex-wrap items-center gap-1 px-1 text-xs text-amber-700 dark:text-amber-300" data-testid="isp-secret-cell">
+            <Lock className="h-3 w-3" aria-hidden="true" />
+            Secret — will be removed on save
+            <button type="button" onClick={() => setCell(k, '')} className="tp-focus-ring rounded-sm font-semibold text-primary hover:underline" aria-label={`Clear the secret in ${c || `column ${k + 1}`}`}>Clear</button>
+          </span>
         );
       })}
       <Button type="button" variant="ghost" size="iconSm" onClick={onRemove} aria-label="Remove this row">
@@ -168,7 +186,12 @@ export default function IspSectionEditor({ open, siteName, section, onClose, onS
       const out = {
         ...draft,
         blocks: (draft.blocks || []).map((b) => {
-          if (b.type === 'list') return { ...b, items: (b.items || []).filter((x) => String(x).trim()) };
+          if (b.type === 'list') {
+            const keep = (b.items || []).map((x, k) => [x, Number(b.levels?.[k]) || 0]).filter(([x]) => String(x).trim());
+            return { ...b, items: keep.map(([x]) => x), levels: keep.map(([, l]) => l) };
+          }
+          // Secret cells are emptied (a vault reference in a secret row's value cell stays).
+          if (b.type === 'table') return { ...b, rows: (b.rows || []).map((r) => r.map((c, k) => (isSecretCell(b.columns || [], r, k) ? '' : c))) };
           // A row renamed into a credential keeps only its vault entry name.
           if (b.type === 'fields') return { ...b, fields: (b.fields || []).map((f) => (isSecretName(f.key) && !f.redacted ? { key: f.key, redacted: true, vault: f.vault || null } : f)) };
           return b;

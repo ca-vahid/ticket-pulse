@@ -27,18 +27,62 @@ function formatWhen(value) {
   return d.toLocaleString('en-CA', { dateStyle: 'medium', timeStyle: 'short' });
 }
 
-const ACTION_WORDS = { import: 'Imported from Confluence', edit: 'Edited', verify: 'Marked as verified', details: 'Changed owner or review date' };
+const ACTION_WORDS = { import: 'Imported from Confluence', edit: 'Edited', verify: 'Marked as verified', details: 'Changed owner or review date', scrub: 'Removed a value from the sheet and its history' };
 
-function HistorySheet({ open, site, onClose }) {
+/**
+ * Admins: remove every value of one field from this site and from all of its
+ * history — for a secret the rule missed. The field then reads "In the vault".
+ */
+function ScrubForm({ site, onScrubbed }) {
+  const [field, setField] = useState('');
+  const [section, setSection] = useState('');
+  const [state, setState] = useState(null); // { tone, text }
+  const [busy, setBusy] = useState(false);
+  const run = async (e) => {
+    e.preventDefault();
+    if (!field.trim()) return;
+    setBusy(true); setState(null);
+    try {
+      const res = await ispInfoAPI.scrub(site.id, { field: field.trim(), section: section || null });
+      const d = res?.data || {};
+      setState({ tone: 'ok', text: `Removed ${d.removed ?? 0} from the sheet and ${d.historyValues ?? 0} from ${d.historyRows ?? 0} history ${d.historyRows === 1 ? 'entry' : 'entries'}.` });
+      setField('');
+      onScrubbed?.(d.site);
+    } catch (err) {
+      setState({ tone: 'error', text: err?.message || 'Could not remove it.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form onSubmit={run} className="mt-6 space-y-2 border-t border-border pt-4" data-testid="isp-scrub">
+      <p className="text-sm font-medium text-foreground">Remove a value everywhere</p>
+      <p className="text-xs text-muted-foreground">For a secret that should not be here: every value of this field leaves the sheet and every entry of its history. Give the field&apos;s name, never its value.</p>
+      <input aria-label="Field name to remove" className={inputCls} value={field} onChange={(e) => setField(e.target.value)} placeholder="Field name, e.g. Service ID" />
+      <select aria-label="Only in this section" className={inputCls} value={section} onChange={(e) => setSection(e.target.value)}>
+        <option value="">Every section</option>
+        {(site?.sections || []).map((s) => <option key={s.id} value={s.title}>{s.title}</option>)}
+      </select>
+      <div className="flex justify-end">
+        <Button type="submit" variant="destructive" size="sm" disabled={busy || !field.trim()}>{busy ? 'Removing…' : 'Remove everywhere'}</Button>
+      </div>
+      {state && <p role={state.tone === 'error' ? 'alert' : 'status'} className="text-xs text-foreground">{state.text}</p>}
+    </form>
+  );
+}
+
+function HistorySheet({ open, site, canEdit = false, onClose, onScrubbed }) {
   const [rows, setRows] = useState(null);
   const [error, setError] = useState(null);
+  const [reload, setReload] = useState(0);
   useEffect(() => {
     if (!open || !site) return;
     setRows(null); setError(null);
     ispInfoAPI.history(site.id)
       .then((res) => setRows(Array.isArray(res?.data) ? res.data : []))
       .catch((err) => setError(err?.message || 'Could not load the history.'));
-  }, [open, site]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, site?.id, reload]);
   return (
     <Sheet open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
       <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-md">
@@ -55,6 +99,7 @@ function HistorySheet({ open, site, onClose }) {
               <li key={r.id} className="py-2.5">
                 <p className="text-sm text-foreground">
                   {ACTION_WORDS[r.action] || r.action}
+                  {r.field ? <span className="text-muted-foreground"> · {r.field}</span> : null}
                   {r.sectionTitle ? <span className="text-muted-foreground"> · {r.sectionTitle}</span> : null}
                 </p>
                 <p className="text-xs text-muted-foreground">{r.actor || 'Someone'} · {formatWhen(r.at)}</p>
@@ -62,6 +107,7 @@ function HistorySheet({ open, site, onClose }) {
             ))}
           </ol>
         )}
+        {canEdit && site && <ScrubForm site={site} onScrubbed={(next) => { onScrubbed?.(next); setReload((n) => n + 1); }} />}
       </SheetContent>
     </Sheet>
   );
@@ -288,7 +334,13 @@ export default function IspInfoTab({ selectedSlug, onSelect, onCount }) {
           <DetailsSheet open={detailsOpen} site={site} onClose={() => setDetailsOpen(false)} onSave={saveDetails} />
         </>
       )}
-      <HistorySheet open={historyOpen} site={site} onClose={() => setHistoryOpen(false)} />
+      <HistorySheet
+        open={historyOpen}
+        site={site}
+        canEdit={canEdit}
+        onClose={() => setHistoryOpen(false)}
+        onScrubbed={(next) => { if (next) replaceSite(next); }}
+      />
     </div>
   );
 }

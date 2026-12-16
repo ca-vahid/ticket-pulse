@@ -21,6 +21,20 @@ describe('normalizeKeyboardLanguage', () => {
     expect(normalizeKeyboardLanguage(null)).toBeNull();
     expect(normalizeKeyboardLanguage({ name: 'French (Canada)' })).toBe('French');
   });
+  test('CSA is French only when no English word is there', () => {
+    expect(normalizeKeyboardLanguage('Canadian (CSA)')).toBe('French');
+    expect(normalizeKeyboardLanguage('English (CSA)')).toBe('English');
+    expect(normalizeKeyboardLanguage('CSA / US English')).toBe('English');
+  });
+  test('non-string values are ignored', () => {
+    expect(normalizeKeyboardLanguage(1)).toBeNull();
+    expect(normalizeKeyboardLanguage(true)).toBeNull();
+    expect(normalizeKeyboardLanguage(['French'])).toBeNull();
+    expect(normalizeKeyboardLanguage({ name: 7, label: 'English' })).toBe('English');
+    expect(keyboardRawOf({ id: 'a', keyboard: 0, keyboardLayout: 'FR-CA' })).toBe('FR-CA');
+    const d = { id: 'a', keyboard: false };
+    expect(withKeyboardLanguage(d)).toBe(d);
+  });
 });
 
 describe('withKeyboardLanguage', () => {

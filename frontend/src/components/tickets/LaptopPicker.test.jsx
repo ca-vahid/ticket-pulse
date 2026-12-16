@@ -158,6 +158,15 @@ describe('Assetron device finder', () => {
     expect(within(filters).getByRole('checkbox', { name: /English/ }).closest('label')).toHaveTextContent('English0');
     expect(within(filters).queryByRole('checkbox', { name: /Not recorded/ })).toBeNull();
     expect(screen.getByTestId('keyboard-note')).toHaveTextContent('Assetron doesn’t send keyboard language yet');
+    // Review 15 Dec: no keyboard data, no Keyboard column.
+    expect(screen.queryByRole('columnheader', { name: /^Keyboard/ })).toBeNull();
+  });
+
+  test('the Keyboard column shows once any device has keyboard data', async () => {
+    load([dev(1, { keyboardLanguage: 'French', keyboardRaw: 'FR-CA' }), dev(2)]);
+    renderPicker();
+    await screen.findByTestId('device-count');
+    expect(screen.getByRole('columnheader', { name: /^Keyboard/ })).toBeInTheDocument();
   });
 
   test('warranty reads as month and year; odd values pass through', () => {

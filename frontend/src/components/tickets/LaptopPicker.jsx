@@ -377,7 +377,7 @@ export default function LaptopPicker({ recipient, onRecipient, value, onChange, 
                       <thead className="sticky top-0 z-[1] bg-muted text-left text-[11px] text-muted-foreground">
                         <tr>
                           <th className="w-8 px-2 py-2"><span className="sr-only">Chosen</span></th>
-                          {COLUMNS.map(([k, t]) => {
+                          {COLUMNS.filter(([k]) => k !== KEYBOARD_FIELD || hasKeyboardData).map(([k, t]) => {
                             const on = sort.key === k;
                             const Icon = on ? (sort.dir > 0 ? ArrowUp : ArrowDown) : ArrowUpDown;
                             return (
@@ -406,12 +406,12 @@ export default function LaptopPicker({ recipient, onRecipient, value, onChange, 
                               <td className="whitespace-nowrap px-2 py-1.5 tabular-nums text-foreground/85">{a.storage || '—'}</td>
                               <td className="px-2 py-1.5 text-foreground/85">{a.gpu || '—'}</td>
                               <td className="whitespace-nowrap px-2 py-1.5 text-foreground/85">{a.screenSize || '—'}{a.touchScreen ? ' · touch' : ''}</td>
-                              <td className="whitespace-nowrap px-2 py-1.5 text-foreground/85" title={a.keyboardRaw || undefined}>
+                              {hasKeyboardData && <td className="whitespace-nowrap px-2 py-1.5 text-foreground/85" title={a.keyboardRaw || undefined}>
                                 {a.keyboardLanguage ? <>
                                   <span className="block font-medium">{keyboardShort(a.keyboardLanguage)}</span>
                                   {a.keyboardRaw && a.keyboardRaw !== a.keyboardLanguage ? <span className="block text-muted-foreground">{a.keyboardRaw}</span> : null}
                                 </> : '—'}
-                              </td>
+                              </td>}
                               <td className="whitespace-nowrap px-2 py-1.5 text-foreground/85">{a.location || '—'}</td>
                               <td className="whitespace-nowrap px-2 py-1.5 tabular-nums text-muted-foreground" title={a.warrantyEndDate || undefined}>{warrantyLabel(a.warrantyEndDate)}</td>
                             </tr>

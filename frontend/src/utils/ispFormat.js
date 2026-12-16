@@ -8,23 +8,50 @@
  * to offer a vault-name box instead of a value box). Keep the two in step.
  */
 
+const KEY_WORDS = 'api|access|private|secret|license|licence|product|activation|recovery|encryption|ssh|wep|wpa2?|wpa3|wi-?fi|wireless|network|vpn|ike|tunnel|auth(?:entication)?|shared|security';
+const CODE_WORDS = 'security|verification|alarm|door|gate|access|unlock|entry|keypad|disarm|lock';
 const SECRET_NAME_PATTERNS = [
-  /\bpass(?:word|code|phrase|wd)s?\b/i,
+  /\bpass(?:word|code|phrase|wd|wrd)s?\b/i,
+  /\bpass\s+phrases?\b/i,
+  /\b(?:pw|pwd|pass)\b/i,
   /\bpins?\b/i,
+  /\bnip\b/i,
+  /\bpuk\d?\b/i,
   /\bpsks?\b/i,
   /\bpre-?shared\b/i,
   /\bsecrets?\b/i,
   /\btokens?\b/i,
   /\bcredentials?\b/i,
-  /\b(?:security|verification)\s*(?:codes?|answers?)\b/i,
-  /\b(?:api|access|private|secret|license|licence|product|activation|recovery|encryption|ssh|wpa2?|wpa3|wi-?fi|wireless|network|auth(?:entication)?|shared|security)[\s_-]*keys?\b/i,
+  /\bcreds\b/i,
+  /\bcommunity\s*strings?\b/i,
+  /\bsnmp\s+community\b/i,
+  /\bmot\s+de\s+passe\b/i,
+  /\bcl[ée](?![a-z])/i,
+  new RegExp(`\\b(?:${CODE_WORDS})[\\s_-]*(?:codes?|answers?)\\b`, 'i'),
+  new RegExp(`\\b(?:${KEY_WORDS})[\\s_-]*keys?\\b`, 'i'),
 ];
-const NOT_SECRET_PATTERNS = [/\bkey\s*holders?\b/i, /\bno secrets\b/i];
+// Taken out before testing, so "Key holder PIN" is still a secret.
+const NOT_SECRET_PHRASES = [/\bkey\s*holders?\b/gi, /\bno secrets\b/gi, /\bpass[\s-]?through\b/gi, /\bby-?pass(?:es|ed|ing)?\b/gi];
 
 export function isSecretName(name) {
-  const text = String(name || '').trim();
-  if (!text || NOT_SECRET_PATTERNS.some((re) => re.test(text))) return false;
+  let text = String(name || '').replace(/\*+/g, ' ');
+  for (const re of NOT_SECRET_PHRASES) text = text.replace(re, ' ');
+  text = text.trim();
+  if (!text) return false;
   return SECRET_NAME_PATTERNS.some((re) => re.test(text));
+}
+
+/** Is a table cell a vault reference ("🔐 Vault: …") rather than a value? */
+export const isVaultReference = (cell) => /^\W*vault\s*:/iu.test(String(cell ?? '').trim());
+
+/**
+ * Is cell k of a table row secret? Every cell of a column named like a
+ * credential, and the value cell (the second) of a row whose first cell is
+ * named like one — unless that cell only names a vault entry.
+ */
+export function isSecretCell(columns, row, k) {
+  if (isSecretName(columns?.[k])) return true;
+  return k === 1 && isSecretName(row?.[0]) && !isVaultReference(row?.[k]);
 }
 
 const KEYPAD = { a: 2, b: 2, c: 2, d: 3, e: 3, f: 3, g: 4, h: 4, i: 4, j: 5, k: 5, l: 5, m: 6, n: 6, o: 6, p: 7, q: 7, r: 7, s: 7, t: 8, u: 8, v: 8, w: 9, x: 9, y: 9, z: 9 };

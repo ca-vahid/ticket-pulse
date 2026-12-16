@@ -1,10 +1,9 @@
 import prisma from '../prisma.js';
 import logger from '../../utils/logger.js';
-import { NotFoundError, ValidationError } from '../../utils/errors.js';
+import { NotFoundError, ServiceBusyError, ValidationError } from '../../utils/errors.js';
 import settingsService from '../urgentResponse/settingsService.js';
-import onCallService from '../urgentResponse/onCallService.js';
 import { parseIspExport, droppedFieldNames, parseLooseDate } from './ispImportParser.js';
-import { findSecretsInSection, redactSections } from './ispSecrets.js';
+import { findInlineSecret, findSecretsInSection, redactSections, scrubField } from './ispSecrets.js';
 
 /**
  * Emergency ISP information (QA 12-15 item 3) — the office sites' ISP sheets
@@ -12,33 +11,40 @@ import { findSecretsInSection, redactSections } from './ispSecrets.js';
  *
  * WHO
  *   read: workspace admins (and global admins), the people in the saved
- *         on-call rotation, and whoever holds the phone right now (a cover);
+ *         on-call rotation, and anyone holding an on-call cover that is on now
+ *         or still to come (a cover is only stored once it was set or accepted);
  *   edit: workspace admins and global admins. The rotation has no "owner"
  *         of its own (admins run it in Settings), so editing stays with them.
+ *   A lookup that fails is a 503 ("try again"), never a quiet "no".
  *
  * WHAT IS STORED
  *   isp_sites.sections — the page verbatim, with every credential removed by
  *   ispSecrets.js before it is written; the API serializer runs the same
  *   redaction again on the way out, and an edit that would put a credential
- *   back is refused (names only in the message, never the value).
+ *   back is refused (names only in the message, never the value). An admin
+ *   can scrub a field's values from a site and its whole history.
  *
- * RE-IMPORT: by slug. The file wins: a site's sections, page info and owner
- * are replaced by the file's; the previous version is kept in
- * isp_site_changes (action 'import'), so a manual edit the file overwrote can
- * be looked up. Sites that are not in the file are left alone.
+ * RE-IMPORT: by slug. A site edited in Ticket Pulse since its last import is
+ * skipped unless the import says `overwriteEdited`; otherwise the file wins
+ * (sections, page info replaced; the owner is kept when the file only has a
+ * placeholder) and the previous version is kept in isp_site_changes (action
+ * 'import'). Sites that are not in the file are left alone. An import may
+ * also mark more names as secret (`extraSecrets`), applied before anything
+ * is stored.
  */
 
 const MAX_SITES = 300;
 const LIMITS = { blocks: 80, fields: 400, columns: 24, rows: 600, items: 400, key: 300, value: 4000, text: 20000, title: 200, vault: 300 };
 const BLOCK_TYPES = new Set(['fields', 'table', 'list', 'text', 'note']);
+const EDIT_ACTIONS = ['edit', 'details', 'scrub'];
 
 const str = (v, max) => String(v ?? '').slice(0, max);
 const actorEmail = (actor) => (actor?.email ? String(actor.email).toLowerCase().slice(0, 255) : null);
 const actorName = (actor) => (actor?.name ? String(actor.name).slice(0, 255) : null);
 
-/** Missing table (migration not applied yet) reads as "nothing here yet". */
-function isMissingTable(err) {
-  return err?.code === 'P2021' || /does not exist/i.test(err?.message || '');
+/** Missing table (migration not applied yet) reads as "nothing here yet". Nothing else does. */
+export function isMissingTable(err) {
+  return err?.code === 'P2021' || /relation "?[^"\s]*"? does not exist/i.test(err?.message || '');
 }
 
 function dateOnly(value) {
@@ -50,6 +56,7 @@ function dateOnly(value) {
 /** A site row as the API sends it. Runs the redaction again: nothing secret ever leaves. */
 export function toSiteJson(row) {
   if (!row) return null;
+  const info = row.pageInfo && typeof row.pageInfo === 'object' ? row.pageInfo : null;
   return {
     id: row.id,
     slug: row.slug,
@@ -60,7 +67,11 @@ export function toSiteJson(row) {
     group: row.siteGroup || 'other',
     sortOrder: row.sortOrder ?? 0,
     owner: row.owner || null,
-    pageInfo: row.pageInfo || null,
+    pageInfo: info ? {
+      ...info,
+      ownerText: findInlineSecret(info.ownerText) ? null : (info.ownerText ?? null),
+      notes: (Array.isArray(info.notes) ? info.notes : []).filter((n) => !findInlineSecret(n)),
+    } : null,
     lastVerifiedAt: row.lastVerifiedAt || null,
     lastVerifiedBy: row.lastVerifiedBy || null,
     nextReviewAt: dateOnly(row.nextReviewAt),
@@ -102,7 +113,9 @@ export function cleanSection(input, existing = {}) {
       return out;
     }
     if (type === 'list') {
-      return { ...base, items: (Array.isArray(b.items) ? b.items : []).slice(0, LIMITS.items).map((x) => str(x, LIMITS.value)) };
+      const items = (Array.isArray(b.items) ? b.items : []).slice(0, LIMITS.items).map((x) => str(x, LIMITS.value));
+      const levels = Array.isArray(b.levels) ? items.map((_, k) => Math.max(0, Math.min(6, Number(b.levels[k]) || 0))) : null;
+      return { ...base, items, ...(levels && levels.some((l) => l > 0) ? { levels } : {}) };
     }
     return { ...base, text: str(b.text, LIMITS.text) };
   });
@@ -116,32 +129,67 @@ export function cleanSection(input, existing = {}) {
   };
 }
 
+/** `extraSecrets` from a request: [{ siteSlug?, section?, field }], cut to shape. */
+export function cleanExtraSecrets(input) {
+  let list = input;
+  if (typeof list === 'string') {
+    try { list = JSON.parse(list); } catch { throw new ValidationError('extraSecrets must be a list'); }
+  }
+  if (list === null || list === undefined) return [];
+  if (!Array.isArray(list)) throw new ValidationError('extraSecrets must be a list');
+  return list.slice(0, 500)
+    .filter((x) => x && typeof x === 'object' && String(x.field || '').trim())
+    .map((x) => ({
+      field: str(x.field, LIMITS.key).trim(),
+      ...(x.siteSlug ? { siteSlug: str(x.siteSlug, 120).trim() } : {}),
+      ...(x.section ? { section: str(x.section, LIMITS.title).trim() } : {}),
+    }));
+}
+
+const busy = (what, err) => {
+  logger.warn(`ISP access: ${what} lookup failed (${err?.message || err})`);
+  return Object.assign(new ServiceBusyError('Could not check access to the ISP information. Try again.'), { code: 'service_busy' });
+};
+
 class IspInfoService {
   /**
-   * May this person read / edit? Never throws: a failed lookup is a "no".
+   * May this person read / edit?
    * @returns {{ canRead: boolean, canEdit: boolean, reason: string }}
+   * @throws ServiceBusyError (503) when a lookup fails — the caller retries; it is not a "no".
    */
   async access(workspaceId, user) {
     const ws = Number(workspaceId);
     const email = String(user?.email || '').trim().toLowerCase();
     if (user?.role === 'admin') return { canRead: true, canEdit: true, reason: 'admin' };
     if (!email || !ws) return { canRead: false, canEdit: false, reason: 'none' };
+    let role;
     try {
       const { default: wsRepo } = await import('../workspaceRepository.js');
-      if ((await wsRepo.getAccessRole(email, ws)) === 'admin') return { canRead: true, canEdit: true, reason: 'admin' };
+      role = await wsRepo.getAccessRole(email, ws);
     } catch (err) {
-      logger.debug?.(`ISP access: role lookup failed (${err.message})`);
+      throw busy('role', err);
     }
+    if (role === 'admin') return { canRead: true, canEdit: true, reason: 'admin' };
+    let me;
+    let order;
     try {
-      const me = await settingsService.technicianForEmail(ws, email);
+      me = await settingsService.technicianForEmail(ws, email);
       if (!me) return { canRead: false, canEdit: false, reason: 'none' };
       const settings = await settingsService.getSettings(ws, { suggest: false });
-      const order = Array.isArray(settings?.onCallOrder) ? settings.onCallOrder.map(Number) : [];
-      if (order.includes(Number(me.id))) return { canRead: true, canEdit: false, reason: 'rotation' };
-      const now = await onCallService.current(ws, new Date());
-      if ((now?.technician?.id ?? null) !== null && Number(now.technician.id) === Number(me.id)) return { canRead: true, canEdit: false, reason: 'on_call_now' };
+      order = Array.isArray(settings?.onCallOrder) ? settings.onCallOrder.map(Number) : [];
     } catch (err) {
-      logger.debug?.(`ISP access: rotation lookup failed (${err.message})`);
+      throw busy('rotation', err);
+    }
+    if (order.includes(Number(me.id))) return { canRead: true, canEdit: false, reason: 'rotation' };
+    try {
+      // A cover on now or still to come (set by an admin, or accepted from a request).
+      const cover = await prisma.urgentResponseOnCallCover.findFirst({
+        where: { workspaceId: ws, coverTechnicianId: Number(me.id), cancelledAt: null, endsAt: { gt: new Date() } },
+        select: { id: true },
+      });
+      if (cover) return { canRead: true, canEdit: false, reason: 'cover' };
+    } catch (err) {
+      if (!isMissingTable(err)) throw busy('cover', err);
     }
     return { canRead: false, canEdit: false, reason: 'none' };
   }
@@ -182,63 +230,95 @@ class IspInfoService {
   }
 
   /** What an import would do. Writes nothing; names dropped fields, never their values. */
-  async preview(workspaceId, text) {
-    const parsed = this._parse(text);
-    const existing = await this._existingSlugs(workspaceId);
-    return this._previewJson(parsed, existing);
+  async preview(workspaceId, text, { extraSecrets = [], overwriteEdited = false } = {}) {
+    const parsed = this._parse(text, extraSecrets);
+    const existing = await this._existing(workspaceId);
+    return this._previewJson(parsed, existing, { overwriteEdited });
   }
 
-  _parse(text) {
+  _parse(text, extraSecrets = []) {
     const body = String(text ?? '');
     if (!body.trim()) throw new ValidationError('The file is empty');
     if (body.length > 5 * 1024 * 1024) throw new ValidationError('The file is too large (5 MB at most)');
-    const parsed = parseIspExport(body);
+    const parsed = parseIspExport(body, { extraSecrets: cleanExtraSecrets(extraSecrets) });
     if (!parsed.sites.length) throw new ValidationError('No site pages were found in that file. Use the Confluence export of the ISP pages (Markdown).');
     return parsed;
   }
 
-  async _existingSlugs(workspaceId) {
+  /** The workspace's sites, each with `editedSinceImport` (edited, owner/review changed or scrubbed in TP after its last import). */
+  async _existing(workspaceId) {
+    const ws = Number(workspaceId);
+    let rows;
     try {
-      const rows = await prisma.ispSite.findMany({ where: { workspaceId: Number(workspaceId) }, select: { slug: true, name: true, heading: true }, take: MAX_SITES });
-      return rows;
+      rows = await prisma.ispSite.findMany({ where: { workspaceId: ws }, select: { id: true, slug: true, name: true, heading: true, importedAt: true }, take: MAX_SITES });
     } catch (err) {
       if (isMissingTable(err)) return [];
       throw err;
     }
+    if (!rows.length) return [];
+    const changes = await prisma.ispSiteChange.findMany({
+      where: { workspaceId: ws, action: { in: EDIT_ACTIONS } },
+      select: { siteId: true, createdAt: true },
+      orderBy: { createdAt: 'desc' },
+      take: 5000,
+    });
+    const lastEdit = new Map();
+    for (const c of changes) if (!lastEdit.has(c.siteId)) lastEdit.set(c.siteId, c.createdAt);
+    return rows.map((r) => {
+      const edited = lastEdit.get(r.id);
+      return { ...r, editedSinceImport: Boolean(edited && (!r.importedAt || new Date(edited) > new Date(r.importedAt))) };
+    });
   }
 
-  _previewJson(parsed, existing) {
-    const known = new Set(existing.map((r) => r.slug));
+  _previewJson(parsed, existing, { overwriteEdited = false } = {}) {
+    const bySlug = new Map(existing.map((r) => [r.slug, r]));
     const inFile = new Set(parsed.sites.map((s) => s.slug));
+    const edited = parsed.sites.filter((s) => bySlug.get(s.slug)?.editedSinceImport);
     return {
       sites: parsed.counts.sites,
       contents: parsed.counts.contents,
       missingFromContents: parsed.counts.missingFromContents,
+      headingWarnings: parsed.counts.headingWarnings,
       sections: parsed.counts.sections,
       rows: parsed.counts.rows,
       blankRowsSkipped: parsed.counts.blankRowsSkipped,
-      perSite: parsed.counts.perSite.map((s) => ({ ...s, existing: known.has(s.slug) })),
+      perSite: parsed.counts.perSite.map((s) => ({
+        ...s,
+        existing: bySlug.has(s.slug),
+        editedSinceImport: Boolean(bySlug.get(s.slug)?.editedSinceImport),
+        willSkip: Boolean(bySlug.get(s.slug)?.editedSinceImport) && !overwriteEdited,
+      })),
       dropped: {
         count: parsed.dropped.length,
         fieldNames: droppedFieldNames(parsed.dropped),
         bySite: parsed.dropped.map((d) => ({ site: d.site, section: d.section, field: d.field, reason: d.reason })),
       },
-      creates: parsed.sites.filter((s) => !known.has(s.slug)).length,
-      replaces: parsed.sites.filter((s) => known.has(s.slug)).length,
+      extraSecrets: parsed.extraSecrets,
+      fieldsBySite: parsed.fieldsBySite,
+      creates: parsed.sites.filter((s) => !bySlug.has(s.slug)).length,
+      replaces: parsed.sites.filter((s) => bySlug.has(s.slug) && !(bySlug.get(s.slug).editedSinceImport && !overwriteEdited)).length,
+      editedSinceImport: edited.map((s) => s.heading),
+      overwriteEdited: Boolean(overwriteEdited),
       notInFile: existing.filter((r) => !inFile.has(r.slug)).map((r) => r.heading || r.name),
     };
   }
 
-  /** Import: upsert every site of the file by slug (the file wins; history keeps the previous version). */
-  async importText(workspaceId, text, actor) {
+  /**
+   * Import: upsert every site of the file by slug. Sites edited in TP since
+   * their last import are skipped unless `overwriteEdited`; the previous
+   * version of each replaced site is kept in its history.
+   */
+  async importText(workspaceId, text, actor, { extraSecrets = [], overwriteEdited = false } = {}) {
     const ws = Number(workspaceId);
-    const parsed = this._parse(text);
-    const existing = await this._existingSlugs(ws);
-    const preview = this._previewJson(parsed, existing);
+    const parsed = this._parse(text, extraSecrets);
+    const existing = await this._existing(ws);
+    const preview = this._previewJson(parsed, existing, { overwriteEdited });
+    const skip = new Set(preview.perSite.filter((s) => s.willSkip).map((s) => s.slug));
     const now = new Date();
     const by = actorEmail(actor);
     await prisma.$transaction(async (tx) => {
       for (const site of parsed.sites) {
+        if (skip.has(site.slug)) continue;
         const before = await tx.ispSite.findUnique({ where: { workspaceId_slug: { workspaceId: ws, slug: site.slug } } });
         const lastVerifiedFromFile = site.lastVerifiedAt ? new Date(`${site.lastVerifiedAt}T12:00:00Z`) : null;
         // A "Mark as verified" made in Ticket Pulse after the file's date is kept.
@@ -252,9 +332,10 @@ class IspInfoService {
           sortOrder: site.sortOrder,
           sections: redactSections(site.sections),
           pageInfo: site.pageInfo,
-          owner: site.owner,
-          lastVerifiedAt: keepVerified ? before.lastVerifiedAt : lastVerifiedFromFile,
-          lastVerifiedBy: keepVerified ? before.lastVerifiedBy : null,
+          // The file's owner; a placeholder ("<Name>") keeps whoever is named here.
+          owner: site.owner || before?.owner || null,
+          lastVerifiedAt: keepVerified ? before.lastVerifiedAt : (lastVerifiedFromFile ?? before?.lastVerifiedAt ?? null),
+          lastVerifiedBy: keepVerified ? before.lastVerifiedBy : (lastVerifiedFromFile ? null : (before?.lastVerifiedBy ?? null)),
           nextReviewAt: site.nextReviewAt ? new Date(`${site.nextReviewAt}T00:00:00Z`) : (before?.nextReviewAt ?? null),
           sourceHash: parsed.sourceHash,
           importedAt: now,
@@ -277,8 +358,8 @@ class IspInfoService {
         });
       }
     }, { timeout: 60_000 });
-    logger.info(`ISP info: imported ${parsed.sites.length} site(s) into workspace ${ws} (${parsed.dropped.length} secret value(s) left out)`);
-    return { ...preview, imported: true };
+    logger.info(`ISP info: imported ${parsed.sites.length - skip.size} site(s) into workspace ${ws}, skipped ${skip.size} edited (${parsed.dropped.length} secret value(s) left out)`);
+    return { ...preview, imported: true, importedSites: parsed.sites.length - skip.size, skipped: parsed.sites.filter((s) => skip.has(s.slug)).map((s) => s.heading) };
   }
 
   /** Replace one section of a site. Refuses anything that would put a credential on the page. */
@@ -329,7 +410,11 @@ class IspInfoService {
   async updateDetails(workspaceId, siteId, body, actor) {
     const row = await this._site(workspaceId, siteId);
     const data = {};
-    if (body && Object.prototype.hasOwnProperty.call(body, 'owner')) data.owner = str(body.owner, 200).trim() || null;
+    if (body && Object.prototype.hasOwnProperty.call(body, 'owner')) {
+      const owner = str(body.owner, 200).trim();
+      if (findInlineSecret(owner)) throw new ValidationError('The owner looks like a credential. Name a person.');
+      data.owner = owner || null;
+    }
     if (body && Object.prototype.hasOwnProperty.call(body, 'nextReviewAt')) {
       if (!body.nextReviewAt) data.nextReviewAt = null;
       else {
@@ -371,6 +456,51 @@ class IspInfoService {
     return toSiteJson(saved);
   }
 
+  /**
+   * Scrub: remove every value of one field (optionally in one section) from a
+   * site AND from all of its history rows — for a value the rule missed. The
+   * field becomes "In the vault"; the scrub itself is recorded (name only).
+   */
+  async scrub(workspaceId, siteId, { field, section = null } = {}, actor) {
+    const name = str(field, LIMITS.key).trim();
+    if (!name) throw new ValidationError('Name the field to remove');
+    if (findInlineSecret(name)) throw new ValidationError('Give the field name only, not its value');
+    const sectionTitle = section ? str(section, LIMITS.title).trim() : null;
+    const row = await this._site(workspaceId, siteId);
+    const by = actorEmail(actor);
+    const result = await prisma.$transaction(async (tx) => {
+      const current = scrubField(Array.isArray(row.sections) ? row.sections : [], name, sectionTitle);
+      const history = await tx.ispSiteChange.findMany({ where: { siteId: row.id, workspaceId: row.workspaceId }, select: { id: true, before: true, after: true }, take: 10000 });
+      let historyRows = 0;
+      let historyValues = 0;
+      for (const h of history) {
+        const b = scrubField(h.before, name, sectionTitle);
+        const a = scrubField(h.after, name, sectionTitle);
+        if (b.count || a.count) {
+          historyRows += 1;
+          historyValues += b.count + a.count;
+          await tx.ispSiteChange.update({ where: { id: h.id }, data: { before: b.value ?? undefined, after: a.value ?? undefined } });
+        }
+      }
+      const out = await tx.ispSite.update({ where: { id: row.id }, data: { sections: current.value, updatedBy: by } });
+      await tx.ispSiteChange.create({
+        data: {
+          siteId: row.id,
+          workspaceId: row.workspaceId,
+          action: 'scrub',
+          sectionTitle,
+          actorEmail: by,
+          actorName: actorName(actor),
+          before: null,
+          after: { field: name, values: current.count, historyRows, historyValues },
+        },
+      });
+      return { out, removed: current.count, historyRows, historyValues };
+    }, { timeout: 60_000 });
+    logger.info(`ISP info: scrubbed a field from site ${row.id} (${result.removed} current, ${result.historyValues} in ${result.historyRows} history row(s))`);
+    return { site: toSiteJson(result.out), removed: result.removed, historyRows: result.historyRows, historyValues: result.historyValues };
+  }
+
   /** Who changed what and when (newest first). Section snapshots are redacted copies. */
   async history(workspaceId, siteId, { limit = 50 } = {}) {
     const row = await this._site(workspaceId, siteId);
@@ -378,9 +508,17 @@ class IspInfoService {
       where: { siteId: row.id, workspaceId: row.workspaceId },
       orderBy: { createdAt: 'desc' },
       take: Math.min(Math.max(Number(limit) || 50, 1), 200),
-      select: { id: true, action: true, sectionId: true, sectionTitle: true, actorEmail: true, actorName: true, createdAt: true },
+      select: { id: true, action: true, sectionId: true, sectionTitle: true, actorEmail: true, actorName: true, createdAt: true, after: true },
     });
-    return rows.map((r) => ({ id: r.id, action: r.action, sectionId: r.sectionId, sectionTitle: r.sectionTitle, actor: r.actorName || r.actorEmail || null, at: r.createdAt }));
+    return rows.map((r) => ({
+      id: r.id,
+      action: r.action,
+      sectionId: r.sectionId,
+      sectionTitle: r.sectionTitle,
+      ...(r.action === 'scrub' && r.after && typeof r.after === 'object' ? { field: r.after.field ?? null } : {}),
+      actor: r.actorName || r.actorEmail || null,
+      at: r.createdAt,
+    }));
   }
 }
 

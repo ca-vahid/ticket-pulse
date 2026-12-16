@@ -96,5 +96,8 @@ describe('lists and the secret rule', () => {
     expect(isSecretName('Support PIN / verification info')).toBe(true);
     expect(isSecretName('Key holder')).toBe(false);
     expect(isSecretName('UniFi CloudKey+')).toBe(false);
+    // Review 15 Dec: the wider rule, kept in step with the server.
+    for (const s of ['Key holder PIN', 'Alarm code', 'VPN key', 'Community string', 'PUK', 'Router pwd', 'Mot de passe', 'NIP', 'Clé WPA', 'Pass phrase']) expect(isSecretName(s)).toBe(true);
+    for (const s of ['Key holders', 'Pass-through mode', 'Login URL (IP Address)', 'Clean room']) expect(isSecretName(s)).toBe(false);
   });
 });

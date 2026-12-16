@@ -12,8 +12,13 @@ export const ispInfoAPI = {
   access: () => api.get(`${BASE}/access`),
   sites: () => api.get(`${BASE}/sites`),
   history: (siteId) => api.get(`${BASE}/sites/${siteId}/history`),
-  /** The export's text, read in the browser; dryRun true = preview only. */
-  importText: (text, { dryRun = true } = {}) => api.post(`${BASE}/import`, { text, dryRun }),
+  /**
+   * The export's text, read in the browser; dryRun true = preview only.
+   * extraSecrets: [{ siteSlug?, section?, field }] also treated as secret; overwriteEdited: replace sites edited here too.
+   */
+  importText: (text, { dryRun = true, extraSecrets = [], overwriteEdited = false } = {}) => api.post(`${BASE}/import`, { text, dryRun, extraSecrets, overwriteEdited }),
+  /** Remove a field's values from a site and from all of its history. */
+  scrub: (siteId, { field, section = null }) => api.post(`${BASE}/sites/${siteId}/scrub`, { field, section }),
   saveSection: (siteId, sectionId, section) => api.put(`${BASE}/sites/${siteId}/sections/${encodeURIComponent(sectionId)}`, { section }),
   saveDetails: (siteId, details) => api.put(`${BASE}/sites/${siteId}/details`, details),
   verify: (siteId) => api.post(`${BASE}/sites/${siteId}/verify`),

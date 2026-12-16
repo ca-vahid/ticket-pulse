@@ -124,12 +124,19 @@ function TableBlock({ block }) {
   );
 }
 
+const LEVEL_INDENT = ['', 'ml-5', 'ml-10', 'ml-14', 'ml-16', 'ml-20', 'ml-24'];
+
 function ListBlock({ block }) {
   const items = block.items || [];
+  const levels = block.levels || [];
   if (!items.length) return <p className="px-4 py-3 text-sm text-muted-foreground sm:px-5">No items.</p>;
   return (
     <ul className="list-disc space-y-1 py-2.5 pl-9 pr-4 text-sm text-foreground marker:text-muted-foreground sm:pl-10 sm:pr-5">
-      {items.map((item, i) => <li key={i}><IspValue value={item} phones /></li>)}
+      {items.map((item, i) => (
+        <li key={i} className={`${LEVEL_INDENT[Math.min(6, Number(levels[i]) || 0)]} ${levels[i] ? 'list-[circle]' : ''}`}>
+          <IspValue value={item} />
+        </li>
+      ))}
     </ul>
   );
 }
@@ -142,11 +149,11 @@ export function IspBlock({ block }) {
   else if (block.type === 'note') {
     body = (
       <p className="mx-4 my-2.5 border-l-2 border-border pl-3 text-sm leading-relaxed text-muted-foreground sm:mx-5">
-        <IspValue value={block.text} phones />
+        <IspValue value={block.text} />
       </p>
     );
   } else if (String(block.text || '').trim()) {
-    body = <p className="px-4 py-2.5 text-sm leading-relaxed text-foreground sm:px-5"><IspValue value={block.text} phones /></p>;
+    body = <p className="px-4 py-2.5 text-sm leading-relaxed text-foreground sm:px-5"><IspValue value={block.text} /></p>;
   }
   return (
     <div data-testid={`isp-block-${block.id}`}>

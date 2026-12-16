@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { CheckCircle2, ExternalLink, History, Lock, Pencil, Phone, UserRound } from 'lucide-react';
 import { Button } from '../../ui';
 import { IspBlock, IspValue, VaultMark } from './IspBlocks';
-import { formatIspDate, quickLook } from '../../../utils/ispFormat';
+import { PHONE_FIELD_RE, formatIspDate, quickLook } from '../../../utils/ispFormat';
 
 /**
  * One office on the Emergency ISP information tab: who owns the sheet and
@@ -130,6 +130,11 @@ export default function IspSiteView({ site, canEdit, busy = false, onEditSection
             <span>Last verified {verified}</span>
             <span>Next review {nextReview}</span>
           </p>
+          {(info.notes || []).length > 0 && (
+            <div className="mt-1.5 space-y-0.5 text-xs text-muted-foreground" data-testid="isp-page-notes">
+              {info.notes.map((n, i) => <p key={i} className="break-words"><IspValue value={n} /></p>)}
+            </div>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="ghost" size="sm" onClick={onHistory}>
@@ -174,7 +179,7 @@ export default function IspSiteView({ site, canEdit, busy = false, onEditSection
           {q.extra.map((f, i) => (
             <div key={`${f.key}-${i}`} className="min-w-0">
               <dt className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{f.key}</dt>
-              <dd className="mt-1 text-sm text-foreground">{f.redacted ? <VaultMark vault={f.vault} /> : <IspValue value={f.value} phones />}</dd>
+              <dd className="mt-1 text-sm text-foreground">{f.redacted ? <VaultMark vault={f.vault} /> : <IspValue value={f.value} phones={PHONE_FIELD_RE.test(f.key || '')} />}</dd>
             </div>
           ))}
         </dl>

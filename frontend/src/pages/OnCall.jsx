@@ -30,8 +30,9 @@ import { buildIcs, hueMap, localDateOf, sameId } from '../utils/onCallSchedule';
  *
  *   /on-call?request=<id>   scrolls to that cover request and marks it
  *   /on-call?tab=isp[&site=<slug>]   the Emergency ISP information tab (QA 12-15
- *                           item 3) — only for the rotation, whoever is on call
- *                           now, and admins; everybody else sees the rotation alone
+ *                           item 3) — only for the rotation, anyone with a cover
+ *                           on now or to come, and admins; everybody else sees
+ *                           the rotation alone
  *
  * "Now" is the server's clock carried forward, so the countdown and the line
  * on the strip do not depend on the viewer's own clock being right.
@@ -193,19 +194,32 @@ export default function OnCall() {
   const [ispAccess, setIspAccess] = useState(null); // { canRead, canEdit, count } — null while asking
   const [ispCount, setIspCount] = useState(null);
 
-  // The ISP tab is for the rotation and admins only: ask once; any failure means "not for you".
+  // The ISP tab is for the rotation, covers and admins only. A failed check is not a "no":
+  // say so and ask again (5 s, 15 s, then every 30 s) instead of hiding the tab.
+  const [ispCheckFailed, setIspCheckFailed] = useState(false);
   useEffect(() => {
     let live = true;
-    Promise.resolve()
-      .then(() => ispInfoAPI.access())
-      .then((res) => {
-        if (!live) return;
-        const access = res?.data || {};
-        setIspAccess({ canRead: access.canRead === true, canEdit: access.canEdit === true });
-        if (typeof access.count === 'number') setIspCount(access.count);
-      })
-      .catch(() => { if (live) setIspAccess({ canRead: false, canEdit: false }); });
-    return () => { live = false; };
+    let timer = null;
+    let attempt = 0;
+    const ask = () => {
+      Promise.resolve()
+        .then(() => ispInfoAPI.access())
+        .then((res) => {
+          if (!live) return;
+          const access = res?.data || {};
+          setIspAccess({ canRead: access.canRead === true, canEdit: access.canEdit === true });
+          setIspCheckFailed(false);
+          if (typeof access.count === 'number') setIspCount(access.count);
+        })
+        .catch(() => {
+          if (!live) return;
+          setIspCheckFailed(true);
+          attempt += 1;
+          timer = window.setTimeout(ask, attempt === 1 ? 5000 : attempt === 2 ? 15000 : 30000);
+        });
+    };
+    ask();
+    return () => { live = false; if (timer) window.clearTimeout(timer); };
   }, []);
   const showIsp = wantsIsp && ispAccess?.canRead === true;
 
@@ -504,6 +518,11 @@ export default function OnCall() {
             </Link>
           )}
         </div>
+        {ispCheckFailed && !ispAccess && (
+          <p role="status" className="-mt-3 mb-4 text-xs text-muted-foreground" data-testid="isp-access-retry">
+            Couldn&apos;t check access to the Emergency ISP information. Retrying…
+          </p>
+        )}
         {ispAccess?.canRead && (
           <PageTabs tab={showIsp ? 'isp' : 'rotation'} onChange={changeTab} ispCount={ispCount} />
         )}
