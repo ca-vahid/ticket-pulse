@@ -111,7 +111,8 @@ function Warnings({ items, testId }) {
   );
 }
 
-function Choice({ name, options, value, onChange, disabled, label }) {
+// Also used by the Cross-training tab (QA 12-15 #2).
+export function Choice({ name, options, value, onChange, disabled, label }) {
   return (
     <div role="radiogroup" aria-label={label} className="flex flex-wrap items-center gap-3 text-sm">
       {options.map(([id, text]) => (
@@ -133,7 +134,7 @@ function Choice({ name, options, value, onChange, disabled, label }) {
 }
 
 /** Categories for one rule. A category another rule holds is shown, but cannot be ticked (no overlaps). */
-function CategoryPicker({ categories, selected, onChange, disabled, owners = new Map() }) {
+export function CategoryPicker({ categories, selected, onChange, disabled, owners = new Map() }) {
   const set = new Set(selected);
   const toggle = (id, on, subIds = []) => {
     const next = new Set(set);
