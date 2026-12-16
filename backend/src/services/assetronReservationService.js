@@ -46,7 +46,7 @@ export function assetLabel(a) {
 /** The asset fields we keep as a snapshot (Assetron's 15-field object). */
 function snapshot(a) {
   if (!a || typeof a !== 'object') return null;
-  const keep = ['id', 'assetTag', 'serialNumber', 'make', 'model', 'cpu', 'gpu', 'ram', 'storage', 'screenSize', 'touchScreen', 'status', 'condition', 'location', 'warrantyEndDate'];
+  const keep = ['id', 'assetTag', 'serialNumber', 'make', 'model', 'cpu', 'gpu', 'ram', 'storage', 'screenSize', 'touchScreen', 'status', 'condition', 'location', 'warrantyEndDate', 'keyboardLanguage', 'keyboardRaw'];
   return Object.fromEntries(keep.filter((k) => a[k] !== undefined).map((k) => [k, a[k]]));
 }
 

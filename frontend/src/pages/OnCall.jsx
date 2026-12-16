@@ -4,6 +4,8 @@ import { CalendarClock, CalendarDays, Download, Hand, List, PhoneCall, Settings2
 import AppHeader from '../components/AppHeader';
 import MobileTabBar from '../components/nav/MobileTabBar';
 import { urgentResponseAPI } from '../services/api';
+import { ispInfoAPI } from '../services/ispInfoApi';
+import IspInfoTab from '../components/onCall/isp/IspInfoTab';
 import { EmptyState } from '../components/knowledge/knowledgeUi';
 import { Button } from '../components/ui';
 import { COVER_CHANGED_EVENT, TakeCoverDialog, answerCoverRequest } from '../components/onCall/coverRequests';
@@ -27,6 +29,10 @@ import { buildIcs, hueMap, localDateOf, sameId } from '../utils/onCallSchedule';
  * everybody else looks it up.
  *
  *   /on-call?request=<id>   scrolls to that cover request and marks it
+ *   /on-call?tab=isp[&site=<slug>]   the Emergency ISP information tab (QA 12-15
+ *                           item 3) — only for the rotation, anyone with a cover
+ *                           on now or to come, and admins; everybody else sees
+ *                           the rotation alone
  *
  * "Now" is the server's clock carried forward, so the countdown and the line
  * on the strip do not depend on the viewer's own clock being right.
@@ -157,9 +163,88 @@ const HOW = [
   [Hand, 'Away on your week?', 'Tell your admin early. They set a cover or ask the rotation, and the first person to accept takes it. Nobody is skipped without agreeing.'],
 ];
 
+function PageTabs({ tab, onChange, ispCount }) {
+  const option = (id, label, extra = null) => (
+    <button
+      type="button"
+      role="tab"
+      id={`on-call-tab-${id}`}
+      aria-selected={tab === id}
+      aria-controls={`on-call-panel-${id}`}
+      onClick={() => onChange(id)}
+      className={`tp-focus-ring -mb-px inline-flex items-baseline gap-2 whitespace-nowrap border-b-2 px-0.5 pb-2.5 pt-1 text-sm font-medium transition-colors ${tab === id ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
+    >
+      {label}
+      {extra}
+    </button>
+  );
+  return (
+    <div role="tablist" aria-label="On-call" className="mb-6 flex gap-6 overflow-x-auto border-b border-border">
+      {option('rotation', 'Rotation')}
+      {option('isp', 'Emergency ISP information', ispCount ? <span className="text-xs font-normal tabular-nums text-muted-foreground">{ispCount} {ispCount === 1 ? 'site' : 'sites'}</span> : null)}
+    </div>
+  );
+}
+
 export default function OnCall() {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const wantedId = searchParams.get('request');
+  const wantsIsp = searchParams.get('tab') === 'isp';
+  const ispSlug = searchParams.get('site');
+  const [ispAccess, setIspAccess] = useState(null); // { canRead, canEdit, count } — null while asking
+  const [ispCount, setIspCount] = useState(null);
+
+  // The ISP tab is for the rotation, covers and admins only. A busy server (503) or a lost
+  // connection is not a "no": say so and ask again (30 s, 1 min, then every 2 min). Any other
+  // answer (401, 403, …) hides the tab quietly.
+  const [ispCheckFailed, setIspCheckFailed] = useState(false);
+  useEffect(() => {
+    let live = true;
+    let timer = null;
+    let attempt = 0;
+    const ask = () => {
+      Promise.resolve()
+        .then(() => ispInfoAPI.access())
+        .then((res) => {
+          if (!live) return;
+          const access = res?.data || {};
+          setIspAccess({ canRead: access.canRead === true, canEdit: access.canEdit === true });
+          setIspCheckFailed(false);
+          if (typeof access.count === 'number') setIspCount(access.count);
+        })
+        .catch((err) => {
+          if (!live) return;
+          const status = Number(err?.status) || 0;
+          if (status && status !== 503) {
+            setIspCheckFailed(false);
+            setIspAccess({ canRead: false, canEdit: false });
+            return;
+          }
+          setIspCheckFailed(true);
+          attempt += 1;
+          timer = window.setTimeout(ask, attempt === 1 ? 30000 : attempt === 2 ? 60000 : 120000);
+        });
+    };
+    ask();
+    return () => { live = false; if (timer) window.clearTimeout(timer); };
+  }, []);
+  const showIsp = wantsIsp && ispAccess?.canRead === true;
+
+  const changeTab = (next) => {
+    setSearchParams((prev) => {
+      const params = new URLSearchParams(prev);
+      if (next === 'isp') { params.set('tab', 'isp'); params.delete('request'); } else { params.delete('tab'); params.delete('site'); }
+      return params;
+    }, { replace: true });
+  };
+  const selectSite = useCallback((slug) => {
+    setSearchParams((prev) => {
+      const params = new URLSearchParams(prev);
+      params.set('tab', 'isp');
+      params.set('site', slug);
+      return params;
+    }, { replace: true });
+  }, [setSearchParams]);
   const [data, setData] = useState(null);
   const [requests, setRequests] = useState(null);
   const [error, setError] = useState(null);
@@ -430,16 +515,31 @@ export default function OnCall() {
             <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted-foreground">
               One person covers after-hours urgent tickets each week.
               {data ? ` Handover is ${handover}${timeZone ? ` (${timeZone.replace(/_/g, ' ')})` : ''}.` : ''}
+              {ispAccess?.canRead ? ' If an office loses internet, everything you need to call the provider is under Emergency ISP information.' : ''}
             </p>
           </div>
-          {data?.me?.canManage && hasRotation && (
+          {!showIsp && data?.me?.canManage && hasRotation && (
             <Link to="/settings#urgent-response" className="tp-focus-ring inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted">
               <Settings2 className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
               Change the rotation
             </Link>
           )}
         </div>
-        {body}
+        {ispCheckFailed && !ispAccess && (
+          <p role="status" className="-mt-3 mb-4 text-xs text-muted-foreground" data-testid="isp-access-retry">
+            Couldn&apos;t check access to the Emergency ISP information. Retrying…
+          </p>
+        )}
+        {ispAccess?.canRead && (
+          <PageTabs tab={showIsp ? 'isp' : 'rotation'} onChange={changeTab} ispCount={ispCount} />
+        )}
+        {showIsp ? (
+          <div role="tabpanel" id="on-call-panel-isp" aria-labelledby="on-call-tab-isp">
+            <IspInfoTab selectedSlug={ispSlug} onSelect={selectSite} onCount={setIspCount} />
+          </div>
+        ) : ispAccess?.canRead ? (
+          <div role="tabpanel" id="on-call-panel-rotation" aria-labelledby="on-call-tab-rotation">{body}</div>
+        ) : body}
       </main>
       <TakeCoverDialog
         request={confirming}

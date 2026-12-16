@@ -6,6 +6,7 @@ import settingsService from '../services/urgentResponse/settingsService.js';
 import onCallService from '../services/urgentResponse/onCallService.js';
 import workspaceCoordinatorService from '../services/workspaceCoordinatorService.js';
 import { URGENT_RESPONSE_MODES } from '../services/urgentResponse/rules.js';
+import ispInfoRoutes from './ispInfo.routes.js';
 
 /**
  * Urgent response (plans/URGENT_RESPONSE_PLAN.md). Mounted at
@@ -18,6 +19,7 @@ import { URGENT_RESPONSE_MODES } from '../services/urgentResponse/rules.js';
  *   GET  /on-call                         the schedule (weeks, days, faces, rotation order), who is on call now, me
  *   GET  /on-call/requests/mine           open cover requests waiting for my answer
  *   POST /on-call/requests/:id/respond    accept | decline (first accept wins)
+ *   /isp/*                                Emergency ISP information — its own gate (ispInfo.routes.js)
  *   everything else                       workspace admins (requireAdmin)
  *
  * GET /settings also carries `groupCoordinators`: the groups with their own
@@ -123,6 +125,10 @@ router.post('/on-call/requests/:id/respond', asyncHandler(async (req, res) => {
   if (!me) throw new ValidationError('Only technicians of this workspace can answer a cover request');
   res.json({ success: true, data: await onCallService.respond(idParam(req), me.id, answer, { workspaceId: req.workspaceId }) });
 }));
+
+// Emergency ISP information (QA 12-15 item 3): the On-call page's second tab.
+// Its own gate (the rotation and admins read, admins edit), so it sits above requireAdmin.
+router.use('/isp', ispInfoRoutes);
 
 // ---- workspace admins ------------------------------------------------------------
 

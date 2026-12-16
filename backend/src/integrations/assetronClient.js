@@ -21,6 +21,7 @@
  * `message` is a sentence Assetron says is safe to show an agent.
  */
 import logger from '../utils/logger.js';
+import { withKeyboardLanguage } from '../utils/assetronKeyboard.js';
 
 const TIMEOUT_MS = 10_000;
 const TOKEN_SKEW_MS = 5 * 60 * 1000;
@@ -143,7 +144,7 @@ const assetronClient = {
     query.pageSize = String(Math.min(100, Math.max(1, Number(pageSize) || 50)));
     if (sort) query.sort = String(sort);
     const { json } = await request('GET', '/assets', { query, retries: 2 });
-    return { items: Array.isArray(json.data) ? json.data : [], pagination: json.pagination || null };
+    return { items: (Array.isArray(json.data) ? json.data : []).map(withKeyboardLanguage), pagination: json.pagination || null };
   },
 
   /**
@@ -169,7 +170,7 @@ const assetronClient = {
 
   async getAsset(id) {
     const { json } = await request('GET', `/assets/${encodeURIComponent(id)}`, { retries: 2 });
-    return json.data || null;
+    return json.data ? withKeyboardLanguage(json.data) : null;
   },
 
   /** Retry-safe on Assetron's side: the same ticket.ref + assetId returns the same PENDING reservation. */

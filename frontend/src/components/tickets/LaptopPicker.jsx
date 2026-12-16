@@ -18,14 +18,21 @@ import { ticketsAPI } from '../../services/api';
  */
 const FACETS = [
   ['location', 'Office'], ['make', 'Make'], ['model', 'Model'], ['ram', 'RAM'], ['storage', 'Storage'],
-  ['cpu', 'CPU'], ['gpu', 'GPU'], ['screenSize', 'Screen'],
+  ['cpu', 'CPU'], ['gpu', 'GPU'], ['screenSize', 'Screen'], ['keyboardLanguage', 'Keyboard language'],
 ];
+// Keyboard language (QA 15 Dec 2026): French and English are always listed, even at 0,
+// so a French-keyboard laptop can be asked for before Assetron sends the field.
+const KEYBOARD_FIELD = 'keyboardLanguage';
+const KEYBOARD_ALWAYS = ['French', 'English'];
+const NOT_RECORDED = 'Not recorded';
+const valueOf = (d, f) => (f === KEYBOARD_FIELD ? (d.keyboardLanguage || NOT_RECORDED) : d[f]);
+const keyboardShort = (v) => (v === 'French' ? 'FR' : v === 'English' ? 'EN' : v);
 const SIZE_FIELDS = new Set(['ram', 'storage', 'screenSize']);
 const FACET_PREVIEW = 6;
 const PAGE_SIZES = [25, 50, 100];
 const COLUMNS = [
   ['model', 'Device'], ['cpu', 'CPU'], ['ram', 'RAM'], ['storage', 'Storage'], ['gpu', 'GPU'],
-  ['screenSize', 'Screen'], ['location', 'Office'], ['warrantyEndDate', 'Warranty'],
+  ['screenSize', 'Screen'], ['keyboardLanguage', 'Keyboard'], ['location', 'Office'], ['warrantyEndDate', 'Warranty'],
 ];
 
 export function assetTitle(a) {
@@ -187,22 +194,29 @@ export default function LaptopPicker({ recipient, onRecipient, value, onChange, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const hasKeyboardData = useMemo(() => devices.some((d) => d.keyboardLanguage), [devices]);
   const facets = useMemo(() => FACETS.map(([f, label]) => {
+    if (f === KEYBOARD_FIELD) {
+      const seen = new Set(devices.map((d) => d.keyboardLanguage).filter(Boolean));
+      const others = [...seen].filter((v) => !KEYBOARD_ALWAYS.includes(v)).sort((a, b) => String(a).localeCompare(String(b)));
+      const missing = hasKeyboardData && devices.some((d) => !d.keyboardLanguage);
+      return { f, label, values: [...KEYBOARD_ALWAYS, ...others, ...(missing ? [NOT_RECORDED] : [])] };
+    }
     const values = [...new Set(devices.map((d) => d[f]).filter((v) => v !== null && v !== undefined && v !== ''))];
     values.sort(SIZE_FIELDS.has(f) ? (a, b) => sizeValue(a) - sizeValue(b) : (a, b) => String(a).localeCompare(String(b)));
     return { f, label, values };
-  }).filter((x) => x.values.length > 0), [devices]);
+  }).filter((x) => x.values.length > 0), [devices, hasKeyboardData]);
   const touchAvailable = useMemo(() => devices.some((d) => d.touchScreen === true) && devices.some((d) => d.touchScreen === false), [devices]);
 
   const matches = (d, skip = null) => {
     for (const [f] of FACETS) {
       if (f === skip) continue;
       const s = sel[f];
-      if (s && s.length && !s.includes(d[f])) return false;
+      if (s && s.length && !s.includes(valueOf(d, f))) return false;
     }
     if (touch !== null && d.touchScreen !== touch) return false;
     if (q.trim()) {
-      const hay = [d.make, d.model, d.serialNumber, d.assetTag, d.cpu, d.gpu, d.ram, d.storage, d.location].filter(Boolean).join(' ').toLowerCase();
+      const hay = [d.make, d.model, d.serialNumber, d.assetTag, d.cpu, d.gpu, d.ram, d.storage, d.location, d.keyboardLanguage, d.keyboardRaw].filter(Boolean).join(' ').toLowerCase();
       if (!q.trim().toLowerCase().split(/ +/).every((w) => hay.includes(w))) return false;
     }
     return true;
@@ -328,7 +342,7 @@ export default function LaptopPicker({ recipient, onRecipient, value, onChange, 
                         <div className="pb-2">
                           {shown.map((v) => {
                             const on = (sel[f] || []).includes(v);
-                            const c = pool.filter((d) => matches(d, f) && d[f] === v).length;
+                            const c = pool.filter((d) => matches(d, f) && valueOf(d, f) === v).length;
                             return (
                               <label key={String(v)} className={`flex cursor-pointer items-center gap-2 rounded px-1 py-0.5 text-xs transition-colors hover:bg-muted/60 ${c === 0 && !on ? 'opacity-45' : ''}`}>
                                 <input type="checkbox" checked={on} onChange={() => toggle(f, v)} tabIndex={isOpen ? 0 : -1} className="tp-focus-ring h-3.5 w-3.5 rounded border-input text-blue-600 dark:text-blue-300" />
@@ -337,6 +351,9 @@ export default function LaptopPicker({ recipient, onRecipient, value, onChange, 
                               </label>
                             );
                           })}
+                          {f === KEYBOARD_FIELD && !hasKeyboardData && (
+                            <p className="px-1 pt-1 text-[11px] text-muted-foreground" data-testid="keyboard-note">Assetron doesn’t send keyboard language yet</p>
+                          )}
                           {values.length > FACET_PREVIEW && (
                             <button type="button" onClick={() => setExpanded((x) => ({ ...x, [f]: !x[f] }))} tabIndex={isOpen ? 0 : -1} className="tp-focus-ring mt-0.5 px-1 text-[11px] font-medium text-primary hover:underline">
                               {expanded[f] ? 'Show fewer' : `Show all ${values.length}`}
@@ -360,7 +377,7 @@ export default function LaptopPicker({ recipient, onRecipient, value, onChange, 
                       <thead className="sticky top-0 z-[1] bg-muted text-left text-[11px] text-muted-foreground">
                         <tr>
                           <th className="w-8 px-2 py-2"><span className="sr-only">Chosen</span></th>
-                          {COLUMNS.map(([k, t]) => {
+                          {COLUMNS.filter(([k]) => k !== KEYBOARD_FIELD || hasKeyboardData).map(([k, t]) => {
                             const on = sort.key === k;
                             const Icon = on ? (sort.dir > 0 ? ArrowUp : ArrowDown) : ArrowUpDown;
                             return (
@@ -389,6 +406,12 @@ export default function LaptopPicker({ recipient, onRecipient, value, onChange, 
                               <td className="whitespace-nowrap px-2 py-1.5 tabular-nums text-foreground/85">{a.storage || '—'}</td>
                               <td className="px-2 py-1.5 text-foreground/85">{a.gpu || '—'}</td>
                               <td className="whitespace-nowrap px-2 py-1.5 text-foreground/85">{a.screenSize || '—'}{a.touchScreen ? ' · touch' : ''}</td>
+                              {hasKeyboardData && <td className="whitespace-nowrap px-2 py-1.5 text-foreground/85" title={a.keyboardRaw || undefined}>
+                                {a.keyboardLanguage ? <>
+                                  <span className="block font-medium">{keyboardShort(a.keyboardLanguage)}</span>
+                                  {a.keyboardRaw && a.keyboardRaw !== a.keyboardLanguage ? <span className="block text-muted-foreground">{a.keyboardRaw}</span> : null}
+                                </> : '—'}
+                              </td>}
                               <td className="whitespace-nowrap px-2 py-1.5 text-foreground/85">{a.location || '—'}</td>
                               <td className="whitespace-nowrap px-2 py-1.5 tabular-nums text-muted-foreground" title={a.warrantyEndDate || undefined}>{warrantyLabel(a.warrantyEndDate)}</td>
                             </tr>

@@ -16,6 +16,7 @@ import HandBacksTab from '../components/assignment/HandBacksTab';
 import SpreadTab from '../components/assignment/SpreadTab';
 import SharesTab from '../components/assignment/SharesTab';
 import LevelMatchTab from '../components/assignment/LevelMatchTab';
+import CrossTrainingTab from '../components/assignment/CrossTrainingTab';
 import PriorityRaisesTab from '../components/assignment/PriorityRaisesTab';
 import RunEscalationLine from '../components/assignment/RunEscalationLine';
 import SettledBacklogButton from '../components/assignment/SettledBacklogButton';
@@ -33,7 +34,7 @@ import {
   Play, Search, Mail, Zap, FileText, Trash2, XCircle, RotateCcw, Brain,
   ArrowUpDown, ArrowUp, ArrowDown, Filter, Save, Check,
   ShieldCheck, Users, Bot, Sparkles, Clock, X, CalendarDays,
-  MessageSquare, Copy, KeyRound, Webhook, Eye, PieChart, Gauge,
+  MessageSquare, Copy, KeyRound, Webhook, Eye, PieChart, Gauge, GraduationCap,
 } from 'lucide-react';
 
 const ALL_TABS = [
@@ -46,6 +47,8 @@ const ALL_TABS = [
   { id: 'shares', label: 'Shares', icon: PieChart, minRole: 'reviewer' },
   // 26 Oct 2026: the AI judges the level a request needs; lightest day among the qualified wins.
   { id: 'level-match', label: 'Level match', icon: Gauge, minRole: 'reviewer' },
+  // QA 12-15 #2: routine tickets in a category someone is learning go to a learner now and then.
+  { id: 'cross-training', label: 'Cross-training', icon: GraduationCap, minRole: 'reviewer' },
   // QA 11-23 #2: tickets the AI rated Medium or Low that the requester raised.
   { id: 'priority-raises', label: 'Raised by requester', icon: ArrowUp, minRole: 'reviewer' },
   { id: 'daily-review', label: 'Improvements', icon: Sparkles, minRole: 'admin' },
@@ -4409,6 +4412,8 @@ const AI_OPERATION_OPTIONS = [
   { value: 'mail_triage', label: 'Mail Triage' },
   // Ticket page -> composer -> AI: rewrites of the agent's own draft text (12 Nov 2026).
   { value: 'composer_assist', label: 'Composer Writing Help' },
+  // Assignment Review -> Cross-training: the level a request needs, asked on its own (QA 12-15 #2).
+  { value: 'cross_training_level', label: 'Cross-training Level' },
 ];
 
 export function AiProviderSettingsPanel({ onAssignmentModelChange }) {
@@ -5173,6 +5178,7 @@ export default function AssignmentReview() {
             {activeTab === 'spread' && <SpreadTab workspaceTimezone={workspaceTimezone} />}
             {activeTab === 'shares' && <SharesTab workspaceTimezone={workspaceTimezone} />}
             {activeTab === 'level-match' && <LevelMatchTab workspaceTimezone={workspaceTimezone} />}
+            {activeTab === 'cross-training' && <CrossTrainingTab workspaceTimezone={workspaceTimezone} />}
             {activeTab === 'priority-raises' && <PriorityRaisesTab />}
             {activeTab === 'daily-review' && <DailyReviewManager workspaceTimezone={workspaceTimezone} />}
             {activeTab === 'competencies' && <CompetencyManager deepRunId={competencyRunId} deepAnalyzeTechId={analyzeTechId} workspaceTimezone={workspaceTimezone} />}

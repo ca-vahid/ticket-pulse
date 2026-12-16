@@ -2705,6 +2705,13 @@ export const assignmentSharesAPI = {
   saveSettings: (settings) => api.put('/assignment-shares/settings', settings),
 };
 
+// Cross-training (QA 12-15 item 2): Assignment Review → Cross-training.
+export const assignmentCrossTrainingAPI = {
+  get: (days = 14, weeks = 8) => api.get('/assignment-cross-training', { params: { days, weeks } }),
+  // { rule } adds (no id) or changes a rule; { removeRuleId } removes one. expectedUpdatedAt = what the page loaded.
+  saveSettings: (body) => api.put('/assignment-cross-training/settings', body),
+};
+
 // Ticket grouping (plans/TICKET_GROUPING_PLAN.md): the Grouped view of Tickets.
 export const ticketGroupingAPI = {
   get: (days = 14) => api.get('/ticket-grouping', { params: { days } }),

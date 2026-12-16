@@ -44,6 +44,7 @@ import ticketGroupingRoutes from './ticketGrouping.routes.js';
 import assignmentSpreadRoutes from './assignmentSpread.routes.js';
 import assignmentLevelMatchRoutes from './assignmentLevelMatch.routes.js';
 import assignmentSharesRoutes from './assignmentShares.routes.js';
+import assignmentCrossTrainingRoutes from './assignmentCrossTraining.routes.js'; // QA 12-15 #2
 import assignmentPriorityRaisesRoutes from './assignmentPriorityRaises.routes.js'; // QA 11-23
 import invoiceMatchRoutes from './invoiceMatch.routes.js';
 import { requireWorkspace } from '../middleware/workspace.js';
@@ -152,6 +153,7 @@ router.use('/ticket-grouping', requireWorkspace, ticketGroupingRoutes);
 router.use('/assignment-spread', requireWorkspace, assignmentSpreadRoutes);
 router.use('/assignment-level-match', requireWorkspace, assignmentLevelMatchRoutes);
 router.use('/assignment-shares', requireWorkspace, assignmentSharesRoutes);
+router.use('/assignment-cross-training', requireWorkspace, assignmentCrossTrainingRoutes);
 // Dashboard view grant (QA 11-19 item 2): an admin may let a single agent open
 // the Dashboard read-only (Settings → Members → "Can see the Dashboard"). A
 // listed agent often has no workspace_access row, so the Dashboard mounts

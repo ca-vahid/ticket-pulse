@@ -5037,6 +5037,59 @@ model HrLifecycleEvent {
 }
 
 // ---------------------------------------------------------------------------
+// Emergency ISP information (QA 12-15 item 3): one row per office site, shown on
+// the On-call page to the rotation and admins. `sections` keeps the imported
+// Confluence page verbatim (sections -> blocks of fields / tables / lists /
+// text) with every credential removed before it is written (ispSecrets.js).
+// No relations on purpose (ids only), like Urgent response below; the FK to
+// workspaces lives in the migration (20261215120000_isp_sites).
+model IspSite {
+  id             Int       @id @default(autoincrement())
+  workspaceId    Int       @map("workspace_id")
+  slug           String    @db.VarChar(120)
+  name           String    @db.VarChar(200)
+  heading        String?   @db.VarChar(200)
+  region         String?   @db.VarChar(40)
+  country        String?   @db.VarChar(80)
+  siteGroup      String    @default("other") @map("site_group") @db.VarChar(20) // canada | international | other
+  sortOrder      Int       @default(0) @map("sort_order")
+  sections       Json      @default("[]")
+  pageInfo       Json?     @map("page_info")
+  owner          String?   @db.VarChar(200)
+  lastVerifiedAt DateTime? @map("last_verified_at") @db.Timestamptz(6)
+  lastVerifiedBy String?   @map("last_verified_by") @db.VarChar(255)
+  nextReviewAt   DateTime? @map("next_review_at") @db.Date
+  sourceHash     String?   @map("source_hash") @db.VarChar(64)
+  importedAt     DateTime? @map("imported_at") @db.Timestamptz(6)
+  importedBy     String?   @map("imported_by") @db.VarChar(255)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedBy      String?   @map("updated_by") @db.VarChar(255)
+
+  @@unique([workspaceId, slug], map: "isp_sites_workspace_id_slug_key")
+  @@index([workspaceId, sortOrder], map: "idx_isp_sites_ws_order")
+  @@map("isp_sites")
+}
+
+/// Who changed an ISP site and when: import | edit | verify | details. before/after are redacted copies.
+model IspSiteChange {
+  id           Int      @id @default(autoincrement())
+  siteId       Int      @map("site_id")
+  workspaceId  Int      @map("workspace_id")
+  action       String   @db.VarChar(20)
+  sectionId    String?  @map("section_id") @db.VarChar(40)
+  sectionTitle String?  @map("section_title") @db.VarChar(200)
+  actorEmail   String?  @map("actor_email") @db.VarChar(255)
+  actorName    String?  @map("actor_name") @db.VarChar(255)
+  before       Json?
+  after        Json?
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([siteId, createdAt], map: "idx_isp_site_changes_site")
+  @@index([workspaceId, createdAt], map: "idx_isp_site_changes_ws")
+  @@map("isp_site_changes")
+}
+
 // Urgent response (plans/URGENT_RESPONSE_PLAN.md, QA 10-09 #5): an Urgent
 // ticket always has an owner who is at work, and somebody touches it within
 // N minutes. Mode off | observe (Shadow) | live per workspace, default off.

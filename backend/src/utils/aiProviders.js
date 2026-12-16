@@ -60,6 +60,11 @@ export const AI_OPERATIONS = [
   // rewrite at a time (tidy, shorter, tone, translate, notes to reply). Economy
   // tier, its own cost line, per-person rate limit in composerAssistService.
   'composer_assist',
+  // Cross-training (QA 12-15 #2): one short "what level does this request
+  // need?" question when a ticket reached a covered category during its run.
+  // Its own label so a failure never marks the assignment pipeline's provider
+  // unhealthy; the model follows the assignment model when the row is created.
+  'cross_training_level',
 ];
 
 // Sonnet 5.5 (released 28 Sep 2026: same $2/$10 price as Sonnet 5, >30%
