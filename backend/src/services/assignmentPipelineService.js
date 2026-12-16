@@ -70,6 +70,23 @@ const LEVEL_NEEDED_SECTION = [
   '',
   'This overrides the "higher proficiency wins" rule above for this request: score people who meet the needed level on their fit (location, presence, history, workload), NOT on how far above the level they are. Two people who both meet the level should get about the same score unless something other than their level separates them. Someone below the needed level should score clearly lower.',
 ].join('\n');
+// Cross-training (QA 12-15 item 2): appended instead when the workspace has a
+// cross-training rule on but Level match off. It asks for the level ONLY —
+// the AI ranks and scores exactly as without it (services/assignmentCrossTraining).
+const CROSS_TRAINING_LEVEL_SECTION = [
+  '',
+  '',
+  '## Level Needed For This Request',
+  'Judge the LOWEST skill level this specific request needs and submit it as `requiredLevel` (basic, intermediate, advanced or expert) with a one-line `requiredLevelReason`. Always include both when you recommend anyone.',
+  '',
+  'Judge the request itself, not its category. Most categories hold both routine and hard requests; a routine request in a specialist category is still basic.',
+  '- basic: routine and well-understood — a standard request handled the usual way, with no judgement call and nothing unusual about it.',
+  '- intermediate: some diagnosis or judgement needed for one person, account or item; a standard task with a few unknowns.',
+  '- advanced: unclear cause, several systems, people or accounts affected, an exception to the usual process, or risk to data or money.',
+  '- expert: specialist depth — design, a failure or dispute with no known fix, a sensitive or business-critical matter.',
+  '',
+  'Ticket Pulse uses this level only to decide whether the request is routine enough for someone who is still learning this category. When you are unsure between two levels, choose the higher one. It does not change how you rank or score people: recommend and score exactly as you otherwise would.',
+].join('\n');
 
 function sanitizeJsonValue(value) {
   if (typeof value === 'bigint') return value.toString();
@@ -1093,6 +1110,12 @@ class AssignmentPipelineService {
       const levelMatchActive = await import('./assignmentLevelMatch/levelMatchService.js')
         .then(({ default: s }) => s.isActive(workspaceId)).catch(() => false);
       if (levelMatchActive) systemPrompt += LEVEL_NEEDED_SECTION;
+      else {
+        // Cross-training needs the judged level too (QA 12-15 item 2); off = not asked.
+        const crossTrainingActive = await import('./assignmentCrossTraining/crossTrainingService.js')
+          .then(({ default: s }) => s.isActive(workspaceId)).catch(() => false);
+        if (crossTrainingActive) systemPrompt += CROSS_TRAINING_LEVEL_SECTION;
+      }
     }
     if (triggerSource === 'classification_only') {
       systemPrompt += '\n\n## Classification-only Mode\nThis ticket is already assigned or self-picked. Ticket Pulse must classify it, but must not change its assignee, close it, or add an assignment note. Focus on selecting the best existing internal top-level category/subcategory, priority, and FreshService ticket type. Use get_ticket_details and get_ticket_categories first; use similar-ticket search only if needed. Still call submit_recommendation so the selected category/subcategory, assessed priority, and ticket type are saved. If the schema requires recommendations, keep them aligned with the current assignee context; the system will ignore assignment recommendations and will only sync Ticket Pulse category fields plus allowed priority/type fields.';
@@ -1893,7 +1916,8 @@ class AssignmentPipelineService {
           logger.warn('Pipeline: ticket shares failed - assignment unchanged', { runId, ticketId, error: shareError.message });
         }
       }
-      const shareRuleAssigned = Boolean(shareRule?.applied && decision === 'auto_assigned' && shareRule.techId && assignTechId === shareRule.techId);
+      // `let`: cross-training (below) may give a share-rule ticket to a learner.
+      let shareRuleAssigned = Boolean(shareRule?.applied && decision === 'auto_assigned' && shareRule.techId && assignTechId === shareRule.techId);
 
       // Follow-up routing (QA 11-23 item 4, `followup_routing_ws<N>`): keep a
       // same-day repeat with whoever holds the first ticket. Shadow records
@@ -1929,6 +1953,78 @@ class AssignmentPipelineService {
       }
       const followUpAssigned = Boolean(followUp?.applied && decision === 'auto_assigned' && followUp.techId && assignTechId === followUp.techId);
 
+      // Cross-training (QA 12-15 item 2, services/assignmentCrossTraining): in
+      // a category someone is learning, a routine ticket (the AI judged it
+      // basic, or intermediate where the rule allows) goes to a learner now and
+      // then; advanced and expert never do, nor Urgent or High. It may take the
+      // ticket from the share rule — that pick is released so the shares stay
+      // fair — but never from the urgent rule, an escalation or a same-day
+      // follow-up (those only leave a record). Shadow records only. No rule
+      // covering the ticket = null: nothing recorded, nothing changed.
+      let crossTraining = null;
+      let crossTrainingAssigned = false;
+      if (recommendation && !isNoise && !groupObserved && topRec?.techId && ['auto_assigned', 'pending_review'].includes(decision)) {
+        const sharePicked = Boolean(shareRule?.applied && shareRule.techId);
+        const ctPickId = decision === 'auto_assigned' ? (assignTechId || topRec.techId) : (sharePicked ? shareRule.techId : topRec.techId);
+        let ctPickSource = 'ai';
+        if (followUpAssigned) ctPickSource = 'follow_up';
+        else if (urgentGuardRedirected) ctPickSource = 'urgent';
+        else if (sharePicked && ctPickId === shareRule.techId) ctPickSource = 'share';
+        const ctPickName = ctPickSource === 'share' ? (shareRule.techName || null)
+          : ctPickSource === 'follow_up' ? (followUp?.record?.to?.techName || null)
+            : ctPickSource === 'urgent' ? (urgentGuard?.techName || null)
+              : (topRec.techName || null);
+        let lockedBy = null;
+        if (urgentGuardHeld || urgentGuardRedirected) lockedBy = 'urgent response rule';
+        else if (escalationGuard) lockedBy = 'escalation rule';
+        else if (followUpAssigned) lockedBy = 'same-day follow-up rule';
+        const before = { assignTechId, recommendations: recommendation.recommendations, share: recommendation.share, shareRuleAssigned };
+        try {
+          const { default: crossTrainingService } = await import('./assignmentCrossTraining/crossTrainingService.js');
+          crossTraining = await crossTrainingService.guard({
+            workspaceId, ticketId, runId, decision, recommendation,
+            pick: { techId: ctPickId, techName: ctPickName, source: ctPickSource },
+            aiPick: { techId: topRec.techId, techName: topRec.techName || null },
+            lockedBy,
+            dryRun: assignmentConfig?.dryRunMode ?? true,
+          });
+          if (crossTraining?.record) recommendation.crossTraining = crossTraining.record;
+          if (crossTraining?.applied && crossTraining.techId) {
+            if (decision === 'auto_assigned') {
+              assignTechId = crossTraining.techId;
+              crossTrainingAssigned = true;
+            } else if (Array.isArray(crossTraining.recommendations)) {
+              recommendation.recommendations = crossTraining.recommendations;
+            }
+            // The share rule's pick gives way: not held by them, not counted for them.
+            if (sharePicked && Number(shareRule.techId) !== Number(crossTraining.techId)) {
+              if (recommendation.share) recommendation.share = { ...recommendation.share, applied: false, yieldedTo: 'cross_training' };
+              shareRuleAssigned = false;
+              await import('./assignmentShares/sharesService.js')
+                .then(({ default: shares }) => shares.release?.(workspaceId, ticketId))
+                .catch(() => {});
+            }
+          }
+          if (crossTraining?.step) {
+            stepCounter++;
+            await assignmentRepository.createPipelineStep({ ...crossTraining.step, pipelineRunId: runId, stepNumber: stepCounter }).catch((stepError) => {
+              logger.warn('Pipeline: failed to record cross_training step', { runId, error: stepError.message });
+            });
+            emit({ type: 'cross_training', applied: crossTraining.applied === true, message: crossTraining.record?.sentence || null });
+          }
+        } catch (crossTrainingError) {
+          crossTraining = null;
+          crossTrainingAssigned = false;
+          shareRuleAssigned = before.shareRuleAssigned;
+          assignTechId = before.assignTechId;
+          recommendation.recommendations = before.recommendations;
+          if (before.share === undefined) delete recommendation.share;
+          else recommendation.share = before.share;
+          delete recommendation.crossTraining;
+          logger.warn('Pipeline: cross-training failed - assignment unchanged', { runId, ticketId, error: crossTrainingError.message });
+        }
+      }
+
       // Level match (26 Oct 2026, services/assignmentLevelMatch): among the
       // people the AI listed who meet the level THIS request needs, extra
       // skill gives no edge — the lightest load today wins. Shadow records
@@ -1941,7 +2037,7 @@ class AssignmentPipelineService {
           const { default: levelMatchService } = await import('./assignmentLevelMatch/levelMatchService.js');
           levelMatch = await levelMatchService.guard({
             workspaceId, ticketId, runId, techId: levelPickId, decision, recommendation,
-            locked: urgentGuardRedirected || shareRuleAssigned || escalationLocked || followUpAssigned,
+            locked: urgentGuardRedirected || shareRuleAssigned || escalationLocked || followUpAssigned || crossTrainingAssigned,
             dryRun: assignmentConfig?.dryRunMode ?? true,
           });
           if (levelMatch?.record) recommendation.levelMatch = levelMatch.record;
@@ -1973,7 +2069,7 @@ class AssignmentPipelineService {
           timezoneFit = await timezoneFitService.guard({
             workspaceId, ticketId, runId, techId: timezonePickId, decision, recommendation,
             siteBound: siteBoundRouting,
-            locked: urgentGuardRedirected || shareRuleAssigned || escalationLocked || followUpAssigned || levelMatch?.applied === true,
+            locked: urgentGuardRedirected || shareRuleAssigned || escalationLocked || followUpAssigned || crossTrainingAssigned || levelMatch?.applied === true,
             dryRun: assignmentConfig?.dryRunMode ?? true,
           });
           if (timezoneFit?.record) recommendation.timezoneFit = timezoneFit.record;
@@ -2002,14 +2098,16 @@ class AssignmentPipelineService {
           const { default: assignmentSpreadService } = await import('./assignmentSpread/spreadService.js');
           spreadGuard = await assignmentSpreadService.guardAutoAssignment({
             workspaceId, ticketId, runId, techId: assignTechId, recommendation, reboundFrom,
-            techName: shareRuleAssigned ? (shareRule.techName || null)
-              : followUpAssigned ? (followUp.record?.to?.techName || null)
-                : timezoneFit?.applied ? (timezoneFit.record?.to?.techName || null)
-                  : levelMatch?.applied ? (levelMatch.record?.to?.techName || null)
-                    : assignTechId === topRec.techId ? (topRec.techName || null) : (urgentGuard?.techName || null),
+            techName: crossTrainingAssigned ? (crossTraining.techName || null)
+              : shareRuleAssigned ? (shareRule.techName || null)
+                : followUpAssigned ? (followUp.record?.to?.techName || null)
+                  : timezoneFit?.applied ? (timezoneFit.record?.to?.techName || null)
+                    : levelMatch?.applied ? (levelMatch.record?.to?.techName || null)
+                      : assignTechId === topRec.techId ? (topRec.techName || null) : (urgentGuard?.techName || null),
             // Either/or: a ticket the share rule gave out is counted by Spread, never moved by its cap.
-            // Same for a same-day follow-up kept with the first ticket's owner (QA 11-23).
-            locked: urgentGuardRedirected || shareRuleAssigned || escalationLocked || followUpAssigned,
+            // Same for a same-day follow-up kept with the first ticket's owner (QA 11-23),
+            // and a training ticket given to a learner (QA 12-15 #2).
+            locked: urgentGuardRedirected || shareRuleAssigned || escalationLocked || followUpAssigned || crossTrainingAssigned,
             dryRun: assignmentConfig?.dryRunMode ?? true,
           });
           if (spreadGuard?.techId && spreadGuard.moved) assignTechId = spreadGuard.techId;
@@ -2028,6 +2126,7 @@ class AssignmentPipelineService {
         urgentGuardRedirected ? urgentGuard.sentence : null,
         shareRuleAssigned ? shareRule.sentence : null,
         followUpAssigned ? followUp.sentence : null,
+        crossTrainingAssigned ? crossTraining.sentence : null,
         levelMatch?.applied ? levelMatch.sentence : null,
         timezoneFit?.applied ? timezoneFit.sentence : null,
         spreadGuard?.sentence || null,

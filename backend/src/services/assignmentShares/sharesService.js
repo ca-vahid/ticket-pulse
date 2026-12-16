@@ -189,6 +189,23 @@ class AssignmentSharesService {
     this._ledger.set(ws, list);
   }
 
+  /**
+   * Cross-training (QA 12-15 item 2) gave this ticket to a learner instead of
+   * the share rule's pick: forget the pick noted a moment ago, so it is not
+   * counted as held by that person. From then on the ticket counts like any
+   * other: held by a learner who is not on the rule, it sits outside the split
+   * and earns nobody a share; held by a learner who is on it, it is theirs.
+   */
+  release(workspaceId, ticketId) {
+    const ws = Number(workspaceId);
+    const id = Number(ticketId);
+    const list = this._ledger.get(ws);
+    if (!list) return false;
+    const next = list.filter((e) => e.ticketId !== id);
+    this._ledger.set(ws, next);
+    return next.length !== list.length;
+  }
+
   async _withLock(workspaceId, fn) {
     const ws = Number(workspaceId);
     const previous = this._locks.get(ws) || Promise.resolve();
