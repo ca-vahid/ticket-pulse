@@ -1,5 +1,5 @@
-import { useMemo } from 'react';
-import { CheckCircle2, ExternalLink, History, Lock, Pencil, Phone, UserRound } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, CheckCircle2, Copy, ExternalLink, History, Lock, Pencil, Phone, UserRound } from 'lucide-react';
 import { Button } from '../../ui';
 import { IspBlock, IspValue, VaultMark } from './IspBlocks';
 import { PHONE_FIELD_RE, formatIspDate, quickLook } from '../../../utils/ispFormat';
@@ -28,6 +28,45 @@ function supportHasMore(data) {
   return /[\p{L}\p{N}]/u.test(rest);
 }
 
+/** Copies a support number as written; falls back to a hidden textarea when the clipboard API is missing or refused. */
+function CopyNumberButton({ number }) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef(null);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const copy = async () => {
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(number);
+      ok = true;
+    } catch {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = number;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch { ok = false; }
+    }
+    if (ok) {
+      setCopied(true);
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => setCopied(false), 1500);
+    }
+  };
+  return (
+    <>
+      <Button type="button" variant="outline" size="icon" className="tp-focus-ring shrink-0" onClick={copy} aria-label={`Copy ${number}`} title="Copy number">
+        {copied ? <Check aria-hidden="true" className="text-emerald-600 dark:text-emerald-400" /> : <Copy aria-hidden="true" />}
+      </Button>
+      <span className="sr-only" aria-live="polite">{copied ? 'Copied' : ''}</span>
+    </>
+  );
+}
+
 function ProviderCard({ label, data, primary }) {
   const empty = !data.provider && !data.supportText && !data.circuit;
   return (
@@ -40,12 +79,15 @@ function ProviderCard({ label, data, primary }) {
           <p className="mt-1.5 break-words text-lg font-semibold leading-snug text-foreground">{data.provider || 'Provider not named'}</p>
           {data.circuit && <p className="mt-0.5 break-words font-mono text-xs text-muted-foreground">{data.circuit}</p>}
           {data.phoneHref ? (
-            <Button asChild variant={primary ? 'default' : 'outline'} className="mt-3 w-full">
-              <a href={data.phoneHref} aria-label={`Call ${data.provider || label} support: ${data.phone}`}>
-                <Phone aria-hidden="true" />
-                <span className="truncate">Call support · {data.phone}</span>
-              </a>
-            </Button>
+            <div className="mt-3 flex items-center gap-2">
+              <Button asChild variant={primary ? 'default' : 'outline'} className="min-w-0 flex-1">
+                <a href={data.phoneHref} aria-label={`Call ${data.provider || label} support: ${data.phone}`}>
+                  <Phone aria-hidden="true" />
+                  <span className="truncate">Call support · {data.phone}</span>
+                </a>
+              </Button>
+              <CopyNumberButton number={data.phone} />
+            </div>
           ) : (
             <p className="mt-3 text-sm text-muted-foreground">No support number on the sheet.</p>
           )}

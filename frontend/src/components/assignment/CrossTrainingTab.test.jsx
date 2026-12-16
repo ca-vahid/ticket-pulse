@@ -92,6 +92,12 @@ describe('CrossTrainingTab', () => {
     expect(within(row).getByLabelText('Week of 7 Dec: 1 received, 1 closed')).toBeInTheDocument();
   });
 
+  test('progress: a caption under the week headers says what the week cells count', async () => {
+    mount();
+    await screen.findByTestId('ct-learner-r1-11');
+    expect(screen.getByText('received / closed', { selector: 'td' })).toBeInTheDocument();
+  });
+
   test('the editor: add a learner with no skill, every routine ticket, Live — saved as a rule, not JSON', async () => {
     mount();
     await screen.findByTestId('ct-editor');

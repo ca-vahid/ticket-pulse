@@ -596,7 +596,7 @@ function Progress({ progress, workspaceTimezone }) {
           <div className="overflow-x-auto">
             <table className="w-full min-w-[760px] text-xs">
               <thead>
-                <tr className="border-b border-border text-left text-muted-foreground">
+                <tr className="text-left text-muted-foreground">
                   <th className="py-1 pr-3 font-medium">Learner</th>
                   <th className="py-1 pr-3 font-medium">Skill now</th>
                   <th className="py-1 pr-3 text-right font-medium">Received</th>
@@ -605,6 +605,11 @@ function Progress({ progress, workspaceTimezone }) {
                     <th key={w} className="py-1 pr-2 text-right font-medium tabular-nums" title={`Week of ${shortDate(w)}: received / closed`}>{shortDate(w)}</th>
                   ))}
                   <th className="py-1 font-medium">Status</th>
+                </tr>
+                <tr className="border-b border-border text-muted-foreground">
+                  <td colSpan={4} />
+                  <td colSpan={weeks.length} className="pb-1 pr-2 text-right text-xs font-normal text-muted-foreground">received / closed</td>
+                  <td />
                 </tr>
               </thead>
               <tbody>
