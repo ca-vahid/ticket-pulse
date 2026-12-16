@@ -15,7 +15,7 @@ import {
 } from './lib.mjs';
 import { csvCell } from '../../src/utils/csv.js';
 
-const UNDO =process.argv.includes('--undo');
+const UNDO = process.argv.includes('--undo');
 const CONCURRENCY = 8;
 const MODEL = 'claude-haiku-4-5-20251001';
 const { default: prisma } = await import('../../src/services/prisma.js');

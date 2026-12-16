@@ -1,4 +1,4 @@
-import { Liquid, Value } from 'liquidjs';
+import { CaptureTag, Liquid, Value } from 'liquidjs';
 import jsonLogic from 'json-logic-js';
 import sanitizeHtml from 'sanitize-html';
 import { createHash, randomUUID } from 'node:crypto';
@@ -7,7 +7,9 @@ import { ticketDisplayRef } from '../utils/ticketOrigin.js';
 import { handOverClearedOnReopen } from '../utils/handOverMarker.js';
 import logger from '../utils/logger.js';
 import { decodeEntities } from '../utils/htmlText.js';
-import { escapeHtmlValue, isHtmlVariable, prepareHtmlTemplate, variablePath } from '../utils/workflowTemplateEscaping.js';
+import {
+  SafeHtml, escapeHtmlValue, htmlOutputMode, jsonEscapeTemplate, prepareHtmlTemplate, textToHtmlFilter,
+} from '../utils/workflowTemplateEscaping.js';
 import { looksLikeRealHtml } from '../utils/htmlContent.js';
 import providerGateway from './aiProviders/providerGateway.js';
 import { processDelivery } from './notificationDeliveryService.js';
@@ -84,15 +86,28 @@ import { refPositionFor, ticketMailSubject } from './mailSubjectService.js';
 
 // QA 11-02 #2: a timestamp printed into text people read ({{ ticket.createdAt }})
 // comes out as "Wed 28 Oct 2026, 12:34 PM PT" on the workspace clock.
-// `| local_time: "America/Edmonton"` picks another zone; `| raw` keeps ISO.
+// `| local_time: "America/Edmonton"` picks another zone; `| machine` keeps ISO
+// (`| raw` does too, except on text from outside BGC in an HTML body).
 // Only the printed output changes - the run scope keeps ISO values.
 function workspaceZone(context) {
   return context?.get?.(['workspace', 'timezone']) || DEFAULT_ZONE;
+}
+// `| machine`: a timestamp in its ISO 8601 form, never reformatted for people.
+class MachineValue {
+  constructor(text) { this.text = String(text); }
+
+  toString() { return this.text; }
+}
+function machineFilter(value) {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) return new MachineValue(value.toISOString());
+  if (isIsoTimestamp(value)) return new MachineValue(String(value).trim());
+  return value;
 }
 const liquid = new Liquid({
   strictFilters: false,
   strictVariables: false,
   outputEscape(value) {
+    if (value instanceof MachineValue) return value.text;
     if (value instanceof Date || isIsoTimestamp(value)) {
       return formatHumanTime(value, workspaceZone(this?.context)) ?? value;
     }
@@ -110,6 +125,9 @@ const machineLiquid = new Liquid({
 // utils/workflowTemplateEscaping.js; prepareHtmlTemplate applies them first.
 function htmlOutputValue(value, context) {
   if (value === null || value === undefined) return value;
+  // A {% capture %} block: its outputs were escaped when it was built.
+  if (value instanceof SafeHtml) return value.html;
+  if (value instanceof MachineValue) return escapeHtmlValue(value.text);
   if (value instanceof Date || isIsoTimestamp(value)) {
     return escapeHtmlValue(formatHumanTime(value, workspaceZone(context)) ?? value);
   }
@@ -124,23 +142,38 @@ const htmlLiquid = new Liquid({
     return htmlOutputValue(value, this?.context);
   },
 });
-// {% echo %} skips outputEscape in liquidjs: in HTML bodies it escapes too,
-// unless it prints an engine-built HTML variable.
+// {% echo %} skips outputEscape in liquidjs: in HTML bodies it follows the
+// same rules as {{ … }} (htmlOutputMode).
 htmlLiquid.registerTag('echo', {
   parse(token) {
-    this.path = variablePath(String(token.args || '').split('|')[0]);
+    this.mode = htmlOutputMode(String(token.args || ''));
     this.value = new Value(String(token.args || ''), this.liquid);
   },
   * render(ctx, emitter) {
     if (!this.value) return;
     const val = yield this.value.value(ctx, false);
-    emitter.write(isHtmlVariable(this.path) ? val : htmlOutputValue(val, ctx));
+    emitter.write(this.mode === 'escape' ? htmlOutputValue(val, ctx) : (val instanceof SafeHtml ? val.html : val));
   },
 });
+// {% capture %} in an HTML body keeps its (already escaped) output as safe HTML,
+// so printing the captured name does not escape it a second time.
+class SafeCaptureTag extends CaptureTag {
+  * render(ctx) {
+    const html = yield this.liquid.renderer.renderTemplates(this.templates, ctx);
+    ctx.bottom()[this.variable] = new SafeHtml(html);
+  }
+}
+htmlLiquid.registerTag('capture', SafeCaptureTag);
 for (const engine of [liquid, machineLiquid, htmlLiquid]) {
   engine.registerFilter('local_time', function localTime(value, zone) {
     return formatHumanTime(value, zone || workspaceZone(this?.context)) ?? value;
   });
+  engine.registerFilter('machine', machineFilter);
+  // Text → safe HTML (escaped once, line breaks as <br>); printed as it is in HTML bodies.
+  engine.registerFilter('text_to_html', textToHtmlFilter);
+  // Webhook JSON: `json` prints a whole JSON value; `json_string` the inside of a "…" string.
+  engine.registerFilter('json', (value) => JSON.stringify(value === undefined ? null : (value instanceof SafeHtml || value instanceof MachineValue ? String(value) : value)));
+  engine.registerFilter('json_string', (value) => (value === null || value === undefined ? '' : JSON.stringify(String(value instanceof Date ? value.toISOString() : value)).slice(1, -1)));
 }
 
 // The custom json-logic ops compiled conditions use: regex_match (json-logic
@@ -2118,12 +2151,35 @@ function recordLlmOutput(state, node, llm, email = null) {
  * body, an HTML child-ticket description): printed values are escaped there
  * (see utils/workflowTemplateEscaping.js). Everything else renders as text.
  */
-async function renderLiquid(template, context, { machine = false, html = false } = {}) {
+async function renderLiquid(template, context, { machine = false, html = false, json = false } = {}) {
   if (!template) return null;
   if (html) return htmlLiquid.parseAndRender(prepareHtmlTemplate(String(template)), context);
+  // A JSON webhook body: every output JSON-escaped (a quote in a description keeps the JSON valid).
+  if (json) return liquid.parseAndRender(jsonEscapeTemplate(String(template)), context);
   return (machine ? machineLiquid : liquid).parseAndRender(String(template), context);
 }
-export { renderLiquid as renderWorkflowTemplate };
+
+/** A webhook body is JSON unless its headers set another content type (the node defaults to JSON). */
+function webhookBodyIsJson(node) {
+  const headers = node?.data?.headers && typeof node.data.headers === 'object' ? node.data.headers : {};
+  const key = Object.keys(headers).find((k) => k.toLowerCase() === 'content-type');
+  return !key || /json/i.test(String(headers[key] || ''));
+}
+
+/**
+ * A child ticket's description is always HTML (review of #813, round 2): an HTML
+ * template escapes what it prints; a plain-text template renders as text and is
+ * then escaped as a whole, line breaks kept. Never left for createTicket to sniff.
+ */
+async function renderChildDescription(template, scope) {
+  const source = String(template || '');
+  if (!source.trim()) return '';
+  if (looksLikeRealHtml(source)) return renderLiquid(source, scope, { html: true });
+  const text = await renderLiquid(source, scope);
+  const trimmed = String(text || '').trim();
+  return trimmed ? `<p>${textToHtmlFilter(trimmed)}</p>` : '';
+}
+export { renderLiquid as renderWorkflowTemplate, renderChildDescription, webhookBodyIsJson };
 
 function nodeById(definition) {
   return new Map(definition.nodes.map((node) => [node.id, node]));
@@ -2927,7 +2983,7 @@ async function executeNode({
 
   if (node.type === 'call_webhook') {
     const { executeWebhookNode } = await import('./notificationWorkflowActionNodes.js');
-    const renderedBody = await renderLiquid(node.data?.bodyTemplate || '', scope);
+    const renderedBody = await renderLiquid(node.data?.bodyTemplate || '', scope, { json: webhookBodyIsJson(node) });
     try {
       const output = await executeWebhookNode(node, {
         renderedBody,
@@ -2970,10 +3026,8 @@ async function executeNode({
   if (node.type === 'create_child_ticket') {
     const { executeCreateChildTicketNode } = await import('./notificationWorkflowActionNodes.js');
     const renderedSubject = await renderLiquid(node.data?.subjectTemplate || '', scope);
-    // An HTML description template escapes what it prints; a plain-text one stays text
-    // (createTicket escapes plain text itself).
-    const descriptionTemplate = node.data?.descriptionTemplate || '';
-    const renderedDescription = await renderLiquid(descriptionTemplate, scope, { html: looksLikeRealHtml(descriptionTemplate) });
+    // Always HTML, with everything printed escaped (renderChildDescription).
+    const renderedDescription = await renderChildDescription(node.data?.descriptionTemplate || '', scope);
     return executeCreateChildTicketNode(node, eventContext, {
       renderedSubject,
       renderedDescription,
@@ -4058,8 +4112,11 @@ export async function executeDefinition({
 }) {
   const normalizedExecutionMode = normalizeExecutionMode(executionMode, dryRun);
   const effectiveDryRun = dryRun || normalizedExecutionMode === EXECUTION_MODE_PREVIEW || normalizedExecutionMode === EXECUTION_MODE_MOCK;
+  // At run time a `| raw` on outsider text is only escaped, never refused (the
+  // save / publish check refuses it): templateChecks off.
   const normalizedDefinition = assertValidWorkflowDefinition(definition, {
     triggerType: workflow.triggerType,
+    templateChecks: false,
   });
   let normalizedContext = safeJson(eventContext || sampleEventContext(workflow.triggerType));
   // {{ ticket.displayRef }} is the number people know (TP-10018 / #247249); the built-in templates

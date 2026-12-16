@@ -1664,7 +1664,13 @@ export function normalizeLlmOutputSchema(schema = null) {
   };
 }
 
-export function validateWorkflowDefinition(rawDefinition, { triggerType } = {}) {
+/**
+ * `templateChecks` (default on: save, publish, install) refuses `| raw` on text
+ * from outside BGC. The engine passes `templateChecks: false` when it runs a
+ * definition: at run time such a template is only escaped, never refused
+ * (review of #813, round 2).
+ */
+export function validateWorkflowDefinition(rawDefinition, { triggerType, templateChecks = true } = {}) {
   if (!NOTIFICATION_EVENT_TYPES.includes(triggerType)) {
     return {
       success: false,
@@ -1689,7 +1695,7 @@ export function validateWorkflowDefinition(rawDefinition, { triggerType } = {}) 
 
   // Review of #813 (Dec 2026): `| raw` on text an outsider can write is refused —
   // the engine shows it as text anyway (utils/workflowTemplateEscaping.js).
-  const rawErrors = rawOutsiderErrors(parsed.data);
+  const rawErrors = templateChecks ? rawOutsiderErrors(parsed.data) : [];
   if (rawErrors.length > 0) {
     return { success: false, errors: rawErrors, data: parsed.data };
   }
@@ -1697,8 +1703,8 @@ export function validateWorkflowDefinition(rawDefinition, { triggerType } = {}) 
   return { success: true, errors: [], data: parsed.data };
 }
 
-export function assertValidWorkflowDefinition(rawDefinition, { triggerType } = {}) {
-  const result = validateWorkflowDefinition(rawDefinition, { triggerType });
+export function assertValidWorkflowDefinition(rawDefinition, { triggerType, templateChecks = true } = {}) {
+  const result = validateWorkflowDefinition(rawDefinition, { triggerType, templateChecks });
   if (!result.success) {
     throw new ValidationError('Notification workflow definition is invalid', result.errors);
   }
@@ -2319,7 +2325,7 @@ function variable(path, label, group, description, example = '') {
     label,
     group,
     description: isTime
-      ? `${description} Prints as a readable time on the workspace clock; add | local_time: "America/Edmonton" for another zone, or | raw for the machine form.`
+      ? `${description} Prints as a readable time on the workspace clock; add | local_time: "America/Edmonton" for another zone, or | machine for the machine form (ISO 8601).`
       : description,
     example: isTime ? formatHumanTime(example, 'America/Vancouver') : example,
   };
@@ -2361,7 +2367,7 @@ export function notificationVariableCatalog(extraOutputFields = [], { customFiel
     variable('ticket.createdVia', 'Created via', 'Ticket', 'How the ticket came to exist: app, email, api, freshservice_sync, held_reply (resolved from the mailbox hold queue), agent_cc (agent reply-all with the mailbox in Cc) or forward.', 'email'),
     variable('ticket.subject', 'Subject', 'Ticket', 'Ticket subject line.', 'VPN access problem'),
     variable('ticket.mailSubject', 'E-mail subject (groups in Outlook)', 'Ticket', 'The subject every mail on this ticket shares, with the ticket number where Settings → Ticket Ops puts it. Use it as an e-mail subject so the mail groups with the replies in Outlook.', '[TP-1070] VPN access problem'),
-    variable('ticket.descriptionText', 'Description', 'Ticket', 'Plain-text ticket description.', 'User cannot connect to VPN from home.'),
+    variable('ticket.descriptionText', 'Description', 'Ticket', 'Plain-text ticket description. In an HTML body it always shows as text; use {{ ticket.descriptionText | text_to_html }} to keep its line breaks.', 'User cannot connect to VPN from home.'),
     variable('ticket.status', 'Status', 'Ticket', 'Ticket status label.', 'Open'),
     variable('ticket.statusBase', 'Status base', 'Ticket', 'Canonical base (Open/Pending/Resolved/Closed) behind the status label — custom statuses map to one of the four.', 'Pending'),
     variable('ticket.priority', 'Priority ID', 'Ticket', 'FreshService priority numeric value.', '3'),

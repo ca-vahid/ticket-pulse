@@ -1,7 +1,7 @@
 import sanitizeHtml from 'sanitize-html';
 import prisma from './prisma.js';
 import logger from '../utils/logger.js';
-import { decodeEntities } from '../utils/htmlText.js';
+import { decodeEntities, htmlToPlainText } from '../utils/htmlText.js';
 import statusService from './statusService.js';
 import { prettifyKeyLabel } from './customFieldService.js';
 import {
@@ -208,7 +208,9 @@ export async function executeCreateChildTicketNode(node, eventContext, { rendere
     const created = await ticketService.createTicket(parent.workspaceId, {
       requesterId: parent.requesterId || undefined,
       subject,
-      description: `${renderedDescription || ''}\n\n— Created by a workflow from ticket ${parentRef}.`.trim(),
+      // renderedDescription is HTML with everything printed already escaped (the engine's
+      // renderChildDescription, review of #813), so createTicket stores it as HTML.
+      description: `${renderedDescription || ''}<p>— Created by a workflow from ticket ${escapeText(parentRef)}.</p>`,
       priority: Number(node.data?.priority) || 2,
       internalCategoryId: Number(node.data?.internalCategoryId) || undefined,
       notifyRequester: node.data?.notifyRequester === true,
@@ -656,7 +658,8 @@ export async function executeAddNoteNode(node, eventContext, {
   if (mode === 'text') {
     const bodyHtml = sanitizeWorkflowNoteHtml(renderedBody);
     if (!bodyHtml) return { skipped: true, reason: 'Rendered note body is empty after sanitization' };
-    const bodyText = sanitizeHtml(bodyHtml, { allowedTags: [], allowedAttributes: {} }).trim();
+    // Stored plain text, decoded once (sanitize-html's text mode re-encoded & < >).
+    const bodyText = htmlToPlainText(bodyHtml);
     if (dryRun) {
       return { dryRun: true, wouldAddNote: { mode, placement: 'note', bodyPreview: bodyText.slice(0, 300) } };
     }
@@ -844,7 +847,8 @@ export async function recordWorkflowEmailOnTicket({
     ...(files.length ? [`Attachments: ${files.join(', ')}`] : []),
   ];
   const text = String(textBody || '').trim()
-    || sanitizeHtml(String(htmlBody || ''), { allowedTags: [], allowedAttributes: {} }).trim();
+    // Decoded once (sanitize-html's text mode re-encoded & < > into the stored text).
+    || htmlToPlainText(String(htmlBody || ''));
   const bodyText = `${title}\n${lines.join('\n')}\n\n${text}`.slice(0, 200000);
   const header = `<p><strong>${escapeHtml(title)}</strong><br>${lines.map(escapeHtml).join('<br>')}</p><hr>`;
   const bodyHtml = `${header}${htmlBody || `<pre>${escapeHtml(text)}</pre>`}`;
