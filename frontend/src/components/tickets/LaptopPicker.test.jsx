@@ -115,6 +115,51 @@ describe('Assetron device finder', () => {
     expect(screen.queryByRole('table')).toBeNull();
   });
 
+  // QA 15 Dec 2026: find a laptop with a French keyboard.
+  test('keyboard language: French and English always listed, with counts, Not recorded for the rest; ticking narrows', async () => {
+    load([
+      dev(1, { keyboardLanguage: 'French', keyboardRaw: 'FR-CA' }),
+      dev(2, { keyboardLanguage: 'French', keyboardRaw: 'French (Canada)' }),
+      dev(3, { keyboardLanguage: 'English', keyboardRaw: 'English' }),
+      dev(4, { keyboardLanguage: 'German', keyboardRaw: 'German' }),
+      dev(5),
+    ]);
+    renderPicker();
+    const filters = await screen.findByRole('group', { name: 'Filters' });
+    const box = (name) => within(filters).getByRole('checkbox', { name });
+    expect(box(/French/).closest('label')).toHaveTextContent('French2');
+    expect(box(/English/).closest('label')).toHaveTextContent('English1');
+    expect(box(/German/).closest('label')).toHaveTextContent('German1');
+    expect(box(/Not recorded/).closest('label')).toHaveTextContent('Not recorded1');
+    expect(screen.queryByTestId('keyboard-note')).toBeNull();
+    expect(screen.getAllByRole('row')[1]).toHaveTextContent('FR-CA');
+    fireEvent.click(box(/French/));
+    expect(screen.getByTestId('device-count')).toHaveTextContent('2 of 5');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Keyboard language: French' }));
+    fireEvent.click(box(/Not recorded/));
+    expect(screen.getByTestId('device-count')).toHaveTextContent('1 of 5');
+  });
+
+  test('keyboard language is part of the search text', async () => {
+    load([dev(1, { keyboardLanguage: 'French', keyboardRaw: 'FR-CA' }), dev(2, { keyboardLanguage: 'English', keyboardRaw: 'English' })]);
+    renderPicker();
+    await screen.findByTestId('device-count');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search devices' }), { target: { value: 'french' } });
+    expect(screen.getByTestId('device-count')).toHaveTextContent('1 of 2');
+  });
+
+  test('no device carries keyboard language: French and English at 0 and a one-line note', async () => {
+    load();
+    renderPicker();
+    const filters = await screen.findByRole('group', { name: 'Filters' });
+    const head = within(filters).getByRole('button', { name: /Keyboard language/ });
+    if (head.getAttribute('aria-expanded') !== 'true') fireEvent.click(head);
+    expect(within(filters).getByRole('checkbox', { name: /French/ }).closest('label')).toHaveTextContent('French0');
+    expect(within(filters).getByRole('checkbox', { name: /English/ }).closest('label')).toHaveTextContent('English0');
+    expect(within(filters).queryByRole('checkbox', { name: /Not recorded/ })).toBeNull();
+    expect(screen.getByTestId('keyboard-note')).toHaveTextContent('Assetron doesn’t send keyboard language yet');
+  });
+
   test('warranty reads as month and year; odd values pass through', () => {
     expect(warrantyLabel('2029-05-02')).toBe('May 2029');
     expect(warrantyLabel(null)).toBe('—');

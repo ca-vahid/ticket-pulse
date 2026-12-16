@@ -216,6 +216,13 @@ describe('reserve / change', () => {
     expect(r).toMatchObject({ reservationId: 'res-2', entraObjectId: 'entra-oid-1' });
   });
 
+  test('the hold snapshot keeps the keyboard language (normalised and as Assetron wrote it)', async () => {
+    clientMock.getAsset.mockResolvedValue({ ...ASSET, keyboardLanguage: 'French', keyboardRaw: 'FR-CA', secretField: 'x' });
+    const r = await svc.reserve({ ticket: tickets[0], requestGroupId: 'g9', hardware: svc.normalizeHardware({ assetId: ASSET.id, recipient: { email: 'x@bgc.ca' } }), actor: {} });
+    expect(r.asset).toMatchObject({ keyboardLanguage: 'French', keyboardRaw: 'FR-CA' });
+    expect(r.asset.secretField).toBeUndefined();
+  });
+
   test('USER_NOT_FOUND / ASSET_UNAVAILABLE surface as the agent-safe sentence, nothing created', async () => {
     clientMock.createReservation.mockRejectedValueOnce(new AssetronError({ status: 404, reason: 'USER_NOT_FOUND', message: 'This person is not in Assetron.' }));
     await expect(svc.reserve({ ticket: tickets[0], requestGroupId: 'g9', hardware: svc.normalizeHardware({ assetId: ASSET.id, recipient: { email: 'x@bgc.ca' } }), actor: {} }))
