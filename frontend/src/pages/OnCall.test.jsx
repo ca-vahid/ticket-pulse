@@ -13,6 +13,8 @@ const api = vi.hoisted(() => ({
   respondCoverRequest: vi.fn(),
 }));
 vi.mock('../services/api', () => ({ urgentResponseAPI: api }));
+// The Emergency ISP information tab (QA 12-15 item 3) is not for this viewer: the page stays the rotation alone.
+vi.mock('../services/ispInfoApi', () => ({ ispInfoAPI: { access: vi.fn(async () => ({ data: { canRead: false, canEdit: false, count: null } })) } }));
 vi.mock('../components/AppHeader', () => ({ default: () => null }));
 vi.mock('../components/nav/MobileTabBar', () => ({ default: () => null }));
 vi.mock('../hooks/useRequesterPhoto', () => ({ useRequesterPhoto: () => null }));
