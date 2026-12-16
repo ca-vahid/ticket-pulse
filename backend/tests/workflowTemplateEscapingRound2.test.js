@@ -160,6 +160,20 @@ describe('M-5: JSON webhook bodies stay valid JSON', () => {
     expect(JSON.parse(body)).toEqual({ subject: 'Dock "B" & screen', text: 'He said "hi"\\path\nnext', tags: ['a"b', 'c'], n: 7 });
   });
 
+  // Round 3 (N-1, N-2).
+  test('| machine and | raw on a timestamp keep ISO in a JSON body; plain stays the readable time', async () => {
+    const body = await render('{"m":"{{ ticket.createdAt | machine }}","r":"{{ ticket.createdAt | raw }}","h":"{{ ticket.createdAt }}"}', ctx(), { json: true });
+    const parsed = JSON.parse(body);
+    expect(parsed.m).toBe('2026-10-28T19:34:00.000Z');
+    expect(parsed.r).toBe('2026-10-28T19:34:00.000Z');
+    expect(parsed.h).toBe(await render('{{ ticket.createdAt }}', ctx()));
+  });
+
+  test('{{ x | json | raw }} is not encoded twice', async () => {
+    const body = await render('{"tags": {{ ticket.tags | json | raw }}, "s": {{ ticket.subject | json }}}', ctx(), { json: true });
+    expect(JSON.parse(body)).toEqual({ tags: ['a"b', 'c'], s: 'Dock "B" & screen' });
+  });
+
   test('the body is JSON unless the headers say otherwise', () => {
     expect(webhookBodyIsJson({ data: {} })).toBe(true);
     expect(webhookBodyIsJson({ data: { headers: { 'Content-Type': 'application/json; charset=utf-8' } } })).toBe(true);

@@ -285,10 +285,13 @@ export function rawOutsiderErrors(definition) {
  */
 export function jsonEscapeTemplate(template) {
   return eachOutput(template, ({ whole, open, inner, close }) => {
-    const { filters } = parseOutput(inner);
-    const last = filters.length ? filterName(filters[filters.length - 1]) : null;
-    if (last === 'json' || last === 'json_string') return whole;
-    return `{{${open}${inner.replace(/\s*$/, '')} | json_string ${close}}}`;
+    const { parts, real, hasRaw } = parseOutput(inner);
+    // The last real filter, before a trailing `| raw` (`x | json | raw` is already JSON).
+    const lastReal = real.length ? filterName(real[real.length - 1]) : null;
+    const body = (hasRaw ? parts.slice(0, -1).join('|') : inner).replace(/\s*$/, '');
+    if (lastReal === 'json' || lastReal === 'json_string') return hasRaw ? `{{${open}${body} ${close}}}` : whole;
+    // `| raw` keeps the value as written (a timestamp stays ISO), still JSON-escaped.
+    return `{{${open}${body} | json_string${hasRaw ? ': "raw"' : ''} ${close}}}`;
   });
 }
 

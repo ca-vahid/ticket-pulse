@@ -172,8 +172,18 @@ for (const engine of [liquid, machineLiquid, htmlLiquid]) {
   // Text → safe HTML (escaped once, line breaks as <br>); printed as it is in HTML bodies.
   engine.registerFilter('text_to_html', textToHtmlFilter);
   // Webhook JSON: `json` prints a whole JSON value; `json_string` the inside of a "…" string.
-  engine.registerFilter('json', (value) => JSON.stringify(value === undefined ? null : (value instanceof SafeHtml || value instanceof MachineValue ? String(value) : value)));
-  engine.registerFilter('json_string', (value) => (value === null || value === undefined ? '' : JSON.stringify(String(value instanceof Date ? value.toISOString() : value)).slice(1, -1)));
+  // Both return a MachineValue, which outputEscape prints untouched (a timestamp is not
+  // reformatted after it was encoded).
+  engine.registerFilter('json', (value) => new MachineValue(JSON.stringify(value === undefined ? null : (value instanceof SafeHtml || value instanceof MachineValue ? String(value) : value))));
+  engine.registerFilter('json_string', function jsonString(value, mode) {
+    if (value === null || value === undefined) return new MachineValue('');
+    let text;
+    if (value instanceof MachineValue || value instanceof SafeHtml) text = String(value);
+    else if (mode === 'raw') text = value instanceof Date ? value.toISOString() : String(value); // `| raw`: as written, ISO kept
+    else if (value instanceof Date || isIsoTimestamp(value)) text = formatHumanTime(value, workspaceZone(this?.context)) ?? String(value);
+    else text = String(value);
+    return new MachineValue(JSON.stringify(text).slice(1, -1));
+  });
 }
 
 // The custom json-logic ops compiled conditions use: regex_match (json-logic
