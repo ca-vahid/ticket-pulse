@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.4.77-preview';
+export const APP_VERSION = '4.4.78-preview';
 
 export const changelog = [
+  {
+    version: '4.4.78-preview',
+    date: 'December 15, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>Copy button beside each ISP support number</strong> on the On-call page; the cross-training progress table says what its week cells count.' },
+    ],
+  },
   {
     version: '4.4.77-preview',
     date: 'December 15, 2026',

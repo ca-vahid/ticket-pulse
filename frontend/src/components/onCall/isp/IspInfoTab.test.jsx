@@ -105,6 +105,18 @@ describe('the ISP tab', () => {
     expect(screen.getByTestId('isp-no-secrets')).toHaveTextContent('No secrets on this page');
   });
 
+  test('a Copy button beside each support number copies it as written', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    renderTab();
+    await screen.findByTestId('isp-site');
+    const primary = screen.getByTestId('isp-provider-primary');
+    fireEvent.click(within(primary).getByRole('button', { name: 'Copy 1-800-555-0199' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('1-800-555-0199'));
+    expect(await within(primary).findByText('Copied')).toBeInTheDocument();
+    expect(within(screen.getByTestId('isp-provider-secondary')).getByRole('button', { name: 'Copy 1-800-555-0142' })).toBeInTheDocument();
+  });
+
   test('every section and row is drawn; credentials show as vault entries', async () => {
     renderTab();
     await screen.findByTestId('isp-site');
