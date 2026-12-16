@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.4.78-preview';
+export const APP_VERSION = '4.4.79-preview';
 
 export const changelog = [
+  {
+    version: '4.4.79-preview',
+    date: 'December 16, 2026',
+    entries: [
+      { type: 'fixed', html: '<strong>Quotes and other symbols no longer show as codes</strong> like &amp;quot; in ticket descriptions, approval pages, conversations and e-mails.' },
+    ],
+  },
   {
     version: '4.4.78-preview',
     date: 'December 15, 2026',

@@ -4,6 +4,7 @@ import { requesterIntegrationIdentity } from '../../utils/integrationIdentity';
 const PEEK_WIDTH_KEY = 'tp_peek_width';
 const PEEK_MIN = 400;
 import { rememberTicket } from '../../utils/recentSearches';
+import { decodeEntities } from '../../utils/decodeEntities';
 import { IntegrationAvatar } from './IntegrationAvatar';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -672,7 +673,7 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
                   {looksLikeHtml(ticket.description) ? (
                     <TicketHtml html={ticket.description} ticketId={ticketId} className="!text-xs" />
                   ) : (
-                    <LinkedText className="text-xs text-muted-foreground" text={(ticket.descriptionText || ticket.description || '').replace(/\n{3,}/g, '\n\n').trim()} />
+                    <LinkedText className="text-xs text-muted-foreground" text={decodeEntities(ticket.descriptionText || ticket.description || '').replace(/\n{3,}/g, '\n\n').trim()} />
                   )}
                 </div>
               </div>

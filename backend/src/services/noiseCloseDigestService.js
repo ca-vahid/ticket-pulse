@@ -16,6 +16,7 @@
  */
 import prisma from './prisma.js';
 import logger from '../utils/logger.js';
+import { decodeEntities } from '../utils/htmlText.js';
 import settingsRepository from './settingsRepository.js';
 import { resolvePublicBaseUrl } from '../utils/publicBaseUrl.js';
 import { NotFoundError, ValidationError } from '../utils/errors.js';
@@ -30,7 +31,8 @@ export const digestEnabledKey = (workspaceId) => `noise_close_digest_ws${Number(
 export const digestLastSentKey = (workspaceId) => `noise_close_digest_last_ws${Number(workspaceId)}`;
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const stripHtml = (v) => String(v || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
+// Entities decoded once, after the tags go (shared decoder, Dec 2026), so esc() escapes them once.
+const stripHtml = (v) => decodeEntities(String(v || '').replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
 
 export function ticketRef(ticket) {
   if (!ticket) return 'ticket';

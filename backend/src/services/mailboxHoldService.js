@@ -1,5 +1,6 @@
 import prisma from './prisma.js';
 import logger from '../utils/logger.js';
+import { decodeEntities } from '../utils/htmlText.js';
 import { ValidationError } from '../utils/errors.js';
 import { ticketDisplayRef } from '../utils/ticketOrigin.js';
 import settingsRepository from './settingsRepository.js';
@@ -130,15 +131,12 @@ function normalizeAddressList(list) {
   )];
 }
 
+// Entities decoded once, after the tags go (shared decoder, Dec 2026).
 function stripHtml(html) {
-  return String(html || '')
+  return decodeEntities(String(html || '')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
+    .replace(/<[^>]+>/g, ' '))
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -156,7 +154,9 @@ function normalizeCandidates(candidates) {
 
 /** ≤500-char preview for the review card. */
 export function snippetFor(email) {
-  const raw = email?.bodyPreview || email?.bodyText || stripHtml(email?.bodyHtml) || '';
+  // A text part or preview can carry codes like &quot; too: decoded once (Dec 2026).
+  const plain = email?.bodyPreview || email?.bodyText;
+  const raw = (plain ? decodeEntities(plain) : stripHtml(email?.bodyHtml)) || '';
   return String(raw).replace(/\s+/g, ' ').trim().slice(0, SNIPPET_MAX) || null;
 }
 

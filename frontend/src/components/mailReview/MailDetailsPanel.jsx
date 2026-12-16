@@ -3,6 +3,7 @@ import { Activity, ImageOff, RefreshCw, X } from 'lucide-react';
 import { LinkedText, SafeHtml } from '../tickets/ticketUi';
 import { prepareEmailHtml } from '../tickets/attachmentPreview/prepareEmailHtml';
 import { formatPacificWhen } from '../../utils/ticketDates';
+import { decodeEntities } from '../../utils/decodeEntities';
 import { SuggestionLine } from './WaitingRow';
 import {
   MODE_WORD, OUTCOME_WORD, closedNote, finalSentence, fmtRef, money, needsPerson, seconds, suggestionSentence,
@@ -43,7 +44,7 @@ function EmailBody({ html, text }) {
         {html
           ? <SafeHtml html={body.html} isDark={false} />
           : text
-            ? <LinkedText text={text} className="text-sm text-foreground/85" />
+            ? <LinkedText text={decodeEntities(text)} className="text-sm text-foreground/85" />
             : <p className="text-sm text-muted-foreground">This e-mail has no message text.</p>}
       </div>
     </div>

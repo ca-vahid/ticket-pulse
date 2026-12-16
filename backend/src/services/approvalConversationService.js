@@ -3,6 +3,7 @@ import prisma from './prisma.js';
 import logger from '../utils/logger.js';
 import { ValidationError, NotFoundError } from '../utils/errors.js';
 import { ticketDisplayRef } from '../utils/ticketOrigin.js';
+import { decodeEntities } from '../utils/htmlText.js';
 import { sanitizeNoteHtml } from './ticketApprovalService.js';
 import { resolvePersonName } from './personDirectoryService.js';
 import { renderApprovalMessageEmail, normalizeNoteHtmlForEmail } from './approvalEmailTemplate.js';
@@ -57,8 +58,9 @@ function publicBaseUrl() {
 }
 
 function textFromHtml(html) {
-  return String(html || '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/(?:p|div|li|h[1-6])>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\n{3,}/g, '\n\n').trim();
+  // Entities decoded once, after the tags go (shared decoder, Dec 2026).
+  return decodeEntities(String(html || '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/(?:p|div|li|h[1-6])>/gi, '\n').replace(/<[^>]+>/g, ''))
+    .replace(/\u00a0/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 /** Bare lower-case addresses from To/Cc values (arrays or comma strings, "Name <a@b>" allowed). */

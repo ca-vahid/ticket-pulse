@@ -4,6 +4,7 @@ import {
   AlertCircle, CheckCircle, Inbox, Link2, Loader2, MailQuestion, Plus, Search, Trash2,
 } from 'lucide-react';
 import { ticketsAPI } from '../../services/api';
+import { decodeEntities } from '../../utils/decodeEntities';
 import HeldDeviceGroup, { BURST_MODE_META } from './HeldDeviceGroup';
 import { TicketPicker } from './HeldTicketPicker';
 
@@ -337,7 +338,7 @@ export default function HeldRepliesPanel({ onCountChange = null, compact = false
                   {row.toEmails?.length ? <> · <span className="text-foreground/85">To</span> {row.toEmails.join(', ')}</> : null}
                   {row.ccEmails?.length ? <> · <span className="text-foreground/85">Cc</span> {row.ccEmails.join(', ')}</> : null}
                 </p>
-                {row.snippet && <p className="text-xs text-muted-foreground/75 line-clamp-2">{row.snippet}</p>}
+                {row.snippet && <p className="text-xs text-muted-foreground/75 line-clamp-2">{decodeEntities(row.snippet)}</p>}
 
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   {row.bestGuessTicket && (

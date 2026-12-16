@@ -25,6 +25,7 @@
  */
 import prisma from './prisma.js';
 import logger from '../utils/logger.js';
+import { decodeEntities } from '../utils/htmlText.js';
 import { ticketDisplayRef } from '../utils/ticketOrigin.js';
 import { isFsSystemConversation } from '../utils/fsSystemConversation.js';
 import { getRequesterReplyRules } from './requesterReplyRulesService.js';
@@ -365,7 +366,8 @@ class NewRequestSuggestionService {
       : null;
     if (!entry) { const e = new Error('The reply this suggestion was about is no longer on the ticket.'); e.statusCode = 409; throw e; }
 
-    const text = String(entry.bodyText || entry.content || '').trim();
+    // Older body_text can still carry entities: decoded first, so they are escaped once (Dec 2026).
+    const text = decodeEntities(String(entry.bodyText || entry.content || '')).trim();
     const description = entry.bodyHtml && /<[a-z][\s\S]*>/i.test(entry.bodyHtml)
       ? entry.bodyHtml
       : text.split(/\n{2,}/).map((para) => `<p>${escapeHtml(para).replace(/\n/g, '<br>')}</p>`).join('');

@@ -12,6 +12,8 @@
  * answers with the refreshed card in place. Schema 1.5.
  */
 
+import { decodeEntities } from '../utils/htmlText.js';
+
 const SCHEMA = 'http://adaptivecards.io/schemas/adaptive-card.json';
 
 /** Event key → icon, the one word in the banner, the heading over the new text, banner style. */
@@ -63,8 +65,9 @@ export function htmlToCardMarkdown(html) {
   s = s.replace(/<(i|em)[^>]*>([\s\S]*?)<\/\1>/gi, (_m, _t, x) => (x.trim() ? `_${x.trim()}_` : ''));
   s = s.replace(/<a[^>]*href="(https?:[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, (_m, href, x) => `[${x.replace(/<[^>]+>/g, '').trim() || href}](${href})`);
   s = s.replace(/<[^>]+>/g, '');
-  s = s.replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
-    .replace(/&#39;|&rsquo;|&lsquo;/g, "'").replace(/&ldquo;|&rdquo;/g, '"').replace(/&mdash;/g, '—').replace(/&ndash;/g, '–');
+  // Every entity decoded once, after the tags go (shared decoder, Dec 2026). Card text is
+  // markdown, never HTML, so decoded brackets are safe here.
+  s = decodeEntities(s).replace(/\u00a0/g, ' ');
   s = s.replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n');
   // Pasted bullet glyphs at a line start become list items; other single line breaks become paragraphs.
   s = s.split('\n').map((l) => l.replace(/^[•·▪◦‣§]\s+/, '- ')).join('\n');

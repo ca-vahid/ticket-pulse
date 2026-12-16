@@ -1,3 +1,5 @@
+import { decodeEntities } from '../utils/htmlText.js';
+
 export const NOTIFICATION_GUARD_POLICY_TIERS = Object.freeze({
   HARD_BLOCK: 'hard_block',
   AUTO_REPAIR: 'auto_repair',
@@ -322,16 +324,12 @@ function collectEvidenceIds(value, ids = new Set()) {
   return ids;
 }
 
+// Entities decoded once, after the tags go (shared decoder, Dec 2026; "&#128640;" is 🚀).
 function stripHtml(value = '') {
-  return String(value || '')
+  return decodeEntities(String(value || '')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/p\s*>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&#128640;/g, '🚀')
+    .replace(/<[^>]+>/g, ' '))
     .replace(/\s+/g, ' ')
     .trim();
 }

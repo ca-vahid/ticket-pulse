@@ -12,6 +12,7 @@
  */
 import sanitizeHtml from 'sanitize-html';
 import { brandImg } from './emailBrandAssets.js';
+import { decodeEntities } from '../utils/htmlText.js';
 
 const FONT = 'Arial,Helvetica,sans-serif';
 const INK = '#0f172a';
@@ -49,13 +50,13 @@ export function fmtDayLong(value) {
 
 /** Plain-text excerpt of ticket HTML/text for the description preview. */
 export function textExcerpt(html, max = 480) {
-  const text = String(html || '')
+  // Entities decoded once, after the tags go (shared decoder, Dec 2026).
+  const text = decodeEntities(String(html || '')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<br\s*\/?>|<\/p>|<\/div>|<\/li>|<\/tr>|<\/h[1-6]>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&#39;/gi, "'")
+    .replace(/<[^>]+>/g, ' '))
+    .replace(/\u00a0/g, ' ')
     .replace(/[ \t]+/g, ' ')
     .replace(/\s*\n\s*/g, '\n')
     .trim();

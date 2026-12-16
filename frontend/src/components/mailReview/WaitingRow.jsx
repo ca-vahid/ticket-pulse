@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Activity, ArrowRight, ChevronDown, MoreHorizontal, RefreshCw } from 'lucide-react';
 import { agoWords, formatPacificWhen } from '../../utils/ticketDates';
+import { decodeEntities } from '../../utils/decodeEntities';
 import { defaultRequester, describeSuggestion, fmtRef, isAcceptable, needsPerson, suggestionSentence } from './mailReviewText';
 import TicketPickPopover from './TicketPickPopover';
 
@@ -232,7 +233,7 @@ export default function WaitingRow({
 
         <div className="order-3 col-span-2 min-w-0 md:order-none md:col-span-1" data-testid="mr-mail">
           <span className="block text-[14px] font-semibold leading-snug text-foreground [overflow-wrap:anywhere]">{item.subject || '(no subject)'}</span>
-          {item.snippet && <p className="mt-0.5 line-clamp-2 text-[12.5px] leading-snug text-muted-foreground">{item.snippet}</p>}
+          {item.snippet && <p className="mt-0.5 line-clamp-2 text-[12.5px] leading-snug text-muted-foreground">{decodeEntities(item.snippet)}</p>}
         </div>
 
         <div className="order-4 col-span-2 min-w-0 md:order-none md:col-span-1" data-testid="mr-decision">

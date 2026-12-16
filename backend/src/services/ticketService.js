@@ -53,6 +53,7 @@ import { zonedStartOfMonth, zonedStartOfWeek, zonedStartOfYear, isDateOnly, zone
 import { createdWindowDays, createdWindowStart } from '../utils/createdWindow.js';
 import { resolveCategoryNames } from './categoryNameResolver.js';
 import { decodeBasicEntities, looksLikeRealHtml, plainTextToHtml } from '../utils/htmlContent.js';
+import { decodeEntities, htmlToDescriptionText } from '../utils/htmlText.js';
 import {
   buildHandOverForwardHtml, escapeForwardText, forwardBlockHtml, formatPacificLong, handOverOpeningHtml, HAND_OVER_INLINE_CAP,
 } from './handOverForward.js';
@@ -594,29 +595,22 @@ const THREAD_DEDUPE_WINDOW_MS = 60 * 1000;
 /**
  * The plain text a composer sent. An editor body with no tags reached us as
  * raw HTML text, so a trailing space arrived as "&nbsp;" and showed on the
- * note (QA 10-14 #4). Only that code is read back here; anything else the
- * person typed is kept as typed.
+ * note (QA 10-14 #4). Entities are decoded once (the app's composer already
+ * sends decoded text, so its words are unchanged).
  */
 function composerText(text) {
   if (typeof text !== 'string') return null;
-  return text.replace(/&nbsp;/gi, ' ').trim() || null;
+  // Dec 2026: every entity, not just &nbsp; — API callers and workflow / AI text
+  // sent "&quot;" that then showed on the thread (as plain descriptions already were).
+  return decodeEntities(text).replace(/\u00a0/g, ' ').trim() || null;
 }
 
+// Stored plain text (description_text, thread body_text) from HTML. Entities are
+// decoded once, after the tags go, by the shared decoder (Dec 2026): this used to
+// decode only &nbsp; &amp; &lt; &gt;, so a mail's &quot; reached the approval page.
 function stripHtml(html) {
   if (!html) return null;
-  return String(html)
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<br\s*\/?>(?=.)/gi, '\n')
-    .replace(/<\/(p|div|li|h[1-6])>/gi, '\n')
-    .replace(/<[^>]*>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/[ \t]+/g, ' ')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim() || null;
+  return htmlToDescriptionText(html) || null;
 }
 
 /**
@@ -5752,7 +5746,8 @@ class TicketService {
       if (fsTicket.description === undefined && fsTicket.description_text === undefined) {
         logger.warn(`FS write-back: #${ticket.freshserviceTicketId} echo carries no description — accepted unverified`);
       } else {
-        const echoedText = collapse(fsTicket.description_text ?? stripHtml(fsTicket.description));
+        // FreshService's description_text keeps codes like &quot;; ours is decoded (Dec 2026).
+        const echoedText = collapse(decodeEntities(fsTicket.description_text) ?? stripHtml(fsTicket.description));
         const sentText = collapse(descriptionNormalized?.descriptionText);
         if (echoedText !== sentText) {
           rejected.push('description');
@@ -8679,7 +8674,7 @@ class TicketService {
       const ccText = cc.length
         ? `> Cc: ${cc.map((person) => (person.name ? `${person.name} <${person.email}>` : person.email)).join('; ')}${cc.more ? ` and ${cc.more} more` : ''}\n>\n`
         : '';
-      textBlocks.push(`${header.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&')}\n${ccText}`
+      textBlocks.push(`${decodeEntities(header)}\n${ccText}`
         + plain.split(/\r?\n/).map((line) => `> ${line}`).join('\n'));
       return true;
     };

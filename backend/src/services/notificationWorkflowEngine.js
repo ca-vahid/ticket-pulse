@@ -6,6 +6,7 @@ import prisma from './prisma.js';
 import { ticketDisplayRef } from '../utils/ticketOrigin.js';
 import { handOverClearedOnReopen } from '../utils/handOverMarker.js';
 import logger from '../utils/logger.js';
+import { decodeEntities } from '../utils/htmlText.js';
 import providerGateway from './aiProviders/providerGateway.js';
 import { processDelivery } from './notificationDeliveryService.js';
 import notificationWorkflowRepository from './notificationWorkflowRepository.js';
@@ -1049,11 +1050,14 @@ function excludeExistingEmails(values, existingValues) {
   return (values || []).filter((email) => !existing.has(String(email || '').trim().toLowerCase()));
 }
 
+// The e-mail's plain-text part. Entities are decoded once, after the tags go (shared
+// decoder, Dec 2026): this used to decode none, so the text part read "&quot;".
 function stripHtml(value) {
-  return String(value || '')
+  return decodeEntities(String(value || '')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/p>/gi, '\n\n')
-    .replace(/<[^>]+>/g, '')
+    .replace(/<[^>]+>/g, ''))
+    .replace(/\u00a0/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
@@ -2383,10 +2387,8 @@ function requesterFacingDelivery(eventContext, toRecipients, ccRecipients = [], 
 
 export const DELIVERED_REPLY_SKIP_REASON = 'The agent replied from Outlook, which already delivered this reply to the requester — it is not sent again';
 
-const plainForCompare = (s) => String(s || '')
-  .replace(/<[^>]+>/g, ' ')
-  .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
-  .replace(/&quot;/gi, '"').replace(/&#0?39;|&apos;/gi, "'")
+const plainForCompare = (s) => decodeEntities(String(s || '')
+  .replace(/<[^>]+>/g, ' '))
   .replace(/\s+/g, ' ')
   .trim()
   .toLowerCase();

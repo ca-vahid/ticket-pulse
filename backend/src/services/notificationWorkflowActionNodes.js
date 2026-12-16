@@ -1,6 +1,7 @@
 import sanitizeHtml from 'sanitize-html';
 import prisma from './prisma.js';
 import logger from '../utils/logger.js';
+import { decodeEntities } from '../utils/htmlText.js';
 import statusService from './statusService.js';
 import { prettifyKeyLabel } from './customFieldService.js';
 import {
@@ -225,7 +226,8 @@ const escapeText = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '
 
 /** The reply's own words as the new ticket's description (newRequestSuggestionService's shape). */
 function replyDescription(entry, parentRef) {
-  const text = String(entry?.bodyText || entry?.content || '').trim();
+  // Older body_text can still carry entities: decoded first, so they are escaped once (Dec 2026).
+  const text = decodeEntities(String(entry?.bodyText || entry?.content || '')).trim();
   const body = entry?.bodyHtml && /<[a-z][\s\S]*>/i.test(entry.bodyHtml)
     ? entry.bodyHtml
     : text.split(/\n{2,}/).map((para) => `<p>${escapeText(para).replace(/\n/g, '<br>')}</p>`).join('');

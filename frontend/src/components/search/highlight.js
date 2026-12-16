@@ -1,4 +1,5 @@
 import { createElement, Fragment } from 'react';
+import { decodeEntities } from '../../utils/decodeEntities';
 
 /**
  * Highlighting for the search results page. Everything here returns React
@@ -42,7 +43,9 @@ export function highlightText(text, q) {
  * Markup inside the snippet ("<img …>") is shown as characters, never run.
  */
 export function snippetText(snippet) {
-  const value = String(snippet ?? '');
+  // Older stored text can carry codes like "&quot;": decoded once (Dec 2026). The result
+  // is still only ever rendered as text nodes.
+  const value = decodeEntities(String(snippet ?? ''));
   const parts = value.split(/\[\[(.*?)\]\]/g);
   if (parts.length === 1) return value;
   return parts.map((part, i) => (i % 2 === 1

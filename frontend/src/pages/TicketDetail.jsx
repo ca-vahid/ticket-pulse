@@ -5,6 +5,7 @@ import ReplyAudienceWarning from '../components/tickets/ReplyAudienceWarning';
 import { personalKeyNameOf } from '../components/apiKeys/personalKeyText';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ticketShortLink } from '../utils/ticketShortLink';
+import { decodeEntities } from '../utils/decodeEntities';
 import {
   Image as ImageIcon, Reply, Activity, SlidersHorizontal, GitBranch, AlertCircle, AlertTriangle, ArrowLeft, ArrowRightLeft, Bell, BellRing, BadgeCheck, CheckCheck, CheckCircle2, Lightbulb, CheckSquare, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleMinus, Copy, CopyPlus, Download, ExternalLink, Eye, FileText, Flame, Forward, GitMerge, Hand, History, Inbox, Info, Loader2, Lock, Mail, MessageCircleQuestion, MessageSquare, MoreHorizontal, Paperclip, Pencil, Phone, Pin, Plus, RefreshCw, Scissors, Send, ShieldCheck, Smartphone, Smile, Sparkles, Stamp, StickyNote, Trash2, VolumeX, X, XCircle, PauseCircle, Play, Keyboard, UserPlus, UsersRound, RotateCcw,
 } from 'lucide-react';
@@ -186,7 +187,8 @@ function looksLikeHtml(s) {
 
 function Body({ html, text, className = '' }) {
   if (html && looksLikeHtml(html)) return <SafeHtml html={html} className={className} />;
-  const value = text || html || '';
+  // Older stored text can carry codes like "&quot;": decoded once for display (Dec 2026).
+  const value = decodeEntities(text || html || '');
   return <LinkedText text={value} className={`text-sm text-foreground/85 ${className}`} />;
 }
 

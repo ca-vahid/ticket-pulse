@@ -1,4 +1,5 @@
 import { escapeHtml, looksLikeRealHtml, plainTextToHtml } from './htmlContent.js';
+import { htmlToDescriptionText } from './htmlText.js';
 
 /**
  * Description "added later" blocks — ONE visual language for content that
@@ -57,23 +58,9 @@ export function appendRevision(existingHtml, { label, body }) {
   return existing.trim() ? `${existing}\n${block}` : block;
 }
 
-/** Same tag-stripping the ticket service applies for descriptionText (kept local — that helper is private). */
+/** The same tag-stripping the ticket service applies for descriptionText (shared since Dec 2026). */
 export function htmlToText(html) {
-  if (!html) return '';
-  return String(html)
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<br\s*\/?>(?=.)/gi, '\n')
-    .replace(/<\/(p|div|li|h[1-6])>/gi, '\n')
-    .replace(/<[^>]*>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/[ \t]+/g, ' ')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  return htmlToDescriptionText(html);
 }
 
 /** Whitespace-insensitive "does this text already appear in the description?". */

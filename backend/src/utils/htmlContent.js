@@ -9,6 +9,8 @@
  *
  * Keep in sync with the frontend copy: frontend/src/utils/htmlContent.js
  */
+import { decodeEntities } from './htmlText.js';
+
 const KNOWN_HTML_TAG_RE = new RegExp(
   '</?(?:'
   + 'a|abbr|address|article|aside|b|bdi|blockquote|body|br|button|caption|cite|code|col|colgroup|'
@@ -28,18 +30,11 @@ export function looksLikeRealHtml(value) {
  * Common HTML entities → characters, for PLAIN text that carries them (an API
  * description "TEst&nbsp;" with no tags; FreshService description_text often
  * keeps &nbsp;). 1 Oct 2026: the public approval page showed "TEst&nbsp;".
- * Unknown entities are left alone.
+ * Unknown entities are left alone. Since Dec 2026 this is the shared decoder
+ * (utils/htmlText.js): every named and numeric entity, decoded once.
  */
-const NAMED_ENTITIES = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", '#39': "'" };
 export function decodeBasicEntities(value) {
-  if (value === null || value === undefined) return value;
-  return String(value).replace(/&(#x[0-9a-f]{1,6}|#\d{1,7}|[a-z]{2,6});/gi, (whole, code) => {
-    const key = code.toLowerCase();
-    if (Object.prototype.hasOwnProperty.call(NAMED_ENTITIES, key)) return NAMED_ENTITIES[key];
-    if (key.startsWith('#x')) { const n = parseInt(key.slice(2), 16); return Number.isFinite(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : whole; }
-    if (key.startsWith('#')) { const n = parseInt(key.slice(1), 10); return Number.isFinite(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : whole; }
-    return whole;
-  });
+  return decodeEntities(value);
 }
 
 export function escapeHtml(value) {

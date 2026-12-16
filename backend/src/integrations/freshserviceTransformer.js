@@ -5,6 +5,7 @@ import { cleanDisplayName } from '../utils/textEncoding.js';
 import { fsConversationEntryId } from '../utils/fsEntryId.js';
 import { fsSystemConversationKind } from '../utils/fsSystemConversation.js';
 import { stripFlattenedQuoteHeader, stripQuotedHtml, stripQuotedText } from '../utils/replyQuoteStripper.js';
+import { decodeEntities } from '../utils/htmlText.js';
 import {
   FALLBACK_STATUS_LABELS,
   boundNameForFsStatus,
@@ -115,7 +116,8 @@ export function transformTicket(fsTicket, {
       freshserviceTicketId: fsTicket.id,
       subject: fsTicket.subject || 'No Subject',
       description: fsTicket.description || null,
-      descriptionText: fsTicket.description_text || null,
+      // FreshService's plain text keeps codes like &quot; (Dec 2026): decoded once here.
+      descriptionText: decodeEntities(fsTicket.description_text || null) || null,
       status: fsTicket.deleted ? 'Deleted' : fsTicket.spam ? 'Spam'
         : statusNameForFsStatus(fsTicket.status, { workspaceId, fsWorkspaceId: fsTicket.workspace_id ?? null }),
       // Explicit FS flags (TU-3d): only detail payloads carry them. The
@@ -675,7 +677,7 @@ export function transformTicketConversationEntry(conversation, { ticketId, works
       title: conversation.subject || null,
       content: null,
       bodyHtml,
-      bodyText,
+      bodyText: decodeEntities(bodyText),
       occurredAt: conversation.created_at ? new Date(conversation.created_at) : new Date(),
       rawPayload: systemKind
         ? { ...conversation, tpSystemKind: systemKind }

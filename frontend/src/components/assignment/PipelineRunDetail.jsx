@@ -4,6 +4,7 @@ import { assignmentAPI } from '../../services/api';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { formatDateTimeInTimezone } from '../../utils/dateHelpers';
+import { decodeEntities } from '../../utils/decodeEntities';
 import {
   ChevronDown, ChevronRight, CheckCircle, XCircle, AlertTriangle,
   Loader2, Brain, MapPin, Calendar, BarChart3, Award, MessageSquare,
@@ -240,7 +241,8 @@ function StepCard({ step }) {
 
 function stripHtml(html) {
   if (!html) return '';
-  return html.replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim();
+  // Entities decoded once, after the tags go (shared decoder, Dec 2026).
+  return decodeEntities(html.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
 }
 
 function ReasoningCard({ reasoning, recommendations: _recommendations }) {

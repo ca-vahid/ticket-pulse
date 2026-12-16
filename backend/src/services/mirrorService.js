@@ -17,6 +17,7 @@ import { createFreshServiceClient } from '../integrations/freshservice.js';
 import { TICKET_ORIGIN, ticketDisplayRef } from '../utils/ticketOrigin.js';
 import { FS_SOURCE, fsSourceFor } from '../utils/fsSourceMap.js';
 import { cleanDisplayName } from '../utils/textEncoding.js';
+import { decodeEntities } from '../utils/htmlText.js';
 import { fsConversationEntryId, fsConversationEntryIdCandidates } from '../utils/fsEntryId.js';
 import { fsSystemConversationKind } from '../utils/fsSystemConversation.js';
 import ticketTypeService from './ticketTypeService.js';
@@ -1686,16 +1687,18 @@ class MirrorService {
         // body differs or FS says it was updated after what we hold.
         const heldAt = exists.rawPayload?.fsUpdatedAt || null;
         const fsUpdatedAt = conv.updated_at || null;
+        // FreshService's body_text keeps codes like &quot;: stored decoded (Dec 2026).
+        const convText = decodeEntities(conv.body_text || null) || null;
         const bodyChanged = (conv.body || null) !== (exists.bodyHtml || null)
-          || (conv.body_text || null) !== (exists.bodyText || null);
+          || convText !== (exists.bodyText || null);
         const newer = fsUpdatedAt && heldAt ? new Date(fsUpdatedAt) > new Date(heldAt) : bodyChanged;
         if (bodyChanged && newer) {
           await prisma.ticketThreadEntry.update({
             where: { id: exists.id },
             data: {
               bodyHtml: conv.body || null,
-              bodyText: conv.body_text || null,
-              content: conv.body_text || null,
+              bodyText: convText,
+              content: convText,
               rawPayload: {
                 ...(exists.rawPayload && typeof exists.rawPayload === 'object' ? exists.rawPayload : {}),
                 fsUpdatedAt,
@@ -1757,8 +1760,8 @@ class MirrorService {
           isPrivate: conv.private === true,
           visibility: conv.private ? 'private' : 'public',
           bodyHtml: conv.body || null,
-          bodyText: conv.body_text || null,
-          content: conv.body_text || null,
+          bodyText: decodeEntities(conv.body_text || null) || null,
+          content: decodeEntities(conv.body_text || null) || null,
           occurredAt: conv.created_at ? new Date(conv.created_at) : new Date(),
           // fsUpdatedAt lets the edit check above compare timestamps instead
           // of bodies on the next pass.

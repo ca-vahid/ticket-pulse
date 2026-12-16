@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import prisma from './prisma.js';
 import logger from '../utils/logger.js';
+import { decodeEntities } from '../utils/htmlText.js';
 import { ConflictError, NotFoundError, ValidationError } from '../utils/errors.js';
 import { ticketDisplayRef, TICKET_ORIGIN } from '../utils/ticketOrigin.js';
 import settingsRepository from './settingsRepository.js';
@@ -140,12 +141,13 @@ async function soft(fn, fallback = null) {
 }
 
 function stripHtml(html) {
-  return String(html || '')
+  // Entities decoded once, after the tags go (shared decoder, Dec 2026).
+  return decodeEntities(String(html || '')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<br\s*\/?>|<\/p>|<\/div>|<\/li>|<\/tr>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
+    .replace(/<[^>]+>/g, ' '))
+    .replace(/\u00a0/g, ' ')
     .replace(/[ \t]+/g, ' ')
     .replace(/\n\s*\n+/g, '\n')
     .trim();

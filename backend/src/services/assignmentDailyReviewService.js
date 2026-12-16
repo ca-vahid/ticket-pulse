@@ -1,6 +1,7 @@
 import { formatInTimeZone, toZonedTime } from 'date-fns-tz';
 import prisma from './prisma.js';
 import logger from '../utils/logger.js';
+import { decodeEntities } from '../utils/htmlText.js';
 import availabilityService from './availabilityService.js';
 import promptRepository from './promptRepository.js';
 import ticketThreadRepository from './ticketThreadRepository.js';
@@ -111,18 +112,13 @@ function buildDailyReviewCategoryTree(categories = []) {
 // missing on older entries, so we fall back to stripping bodyHtml ourselves.
 function stripHtml(text) {
   if (!text) return null;
-  return String(text)
+  // Entities decoded once, after the tags go (shared decoder, Dec 2026).
+  return decodeEntities(String(text)
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<br\s*\/?>(\r?\n)?/gi, ' ')
     .replace(/<\/?(p|div|li|tr|td|th|h[1-6])[^>]*>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
+    .replace(/<[^>]+>/g, ' '))
     .replace(/\s+/g, ' ')
     .trim();
 }

@@ -1,5 +1,6 @@
 // Approvals page option A (7 Oct 2026): text helpers for the request and the
 // ticket summary shown when a row opens.
+import { decodeEntities } from './decodeEntities';
 
 const IMG_REF_RE = /\[Image:\s*([^\]]+?)\]/g;
 
@@ -10,9 +11,13 @@ export function splitImageRefs(raw) {
   return { text: text.replace(/[ \t]{2,}/g, ' ').replace(/\s+([.,;:!?])/g, '$1').trim(), names };
 }
 
-/** The ticket description as readable text: no image markers, no stacked blank lines, no pasted-source footer. */
+/**
+ * The ticket description as readable text: no image markers, no stacked blank
+ * lines, no pasted-source footer. Codes like "&quot;" that older stored text
+ * still carries are decoded once (Dec 2026).
+ */
 export function briefDescription(ticket) {
-  const raw = String(ticket?.descriptionText || '')
+  const raw = decodeEntities(String(ticket?.descriptionText || ''))
     .replace(/\u00a0/g, ' ')
     .split(/\n\s*—\s*Source material/i)[0];
   return splitImageRefs(raw).text
