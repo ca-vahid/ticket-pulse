@@ -467,9 +467,15 @@ class CrossTrainingService {
       // someone more advanced, never a learner. A read that fails counts as one.
       const escalated = await Promise.resolve()
         .then(() => prisma.ticketHandBack.findFirst({ where: { ticketId: id, reasonCode: 'escalate' }, select: { id: true } }))
-        .then(Boolean)
-        .catch(() => true);
-      if (escalated) return yielded('escalation rule');
+        .then((row) => (row ? 'yes' : 'no'))
+        .catch(() => 'unknown');
+      if (escalated === 'yes') return yielded('escalation rule');
+      if (escalated === 'unknown') {
+        return recordOnly({
+          outcome: OUTCOMES.YIELDED, eligible: false, techId: null, considered: [],
+          sentence: 'Couldn’t read the ticket’s hand-back history; left with the usual pick.',
+        });
+      }
       // The gates that need no learner data: priority, no level, above routine.
       const gate = decide({ rule, requiredLevel, priorityId, learners: [], cadence: {} });
       if ([OUTCOMES.PRIORITY, OUTCOMES.NO_LEVEL, OUTCOMES.NOT_ROUTINE].includes(gate.outcome)) return recordOnly(gate);

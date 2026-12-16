@@ -1125,6 +1125,9 @@ class AssignmentPipelineService {
     // the code then picks among qualified people by load (assignmentLevelMatch).
     // Who asked the AI for the level: 'level_match', 'cross_training' or null.
     let levelAskedBy = null;
+    // Cross-training noted a decision for the next tickets; until the run is
+    // saved, any throw takes it back (the catch at the end of this run).
+    let crossTrainingPending = null;
     if (triggerSource !== 'classification_only' && !isPriorityAssessmentOnly) {
       const levelMatchActive = await import('./assignmentLevelMatch/levelMatchService.js')
         .then(({ default: s }) => s.isActive(workspaceId)).catch(() => false);
@@ -2004,9 +2007,15 @@ class AssignmentPipelineService {
         const ctAssessedPriorityId = priorityAssessmentEnabled
           ? ({ low: 1, medium: 2, high: 3, urgent: 4 }[ctAssessedLabel] ?? (Number(recommendation?.assessedPriorityId) || null))
           : null;
-        // Follow-up routing found the earlier ticket's owner and they can take
-        // it: that wins, in a suggest-only workspace too (where it never "applies").
-        const followUpFound = Boolean(followUp?.record && ['routed', 'would_route', 'already_there'].includes(followUp.record.outcome));
+        // Follow-up routing (Live) found the earlier ticket's owner and they can
+        // take it: that wins, in a suggest-only workspace too (where it never
+        // "applies"). A follow-up rule in Shadow never locks anything.
+        const fu = followUp?.record || null;
+        const followUpFound = Boolean(fu && fu.mode === 'live' && (
+          fu.outcome === 'routed'
+          || fu.outcome === 'already_there'
+          || (fu.outcome === 'would_route' && ['suggest_only', 'locked'].includes(fu.notAppliedReason))
+        ));
         const ctPickId = decision === 'auto_assigned' ? (assignTechId || topRec.techId) : (sharePicked ? shareRule.techId : topRec.techId);
         let ctPickSource = 'ai';
         if (followUpAssigned) ctPickSource = 'follow_up';
@@ -2043,6 +2052,8 @@ class AssignmentPipelineService {
             dryRun: assignmentConfig?.dryRunMode ?? true,
           });
           if (crossTraining?.record) recommendation.crossTraining = crossTraining.record;
+          // From here to the final save, any throw takes the noted turn back (outer catch).
+          if (crossTraining?.reserved) crossTrainingPending = { service: crossTrainingService, workspaceId, ticketId };
           if (crossTraining?.applied && crossTraining.techId) {
             if (decision === 'auto_assigned') {
               assignTechId = crossTraining.techId;
@@ -2066,6 +2077,7 @@ class AssignmentPipelineService {
           }
         } catch (crossTrainingError) {
           if (crossTraining?.reserved) crossTrainingService?.forget?.(workspaceId, ticketId);
+          crossTrainingPending = null;
           crossTraining = null;
           crossTrainingAssigned = false;
           crossTrainingReleasesShare = false;
@@ -2318,12 +2330,9 @@ class AssignmentPipelineService {
         ...(pipelineDidDecide ? { decidedAt: new Date() } : {}),
         ...(willTriggerSync ? { syncStatus: 'pending' } : {}),
       });
-      try {
-        await finalRunSave;
-      } catch (saveError) {
-        if (crossTraining?.reserved) crossTrainingService?.forget?.(workspaceId, ticketId);
-        throw saveError;
-      }
+      await finalRunSave;
+      // Saved: the noted turn stands.
+      crossTrainingPending = null;
       // Saved: only now does the share rule forget the pick a learner took
       // (inside the Shares lock), so the shares never lose a pick the run dropped.
       if (crossTrainingReleasesShare) {
@@ -2475,6 +2484,10 @@ class AssignmentPipelineService {
       return await assignmentRepository.getPipelineRun(runId);
 
     } catch (error) {
+      if (crossTrainingPending) {
+        crossTrainingPending.service?.forget?.(crossTrainingPending.workspaceId, crossTrainingPending.ticketId);
+        crossTrainingPending = null;
+      }
       // A shadow borrows the live run's id for rebound context only; its
       // failure must never mark that live run failed.
       if (shadow) throw error;
@@ -2725,10 +2738,17 @@ class AssignmentPipelineService {
    */
   async _judgeLevelForCrossTraining({ workspaceId, ticketId, runId, recommendation, assignmentConfig }) {
     try {
-      const ticket = await prisma.ticket.findUnique({ where: { id: Number(ticketId) }, select: { subject: true, descriptionText: true } });
+      const ticket = await prisma.ticket.findUnique({
+        where: { id: Number(ticketId) },
+        select: { subject: true, descriptionText: true, priority: true, assessedPriorityId: true },
+      });
+      // A High or Urgent ticket never goes to a learner: no question to ask
+      // (the ticket's own priority counts even when priority assessment is off).
+      if ([Number(ticket?.priority), Number(ticket?.assessedPriorityId)].some((p) => p >= 3)) return null;
       const fence = (s, n) => String(s || '').replace(/</g, '‹').slice(0, n);
       const result = await providerGateway.sendJson({
-        operation: 'assignment_pipeline',
+        // Its own label: a failure here never marks the assignment pipeline's provider unhealthy.
+        operation: 'cross_training_level',
         workspaceId,
         legacyModel: assignmentConfig?.llmModel,
         runLinks: { assignmentPipelineRunId: runId },

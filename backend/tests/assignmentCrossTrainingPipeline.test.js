@@ -302,10 +302,24 @@ describe('the level for a ticket classified during the run', () => {
     await run();
     expect(systemPrompt()).not.toContain('Level Needed For This Request');
     expect(providerGatewayMock.sendJson).toHaveBeenCalledTimes(1);
-    expect(providerGatewayMock.sendJson.mock.calls[0][0]).toMatchObject({ operation: 'assignment_pipeline', workspaceId: WS_ID, runLinks: { assignmentPipelineRunId: RUN_ID } });
+    // Its own operation label: a failure never marks the assignment pipeline's provider unhealthy.
+    expect(providerGatewayMock.sendJson.mock.calls[0][0]).toMatchObject({ operation: 'cross_training_level', workspaceId: WS_ID, runLinks: { assignmentPipelineRunId: RUN_ID } });
     const update = finalRunUpdate();
     expect(update.recommendation).toMatchObject({ requiredLevel: 'basic', requiredLevelSource: 'cross_training' });
     expect(update.recommendation.crossTraining).toMatchObject({ outcome: 'trained', requiredLevel: 'basic' });
+  });
+
+  test('an Urgent ticket (priority assessment off) is never asked the extra question', async () => {
+    config({ priorityAssessmentEnabled: false });
+    saveRule();
+    prismaMock.ticket.findUnique.mockResolvedValue({
+      id: TICKET_ID, groupId: null, origin: 'ticketpulse', subject: 'Payment run blocked', description: null, descriptionText: 'now', category: null, status: 'Open',
+      internalCategoryId: null, internalSubcategoryId: null, internalCategory: null, internalSubcategory: null, priority: 4, assessedPriorityId: null,
+    });
+    submit({ ...REAL, requiredLevel: undefined, requiredLevelReason: undefined, assessedPriority: 'Medium' });
+    await run();
+    expect(providerGatewayMock.sendJson).not.toHaveBeenCalled();
+    expect(finalRunUpdate().recommendation.crossTraining.outcome).toBe('priority');
   });
 
   test('the question fails: no level, no learner, nothing else changes', async () => {
@@ -486,6 +500,42 @@ describe('never changes these: the same assignee on and off', () => {
     const { off, on } = await onAndOff(followUp);
     expect(on.recommendation.recommendations).toEqual(off.recommendation.recommendations);
     expect(on.recommendation.crossTraining).toMatchObject({ outcome: 'yielded', sentence: 'Left as the same-day follow-up rule chose.' });
+  });
+
+  test('a follow-up rule in Shadow never locks: the learner still gets the ticket in Live', async () => {
+    saveRule();
+    sdrEvaluate.mockResolvedValue({ related: { ticketId: 650, ref: 'TP-650', owner: { techId: ADA, techName: 'Ada Brook' } }, bump: false, record: null, origin: 'ticketpulse' });
+    sdrRoute.mockResolvedValue({
+      techId: OMAR, applied: false, sentence: null, step: null,
+      record: { mode: 'shadow', outcome: 'would_route', applied: false, notAppliedReason: 'shadow', to: { techId: ADA, techName: 'Ada Brook' }, sentence: 'Would send to Ada Brook.' },
+    });
+    await run();
+    const update = finalRunUpdate();
+    expect(update.assignedTechId).toBe(NORA);
+    expect(update.recommendation.crossTraining).toMatchObject({ outcome: 'trained', applied: true });
+  });
+
+  test('a follow-up rule in Live that routed the ticket: locked, the owner keeps it', async () => {
+    saveRule();
+    sdrEvaluate.mockResolvedValue({ related: { ticketId: 650, ref: 'TP-650', owner: { techId: ADA, techName: 'Ada Brook' } }, bump: false, record: null, origin: 'ticketpulse' });
+    sdrRoute.mockResolvedValue({
+      techId: ADA, applied: true, sentence: 'Sent to Ada Brook: same problem as TP-650.', step: null,
+      record: { mode: 'live', outcome: 'routed', applied: true, notAppliedReason: null, to: { techId: ADA, techName: 'Ada Brook' }, sentence: 'Sent to Ada Brook.' },
+    });
+    await run();
+    const update = finalRunUpdate();
+    expect(update.assignedTechId).toBe(ADA);
+    expect(update.recommendation.crossTraining).toMatchObject({ outcome: 'yielded', sentence: 'Left as the same-day follow-up rule chose.' });
+  });
+
+  test('a throw anywhere between the decision and the save takes the turn back', async () => {
+    saveRule();
+    const forget = jest.spyOn(crossTraining, 'forget');
+    pipeline._persistInternalClassification.mockRejectedValue(new Error('category write failed'));
+    prismaMock.assignmentPipelineRun.findUnique.mockResolvedValue({ reboundFrom: null, id: RUN_ID, status: 'running' });
+    await run().catch(() => {});
+    expect(forget).toHaveBeenCalledWith(WS_ID, TICKET_ID);
+    forget.mockRestore();
   });
 
   test('the run cannot be saved: the learner’s turn is taken back and the share pick is not released', async () => {

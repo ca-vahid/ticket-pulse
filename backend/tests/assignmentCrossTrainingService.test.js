@@ -187,7 +187,9 @@ describe('Shadow', () => {
   test('hand-backs that cannot be read count as an escalation (fail closed)', async () => {
     saveRule({ mode: 'live' });
     prismaMock.ticketHandBack.findFirst.mockRejectedValue(new Error('timeout'));
-    expect((await guard()).record.outcome).toBe('yielded');
+    expect((await guard()).record).toMatchObject({
+      outcome: 'yielded', pick: null, sentence: 'Couldn’t read the ticket’s hand-back history; left with the usual pick.',
+    });
   });
 });
 
