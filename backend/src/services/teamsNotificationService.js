@@ -21,6 +21,7 @@ import prisma from './prisma.js';
 import logger from '../utils/logger.js';
 import bot from '../integrations/teamsBotClient.js';
 import { ticketCard, approvalCard, digestCard, textCard, EVENT_META, OUTCOMES, htmlToCardMarkdown, textToCardMarkdown } from './teamsCards.js';
+import { plainTextOut } from '../utils/htmlText.js';
 import { resolvePublicBaseUrl } from '../utils/publicBaseUrl.js';
 import { ticketDisplayRef } from '../utils/ticketOrigin.js';
 import { isOnCallNow } from './urgentResponse/onCallNow.js';
@@ -205,9 +206,10 @@ function eventText(eventKey, ctx) {
   switch (eventKey) {
   case 'assigned':
   case 'group_unassigned':
-    return t.descriptionText || '';
+    // 4.4.81: stored text that holds HTML tags reads as plain text here (the digest line).
+    return plainTextOut(t.descriptionText) || '';
   case 'teammate_update':
-    return x.bodyText || (x.author ? `${x.author} added an update.` : '');
+    return plainTextOut(x.bodyText) || (x.author ? `${x.author} added an update.` : '');
   case 'status_changed':
     return `Now ${t.status}${x.actor?.name ? ` — by ${x.actor.name}` : ''}.`;
   case 'reopened':

@@ -7,6 +7,7 @@ import { buildFieldsUpdatedExtra } from './ticketChangeRenderer.js';
 import { resolvePublicBaseUrl, PRODUCTION_PUBLIC_URL } from '../utils/publicBaseUrl.js';
 import hrLifecycleService from './hrLifecycleService.js';
 import { ticketLinkUrl } from '../utils/ticketLink.js';
+import { plainTextOut } from '../utils/htmlText.js';
 
 const TERMINAL_STATUS_VALUES = new Set(['resolved', 'closed', '4', '5']);
 
@@ -564,8 +565,28 @@ export function webhookPayloadFromContext(eventContext) {
     } : null,
     // Who performed the event (Simorgh D3) — present on the status family.
     actor: eventContext.event?.extra?.actor || null,
-    extra: eventContext.event?.extra || null,
+    extra: plainTextExtra(eventContext.event?.extra),
   };
+}
+
+// event.extra fields that are documented as plain text (4.4.81). A stored value
+// holding real HTML tags goes out as plain text (plainTextOut); the event the
+// workflows and Teams read is not changed — this is a copy for the webhook.
+const PLAIN_TEXT_EXTRA_KEYS = Object.freeze([
+  'bodyText', 'text', 'snippet', 'preview', 'excerpt', 'noteText', 'replyText', 'descriptionText', 'content',
+]);
+export function plainTextExtra(extra) {
+  if (!extra || typeof extra !== 'object') return extra || null;
+  let out = extra;
+  for (const key of PLAIN_TEXT_EXTRA_KEYS) {
+    const value = extra[key];
+    if (typeof value !== 'string') continue;
+    const next = plainTextOut(value);
+    if (next === value) continue;
+    if (out === extra) out = { ...extra };
+    out[key] = next;
+  }
+  return out;
 }
 
 // Teams notifications (plans/TEAMS_NOTIFICATIONS_PLAN.md) — fire-and-forget.

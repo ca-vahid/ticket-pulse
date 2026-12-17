@@ -19,6 +19,9 @@
  *
  * Keep in sync with the frontend copy: frontend/src/utils/decodeEntities.js
  */
+// htmlContent.js imports decodeEntities from here; the cycle is safe because
+// neither module calls the other's functions while it loads.
+import { looksLikeRealHtml } from './htmlContent.js';
 
 // The named entities that turn up in mail and pasted Office / web text.
 // Case matters for the accented letters (&Eacute; vs &eacute;); the four
@@ -119,6 +122,21 @@ export function htmlToPlainText(html, { trim = true } = {}) {
   s = s.replace(/\u00a0/g, ' ').replace(/\r\n?/g, '\n');
   const text = s.split('\n').map((l) => l.replace(/[ \t\f\v]+/g, ' ').trim()).join('\n').replace(/\n{3,}/g, '\n\n');
   return trim ? text.trim() : text;
+}
+
+/**
+ * A stored plain-text value on its way OUT (API v1, webhooks, Teams; 4.4.81).
+ * A few stored "plain" values hold real HTML tags: FreshService's own
+ * description_text carries markup, and notes written before 4.4.81 could keep
+ * HTML sent in the text field. A value with a known HTML tag (looksLikeRealHtml)
+ * goes out as htmlToPlainText of it; anything else, including plain text that
+ * only mentions "a < b" or carries an "[Image: name]" marker, goes out exactly
+ * as stored (it is already decoded). null/undefined come back as they are.
+ */
+export function plainTextOut(value) {
+  if (value === null || value === undefined) return value;
+  const s = String(value);
+  return looksLikeRealHtml(s) ? htmlToPlainText(s) : s;
 }
 
 /**

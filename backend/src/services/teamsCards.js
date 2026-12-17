@@ -13,6 +13,7 @@
  */
 
 import { decodeEntities } from '../utils/htmlText.js';
+import { looksLikeRealHtml } from '../utils/htmlContent.js';
 
 const SCHEMA = 'http://adaptivecards.io/schemas/adaptive-card.json';
 
@@ -75,8 +76,13 @@ export function htmlToCardMarkdown(html) {
   return s;
 }
 
-/** Plain text (a reply or note typed without HTML) → the same markdown, escaping nothing but keeping paragraphs. */
+/**
+ * Plain text (a reply or note typed without HTML) → the same markdown, escaping nothing but keeping paragraphs.
+ * 4.4.81: a stored "plain" value that holds real HTML tags (FreshService's description_text, older
+ * notes) is read as the HTML it is, so the card never shows the tags.
+ */
 export function textToCardMarkdown(text) {
+  if (looksLikeRealHtml(text)) return htmlToCardMarkdown(text);
   return String(text || '').replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').replace(/([^\n])\n(?!\n)/g, '$1\n\n').trim();
 }
 

@@ -66,8 +66,11 @@ describe('normalizeAddNote', () => {
     const html = '<p><b>Resolved automatically.</b> BGC-BRI-DC1 now syncs time from BGC-VAN-DC1.</p>';
     expect(normalizeAddNote(html)).toEqual({ bodyText: null, bodyHtml: html, stage: null, agent: null });
     expect(normalizeAddNote({ body: html, agent: 'Infrastructure Monitor' })).toEqual({ bodyText: null, bodyHtml: html, stage: null, agent: 'Infrastructure Monitor' });
-    // an explicit bodyHtml wins; the plain body stays the plain body
-    expect(normalizeAddNote({ body: '<b>x</b>', bodyHtml: '<p>y</p>' })).toEqual({ bodyText: '<b>x</b>', bodyHtml: '<p>y</p>', stage: null, agent: null });
+    // an explicit bodyHtml wins, and HTML in the plain body is dropped so the
+    // text is derived from the HTML downstream (4.4.81: it used to be stored as is)
+    expect(normalizeAddNote({ body: '<b>x</b>', bodyHtml: '<p>y</p>' })).toEqual({ bodyText: null, bodyHtml: '<p>y</p>', stage: null, agent: null });
+    // a real plain body next to bodyHtml is kept
+    expect(normalizeAddNote({ body: 'x', bodyHtml: '<p>x</p>' })).toEqual({ bodyText: 'x', bodyHtml: '<p>x</p>', stage: null, agent: null });
   });
 });
 

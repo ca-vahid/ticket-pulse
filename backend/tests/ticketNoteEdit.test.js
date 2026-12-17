@@ -363,6 +363,68 @@ describe('FS-born note creates carry the TP note marker (FR 08-07 #9)', () => {
   });
 });
 
+// 4.4.81: a note sent with HTML in its TEXT field stored the tags in body_text /
+// content (the API, webhooks and Teams showed them). The writers now keep the
+// sanitized HTML in body_html and store text derived from it.
+describe('HTML in the text field: the stored text is derived plain text', () => {
+  const NOTE_HTML = '<p>Hello <b>team</b></p><ul><li>one</li></ul>';
+  const NOTE_TEXT = 'Hello team\n\none';
+
+  beforeEach(() => {
+    prismaMock.ticketThreadEntry.create.mockImplementation(({ data }) => Promise.resolve({ id: 9001, ...data }));
+    prismaMock.ticketThreadEntry.findMany = jest.fn().mockResolvedValue([]);
+  });
+
+  test('addPrivateNote with the same HTML as bodyText and bodyHtml stores derived text', async () => {
+    await ticketService.addPrivateNote(501, 1, { bodyText: NOTE_HTML, bodyHtml: NOTE_HTML }, author);
+    const { data } = prismaMock.ticketThreadEntry.create.mock.calls[0][0];
+    expect(data.bodyHtml).toBe(NOTE_HTML);
+    expect(data.bodyText).toBe(NOTE_TEXT);
+    expect(data.content).toBe(NOTE_TEXT);
+  });
+
+  test('addPrivateNote with HTML as bodyText only keeps it as the HTML body', async () => {
+    await ticketService.addPrivateNote(501, 1, { bodyText: '<p>Restarted the <b>print</b> spooler</p>' }, author);
+    const { data } = prismaMock.ticketThreadEntry.create.mock.calls[0][0];
+    expect(data.bodyHtml).toBe('<p>Restarted the <b>print</b> spooler</p>');
+    expect(data.bodyText).toBe('Restarted the print spooler');
+    expect(data.content).toBe('Restarted the print spooler');
+  });
+
+  test('disallowed markup in the text field is sanitized out of the HTML body and the text', async () => {
+    await ticketService.addPrivateNote(501, 1, { bodyText: '<p>ok</p><script>alert(1)</script>' }, author);
+    const { data } = prismaMock.ticketThreadEntry.create.mock.calls[0][0];
+    expect(data.bodyHtml).toBe('<p>ok</p>');
+    expect(data.bodyText).toBe('ok');
+  });
+
+  test('plain text with "a < b" and an [Image: …] marker is stored as typed', async () => {
+    await ticketService.addPrivateNote(501, 1, { bodyText: 'disk a < b, see [Image: screen-1.png]', bodyHtml: '<p>disk a &lt; b, see [Image: screen-1.png]</p>' }, author);
+    const { data } = prismaMock.ticketThreadEntry.create.mock.calls[0][0];
+    expect(data.bodyText).toBe('disk a < b, see [Image: screen-1.png]');
+  });
+
+  test('addReply derives the text the same way', async () => {
+    await ticketService.addReply(501, 1, { bodyText: NOTE_HTML, bodyHtml: NOTE_HTML }, author).catch(() => null);
+    const { data } = prismaMock.ticketThreadEntry.create.mock.calls[0][0];
+    expect(data.bodyText).toBe(NOTE_TEXT);
+  });
+
+  test('updateNote with HTML in the text field stores derived text', async () => {
+    await ticketService.updateNote(501, 1, 9002, { bodyHtml: NOTE_HTML, bodyText: NOTE_HTML }, author);
+    expect(prismaMock.ticketThreadEntry.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ bodyHtml: NOTE_HTML, bodyText: NOTE_TEXT, content: NOTE_TEXT }),
+    }));
+  });
+
+  test('updateNote with HTML as the text only keeps it as the HTML body', async () => {
+    await ticketService.updateNote(501, 1, 9002, { bodyText: '<p>new <i>text</i></p>' }, author);
+    expect(prismaMock.ticketThreadEntry.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ bodyHtml: '<p>new <i>text</i></p>', bodyText: 'new text' }),
+    }));
+  });
+});
+
 describe('migration ↔ model sync (thread_entry_edits)', () => {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
