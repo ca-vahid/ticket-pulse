@@ -96,7 +96,8 @@ export default function PastedPictureTools({ frameRef, onAnnotate = null, onRemo
           removeRef.current?.(img.getAttribute('data-tp-img'), img);
           hide();
           activeImg.current = null;
-        } else if (e.key === 'Enter' || e.key === 'F10') {
+        } else if ((e.key === 'Enter' || e.key === 'F10') && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
+          // Ctrl/Cmd+Enter (send) and other modified keys pass through to the composer.
           e.preventDefault();
           e.stopPropagation();
           place(img);

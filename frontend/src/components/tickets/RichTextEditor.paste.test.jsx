@@ -498,6 +498,18 @@ describe('the tools on a pasted picture', () => {
     expect(outer).not.toHaveBeenCalled();
   });
 
+  test('Ctrl+Enter on a focused picture is not taken: the composer still sends', () => {
+    const onSubmit = vi.fn();
+    const { img } = setup({ onSubmit });
+    const picture = img();
+    picture.focus();
+    // The picture tools let it through (only the composer's own send handler acts on it).
+    fireEvent.keyDown(picture, { key: 'Enter', ctrlKey: true });
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    // Focus stays on the picture (it did not move into the toolbar).
+    expect(document.activeElement).toBe(picture);
+  });
+
   test('no paste host, no tools', () => {
     const { img } = setup({ onImagePaste: undefined });
     fireEvent.focusIn(img());
