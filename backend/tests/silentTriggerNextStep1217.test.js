@@ -59,11 +59,11 @@ jest.unstable_mockModule('../src/services/ticketReplyClockService.js', () => ({
   silenceStatusFallbackSince: globalFloorMock,
 }));
 
-const { default: timeTrigger, SCAN_HEALTH_KEY } = await import('../src/services/notificationTimeTriggerService.js');
+const { default: timeTrigger, SCAN_HEALTH_KEY, emitSkipped } = await import('../src/services/notificationTimeTriggerService.js');
 const { default: nudges } = await import('../src/services/followUpNudgeService.js');
 const { nextStepGuardEffect } = await import('../src/services/nextStepGuardRules.js');
 const { NotificationWorkflowWatchService, timeTriggerQuiet, TIME_TRIGGER_HEALTH_KEY } = await import('../src/services/notificationWorkflowWatchService.js');
-const { publishWorkflow } = await import('../src/services/notificationWorkflowRepository.js');
+const { publishWorkflow, timeTriggerScopeChanged } = await import('../src/services/notificationWorkflowRepository.js');
 
 const H = 3600 * 1000;
 const ago = (h) => new Date(Date.now() - h * H);
@@ -189,7 +189,7 @@ function store({ tickets = [80, 81], thread = [...replyThread, ...statusThread],
 /** The engine, reduced to what matters here: one run per event; its trigger step is the real guard. */
 function engineRun(workflowsById) {
   return async (type, ticketId, opts) => {
-    const wf = workflowsById[opts.onlyWorkflowId];
+    const wf = db._rows('notificationWorkflow').find((w) => w.id === opts.onlyWorkflowId) || workflowsById[opts.onlyWorkflowId];
     const triggerData = wf.publishedDefinition.nodes.find((n) => n.type === 'trigger').data;
     const guard = nextStepGuardEffect(triggerData, { type, extra: opts.extra });
     db._rows('notificationWorkflowRun').push({ id: 7000 + db._rows('notificationWorkflowRun').length, workflowId: wf.id, ticketId, executionMode: 'live', dryRun: false, startedAt: new Date(), status: 'completed', dedupeKey: `notification-workflow:${wf.id}:${wf.publishedVersion}:${type}:${ticketId}:wf:1:${type}:${opts.dedupeStamp}`, note: guard?.stop ? 'Not sent: the team owes the next step' : null });
@@ -209,7 +209,6 @@ beforeEach(() => {
   nudges._logged.clear();
   timeTrigger._health?.clear();
   timeTrigger._errorLoggedAt?.clear();
-  timeTrigger._republishMemo?.clear();
   timeTrigger._healthPersistedAt = 0;
   timeTrigger._healthDirty = false;
   GLOBAL_FLOOR = ago(20 * 24); // the QA 11-30 backlog-guard moment, long before
@@ -230,68 +229,105 @@ const useWorkflows = (list, { runs = [] } = {}) => {
 // A live run of the reminder five hours before the republish (its last run in production was 10 Dec 23:16).
 const RUN_BEFORE_REPUBLISH = { id: 6001, workflowId: 15907, ticketId: 70, executionMode: 'live', dryRun: false, startedAt: new Date(REPUBLISHED_AT.getTime() - 5 * H), status: 'completed', dedupeKey: 'notification-workflow:15907:7:ticket.requester_silent_for:70:wf:1:x:silent:72h:900' };
 
+const EDGES = [{ id: 'e1', source: 'trigger', target: 'recipients' }, { id: 'e2', source: 'recipients', target: 'template' }, { id: 'e3', source: 'template', target: 'send' }];
+/** A reminder definition as the editor saves it; `trigger` patches the trigger node. */
+const reminderDef = (trigger = {}) => {
+  const nodes = reminderWf().publishedDefinition.nodes.map((n) => (n.type === 'trigger' ? { ...n, data: { ...n.data, ...trigger } } : n));
+  return JSON.parse(JSON.stringify({ version: 2, nodes, edges: EDGES }));
+};
+// v7: the reminder before the switch existed (no nextStepCheck); v9: the switch on Live.
+const V7 = reminderDef({ nextStepCheck: undefined });
+const V9 = reminderDef();
+const ENABLED_LONG_AGO = ago(60 * 24);
+
+/** The reminder's row as production had it before the 11 Dec publishes, with a draft to publish. */
+function publishable({ isEnabled = true, enabledAt = ENABLED_LONG_AGO, draft = V9, published = V7 } = {}) {
+  const row = reminderWf({ isEnabled, enabledAt, lastPublishedAt: enabledAt, publishedVersion: 7, publishedDefinition: published, draftDefinition: draft });
+  useWorkflows([row], { runs: [RUN_BEFORE_REPUBLISH] });
+  const versionCreate = db.notificationWorkflowVersion.create.bind(db.notificationWorkflowVersion);
+  db.notificationWorkflowVersion.create = async (args) => versionCreate({ data: { ...args.data, publishedAt: new Date() } });
+  return row;
+}
+
 // ----------------------------------------------------------------- the root cause
 
 describe('root cause: a republish moved the status-clock floor', () => {
-  test('v9 (republished to switch the check on): the ticket waiting since before the republish gets its reminder', async () => {
-    useWorkflows([reminderWf()], { runs: [RUN_BEFORE_REPUBLISH] });
+  test('publishing v9 (the switch on Live) on a live reminder keeps enabledAt, so the ticket already waiting gets its reminder', async () => {
+    publishable();
+    const { workflow } = await publishWorkflow(1, 15907, {}, 'admin@example.com');
+    expect(new Date(workflow.enabledAt)).toEqual(ENABLED_LONG_AGO);
+    expect(workflow.publishedVersion).toBe(8);
     await timeTrigger.tick();
-    // The floor is the global backlog-guard moment, not the republish.
+    // Floor = the later of the global moment and enabledAt: the global one here.
     expect(statusClockMock.mock.calls[0][1].fallbackSince).toEqual(GLOBAL_FLOOR);
     const sent = emitsFor(15907);
-    expect(sent).toHaveLength(1);
-    expect(sent[0][1]).toBe(81);
+    expect(sent.map((c) => c[1])).toEqual([81]);
     expect(sent[0][2]).toMatchObject({ dedupeStamp: 'silent:72h:status:501', source: 'time_trigger', extra: { clockFrom: 'status_entered' } });
     expect(timeTrigger.scanHealth()[15907]).toMatchObject({ lastOk: true, due: 1, dispatched: 1 });
   });
 
-  test('the sibling close (never republished) and the reminder now see the same waiting ticket', async () => {
-    useWorkflows([reminderWf(), closeWf()], { runs: [RUN_BEFORE_REPUBLISH] });
+  test('the floor is exactly enabledAt — no repair from run history: a row a pre-4.4.82 publish reset stays put until repaired by hand', async () => {
+    // Production's 15907: enabledAt = the 11 Dec publish, live runs before it.
+    useWorkflows([reminderWf()], { runs: [RUN_BEFORE_REPUBLISH] });
     await timeTrigger.tick();
-    expect(statusClockMock.mock.calls.map((c) => c[1].fallbackSince)).toEqual([GLOBAL_FLOOR, GLOBAL_FLOOR]);
+    expect(statusClockMock.mock.calls[0][1].fallbackSince).toEqual(REPUBLISHED_AT);
+    expect(emitsFor(15907)).toHaveLength(0);
+    // The same for the 96 h close: its enabledAt is its floor, whatever ran before.
+    jest.clearAllMocks();
+    const closeEnabled = ago(15 * 24);
+    useWorkflows([closeWf({ enabledAt: closeEnabled, lastPublishedAt: closeEnabled })], { runs: [{ ...RUN_BEFORE_REPUBLISH, workflowId: 13955, startedAt: ago(16 * 24) }] });
+    await timeTrigger.tick();
+    expect(statusClockMock.mock.calls[0][1].fallbackSince).toEqual(closeEnabled);
+    // After the hand repair (enabledAt back before the republish) the waiting ticket is due again.
+    jest.clearAllMocks();
+    useWorkflows([reminderWf({ enabledAt: ENABLED_LONG_AGO })], { runs: [RUN_BEFORE_REPUBLISH] });
+    await timeTrigger.tick();
     expect(emitsFor(15907).map((c) => c[1])).toEqual([81]);
   });
 
-  test('a workflow really switched on keeps its own floor: the switch (enabledAt != lastPublishedAt), or a publish with no live run before it', async () => {
-    const switchedOn = ago(6 * 24);
-    useWorkflows([reminderWf({ enabledAt: switchedOn, lastPublishedAt: ago(30 * 24) })], { runs: [RUN_BEFORE_REPUBLISH] });
+  test('off → publish-on: switching a workflow on by publishing stamps the publish, and its floor is the new switch-on', async () => {
+    publishable({ isEnabled: false });
+    const { workflow, version } = await publishWorkflow(1, 15907, {}, 'admin@example.com');
+    expect(workflow.isEnabled).toBe(true);
+    expect(new Date(workflow.enabledAt)).toEqual(new Date(version.publishedAt));
     await timeTrigger.tick();
-    expect(statusClockMock.mock.calls[0][1].fallbackSince).toEqual(switchedOn);
-    expect(emitsFor(15907)).toHaveLength(0);
-
-    jest.clearAllMocks();
-    timeTrigger._republishMemo?.clear();
-    useWorkflows([reminderWf()]); // first publish: no live run before it
-    await timeTrigger.tick();
-    expect(statusClockMock.mock.calls[0][1].fallbackSince).toEqual(REPUBLISHED_AT);
+    expect(statusClockMock.mock.calls[0][1].fallbackSince).toEqual(new Date(version.publishedAt));
     expect(emitsFor(15907)).toHaveLength(0);
   });
 
-  test('a failed read of the run history keeps enabledAt (never back-dates) and says so', async () => {
-    useWorkflows([reminderWf()], { runs: [RUN_BEFORE_REPUBLISH] });
-    db.notificationWorkflowRun.findFirst = async () => { throw new Error('pool timeout'); };
+  test('a first publish (no enabledAt yet) stamps the publish', async () => {
+    publishable({ enabledAt: null, published: null });
+    const { workflow, version } = await publishWorkflow(1, 15907, {}, 'admin@example.com');
+    expect(new Date(workflow.enabledAt)).toEqual(new Date(version.publishedAt));
+  });
+});
+
+describe('a publish that changes the trigger\'s scope resets the floor', () => {
+  test.each([
+    ['same scope (only the next-step switch and the wording changed) → kept', V9, false],
+    ['silentHours 72 → 48 → reset', reminderDef({ silentHours: 48 }), true],
+    ['a status added → reset', reminderDef({ statuses: ['Pending Response', 'Awaiting Parts'] }), true],
+    ['statusBase changed → reset', reminderDef({ statusBase: 'any' }), true],
+  ])('%s', async (_label, draft, resets) => {
+    publishable({ draft });
+    const { workflow, version } = await publishWorkflow(1, 15907, {}, 'admin@example.com');
+    expect(new Date(workflow.enabledAt)).toEqual(resets ? new Date(version.publishedAt) : ENABLED_LONG_AGO);
     await timeTrigger.tick();
-    expect(statusClockMock.mock.calls[0][1].fallbackSince).toEqual(REPUBLISHED_AT);
-    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Time-trigger workflow 15907: could not tell a republish from a switch-on'));
+    // A reset floor: the new scope never backfills the ticket the old one left alone.
+    expect(emitsFor(15907).map((c) => c[1])).toEqual(resets ? [] : [81]);
   });
 
-  test('publishWorkflow: republishing a workflow that is on keeps enabledAt; switching on (first publish, or a disabled one) stamps the publish', async () => {
-    const draft = reminderWf().publishedDefinition;
-    const edges = [{ id: 'e1', source: 'trigger', target: 'recipients' }, { id: 'e2', source: 'recipients', target: 'template' }, { id: 'e3', source: 'template', target: 'send' }];
-    const base = { id: 15907, workspaceId: 1, triggerType: 'ticket.requester_silent_for', archivedAt: null, draftDefinition: { version: 2, nodes: draft.nodes, edges }, publishedDefinition: null, publishedVersion: 8 };
-    const ENABLED = ago(90 * 24);
-    for (const [row, expected] of [
-      [{ ...base, isEnabled: true, enabledAt: ENABLED }, ENABLED],
-      [{ ...base, isEnabled: false, enabledAt: ENABLED }, 'published'],
-      [{ ...base, isEnabled: true, enabledAt: null }, 'published'],
-    ]) {
-      db = createFakePrisma({ notificationWorkflow: [row], notificationWorkflowVersion: [] });
-      const versionCreate = db.notificationWorkflowVersion.create.bind(db.notificationWorkflowVersion);
-      db.notificationWorkflowVersion.create = async (args) => versionCreate({ data: { ...args.data, publishedAt: new Date() } });
-      const { workflow, version } = await publishWorkflow(1, 15907, {}, 'admin@example.com');
-      expect(workflow.isEnabled).toBe(true);
-      expect(new Date(workflow.enabledAt)).toEqual(expected === 'published' ? new Date(version.publishedAt) : expected);
-    }
+  test('timeTriggerScopeChanged: hours / statuses per trigger type; order, case and defaults do not count', () => {
+    const def = (data) => ({ nodes: [{ id: 'trigger', type: 'trigger', data }] });
+    const silent = 'ticket.requester_silent_for';
+    expect(timeTriggerScopeChanged(def({ statuses: ['Pending Response', 'Pending'] }), def({ statuses: ['pending', 'Pending Response '], silentHours: 72 }), silent)).toBe(false);
+    expect(timeTriggerScopeChanged(def({ silentHours: 72 }), def({ silentHours: 72, clock: 'business_days', nextStepCheck: 'live' }), silent)).toBe(false);
+    expect(timeTriggerScopeChanged(def({}), def({ statusBase: 'Open' }), silent)).toBe(true);
+    expect(timeTriggerScopeChanged(def({ agingHours: 24 }), def({ agingHours: 48 }), 'ticket.aging')).toBe(true);
+    expect(timeTriggerScopeChanged(def({ unassignedHours: 4 }), def({}), 'ticket.unassigned_for')).toBe(false);
+    expect(timeTriggerScopeChanged(def({ preBreachMinutes: 60 }), def({ preBreachMinutes: 30 }), 'ticket.sla_pre_breach')).toBe(true);
+    expect(timeTriggerScopeChanged(null, def({ silentHours: 1 }), silent)).toBe(false); // first publish
+    expect(timeTriggerScopeChanged(def({ x: 1 }), def({ x: 2 }), 'ticket.created')).toBe(false); // not a time trigger
   });
 });
 
@@ -394,14 +430,69 @@ describe('a failing scan is never silent', () => {
     await timeTrigger.tick();
     await timeTrigger.tick();
     const lines = logger.warn.mock.calls.map((c) => c[0]).filter((m) => /scan failed/.test(m));
-    expect(lines).toEqual(['Time-trigger workflow 15907 (ticket.requester_silent_for, workspace 1) scan failed — it starts no runs until this is fixed: canceling statement due to statement timeout']);
+    expect(lines).toEqual(['Time-trigger workflow 15907 (ticket.requester_silent_for, workspace 1) scan failed — it starts no runs until this is fixed: reply clock: canceling statement due to statement timeout']);
     expect(replyClockMock.mock.calls[0][1]).toMatchObject({ strict: true });
+    expect(statusClockMock.mock.calls[0][1]).toMatchObject({ strict: true });
     const health = timeTrigger.scanHealth();
-    expect(health[15907]).toMatchObject({ lastOk: false, lastError: 'canceling statement due to statement timeout', errorCount: 2 });
+    expect(health[15907]).toMatchObject({ lastOk: false, lastError: 'reply clock: canceling statement due to statement timeout', errorCount: 2 });
     expect(health[13955]).toMatchObject({ lastOk: true });
     const saved = JSON.parse(db._rows('appSettings').find((r) => r.key === SCAN_HEALTH_KEY).value);
     expect(saved.workflows[15907]).toMatchObject({ lastOk: false, workflowId: 15907 });
     expect(SCAN_HEALTH_KEY).toBe(TIME_TRIGGER_HEALTH_KEY);
+  });
+
+  test('the two scans run independently: the status clock still runs when the reply clock fails, then the failure is thrown and recorded', async () => {
+    useWorkflows([reminderWf({ enabledAt: ENABLED_LONG_AGO })]);
+    replyClockMock.mockRejectedValue(new Error('pool timeout'));
+    const out = await timeTrigger.tick();
+    expect(emitsFor(15907).map((c) => c[1])).toEqual([81]);
+    expect(out.dispatched).toBe(1);
+    expect(timeTrigger.scanHealth()[15907]).toMatchObject({ lastOk: false, lastError: 'reply clock: pool timeout' });
+    // Both failing: one error naming both.
+    statusClockMock.mockRejectedValue(new Error('statement timeout'));
+    timeTrigger._errorLoggedAt.clear();
+    await timeTrigger.tick();
+    expect(timeTrigger.scanHealth()[15907].lastError).toBe('reply clock: pool timeout; status clock: statement timeout');
+  });
+
+  test('a successful scan clears the hourly log gate: the next failure is logged straight away', async () => {
+    useWorkflows([reminderWf()]);
+    replyClockMock.mockRejectedValueOnce(new Error('first')).mockResolvedValueOnce([]).mockRejectedValueOnce(new Error('second'));
+    await timeTrigger.tick();
+    await timeTrigger.tick();
+    await timeTrigger.tick();
+    const lines = logger.warn.mock.calls.map((c) => c[0]).filter((m) => /scan failed/.test(m));
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toMatch(/reply clock: second$/);
+  });
+
+  test('scan health of workflows no longer scanned (archived, deleted) is pruned, and the pruned list is saved', async () => {
+    useWorkflows([reminderWf(), closeWf()]);
+    await timeTrigger.tick();
+    expect(Object.keys(timeTrigger.scanHealth()).sort()).toEqual(['13955', '15907']);
+    db._rows('notificationWorkflow').find((w) => w.id === 13955).archivedAt = new Date();
+    await timeTrigger.tick();
+    expect(Object.keys(timeTrigger.scanHealth())).toEqual(['15907']);
+    const saved = JSON.parse(db._rows('appSettings').find((r) => r.key === SCAN_HEALTH_KEY).value);
+    expect(Object.keys(saved.workflows)).toEqual(['15907']);
+  });
+
+  test('"due" for the quiet alarm counts only tickets whose event was not skipped on purpose', async () => {
+    useWorkflows([reminderWf()]);
+    replyClockMock.mockResolvedValue([REPLY_CANDIDATE]);
+    statusClockMock.mockResolvedValue([]);
+    emitMock.mockResolvedValue({ status: 'completed', workflowCount: 0, results: [] }); // routing chose no workflow
+    await timeTrigger.tick();
+    expect(timeTrigger.scanHealth()[15907]).toMatchObject({ due: 0, dispatched: 0 });
+    expect(timeTrigger.scanHealth()[15907].lastDueAt).toBeUndefined();
+    // A run that failed before it was written is not a skip: it is due, and nothing ran.
+    nudges._memo.clear();
+    emitMock.mockResolvedValue({ status: 'completed', workflowCount: 1, results: [{ workflowId: 15907, status: 'failed', error: 'boom' }] });
+    await timeTrigger.tick();
+    expect(timeTrigger.scanHealth()[15907]).toMatchObject({ due: 1 });
+    expect(emitSkipped({ status: 'completed', workflowCount: 1, results: [{ status: 'skipped', reason: 'Stopped by …' }] })).toBe(true);
+    expect(emitSkipped({ status: 'skipped', reason: 'Ticket not found' })).toBe(true);
+    expect(emitSkipped({ status: 'completed', workflowCount: 1, results: [{ status: 'completed' }] })).toBe(false);
   });
 });
 
@@ -433,5 +524,32 @@ describe('workflow watch: a time trigger that went quiet', () => {
     const out = await watch.signalsForWorkspace(1, { now: NOW });
     expect(out[15907]).toEqual([expect.objectContaining({ code: 'time_trigger_quiet', due: 4, message: 'No run for 6 days although 4 tickets were due at its last check.' })]);
     expect(out[13955]).toBeUndefined();
+  });
+
+  test('went_quiet leaves out runs the next-step guard halted (Live, the team owes it)', async () => {
+    const liveTrigger = { nodes: [{ id: 'trigger', type: 'trigger', data: { ...V9_TRIGGER } }] };
+    db = createFakePrisma({
+      notificationWorkflow: [
+        { id: 15907, workspaceId: 1, name: 'Reminder (Live check)', archivedAt: null, isEnabled: true, mockModeEnabled: false, triggerType: 'ticket.requester_silent_for', enabledAt: hrs(1500), publishedDefinition: liveTrigger },
+        { id: 21, workspaceId: 1, name: 'Ticket assigned', archivedAt: null, isEnabled: true, mockModeEnabled: false, triggerType: 'ticket.assigned', enabledAt: hrs(1500), publishedDefinition: { nodes: [] } },
+      ],
+    });
+    db.notificationWorkflowRun.groupBy = jest.fn(async ({ where }) => {
+      if (where.AND) {
+        // Only workflows whose trigger is on Live are asked about, by the stored event's answer.
+        expect(where.workflowId.in).toEqual([15907]);
+        expect(where.AND).toEqual([
+          { eventContext: { path: ['event', 'extra', 'nextStep', 'owes'], equals: 'team' } },
+          { eventContext: { path: ['event', 'extra', 'nextStep', 'confidence'], equals: 'high' } },
+        ]);
+        return [{ workflowId: 15907, _count: { _all: 9 } }];
+      }
+      return [{ workflowId: 15907, _count: { _all: 9 } }, { workflowId: 21, _count: { _all: 9 } }];
+    });
+    const sent = (id) => Array.from({ length: 8 }, (_, i) => ({ createdAt: hrs(30 + i * 10), workflowRun: { workflowId: id } }));
+    db.notificationDelivery.findMany = async () => [...sent(15907), ...sent(21)];
+    const out = await new NotificationWorkflowWatchService().signalsForWorkspace(1, { now: NOW });
+    expect(out[15907]).toBeUndefined(); // nine runs, all held on purpose
+    expect(out[21]).toEqual([expect.objectContaining({ code: 'went_quiet', runs24h: 9 })]);
   });
 });

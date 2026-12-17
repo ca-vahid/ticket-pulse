@@ -214,6 +214,12 @@ class NotificationWorkflowWatchService {
         }),
       ]);
       const runs24h = new Map(runs.map((r) => [r.workflowId, r._count._all]));
+      // 17 Dec 2026: a run the "who owes the next step" check stopped (Live,
+      // the team owes it at high confidence) sends nothing on purpose — it is
+      // not a run that should have sent.
+      for (const [id, held] of await this._guardHeldRuns(live, workspaceId, dayAgo)) {
+        runs24h.set(id, Math.max(0, (runs24h.get(id) || 0) - held));
+      }
       const sent24h = new Map();
       const sentPrior = new Map();
       for (const d of sent) {
@@ -235,6 +241,40 @@ class NotificationWorkflowWatchService {
       await this._timeTriggerSignals(live, now, add);
     }
     return out;
+  }
+
+  /**
+   * Live runs since `since` that the next-step guard halted, per workflow
+   * whose trigger has "Check who owes the next step" on Live: the run's
+   * stored event says the team owes it at high confidence. Map(id → count);
+   * empty on any failure (never throws).
+   */
+  async _guardHeldRuns(live, workspaceId, since) {
+    const ids = live
+      .filter((w) => (w.publishedDefinition?.nodes || []).some((n) => n?.type === 'trigger' && n.data?.nextStepCheck === 'live'))
+      .map((w) => w.id);
+    if (!ids.length) return new Map();
+    try {
+      const rows = await prisma.notificationWorkflowRun.groupBy({
+        by: ['workflowId'],
+        where: {
+          workspaceId,
+          workflowId: { in: ids },
+          dryRun: false,
+          executionMode: 'live',
+          startedAt: { gte: since },
+          AND: [
+            { eventContext: { path: ['event', 'extra', 'nextStep', 'owes'], equals: 'team' } },
+            { eventContext: { path: ['event', 'extra', 'nextStep', 'confidence'], equals: 'high' } },
+          ],
+        },
+        _count: { _all: true },
+      });
+      return new Map((rows || []).map((r) => [r.workflowId, r._count?._all || 0]));
+    } catch (err) {
+      logger.warn(`Workflow watch: held-run count skipped: ${err.message}`);
+      return new Map();
+    }
   }
 
   /**

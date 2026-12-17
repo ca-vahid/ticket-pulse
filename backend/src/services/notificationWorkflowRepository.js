@@ -439,6 +439,37 @@ export async function saveDraft(workspaceId, id, data = {}, actor = null) {
   });
 }
 
+const positive = (value, fallback, min = 1) => Math.max(min, Number(value) || fallback);
+const statusList = (value) => [...new Set((Array.isArray(value) ? value : [])
+  .map((s) => String(s || '').trim().toLowerCase()).filter(Boolean))].sort();
+/**
+ * What decides WHICH tickets a time trigger picks (17 Dec 2026), normalised
+ * the way notificationTimeTriggerService reads it. Wording, recipients, the
+ * clock kind or "Check who owes the next step" are not scope.
+ */
+const TIME_TRIGGER_SCOPES = Object.freeze({
+  'ticket.requester_silent_for': (d) => ({
+    silentHours: positive(d.silentHours, 72),
+    statusBase: d.statusBase === 'Open' || d.statusBase === 'any' ? d.statusBase : 'Pending',
+    statuses: statusList(d.statuses),
+  }),
+  'ticket.aging': (d) => ({ agingHours: positive(d.agingHours, 24) }),
+  'ticket.unassigned_for': (d) => ({ unassignedHours: positive(d.unassignedHours, 4) }),
+  'ticket.sla_pre_breach': (d) => ({ preBreachMinutes: positive(d.preBreachMinutes, 60, 5) }),
+});
+
+/**
+ * Did a publish change a time trigger's scope (the trigger node's hours or
+ * statuses) from the previously published definition? false for other
+ * triggers and for a first publish. Exported for tests.
+ */
+export function timeTriggerScopeChanged(previousDefinition, nextDefinition, triggerType) {
+  const scopeOf = TIME_TRIGGER_SCOPES[triggerType];
+  if (!scopeOf || !previousDefinition) return false;
+  const trigger = (def) => (def?.nodes || []).find((n) => n?.type === 'trigger')?.data || {};
+  return JSON.stringify(scopeOf(trigger(previousDefinition))) !== JSON.stringify(scopeOf(trigger(nextDefinition)));
+}
+
 export async function publishWorkflow(workspaceId, id, data = {}, actor = null) {
   const workflow = await getWorkflowOrThrow(workspaceId, id);
   if (workflow.archivedAt) throw new ValidationError('Restore the workflow variant before publishing it');
@@ -458,6 +489,8 @@ export async function publishWorkflow(workspaceId, id, data = {}, actor = null) 
   const nextIsEnabled = hasEnabledOverride
     ? data.enabled === true || data.enabled === 'true'
     : true;
+  const keepEnabledAt = Boolean(workflow.isEnabled && workflow.enabledAt)
+    && !timeTriggerScopeChanged(workflow.publishedDefinition, definition, workflow.triggerType);
 
   return prisma.$transaction(async (tx) => {
     const version = await tx.notificationWorkflowVersion.create({
@@ -484,9 +517,12 @@ export async function publishWorkflow(workspaceId, id, data = {}, actor = null) 
         // requester-silent status clock (notificationTimeTriggerService), so
         // resetting it on every publish silently dropped every ticket already
         // waiting (IT's 72 h reminder after "Check who owes the next step" was
-        // switched on, 11 Dec). Switching on (here or setWorkflowEnabled) still stamps now.
+        // switched on, 11 Dec). Switching on (here or setWorkflowEnabled)
+        // still stamps now, and so does a publish that changes a time
+        // trigger's scope (hours, statuses): the new scope starts from now,
+        // so it never backfills tickets the old scope left alone.
         enabledAt: nextIsEnabled
-          ? (workflow.isEnabled && workflow.enabledAt ? workflow.enabledAt : version.publishedAt)
+          ? (keepEnabledAt ? workflow.enabledAt : version.publishedAt)
           : workflow.enabledAt,
         lastChangedBy: changedBy,
       },
