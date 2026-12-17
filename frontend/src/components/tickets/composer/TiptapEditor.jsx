@@ -6,7 +6,7 @@ import { Placeholder } from '@tiptap/extensions';
 import { TableKit } from '@tiptap/extension-table';
 import Image from '@tiptap/extension-image';
 import { Suggestion } from '@tiptap/suggestion';
-import { Plugin, PluginKey } from '@tiptap/pm/state';
+import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import {
   Bold, Code, FileText, Heading2, Heading3, Italic, Link2, List, ListOrdered, Maximize2, Minimize2, Pilcrow, Redo2,
@@ -278,10 +278,20 @@ const TiptapEditor = forwardRef(function TiptapEditor({
       if (node.type.name === 'image' && node.attrs['data-tp-img'] === name) at.push([pos, node.nodeSize]);
     });
     if (!at.length) return;
+    // One undoable step; the caret is left where the (first) picture was (review round 2).
     let tr = ed.state.tr;
-    for (const [pos, size] of at.reverse()) tr = tr.delete(pos, pos + size);
+    for (const [pos, size] of [...at].reverse()) tr = tr.delete(pos, pos + size);
+    const caret = Math.min(at[0][0], tr.doc.content.size);
+    tr = tr.setSelection(TextSelection.near(tr.doc.resolve(caret)));
     ed.view.dispatch(tr);
-    ed.commands.focus();
+    ed.view.focus();
+  };
+  // Focus a pasted picture (after Annotate the host brings the agent back to it).
+  const focusPicture = (name) => {
+    const ed = editorRef.current;
+    if (!ed || ed.isDestroyed) return;
+    const img = Array.from(ed.view.dom.querySelectorAll('img[data-tp-img]')).find((node) => node.getAttribute('data-tp-img') === name);
+    if (img) img.focus(); else ed.commands.focus();
   };
 
   const placeMenu = (clientRect) => {
@@ -526,6 +536,7 @@ const TiptapEditor = forwardRef(function TiptapEditor({
   const liveEditor = () => (editorRef.current && !editorRef.current.isDestroyed ? editorRef.current : null);
   useImperativeHandle(ref, () => ({
     focus: () => { const ed = liveEditor(); if (ed) ed.commands.focus(); },
+    focusPicture: (name) => focusPicture(name),
     insertText: (text) => { const ed = liveEditor(); if (ed) ed.chain().focus().insertContent({ type: 'text', text: String(text ?? '') }).run(); },
     insertHtml: (html) => { const ed = liveEditor(); if (ed) ed.chain().focus().insertContent(sanitize(String(html ?? ''))).run(); },
     // For add-ons (inline completion): the live editor.
@@ -644,7 +655,6 @@ const TiptapEditor = forwardRef(function TiptapEditor({
       </div>
 
       <div ref={frameRef} className={expanded ? 'relative flex flex-col flex-1 min-h-0' : 'relative'}>
-        {onImagePaste && <PastedPictureTools frameRef={frameRef} onAnnotate={onAnnotatePicture} onRemove={removePicture} />}
         {menu && menu.items.length > 0 && (
           <div
             role="listbox"
@@ -691,6 +701,8 @@ const TiptapEditor = forwardRef(function TiptapEditor({
           onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); editor?.commands.focus('end'); } }}
         >
           <EditorContent editor={editor} className={footer ? 'min-h-[5.5rem]' : 'flex-1'} />
+          {/* Right after the editor in the DOM, so Tab from it reaches the tools (review round 2). */}
+          {onImagePaste && <PastedPictureTools frameRef={frameRef} onAnnotate={onAnnotatePicture} onRemove={removePicture} />}
           {footer}
         </div>
       </div>

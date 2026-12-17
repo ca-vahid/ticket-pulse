@@ -483,6 +483,13 @@ export function expectedAdName(name) {
   return first && last ? `${first}${last}` : null;
 }
 
+/** An AD name the notice really gives: null for a blank or a placeholder (N/A, none, TBD, TBA, pending, "-"). */
+export function usableAdName(value) {
+  const v = String(value || '').trim();
+  if (!v || !/[A-Za-z]{2,}/.test(v) || /^(?:n\/?a|none|tbd|tba|pending|-+)$/i.test(v)) return null;
+  return v;
+}
+
 /** The fields whose change in a re-sent notice is a correction (the start date is compared as a date). */
 const CORRECTION_FIELDS = [
   ['Employee Status', 'Employee status'], ['Position', 'Position'], ['Location', 'Office'], ['Reports To', 'Reports to'],
@@ -511,8 +518,7 @@ export function childDescription({ key, title, familyKind, c = {}, effectiveDate
     const get = (label) => fields.find((f) => f.label === label)?.value || null;
     // QA 12-16 #2: the AD name when the notice carries one (HR may add it to the
     // BambooHR alert), else the name the BGC rule gives, marked as a suggestion.
-    const givenAd = get('AD Name');
-    const adName = givenAd && /[A-Za-z]{2,}/.test(givenAd) && !/^(?:n\/?a|none|tbd|tba|pending|-+)$/i.test(givenAd.trim()) ? givenAd : null;
+    const adName = usableAdName(get('AD Name'));
     const expected = adName ? null : expectedAdName(c.person);
     const rows = [
       ['Name', c.person],
@@ -2721,6 +2727,14 @@ class HrLifecycleService {
         for (const [key, label] of CORRECTION_FIELDS) {
           const x = a.get(key);
           const y = b.get(key);
+          if (key === 'AD Name') {
+            // Review round 2: a placeholder (N/A, TBD, -, none) is no AD name; a first real
+            // one is a correction, a real one going back to a placeholder is not.
+            const was = usableAdName(x);
+            const now = usableAdName(y);
+            if (now && !sameText(was, now)) changes.push({ field: key, label, from: was || 'not given', to: now });
+            continue;
+          }
           if (x && y && !sameText(x, y)) changes.push({ field: key === 'Location' ? 'office' : key, label, from: x, to: y });
         }
       }

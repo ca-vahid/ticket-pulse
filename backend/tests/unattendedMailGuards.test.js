@@ -36,7 +36,14 @@ jest.unstable_mockModule('../src/services/publicTicketStatusService.js', () => (
 jest.unstable_mockModule('../src/services/azureAdService.js', () => ({ default: { isConfigured: () => false } }));
 jest.unstable_mockModule('../src/services/transactionalEmailService.js', () => mailMock);
 jest.unstable_mockModule('../src/services/personDirectoryService.js', () => directoryMock);
-jest.unstable_mockModule('../src/services/userSignatureService.js', () => ({ getEnabledSignatureForSend: jest.fn().mockResolvedValue(null) }));
+jest.unstable_mockModule('../src/services/userSignatureService.js', () => ({
+  getEnabledSignatureForSend: jest.fn().mockResolvedValue(null),
+  // What ticketService also takes from it (its quote is built for the requester-format mail).
+  appendSignatureToEmail: (email) => email,
+  signatureAsSent: () => null,
+  trimTrailingBlankHtml: (html) => html,
+  closeLastParagraphTight: (html) => html,
+}));
 
 
 const { default: conversation, mailable, UNATTENDED_ASK } = await import('../src/services/approvalConversationService.js');
@@ -78,6 +85,23 @@ describe('approval conversation', () => {
     const sent = mailMock.deliverTransactionalEmail.mock.calls[0][0];
     expect(sent.to).toEqual(['agent@x.io']);
     expect(sent.cc).toEqual([]);
+  });
+
+  // QA 12-14 review round 2: the requester-format mail's quoted history never takes a
+  // picture kept with an internal note.
+  test('a requester-format e-mail asks its quoted history for public pictures only', async () => {
+    const { default: ticketService } = await import('../src/services/ticketService.js');
+    let budget = null;
+    const spy = jest.spyOn(ticketService, '_lastInboundQuote').mockImplementation(async (_id, _entry, opts) => { budget = opts.budget; return null; });
+    try {
+      prismaMock.approvalMessage.findMany.mockResolvedValue([]);
+      const parts = await conversation.participants(APPROVAL);
+      await conversation._emailAsReply(APPROVAL, parts, { id: 6, kind: 'question', requestGroupId: 'g-9', bodyText: 'Which host?' }, { toList: [parts.agent], ccList: [], from: parts.approvers[0] });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(budget).toMatchObject({ publicOnly: true });
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   test('with only the unattended requester addressed, nothing is sent', async () => {

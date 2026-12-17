@@ -155,6 +155,27 @@ describe('nothing is lost on the way through', () => {
     expect(out()).toContain('Look');
   });
 
+  // Review round 2: keys on a focused picture are taken before ProseMirror sees them.
+  test('Delete on a focused picture removes the picture only; Enter enters the toolbar after the editor', async () => {
+    const { editor, out } = await load('<p>Look <i>[Image: pasted-image-1.png]</i> here</p>', {
+      pictureSrc: () => 'blob:one', onImagePaste: () => null, onAnnotatePicture: vi.fn(),
+    });
+    const img = () => editor.view.dom.querySelector('img.tp-editor-thumb');
+    act(() => { img().focus(); });
+    act(() => { fireEvent.keyDown(img(), { key: 'Enter' }); });
+    const tools = screen.getByRole('toolbar', { name: 'Picture pasted-image-1.png' });
+    expect(editor.view.dom.compareDocumentPosition(tools) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(within(tools).getByRole('button', { name: 'Annotate' })));
+    act(() => { fireEvent.keyDown(document.activeElement, { key: 'Escape' }); });
+    expect(document.activeElement).toBe(img());
+    const before = out();
+    act(() => { fireEvent.keyDown(img(), { key: 'Delete' }); });
+    const after = out();
+    expect(after).not.toContain('[Image:');
+    // Only the picture went: every letter around it is still there.
+    expect(after.replace(/<[^>]+>|&nbsp;|\s/g, '')).toBe(before.replace(/<i>\[Image: pasted-image-1\.png\]<\/i>/, '').replace(/<[^>]+>|&nbsp;|\s/g, ''));
+  });
+
   test('a new picture version brings the previews up to date, and a late picture replaces its marker', async () => {
     let held = null;
     const ref = createRef();

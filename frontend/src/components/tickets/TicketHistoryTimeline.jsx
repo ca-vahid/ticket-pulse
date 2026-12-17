@@ -118,18 +118,23 @@ export function dayHeading(ts, nowTs = Date.now(), zone = TZ) {
   const y = (t) => new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric' }).format(new Date(t));
   return dayName(ts, y(ts) !== y(nowTs), zone);
 }
-/** The zone this list reads in, and the label to say once when it is not the workspace's. */
-export function useListZone() {
+/**
+ * The zone this list reads in: always the viewer's (the same text where its
+ * clock matches the workspace's). Review round 2: the heading's "Times in MT"
+ * is decided per moment, as zonedTime does — shown when ANY of `items` falls
+ * at a time when the viewer's clock is not the workspace's (a July row for an
+ * Edmonton viewer, though in December the two read the same).
+ */
+export function useListZone(items = null) {
   const tt = useTicketTime();
   if (!tt.zoned) return { zone: TZ, label: null, title: (ts) => fullTime(ts) };
   const { viewerZone, workspaceZone } = tt.zones;
-  const now = new Date();
-  const differs = !sameClock(viewerZone, workspaceZone, now);
-  return {
-    zone: differs ? viewerZone : workspaceZone,
-    label: differs ? zoneAbbreviation(viewerZone, now) : null,
-    title: (ts) => tt.title(ts),
-  };
+  let label = null;
+  if (Array.isArray(items)) {
+    const differing = items.find((item) => item?.at && !sameClock(viewerZone, workspaceZone, new Date(item.at)));
+    if (differing) label = zoneAbbreviation(viewerZone, new Date(differing.at));
+  }
+  return { zone: viewerZone, label, title: (ts) => tt.title(ts) };
 }
 
 // ── What a row says ─────────────────────────────────────────────────────
@@ -298,7 +303,7 @@ const STEP_LABEL = {
 };
 
 function Details({ item, id }) {
-  const lz = useListZone();
+  const lz = useListZone([item]); // this moment's label, when its clock differs
   const reason = reasonFor(item);
   const kindMeta = ACTOR_KIND_META[item.kind];
   const where = item.event === 'wfrun' && item.actorType === 'workflow'
@@ -414,8 +419,8 @@ function Run({ run, statusTone, photoForName, now, newSinceMs }) {
 export default function TicketHistoryTimeline({
   items, hideMachine, onToggleMachine, hiddenMachineCount, statusTone, photoForName, newSinceMs = 2 * 60 * 1000,
 }) {
-  const lz = useListZone();
   const visible = useMemo(() => (hideMachine ? items.filter((i) => !i.machine) : items), [items, hideMachine]);
+  const lz = useListZone(visible);
   const days = useMemo(() => {
     const out = [];
     for (const item of visible) {

@@ -132,7 +132,7 @@ import { baseStatusOf, fsBornStatusNames, isTerminalStatus, statusDefsFromMeta, 
 import { looksLikeRealHtml } from '../utils/htmlContent';
 import { readTicketList } from '../utils/lastTicketList';
 import { cityOf, departmentOf, ticketRequesterPlace, useDepartmentMap } from '../utils/requesterDepartment';
-import { agoWords, sameClock, viewerWhen, viewerWhenOnce } from '../utils/ticketDates';
+import { agoWords, viewerWhen, viewerWhenOnce } from '../utils/ticketDates';
 import { TicketTimeProvider, makeTicketTime, ticketZones, useTicketTime } from '../components/tickets/TicketTime';
 
 // Canonical 4 — FS-born tickets keep this vocabulary (FreshService owns their
@@ -1387,6 +1387,9 @@ export default function TicketDetail() {
   // Review round 1: the draft's pictures come back from IndexedDB (async); until
   // they have, nothing is re-stashed (it would wipe them) and no "not available" hint shows.
   const [picturesReady, setPicturesReady] = useState(false);
+  // Review round 2: the "not available" hint is for a draft that came back (this
+  // browser's stash or another computer's), not for any "[Image: …]" text typed in.
+  const [draftRestored, setDraftRestored] = useState(false);
   const lastStashSigRef = useRef('');
   const draftSaveWarnedRef = useRef(false);
   // Pasted, not yet in the text (several pictures in one paste reach it together).
@@ -1510,6 +1513,7 @@ export default function TicketDetail() {
     pendingPastedRef.current.clear();
     lastStashSigRef.current = '';
     setPicturesReady(false);
+    setDraftRestored(false);
     setHeldDraftNotice(false);
     setReplyTarget(null);
     setForwardPick(null);
@@ -1526,6 +1530,7 @@ export default function TicketDetail() {
           // Its pasted pictures come back from IndexedDB; the editor shows them in
           // place when they arrive (pictureVersion) (QA 12-14 #1).
           waitForPictures = true;
+          setDraftRestored(true);
           const forTicket = ticketId;
           restorePastedPictures(ticketId).then((files) => {
             if (ticketIdRef.current !== forTicket) return;
@@ -1578,6 +1583,13 @@ export default function TicketDetail() {
     cc: composerCc,
     mode: composerMode,
     onAdopt: (draft) => {
+      // Review round 2: its pictures were pasted on the other computer. Pictures held
+      // here that it does not name go, its names are never given to a new paste, and
+      // the ones it names but this browser lacks get the "paste it again" hint.
+      pasteCountRef.current = Math.max(pasteCountRef.current, highestPasteNumber([...markerNames(draft.body)]));
+      setComposerPasted(pastedInBody(composerPastedRef.current, draft.body, ''));
+      pendingPastedRef.current.clear();
+      setDraftRestored(true);
       setComposerBody(draft.body);
       setComposerText(htmlToText(draft.body));
       if (Array.isArray(draft.cc) && draft.cc.length) { setComposerCc(draft.cc); ccSeedRef.current = draft.cc; ccSeededRef.current = true; }
@@ -1590,6 +1602,7 @@ export default function TicketDetail() {
       setComposerBody('');
       setComposerText('');
       setComposerPasted([]);
+      setDraftRestored(false);
       setHeldDraftNotice(false);
       try { localStorage.removeItem(draftKey); } catch { /* no-op */ }
       forgetPastedPictures(ticketId);
@@ -2398,10 +2411,8 @@ export default function TicketDetail() {
   // Activity tab model (14 Sep overhaul): one normalised, deduplicated,
   // burst-folded list — see utils/ticketHistory.js.
   // Dates written into a row read in the page's zone (review round 1; the list says "Times in MT" once).
-  const historyZone = (() => {
-    const zones = ticketZones({ profileZone: meta?.actor?.timeZone, workspaceZone: currentWorkspace?.defaultTimezone, ready: Boolean(meta) });
-    return sameClock(zones.viewerZone, zones.workspaceZone) ? zones.workspaceZone : zones.viewerZone;
-  })();
+  // Always the viewer's zone (the same text where its clock matches the workspace's).
+  const historyZone = ticketZones({ profileZone: meta?.actor?.timeZone, workspaceZone: currentWorkspace?.defaultTimezone, ready: Boolean(meta) }).viewerZone;
   const historyItems = useMemo(() => buildHistoryItems({
     activities: ticket?.activities || [],
     assignmentEpisodes: ticket?.assignmentEpisodes || [],
@@ -3307,9 +3318,10 @@ export default function TicketDetail() {
   // pictures still in the text (one taken out again is not sent — QA 12-14 #1).
   const composerSendFiles = () => [...composerFiles, ...pastedInBody(composerPastedRef.current, composerBody, composerText)];
   // Pictures the draft names but this browser no longer holds (review round 1).
-  const lostPictures = picturesReady ? missingPictures(composerPasted, composerBody, '') : [];
+  const lostPictures = picturesReady && draftRestored ? missingPictures(composerPasted, composerBody, '') : [];
   const clearComposerPictures = () => {
     setComposerPasted([]);
+    setDraftRestored(false);
     pendingPastedRef.current.clear();
     lastStashSigRef.current = '';
     forgetPastedPictures(ticketId);
@@ -3519,11 +3531,12 @@ export default function TicketDetail() {
   const secondaryActionClass = 'tp-focus-ring inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 text-xs font-medium text-muted-foreground hover:border-blue-300 dark:hover:border-blue-500/40 hover:text-blue-700 dark:hover:text-blue-200';
   const moreItemClass = 'tp-focus-ring flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-foreground/85 hover:bg-blue-50 dark:hover:bg-blue-500/15 hover:text-blue-700 dark:hover:text-blue-200';
   const pipelineRuns = ticket?.pipelineRuns || [];
-  // Header dates in the viewer's own zone (QA 12-14 #2): their technician time
-  // zone, else the browser's; the workspace's reading in the tooltip when the
-  // two differ. Everything else on the page still reads the workspace zone.
-  // Until the page's meta (who is looking) has loaded, the workspace zone: no
-  // flash of the browser's zone first.
+  // One time-zone rule for every absolute time on this page (QA 12-14 #2,
+  // review round 1): the viewer's zone (technician zone; the Vancouver default
+  // yields to a different browser zone), its short label only when its clock is
+  // not the workspace's, the workspace time and city in the tooltip. Until the
+  // page's meta (who is looking) has loaded, the workspace zone: no flash of the
+  // browser's zone first.
   const headerZones = ticketZones({ profileZone: meta?.actor?.timeZone, workspaceZone: currentWorkspace?.defaultTimezone, ready: Boolean(meta) });
   // The same rule for the page's own times (the provider below covers its children).
   const pageTime = makeTicketTime(headerZones);
@@ -6600,10 +6613,13 @@ export default function TicketDetail() {
       {annotateName && composerPasted.some((f) => f.name.toLowerCase() === annotateName.toLowerCase()) && (
         <ImageMarkupModal
           file={composerPasted.find((f) => f.name.toLowerCase() === annotateName.toLowerCase())}
-          onCancel={() => setAnnotateName(null)}
+          // Back to the picture in the editor afterwards, never to the page (review round 2).
+          onCancel={() => { const name = annotateName; setAnnotateName(null); setTimeout(() => composerRef.current?.focusPicture?.(name), 0); }}
           onSave={(edited) => {
-            replacePastedPicture(annotateName, edited);
+            const name = annotateName;
+            replacePastedPicture(name, edited);
             setAnnotateName(null);
+            setTimeout(() => composerRef.current?.focusPicture?.(name), 0);
           }}
         />
       )}

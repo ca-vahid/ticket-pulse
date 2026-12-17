@@ -101,13 +101,13 @@ export function picturesSignature(files) {
 const DB_NAME = 'tp-composer';
 const STORE = 'pastedPictures';
 
-function idbRequest(req) {
-  return new Promise((resolve, reject) => {
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error || new Error('IndexedDB request failed'));
-  });
-}
-
+/**
+ * IndexedDB behind the small promise interface. Review round 2: a write only
+ * counts once its transaction has COMMITTED (a quota error surfaces at commit,
+ * as an abort, after the request itself succeeded); another tab upgrading the
+ * database closes this connection (versionchange), and a closed connection is
+ * dropped so the next call opens a fresh one.
+ */
 export function indexedDbBackend(factory) {
   let opened = null;
   const open = () => {
@@ -117,18 +117,43 @@ export function indexedDbBackend(factory) {
         req.onupgradeneeded = () => {
           if (!req.result.objectStoreNames.contains(STORE)) req.result.createObjectStore(STORE, { keyPath: 'key' });
         };
-        req.onsuccess = () => resolve(req.result);
+        req.onsuccess = () => {
+          const db = req.result;
+          db.onversionchange = () => { try { db.close(); } catch { /* already closed */ } opened = null; };
+          db.onclose = () => { opened = null; };
+          resolve(db);
+        };
         req.onerror = () => { opened = null; reject(req.error || new Error('IndexedDB unavailable')); };
         req.onblocked = () => { opened = null; reject(new Error('IndexedDB blocked')); };
       });
     }
     return opened;
   };
-  const store = async (mode) => (await open()).transaction(STORE, mode).objectStore(STORE);
+  // Run `fn(store)` in one transaction; resolve with its result when the transaction completes.
+  const run = async (mode, fn) => {
+    let db = await open();
+    let tx;
+    try {
+      tx = db.transaction(STORE, mode);
+    } catch (err) {
+      // A connection closed under us (InvalidStateError): drop it and open again once.
+      opened = null;
+      db = await open();
+      tx = db.transaction(STORE, mode);
+    }
+    return new Promise((resolve, reject) => {
+      let result;
+      const req = fn(tx.objectStore(STORE));
+      if (req) req.onsuccess = () => { result = req.result; };
+      tx.oncomplete = () => resolve(result);
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+      tx.onerror = () => reject(tx.error || req?.error || new Error('IndexedDB transaction failed'));
+    });
+  };
   return {
-    getAll: async () => idbRequest((await store('readonly')).getAll()),
-    put: async (record) => { await idbRequest((await store('readwrite')).put(record)); },
-    delete: async (key) => { await idbRequest((await store('readwrite')).delete(key)); },
+    getAll: async () => (await run('readonly', (s) => s.getAll())) || [],
+    put: async (record) => { await run('readwrite', (s) => s.put(record)); },
+    delete: async (key) => { await run('readwrite', (s) => s.delete(key)); },
   };
 }
 
@@ -165,8 +190,27 @@ function store() {
   return backend;
 }
 
-const recordKey = (ticketId, name) => `${ticketId}::${clean(name)}`;
+// Two tabs on one ticket (review round 2): each tab keeps its own pictures
+// (ticket :: tab session :: name), so tab B's "pasted-image-1" never overwrites
+// tab A's. The session id lives in sessionStorage (one per tab, kept on reload).
+const SESSION_KEY = 'tp_draft_session';
+let fallbackSession = null;
+export function draftSessionId() {
+  try {
+    let id = sessionStorage.getItem(SESSION_KEY);
+    if (!id) {
+      id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+      sessionStorage.setItem(SESSION_KEY, id);
+    }
+    return id;
+  } catch {
+    if (!fallbackSession) fallbackSession = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    return fallbackSession;
+  }
+}
+const recordKey = (ticketId, name, session = draftSessionId()) => `${ticketId}::${session}::${clean(name)}`;
 const byTicket = (ticketId) => (r) => String(r?.ticketId) === String(ticketId);
+const bySession = (session) => (r) => r?.session === session;
 
 /** Oldest first, until all the kept pictures fit in STASH_TOTAL_BYTES. */
 async function enforceCap(db, cap = STASH_TOTAL_BYTES) {
@@ -188,18 +232,20 @@ export async function stashPastedPictures(ticketId, files, { now = Date.now(), c
   const db = store();
   if (!db) return false;
   const list = (Array.isArray(files) ? files : []).filter(Boolean);
+  const session = draftSessionId();
   let ok = true;
   try {
-    const mine = ((await db.getAll()) || []).filter(byTicket(ticketId));
-    const wanted = new Set(list.map((f) => recordKey(ticketId, f.name)));
+    // Only this tab's pictures of the ticket are replaced; another tab's stay.
+    const mine = ((await db.getAll()) || []).filter(byTicket(ticketId)).filter(bySession(session));
+    const wanted = new Set(list.map((f) => recordKey(ticketId, f.name, session)));
     for (const r of mine) if (!wanted.has(r.key)) await db.delete(r.key);
     for (const file of list) {
-      const key = recordKey(ticketId, file.name);
+      const key = recordKey(ticketId, file.name, session);
       const had = mine.find((r) => r.key === key);
       if (had && had.size === file.size && had.lastModified === file.lastModified) continue;
       try {
         await db.put({
-          key, ticketId: String(ticketId), name: file.name, type: file.type || 'image/png',
+          key, ticketId: String(ticketId), session, name: file.name, type: file.type || 'image/png',
           size: file.size || 0, lastModified: file.lastModified || now, createdAt: now, blob: file,
         });
       } catch {
@@ -213,12 +259,21 @@ export async function stashPastedPictures(ticketId, files, { now = Date.now(), c
   return ok;
 }
 
-/** The pictures kept with the ticket's draft, as files ([] when none). */
+/**
+ * The pictures kept with the ticket's draft, as files ([] when none): this
+ * tab's own, else (the draft was written in a tab now closed) those of the tab
+ * that kept pictures for this ticket last.
+ */
 export async function restorePastedPictures(ticketId) {
   const db = store();
   if (!db) return [];
   try {
-    const mine = ((await db.getAll()) || []).filter(byTicket(ticketId));
+    const all = ((await db.getAll()) || []).filter(byTicket(ticketId));
+    let mine = all.filter(bySession(draftSessionId()));
+    if (!mine.length && all.length) {
+      const newest = [...all].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0];
+      mine = all.filter(bySession(newest.session));
+    }
     return mine
       .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
       .map((r) => {

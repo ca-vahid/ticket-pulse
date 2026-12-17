@@ -64,7 +64,8 @@ export async function approvalHistory({
     }
     const { default: ticketService } = await import('./ticketService.js');
     const { createInlineBudget, inlineAttachments } = await import('./replyEmailPictures.js');
-    const budget = createInlineBudget();
+    // Mail a requester reads never takes a picture kept with an internal note (QA 12-14 review round 2).
+    const budget = createInlineBudget({ publicOnly: audience === 'requester' });
     const quote = await ticketService._lastInboundQuote(ticketId, null, { reply, budget, extra });
     if (!quote) return EMPTY;
     return { html: quote.html || '', text: quote.text || '', attachments: inlineAttachments(budget) };

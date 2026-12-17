@@ -68,6 +68,29 @@ describe('the History tab follows the page zone', () => {
     expect(row.querySelector('[title="Wed 21 Oct 2026, 9:36 AM in Vancouver"]')).not.toBeNull();
   });
 
+  // Review round 2: the heading's label is decided per moment, as zonedTime does.
+  test('an Edmonton viewer on a July ticket: the clocks differ then, so the heading says so', () => {
+    const july = { ...item, key: 'k2', at: Date.parse('2026-07-15T16:36:00Z') }; // 9:36 AM PDT, 10:36 AM MDT
+    render(
+      <TicketTimeProvider zones={EDMONTON}>
+        <TicketHistoryTimeline items={[july]} hideMachine={false} onToggleMachine={() => {}} hiddenMachineCount={0} />
+      </TicketTimeProvider>,
+    );
+    expect(screen.getByTestId('history-zone')).toHaveTextContent(/^Times in (MT|Edmonton time)$/);
+    expect(screen.getByTestId('history-row').textContent).toContain('10:36 AM');
+    expect(screen.getByTestId('history-row').querySelector('[title="Wed 15 Jul 2026, 9:36 AM in Vancouver"]')).not.toBeNull();
+  });
+
+  test('rows always read in the viewer zone: the same text where its clock matches (Los Angeles vs Vancouver)', () => {
+    render(
+      <TicketTimeProvider zones={{ viewerZone: 'America/Los_Angeles', workspaceZone: 'America/Vancouver' }}>
+        <TicketHistoryTimeline items={[item]} hideMachine={false} onToggleMachine={() => {}} hiddenMachineCount={0} />
+      </TicketTimeProvider>,
+    );
+    expect(screen.queryByTestId('history-zone')).not.toBeInTheDocument();
+    expect(screen.getByTestId('history-row').textContent).toContain('9:36 AM');
+  });
+
   test('same zone: no zone note', () => {
     render(
       <TicketTimeProvider zones={{ viewerZone: 'America/Vancouver', workspaceZone: 'America/Vancouver' }}>

@@ -7,11 +7,12 @@ import { jest } from '@jest/globals';
  */
 const prismaMock = { approvalMessage: { findMany: jest.fn() } };
 const quoteMock = { _lastInboundQuote: jest.fn() };
+const budgetCalls = [];
 jest.unstable_mockModule('../src/services/prisma.js', () => ({ default: prismaMock }));
 jest.unstable_mockModule('../src/utils/logger.js', () => ({ default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
 jest.unstable_mockModule('../src/services/ticketService.js', () => ({ default: quoteMock }));
 jest.unstable_mockModule('../src/services/replyEmailPictures.js', () => ({
-  createInlineBudget: () => ({ inline: [{ name: 'f.png', contentType: 'image/png', contentBytes: 'AA', contentId: 'tp-face-1' }] }),
+  createInlineBudget: (...args) => { budgetCalls.push(args[0]); return { inline: [{ name: 'f.png', contentType: 'image/png', contentBytes: 'AA', contentId: 'tp-face-1' }] }; },
   inlineAttachments: (b) => b.inline,
 }));
 
@@ -57,4 +58,12 @@ test('plain-text twin, subject and sender name', () => {
   expect(replySubject('RE: Laptop\nswap', 'TP-9')).toBe('Re: Laptop swap [TP-9]');
   expect(viaTicketPulse('Pat Approver')).toBe('Pat Approver via Ticket Pulse');
   expect(viaTicketPulse('', null)).toBeNull();
+});
+
+// QA 12-14 review round 2: mail a requester reads never takes a picture kept with an internal note.
+test('the requester history asks for public pictures only; the internal one does not', async () => {
+  budgetCalls.length = 0;
+  await approvalHistory({ ticketId: 7, requestGroupId: 'g', audience: 'requester' });
+  await approvalHistory({ ticketId: 7, requestGroupId: 'g', audience: 'internal' });
+  expect(budgetCalls).toEqual([{ publicOnly: true }, { publicOnly: false }]);
 });

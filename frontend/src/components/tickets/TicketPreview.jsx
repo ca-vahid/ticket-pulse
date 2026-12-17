@@ -29,7 +29,7 @@ import { mayTakeTicket } from '../../utils/assignToMe';
 import { FRESHSERVICE_DOMAIN } from '../tech-detail/constants';
 import { useWorkspaceRole } from '../nav/navDestinations';
 import { looksLikeRealHtml } from '../../utils/htmlContent';
-import { agoWords, sameClock } from '../../utils/ticketDates';
+import { agoWords } from '../../utils/ticketDates';
 import { readHideMachinePreference } from './activityKind';
 import { HistoryRow } from './TicketHistoryTimeline';
 import { buildHistoryItems, countMachine } from '../../utils/ticketHistory';
@@ -60,7 +60,7 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
   const { currentWorkspace } = useWorkspaceOptional() || {};
   const zones = ticketZones({ profileZone: meta?.actor?.timeZone, workspaceZone: currentWorkspace?.defaultTimezone, ready: Boolean(meta) });
   const tt = makeTicketTime(zones);
-  const listZone = sameClock(zones.viewerZone, zones.workspaceZone) ? zones.workspaceZone : zones.viewerZone;
+  const listZone = zones.viewerZone; // the same text where its clock matches the workspace's
   const navigate = useNavigate();
   const location = useLocation();
   const departmentMap = useDepartmentMap();

@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import RichTextEditor, { cleanPastedHtml, extractInlineImages, inlineImageToFile, isRichContent, sanitizeRichHtml } from './RichTextEditor';
 import { SafeHtml } from './ticketUi';
 
@@ -443,6 +443,59 @@ describe('the tools on a pasted picture', () => {
     fireEvent.keyDown(img(), { key: 'Delete' });
     expect(editor.querySelector('img[data-tp-img]')).toBeNull();
     expect(onChange.mock.calls.at(-1)[0].html).not.toContain('[Image:');
+  });
+
+  // Review round 2: the keyboard path through the toolbar. (user-event is not a dependency of
+  // this repo; Tab order is asserted from the DOM, the keys with fireEvent.)
+  test('keyboard: Enter on the picture enters the toolbar, arrows move, Escape goes back, Remove returns to the editor', async () => {
+    const { img, editor, onChange } = setup();
+    const picture = img();
+    picture.focus();
+    fireEvent.keyDown(picture, { key: 'Enter' });
+    const tools = screen.getByRole('toolbar', { name: 'Picture pasted-image-1.png' });
+    // The toolbar comes right after the editor in the DOM: Tab from the editor reaches it.
+    expect(editor.compareDocumentPosition(tools) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const annotate = within(tools).getByRole('button', { name: 'Annotate' });
+    const remove = within(tools).getByRole('button', { name: 'Remove' });
+    await waitFor(() => expect(document.activeElement).toBe(annotate));
+    // One tab stop: the current button only.
+    expect(annotate).toHaveAttribute('tabindex', '0');
+    expect(remove).toHaveAttribute('tabindex', '-1');
+    fireEvent.keyDown(annotate, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(remove);
+    expect(remove).toHaveAttribute('tabindex', '0');
+    fireEvent.keyDown(remove, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(annotate);
+    fireEvent.keyDown(annotate, { key: 'End' });
+    expect(document.activeElement).toBe(remove);
+    // Focus moving inside the toolbar does not hide it.
+    fireEvent.focusOut(annotate, { relatedTarget: remove });
+    await new Promise((r) => { setTimeout(r, 300); });
+    expect(screen.getByTestId('picture-tools')).toBeInTheDocument();
+    // Escape: back to the picture, and the composer above never hears it.
+    const outer = vi.fn();
+    document.addEventListener('keydown', outer);
+    fireEvent.keyDown(remove, { key: 'Escape' });
+    document.removeEventListener('keydown', outer);
+    expect(outer).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(picture);
+    // Remove from the keyboard: focus lands in the editor, not on the page.
+    fireEvent.keyDown(picture, { key: 'Enter' });
+    await waitFor(() => expect(document.activeElement).toBe(within(screen.getByTestId('picture-tools')).getByRole('button', { name: 'Annotate' })));
+    fireEvent.keyDown(document.activeElement, { key: 'ArrowRight' });
+    fireEvent.click(document.activeElement);
+    expect(editor.querySelector('img[data-tp-img]')).toBeNull();
+    expect(document.activeElement).toBe(editor);
+    expect(onChange.mock.calls.at(-1)[0].html).not.toContain('[Image:');
+  });
+
+  test('Delete and Enter on a focused picture go no further than the tools', () => {
+    const { img } = setup();
+    const outer = vi.fn();
+    document.addEventListener('keydown', outer);
+    fireEvent.keyDown(img(), { key: 'Enter' });
+    document.removeEventListener('keydown', outer);
+    expect(outer).not.toHaveBeenCalled();
   });
 
   test('no paste host, no tools', () => {

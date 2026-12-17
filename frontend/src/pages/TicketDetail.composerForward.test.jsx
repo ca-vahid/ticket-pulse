@@ -135,6 +135,13 @@ vi.mock('../components/tickets/RichTextEditor', async () => {
   };
 });
 
+// The server draft: the test can hand the page a draft "from another computer".
+const serverDraft = { onAdopt: null };
+vi.mock('../hooks/useServerDraft', () => ({
+  useServerDraft: (opts) => { serverDraft.onAdopt = opts.onAdopt; },
+  forgetServerDraft: () => {},
+}));
+
 import TicketDetail from './TicketDetail';
 import { _setPictureBackend, memoryBackend } from '../utils/pastedPictures';
 
@@ -235,6 +242,7 @@ describe('Ticket composer — pasted pictures are inline only (QA 12-14 #1)', ()
     pictureDb = memoryBackend();
     _setPictureBackend(pictureDb);
     localStorage.clear();
+    sessionStorage.setItem('tp_draft_session', 's1');
     for (const fn of [apiOverrides.reply, apiOverrides.note, apiOverrides.forward]) fn.mockClear();
   });
   afterEach(cleanup);
@@ -278,7 +286,7 @@ describe('Ticket composer — pasted pictures are inline only (QA 12-14 #1)', ()
     await ready();
     paste();
     write('Internal note body', 'Draft with a shot <i>[Image: pasted-image-1.png]</i>');
-    await waitFor(() => expect([...pictureDb.records.keys()]).toEqual(['501::pasted-image-1.png']), { timeout: 3000 });
+    await waitFor(() => expect([...pictureDb.records.keys()]).toEqual(['501::s1::pasted-image-1.png']), { timeout: 3000 });
     // Never in localStorage any more.
     expect(Object.keys(localStorage).some((k) => k.includes('pictures'))).toBe(false);
     cleanup();
@@ -308,6 +316,30 @@ describe('Ticket composer — pasted pictures are inline only (QA 12-14 #1)', ()
     expect(paste()).toBe('pasted-image-5.png');
   });
 
+  // Review round 2.
+  test('"[Image: …]" typed into a fresh message is not a lost picture: no hint', async () => {
+    renderPage();
+    await ready();
+    write('Internal note body', 'The log said [Image: pasted-image-3.png] literally');
+    await new Promise((r) => { setTimeout(r, 100); });
+    expect(screen.queryByTestId('lost-pictures')).not.toBeInTheDocument();
+  });
+
+  test('a draft picked up from another computer: its names are not reused, pictures it does not name go', async () => {
+    renderPage();
+    await ready();
+    paste(); // pasted-image-1 here
+    act(() => { serverDraft.onAdopt({ body: '<p>From the laptop <i>[Image: pasted-image-6.png]</i></p>', cc: [], mode: 'note' }); });
+    // Its picture was pasted on the other computer: this browser does not have it.
+    expect(await screen.findByTestId('lost-pictures')).toBeInTheDocument();
+    expect(paste()).toBe('pasted-image-7.png');
+    write('Internal note body', 'From the laptop <i>[Image: pasted-image-6.png]</i> and <i>[Image: pasted-image-1.png]</i>');
+    fireEvent.click(screen.getByRole('button', { name: 'Add note' }));
+    await waitFor(() => expect(apiOverrides.note).toHaveBeenCalledTimes(1));
+    // pasted-image-1 (held before the adopt) was dropped: the adopted draft does not name it.
+    expect(apiOverrides.note.mock.calls[0][1].files.map((f) => f.name)).toEqual([]);
+  });
+
   test('storage full: the text draft says so once, quietly; the pictures are still kept', async () => {
     const realSetItem = Storage.prototype.setItem;
     const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function blocked(key, value) {
@@ -327,7 +359,7 @@ describe('Ticket composer — pasted pictures are inline only (QA 12-14 #1)', ()
       write('Internal note body', 'One more word <i>[Image: pasted-image-1.png]</i>');
       await new Promise((r) => { setTimeout(r, 600); });
       expect(screen.getAllByText(/could not keep a copy of your draft/)).toHaveLength(1);
-      await waitFor(() => expect([...pictureDb.records.keys()]).toEqual(['501::pasted-image-1.png']));
+      await waitFor(() => expect([...pictureDb.records.keys()]).toEqual(['501::s1::pasted-image-1.png']));
     } finally {
       setItem.mockRestore();
     }
