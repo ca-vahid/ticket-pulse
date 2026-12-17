@@ -12,7 +12,7 @@
  * answers with the refreshed card in place. Schema 1.5.
  */
 
-import { decodeEntities } from '../utils/htmlText.js';
+import { decodeEntities, storedTextIsMarkup } from '../utils/htmlText.js';
 
 const SCHEMA = 'http://adaptivecards.io/schemas/adaptive-card.json';
 
@@ -75,8 +75,14 @@ export function htmlToCardMarkdown(html) {
   return s;
 }
 
-/** Plain text (a reply or note typed without HTML) → the same markdown, escaping nothing but keeping paragraphs. */
-export function textToCardMarkdown(text) {
+/**
+ * Plain text (a reply or note typed without HTML) → the same markdown, escaping nothing but keeping paragraphs.
+ * 4.4.81: a stored "plain" value that really is markup (FreshService's description_text, older
+ * notes) is read as the HTML it is, so the card never shows the tags — checked against `companion`
+ * (its HTML) when there is one, else by the strict trigger, so "use <b> for bold" stays text.
+ */
+export function textToCardMarkdown(text, companion = null) {
+  if (storedTextIsMarkup(text, companion)) return htmlToCardMarkdown(text);
   return String(text || '').replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').replace(/([^\n])\n(?!\n)/g, '$1\n\n').trim();
 }
 

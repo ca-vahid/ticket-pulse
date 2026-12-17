@@ -53,7 +53,7 @@ import { zonedStartOfMonth, zonedStartOfWeek, zonedStartOfYear, isDateOnly, zone
 import { createdWindowDays, createdWindowStart } from '../utils/createdWindow.js';
 import { resolveCategoryNames } from './categoryNameResolver.js';
 import { decodeBasicEntities, looksLikeRealHtml, plainTextToHtml } from '../utils/htmlContent.js';
-import { decodeEntities, htmlToDescriptionText } from '../utils/htmlText.js';
+import { decodeEntities, htmlToDescriptionText, htmlToPlainText, sameMarkup } from '../utils/htmlText.js';
 import {
   buildHandOverForwardHtml, escapeForwardText, forwardBlockHtml, formatPacificLong, handOverOpeningHtml, HAND_OVER_INLINE_CAP,
 } from './handOverForward.js';
@@ -603,6 +603,31 @@ function composerText(text) {
   // Dec 2026: every entity, not just &nbsp; — API callers and workflow / AI text
   // sent "&quot;" that then showed on the thread (as plain descriptions already were).
   return decodeEntities(text).replace(/\u00a0/g, ' ').trim() || null;
+}
+
+/**
+ * The same markup in a thread body's TEXT field as in its HTML field (4.4.81).
+ * `composerText` keeps whatever it is given, so a caller that sent the same
+ * HTML as bodyText and bodyHtml stored the tags in body_text / content, and the
+ * API, webhooks and Teams showed them. Only that shape is changed: bodyHtml is
+ * present and bodyText is the same markup (sameMarkup) — bodyText is dropped so
+ * the writer derives it from the sanitized HTML (`threadTextFromHtml`).
+ * A text-only send is left exactly as typed (review of #815): the composer sends
+ * bodyText alone for plain messages, and "use <b> for bold" or
+ * "Call Pat <pat@example.com>" are text, e-mailed through textToReplyHtml.
+ * Exported for tests.
+ */
+export function htmlSafeThreadInput(input) {
+  const text = input?.bodyText;
+  if (typeof text !== 'string' || !looksLikeRealHtml(text) || !sameMarkup(text, input?.bodyHtml)) {
+    return { input, htmlInText: false };
+  }
+  return { input: { ...input, bodyText: null }, htmlInText: true };
+}
+
+/** The stored text for a body whose text field held HTML: plain text of the sanitized HTML. */
+function threadTextFromHtml(sanitizedHtml) {
+  return sanitizedHtml ? (htmlToPlainText(sanitizedHtml) || null) : null;
 }
 
 // Stored plain text (description_text, thread body_text) from HTML. Entities are
@@ -6739,6 +6764,9 @@ class TicketService {
     // list cannot be read at all, nothing is sent.
     await assertParticipantIsAPerson(workspaceId, address);
 
+    // The same markup in the text field as in bodyHtml (4.4.81): the text is derived.
+    const safeBody = htmlSafeThreadInput(input);
+    input = safeBody.input;
     // Pasted pictures become attachments, as on a reply (30 Sep 2026).
     const inline = extractInlineImages(input?.bodyHtml);
     const files = [...(Array.isArray(uploadedFiles) ? uploadedFiles : []), ...inline.files];
@@ -6757,7 +6785,9 @@ class TicketService {
     await this._assertTicketAttachmentRoom(ticket.id, files.length);
 
     const bodyHtml = sanitizeBodyHtml(parsed.data.bodyHtml);
-    const bodyText = composerText(parsed.data.bodyText) || stripHtml(bodyHtml);
+    const bodyText = safeBody.htmlInText
+      ? threadTextFromHtml(bodyHtml)
+      : composerText(parsed.data.bodyText) || stripHtml(bodyHtml);
     if (!bodyHtml && !bodyText) throw new ValidationError('Reply body is required');
     const now = new Date();
     const actorEmail = actor?.email || null;
@@ -6913,6 +6943,10 @@ class TicketService {
       return this._addThreadEntry(ticketId, workspaceId, input, actor, { isPrivate, files: uploadedFiles, systemNote, replyOptions });
     }
 
+    // The same markup in the text field as in bodyHtml (4.4.81): the text is
+    // derived from the HTML below. Text-only sends stay as typed.
+    const safeBody = htmlSafeThreadInput(input);
+    input = safeBody.input;
     // Pasted pictures become attachments before the size check (30 Sep 2026).
     const inline = extractInlineImages(input?.bodyHtml);
     const files = [...uploadedFiles, ...inline.files];
@@ -6950,7 +6984,9 @@ class TicketService {
     await this._assertTicketAttachmentRoom(ticket.id, files.length);
 
     const bodyHtml = sanitizeBodyHtml(parsed.data.bodyHtml);
-    const bodyText = composerText(parsed.data.bodyText) || stripHtml(bodyHtml);
+    const bodyText = safeBody.htmlInText
+      ? threadTextFromHtml(bodyHtml)
+      : composerText(parsed.data.bodyText) || stripHtml(bodyHtml);
     // A body that was ALL disallowed markup (e.g. a lone <script>) sanitizes
     // to nothing — reject it like an empty submit instead of storing a blank.
     if (!bodyHtml && !bodyText) throw new ValidationError('Reply body is required');
@@ -7213,6 +7249,9 @@ class TicketService {
           stage: stageMeta?.stage || null,
           agent: stageMeta?.agent || null,
           bodyText: String(bodyText || '').slice(0, 20000),
+          // 4.4.81: this text is already plain (derived from the HTML, or kept as
+          // typed), so the webhook sends it as it is — a typed "<div>x</div>" stays.
+          bodyTextIsPlain: true,
           occurredAt: now.toISOString(),
         },
       },
@@ -7349,11 +7388,15 @@ class TicketService {
 
     // Same validation/derivation as the create path: zod-checked body, trimmed
     // html, plain-text derived via stripHtml when the client sent none.
-    logOversizeBody(input?.bodyHtml, { kind: 'note_edit' });
-    const parsed = threadBodySchema.safeParse({ bodyHtml: input?.bodyHtml, bodyText: input?.bodyText });
+    // The same markup in the text field as in bodyHtml (4.4.81): the text is derived.
+    const safeBody = htmlSafeThreadInput({ bodyHtml: input?.bodyHtml, bodyText: input?.bodyText });
+    logOversizeBody(safeBody.input.bodyHtml, { kind: 'note_edit' });
+    const parsed = threadBodySchema.safeParse(safeBody.input);
     if (!parsed.success) throw new ValidationError(zodMessage(parsed.error));
     const bodyHtml = sanitizeBodyHtml(parsed.data.bodyHtml);
-    const bodyText = composerText(parsed.data.bodyText) || stripHtml(bodyHtml);
+    const bodyText = safeBody.htmlInText
+      ? threadTextFromHtml(bodyHtml)
+      : composerText(parsed.data.bodyText) || stripHtml(bodyHtml);
     if (!bodyHtml && !bodyText) throw new ValidationError('Note body is required');
 
     const now = new Date();

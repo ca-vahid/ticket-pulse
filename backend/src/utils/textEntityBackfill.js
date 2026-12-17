@@ -56,20 +56,24 @@ function positiveInt(flag, raw) {
   return n;
 }
 
-function perTable(flag, raw) {
+function perTable(flag, raw, tables) {
   const out = {};
   for (const pair of String(raw).split(',')) {
     const m = /^([a-z_]+)=(.+)$/.exec(pair.trim());
     if (!m) throw new BackfillArgError(`${flag} takes table=id pairs separated by commas, not "${pair}".`);
-    if (!TABLES.includes(m[1])) throw new BackfillArgError(`${flag}: unknown table "${m[1]}" (one of ${TABLES.join(', ')}).`);
+    if (!tables.includes(m[1])) throw new BackfillArgError(`${flag}: unknown table "${m[1]}" (one of ${tables.join(', ')}).`);
     if (out[m[1]] !== undefined) throw new BackfillArgError(`${flag}: ${m[1]} is given twice.`);
     out[m[1]] = positiveInt(`${flag} ${m[1]}`, m[2]);
   }
   return out;
 }
 
-/** Strict: unknown, repeated, valueless or malformed flags are refused. */
-export function parseBackfillArgs(argv) {
+/**
+ * Strict: unknown, repeated, valueless or malformed flags are refused.
+ * `tables` (default: this script's) names the tables a sibling backfill owns —
+ * scripts/backfill-html-plaintext.mjs reuses the parser with its own two.
+ */
+export function parseBackfillArgs(argv, { tables = TABLES } = {}) {
   const seen = new Map();
   for (let i = 0; i < argv.length; i += 1) {
     const arg = String(argv[i]);
@@ -99,8 +103,8 @@ export function parseBackfillArgs(argv) {
     restore: seen.get('--restore') || null,
     limit: seen.has('--limit') ? positiveInt('--limit', seen.get('--limit')) : Infinity,
     ws: seen.has('--ws') ? positiveInt('--ws', seen.get('--ws')) : null,
-    beforeId: seen.has('--before-id') ? perTable('--before-id', seen.get('--before-id')) : null,
-    afterId: seen.has('--after-id') ? perTable('--after-id', seen.get('--after-id')) : {},
+    beforeId: seen.has('--before-id') ? perTable('--before-id', seen.get('--before-id'), tables) : null,
+    afterId: seen.has('--after-id') ? perTable('--after-id', seen.get('--after-id'), tables) : {},
   };
   if (opts.ws !== null && SANDBOX_WS.includes(opts.ws)) throw new BackfillArgError(`Workspace ${opts.ws} is a sandbox (6–9) and is never touched.`);
   if (mode === 'apply' && !opts.undo) throw new BackfillArgError('--apply needs --undo <file> (the old values are written there first).');
@@ -111,7 +115,7 @@ export function parseBackfillArgs(argv) {
     return opts;
   }
   if (!opts.beforeId) throw new BackfillArgError('--before-id is required (run --max-ids first, and use the ids from before the fix was deployed).');
-  const missing = TABLES.filter((t) => opts.beforeId[t] === undefined);
+  const missing = tables.filter((t) => opts.beforeId[t] === undefined);
   if (missing.length) throw new BackfillArgError(`--before-id needs a cutoff for every table; missing: ${missing.join(', ')}.`);
   for (const [table, after] of Object.entries(opts.afterId)) {
     if (after >= opts.beforeId[table]) throw new BackfillArgError(`--after-id ${table}=${after} is not below --before-id ${table}=${opts.beforeId[table]}.`);
@@ -139,8 +143,10 @@ function entityNames(value) {
   return [...String(value || '').matchAll(NAME_RE)].map((m) => (m[1][0] === '#' ? (m[1][1] === 'x' || m[1][1] === 'X' ? '#x…' : '#…') : m[1]));
 }
 
+// `companion` (a sibling backfill's: the HTML column read beside the value) is
+// passed on to the adapter; this script's targets have none.
 const scanArgs = (opts, target) => ({
-  table: target.table, column: target.column, ws: opts.ws,
+  table: target.table, column: target.column, companion: target.companion || null, ws: opts.ws,
   afterId: opts.afterId[target.table] || 0, beforeId: opts.beforeId[target.table],
 });
 
@@ -176,13 +182,28 @@ export async function runDry(db, opts, log = () => {}) {
 }
 
 /**
+ * What a backfill rewrites (the default: this script's entity decode). A sibling
+ * backfill passes its own: `targets` ({ table, column, companion? } list), `plan(value, row)` →
+ * { action: 'rewrite' | 'decode' | other, next }, `applied(old)` → exactly the
+ * value the apply wrote for `old` (restore only puts a value back while the row
+ * still holds that), and `verb` for the log ("decoded").
+ */
+export const ENTITY_SPEC = Object.freeze({
+  targets: TARGETS,
+  plan: planValue,
+  applied: (old) => decodeEntities(old),
+  verb: 'decoded',
+});
+const REWRITE_ACTIONS = new Set(['decode', 'rewrite']);
+
+/**
  * `undo.append(lines)` must resolve only once the lines are durably written
  * (the script syncs the file); if it rejects, the batch's UPDATE never runs.
  */
-export async function runApply(db, opts, undo, log = () => {}) {
+export async function runApply(db, opts, undo, log = () => {}, spec = ENTITY_SPEC) {
   let total = 0;
   const summary = [];
-  for (const target of TARGETS) {
+  for (const target of spec.targets) {
     let done = 0; let skipped = 0; let lastId = null;
     let batch = [];
     const flush = async () => {
@@ -196,33 +217,33 @@ export async function runApply(db, opts, undo, log = () => {}) {
     };
     for await (const row of db.scan(scanArgs(opts, target))) {
       if (total + done + batch.length >= opts.limit) break;
-      const plan = planValue(row.v);
-      if (plan.action !== 'decode') continue;
+      const plan = spec.plan(row.v, row);
+      if (!REWRITE_ACTIONS.has(plan.action)) continue;
       batch.push({ id: row.id, old: row.v, next: plan.next });
       if (batch.length >= BATCH) await flush();
     }
     await flush();
     total += done;
     summary.push({ ...target, done, skipped, lastId });
-    log(`${target.table}.${target.column}: ${done} decoded${skipped ? `, ${skipped} changed meanwhile (left alone)` : ''}${lastId ? ` (last id ${lastId})` : ''}`);
+    log(`${target.table}.${target.column}: ${done} ${spec.verb}${skipped ? `, ${skipped} changed meanwhile (left alone)` : ''}${lastId ? ` (last id ${lastId})` : ''}`);
     if (total >= opts.limit) { log(`--limit ${opts.limit} reached. Resume with --after-id ${target.table}=${lastId}.`); break; }
   }
-  log(`Done: ${total} values decoded.`);
+  log(`Done: ${total} values ${spec.verb}.`);
   return { total, summary };
 }
 
 /** `lines` is an iterable / async iterable of undo-file lines. */
-export async function runRestore(db, opts, lines, log = () => {}) {
+export async function runRestore(db, opts, lines, log = () => {}, spec = ENTITY_SPEC) {
   let restored = 0; let changedSince = 0; let refused = 0; let outside = 0;
   for await (const line of lines) {
     if (!String(line).trim()) continue;
     let rec;
     try { rec = JSON.parse(line); } catch { refused += 1; continue; }
     const { table, id, column, old } = rec || {};
-    if (!TARGETS.some((t) => t.table === table && t.column === column) || !Number.isInteger(id) || id <= 0 || typeof old !== 'string') { refused += 1; continue; }
+    if (!spec.targets.some((t) => t.table === table && t.column === column) || !Number.isInteger(id) || id <= 0 || typeof old !== 'string') { refused += 1; continue; }
     if (id >= opts.beforeId[table] || id <= (opts.afterId[table] || 0)) { outside += 1; continue; }
     // Only where the value is still exactly what the apply wrote.
-    const n = Number(await db.restore(table, column, id, old, decodeEntities(old))) || 0;
+    const n = Number(await db.restore(table, column, id, old, spec.applied(old))) || 0;
     if (n > 0) restored += 1; else changedSince += 1;
   }
   log(`Restored ${restored}; ${changedSince} changed since (left alone); ${outside} outside the id cutoffs; ${refused} lines refused (not a column this script owns).`);

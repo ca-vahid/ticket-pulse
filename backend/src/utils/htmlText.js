@@ -19,6 +19,9 @@
  *
  * Keep in sync with the frontend copy: frontend/src/utils/decodeEntities.js
  */
+// htmlContent.js imports decodeEntities from here; the cycle is safe because
+// neither module calls the other's functions while it loads.
+import { looksLikeRealHtml } from './htmlContent.js';
 
 // The named entities that turn up in mail and pasted Office / web text.
 // Case matters for the accented letters (&Eacute; vs &eacute;); the four
@@ -119,6 +122,67 @@ export function htmlToPlainText(html, { trim = true } = {}) {
   s = s.replace(/\u00a0/g, ' ').replace(/\r\n?/g, '\n');
   const text = s.split('\n').map((l) => l.replace(/[ \t\f\v]+/g, ' ').trim()).join('\n').replace(/\n{3,}/g, '\n\n');
   return trim ? text.trim() : text;
+}
+
+// The strict trigger (4.4.81 review): with no HTML companion to compare with, a
+// stored "plain" value counts as markup only when it starts with a formatting
+// tag, has a closing block tag, or has two or more FORMATTING opening tags. Tags
+// mentioned in passing ("use <b> for bold", "shows <br> tags", "Set List<Option>
+// and Optional<Time>", "<Input> and <Select>", "<code>x</code> and <kbd>y</kbd>",
+// "<Button onClick>", a log line's "<title>Error</title>") stay text. Accepted:
+// "Hi <b>Bob</b>, see <i>this</i>" and "Use <p> and </p> tags" still convert —
+// rare, and they read as markup.
+const FORMATTING_TAGS = 'p|div|br|b|strong|i|em|u|a|ul|ol|li|span|table|tr|td|th|h[1-6]|blockquote|pre|hr|img';
+const MARKUP_START_RE = new RegExp(`^\\s*<(?:html|body|font|tbody|section|article|${FORMATTING_TAGS})(?=[\\s/>])[^>]*>`, 'i');
+const FORMATTING_OPENING_TAG_RE_G = new RegExp(`<(?:${FORMATTING_TAGS})(?=[\\s/>])[^>]*>`, 'gi');
+const CLOSING_BLOCK_RE = /<\/(?:p|div|li|td|tr)\s*>/i;
+
+/** The strict trigger above, for a value that has no HTML companion. */
+export function looksLikeStoredMarkup(value) {
+  const s = String(value ?? '');
+  if (!looksLikeRealHtml(s)) return false;
+  return MARKUP_START_RE.test(s) || CLOSING_BLOCK_RE.test(s)
+    || (s.match(FORMATTING_OPENING_TAG_RE_G) || []).length >= 2;
+}
+
+const squash = (s) => String(s).replace(/\s+/g, ' ').trim();
+
+/**
+ * True when `text` is the same markup as its HTML companion: identical, or the
+ * same plain text once both are converted. "use <b> for bold" next to
+ * "<p>use &lt;b&gt; for bold</p>" is NOT (the HTML says the brackets are text).
+ */
+export function sameMarkup(text, html) {
+  if (typeof text !== 'string' || typeof html !== 'string' || !html.trim()) return false;
+  if (text.trim() === html.trim()) return true;
+  return squash(htmlToPlainText(text)) === squash(htmlToPlainText(html));
+}
+
+/**
+ * Whether a stored plain-text value really is markup. With an HTML companion
+ * (a thread entry's body_html, a ticket's description) it must be the same
+ * markup as the companion; without one it must pass the strict trigger.
+ */
+export function storedTextIsMarkup(value, companion = null) {
+  if (typeof value !== 'string' || !looksLikeRealHtml(value)) return false;
+  const hasCompanion = typeof companion === 'string' && companion.trim() !== '';
+  return hasCompanion ? sameMarkup(value, companion) : looksLikeStoredMarkup(value);
+}
+
+/**
+ * A stored plain-text value on its way OUT (API v1, webhooks, Teams; 4.4.81).
+ * A few stored "plain" values hold real HTML tags: FreshService's own
+ * description_text carries markup, and notes written before 4.4.81 could keep
+ * the HTML sent in both fields. Such a value (storedTextIsMarkup, checked
+ * against `companion` when there is one) goes out as htmlToPlainText of it;
+ * anything else, including text that mentions a tag, "a < b" or an
+ * "[Image: name]" marker, goes out exactly as stored. null/undefined come back
+ * as they are.
+ */
+export function plainTextOut(value, companion = null) {
+  if (value === null || value === undefined) return value;
+  const s = String(value);
+  return storedTextIsMarkup(s, companion) ? htmlToPlainText(s) : s;
 }
 
 /**

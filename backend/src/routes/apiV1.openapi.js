@@ -26,7 +26,7 @@ const T = {
     properties: {
       id: { type: 'integer' }, ref: { type: 'string', example: 'TP-1042' },
       url: { type: 'string', nullable: true, description: 'The ticket in the Ticket Pulse app, for people.' },
-      description: { type: 'string', nullable: true, description: 'GET /tickets/{id} only: the opening message as plain text. Plain-text fields carry decoded characters; escape them before putting them in HTML. A picture copied from FreshService reads [Image: picture-N.png]: that file is in GET /tickets/{id}/attachments (same fileName) and downloads from GET /tickets/{id}/attachments/{attachmentId}, subject to the private-note filter.' },
+      description: { type: 'string', nullable: true, description: 'GET /tickets/{id} only: the opening message as plain text (always: a stored value that holds HTML tags is converted). Plain-text fields carry decoded characters; escape them before putting them in HTML. A picture copied from FreshService reads [Image: picture-N.png]: that file is in GET /tickets/{id}/attachments (same fileName) and downloads from GET /tickets/{id}/attachments/{attachmentId}, subject to the private-note filter.' },
       matchedIn: { type: 'string', enum: ['subject', 'description', 'conversations'], description: 'GET /search/tickets with `in` only: where the best match was.' },
       snippet: { type: 'string', nullable: true, description: 'GET /search/tickets with `in` only: about 300 characters of the description around the first query word. Plain-text fields carry decoded characters; escape them before putting them in HTML.' },
       externalRef: {
@@ -87,7 +87,7 @@ const T = {
     properties: {
       id: { type: 'integer' }, type: { type: 'string' }, author: { type: 'string' },
       authorType: { type: 'string', nullable: true }, isPrivate: { type: 'boolean' },
-      body: { type: 'string', description: 'Plain text. Plain-text fields carry decoded characters; escape them before putting them in HTML. A picture copied from FreshService reads [Image: picture-N.png]: that file is in GET /tickets/{id}/attachments (same fileName) and downloads from GET /tickets/{id}/attachments/{attachmentId}, subject to the private-note filter.' }, at: { type: 'string', format: 'date-time' },
+      body: { type: 'string', description: 'Plain text (always: a stored value that holds HTML tags is converted). Plain-text fields carry decoded characters; escape them before putting them in HTML. A picture copied from FreshService reads [Image: picture-N.png]: that file is in GET /tickets/{id}/attachments (same fileName) and downloads from GET /tickets/{id}/attachments/{attachmentId}, subject to the private-note filter.' }, at: { type: 'string', format: 'date-time' },
     },
   },
   CreateTicket: {
@@ -218,7 +218,7 @@ const T = {
   Message: {
     type: 'object', required: ['body'],
     properties: {
-      body: { type: 'string', description: 'Plain text. A body carrying formatting tags (<p>, <b>, <br>, …) with no bodyHtml is read as HTML.' }, bodyHtml: { type: 'string' },
+      body: { type: 'string', description: 'Plain text. A body carrying formatting tags (<p>, <b>, <br>, …) with no bodyHtml is read as HTML. When bodyHtml is sent too, a body carrying formatting tags is dropped and bodyHtml wins: the stored text is worked out from bodyHtml. Any known HTML tag in body counts (not only formatting ones): to send literal tags as text, escape them (&lt;b&gt;).' }, bodyHtml: { type: 'string', description: 'Optional HTML version of the message (sanitized). A plain-text body sent with it is kept as the text.' },
       stage: { type: 'string', enum: ['tier1', 'tier2', 'tier3'], nullable: true, description: 'Which stage of the calling system wrote this. Rendered into the author: "Simorgh · Tier 2 (Rostam)". Notes only.' },
       agent: { type: 'string', maxLength: 60, nullable: true, description: 'Display name of the sub-agent for that stage, e.g. "Rostam". Notes only.' },
     },

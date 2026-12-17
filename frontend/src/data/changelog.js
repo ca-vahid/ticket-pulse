@@ -1,6 +1,14 @@
-export const APP_VERSION = '4.4.80-preview';
+export const APP_VERSION = '4.4.81-preview';
 
 export const changelog = [
+  {
+    version: '4.4.81-preview',
+    date: 'December 16, 2026',
+    entries: [
+      { type: 'fixed', html: '<strong>Text from Ticket Pulse in the API, webhooks and Teams is always plain text</strong>, even when a note was saved with formatting.' },
+      { type: 'fixed', html: '<strong>API: no HTML tags in plain-text fields</strong> &mdash; a ticket&rsquo;s <code>description</code>, a conversation&rsquo;s <code>body</code>, search <code>snippet</code>s and a webhook&rsquo;s <code>extra.bodyText</code> never carry tags like <code>&lt;p&gt;</code>; a note sent with HTML in <code>body</code> is kept as formatted HTML with its text worked out from it. Plain text and <code>[Image: name]</code> markers are unchanged.' },
+    ],
+  },
   {
     version: '4.4.80-preview',
     date: 'December 16, 2026',

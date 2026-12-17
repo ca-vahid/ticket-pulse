@@ -18,6 +18,7 @@ import { withIdempotency } from '../middleware/apiIdempotency.js';
 import { apiProblemHandler, problems, ApiProblem } from '../utils/apiProblem.js';
 import { looksLikeRealHtml } from '../utils/htmlContent.js';
 import { htmlToText } from '../utils/descriptionRevisions.js';
+import { plainTextOut } from '../utils/htmlText.js';
 import { resolveCategoryNames } from '../services/categoryNameResolver.js';
 import ticketResubmissionService, { normalizeExternalRef } from '../services/ticketResubmissionService.js';
 import { buildOpenApiSpec, renderDocsPage } from './apiV1.openapi.js';
@@ -275,9 +276,12 @@ export function ticketShape(t) {
  * The stored HTML keeps <img data-tp-picture="<attachment id>"> with no address; text has no
  * picture at all, so readers (people's AI assistants, Simorgh) would never learn a screenshot
  * was there. When the HTML holds such a picture, the text is derived from the HTML with
- * "[Image: <name>]" at each one; otherwise the stored text is returned as it was.
+ * "[Image: <name>]" at each one; otherwise the stored text is returned, as plain text
+ * (4.4.81: a stored value that really is markup — checked against `html`, its
+ * companion — goes out converted, see plainTextOut).
  */
-export function textWithPictures(html, storedText) {
+export function textWithPictures(html, stored) {
+  const storedText = plainTextOut(stored, html);
   const source = String(html || '');
   if (!/\sdata-tp-picture\s*=/.test(source)) return storedText;
   const marked = source.replace(/<img\b[^>]*\sdata-tp-picture\s*=\s*["']?(\d+)[^>]*>/gi, (tag, id) => {
@@ -566,9 +570,12 @@ function assertDueByAllowed(req, body) {
  * 2026, and TP-10194 showed the tags) is taken as `bodyHtml` — sanitized and
  * stripped to text downstream like any other HTML body. Plain text that only
  * mentions a "<" is left alone: it needs a real formatting tag to switch.
+ * 4.4.81: the same when `bodyHtml` is sent too (an assistant sent the same HTML
+ * in both fields and the note's stored text kept the tags): the HTML field wins
+ * and the text is derived from it downstream.
  */
 export function threadBodyFromApi(text, html) {
-  if (!html && typeof text === 'string' && looksLikeRealHtml(text)) return { bodyText: null, bodyHtml: text };
+  if (typeof text === 'string' && looksLikeRealHtml(text)) return { bodyText: null, bodyHtml: html || text };
   return { bodyText: text, bodyHtml: html || null };
 }
 
@@ -1706,8 +1713,10 @@ function decodeSearchCursor(raw) {
 }
 
 // About `size` characters of the description around the first query word.
-export function searchSnippet(text, q, size = 300) {
-  const body = String(text || '').replace(/\s+/g, ' ').trim();
+// `companion`: the ticket's description HTML, so plainTextOut can tell stored
+// markup from text that only mentions a tag (4.4.81).
+export function searchSnippet(text, q, size = 300, companion = null) {
+  const body = String(plainTextOut(text, companion) || '').replace(/\s+/g, ' ').trim();
   if (!body) return null;
   if (body.length <= size) return body;
   const lower = body.toLowerCase();
@@ -1750,18 +1759,18 @@ router.get('/search/tickets', S('search:read'), asyncHandler(async (req, res) =>
     const [result, descriptions] = ids.length
       ? await Promise.all([
         ticketService.listTickets(req.workspaceId, { ids, pageSize: limit }, ...listOptions(req)),
-        prisma.ticket.findMany({ where: { id: { in: ids } }, select: { id: true, descriptionText: true } }),
+        prisma.ticket.findMany({ where: { id: { in: ids } }, select: { id: true, descriptionText: true, description: true } }),
       ])
       : [{ items: [] }, []];
     const order = new Map(ids.map((id, i) => [id, i]));
     const bucket = new Map(page.map((h) => [h.id, h.bucket]));
-    const text = new Map(descriptions.map((d) => [d.id, d.descriptionText]));
+    const text = new Map(descriptions.map((d) => [d.id, d]));
     const items = [...(result.items || [])].sort((a, b) => order.get(a.id) - order.get(b.id));
     const nextOffset = offset + limit;
     res.json({
       success: true,
       data: {
-        items: items.map((t) => ({ ...ticketShape(t), matchedIn: SEARCH_MATCHED_IN[bucket.get(t.id)] || null, snippet: searchSnippet(text.get(t.id), q) })),
+        items: items.map((t) => ({ ...ticketShape(t), matchedIn: SEARCH_MATCHED_IN[bucket.get(t.id)] || null, snippet: searchSnippet(text.get(t.id)?.descriptionText, q, 300, text.get(t.id)?.description) })),
         pagination: {
           limit,
           count: items.length,

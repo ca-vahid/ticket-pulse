@@ -73,7 +73,7 @@ jest.unstable_mockModule('../src/services/azureAdService.js', () => ({
 }));
 jest.unstable_mockModule('../src/services/mirrorService.js', () => ({ default: mirrorServiceMock }));
 
-const { default: ticketService, TP_NOTE_MARKER } = await import('../src/services/ticketService.js');
+const { default: ticketService, TP_NOTE_MARKER, htmlSafeThreadInput } = await import('../src/services/ticketService.js');
 
 const author = { email: 'terry@example.com', name: 'Terry Tech', role: 'viewer', workspaceRole: 'member', technicianId: 7, kind: 'member' };
 const otherAgent = { email: 'olga@example.com', name: 'Olga Other', role: 'viewer', workspaceRole: 'member', technicianId: 8, kind: 'member' };
@@ -360,6 +360,111 @@ describe('FS-born note creates carry the TP note marker (FR 08-07 #9)', () => {
 
     const [, replyBody] = fsClientMock.createReply.mock.calls[0];
     expect(replyBody).not.toContain(TP_NOTE_MARKER);
+  });
+});
+
+// 4.4.81: a note sent with the same HTML in its TEXT and HTML fields stored the
+// tags in body_text / content (the API, webhooks and Teams showed them). The
+// writers now store text derived from the sanitized HTML for that shape only;
+// text-only sends stay exactly as typed (review of #815).
+describe('the same markup in the text field: the stored text is derived plain text', () => {
+  const NOTE_HTML = '<p>Hello <b>team</b></p><ul><li>one</li></ul>';
+  const NOTE_TEXT = 'Hello team\n\none';
+
+  beforeEach(() => {
+    prismaMock.ticketThreadEntry.create.mockImplementation(({ data }) => Promise.resolve({ id: 9001, ...data }));
+    prismaMock.ticketThreadEntry.findMany = jest.fn().mockResolvedValue([]);
+  });
+
+  test('addPrivateNote with the same HTML as bodyText and bodyHtml stores derived text', async () => {
+    await ticketService.addPrivateNote(501, 1, { bodyText: NOTE_HTML, bodyHtml: NOTE_HTML }, author);
+    const { data } = prismaMock.ticketThreadEntry.create.mock.calls[0][0];
+    expect(data.bodyHtml).toBe(NOTE_HTML);
+    expect(data.bodyText).toBe(NOTE_TEXT);
+    expect(data.content).toBe(NOTE_TEXT);
+  });
+
+  test('the same markup with whitespace differences is derived too', async () => {
+    await ticketService.addPrivateNote(501, 1, { bodyText: `  ${NOTE_HTML}\n`, bodyHtml: NOTE_HTML.replace('</p>', '</p>\n') }, author);
+    const { data } = prismaMock.ticketThreadEntry.create.mock.calls[0][0];
+    expect(data.bodyText).toBe(NOTE_TEXT);
+  });
+
+  test('disallowed markup sent in both fields is sanitized out of the HTML body and the text', async () => {
+    const both = '<p>ok</p><script>alert(1)</script>';
+    await ticketService.addPrivateNote(501, 1, { bodyText: both, bodyHtml: both }, author);
+    const { data } = prismaMock.ticketThreadEntry.create.mock.calls[0][0];
+    expect(data.bodyHtml).toBe('<p>ok</p>');
+    expect(data.bodyText).toBe('ok');
+  });
+
+  // Review of #815: the composer, the team-forward dialog and the merge reply
+  // send bodyText ALONE for plain messages — that text is never read as HTML.
+  test.each([
+    'Please use <b> for bold\nThanks',
+    'Call Pat <pat@example.com>',
+    'Page <title> missing',
+    '<p>typed as text</p>',
+  ])('a text-only send is stored exactly as typed: %j', async (typed) => {
+    await ticketService.addPrivateNote(501, 1, { bodyText: typed }, author);
+    const { data } = prismaMock.ticketThreadEntry.create.mock.calls[0][0];
+    expect(data.bodyText).toBe(typed);
+    expect(data.content).toBe(typed);
+    expect(data.bodyHtml).toBeNull();
+  });
+
+  test('the note event marks its text as plain, so the webhook sends a typed "<div>x</div>" as typed', async () => {
+    await ticketService.addPrivateNote(501, 1, { bodyText: '<div>x</div>' }, author);
+    const call = emitTicketEventMock.mock.calls.find(([type]) => type === 'ticket.note_added');
+    expect(call[2].extra).toEqual(expect.objectContaining({ bodyText: '<div>x</div>', bodyTextIsPlain: true }));
+  });
+
+  test('a text-only reply is stored as typed (it is e-mailed through textToReplyHtml, escaped)', async () => {
+    await ticketService.addReply(501, 1, { bodyText: 'Please use <b> for bold\nThanks' }, author).catch(() => null);
+    const { data } = prismaMock.ticketThreadEntry.create.mock.calls[0][0];
+    expect(data.bodyText).toBe('Please use <b> for bold\nThanks');
+    expect(data.bodyHtml).toBeNull();
+  });
+
+  test('text that only mentions a tag next to its own HTML is kept as the text', async () => {
+    await ticketService.addPrivateNote(501, 1, { bodyText: 'use <b> for bold', bodyHtml: '<p>use &lt;b&gt; for bold</p>' }, author);
+    const { data } = prismaMock.ticketThreadEntry.create.mock.calls[0][0];
+    expect(data.bodyText).toBe('use <b> for bold');
+    expect(data.bodyHtml).toBe('<p>use &lt;b&gt; for bold</p>');
+  });
+
+  test('htmlSafeThreadInput (also used by the reply-to-participant path): only the same markup in both fields', () => {
+    expect(htmlSafeThreadInput({ bodyText: NOTE_HTML, bodyHtml: NOTE_HTML })).toEqual({ input: { bodyText: null, bodyHtml: NOTE_HTML }, htmlInText: true });
+    expect(htmlSafeThreadInput({ bodyText: 'Call Pat <pat@example.com>' }).htmlInText).toBe(false);
+    expect(htmlSafeThreadInput({ bodyText: NOTE_HTML }).htmlInText).toBe(false);
+    expect(htmlSafeThreadInput({ bodyText: 'use <b> for bold', bodyHtml: '<p>use &lt;b&gt; for bold</p>' }).htmlInText).toBe(false);
+    expect(htmlSafeThreadInput({ bodyText: 'Hello team', bodyHtml: '<p>Hello team</p>' }).htmlInText).toBe(false);
+  });
+
+  test('plain text with "a < b" and an [Image: …] marker is stored as typed', async () => {
+    await ticketService.addPrivateNote(501, 1, { bodyText: 'disk a < b, see [Image: screen-1.png]', bodyHtml: '<p>disk a &lt; b, see [Image: screen-1.png]</p>' }, author);
+    const { data } = prismaMock.ticketThreadEntry.create.mock.calls[0][0];
+    expect(data.bodyText).toBe('disk a < b, see [Image: screen-1.png]');
+  });
+
+  test('addReply derives the text the same way', async () => {
+    await ticketService.addReply(501, 1, { bodyText: NOTE_HTML, bodyHtml: NOTE_HTML }, author).catch(() => null);
+    const { data } = prismaMock.ticketThreadEntry.create.mock.calls[0][0];
+    expect(data.bodyText).toBe(NOTE_TEXT);
+  });
+
+  test('updateNote with HTML in the text field stores derived text', async () => {
+    await ticketService.updateNote(501, 1, 9002, { bodyHtml: NOTE_HTML, bodyText: NOTE_HTML }, author);
+    expect(prismaMock.ticketThreadEntry.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ bodyHtml: NOTE_HTML, bodyText: NOTE_TEXT, content: NOTE_TEXT }),
+    }));
+  });
+
+  test('updateNote with text only keeps it as typed', async () => {
+    await ticketService.updateNote(501, 1, 9002, { bodyText: 'Please use <b> for bold' }, author);
+    expect(prismaMock.ticketThreadEntry.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ bodyHtml: null, bodyText: 'Please use <b> for bold' }),
+    }));
   });
 });
 
