@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import RichTextEditor, { cleanPastedHtml, extractInlineImages, inlineImageToFile, isRichContent, sanitizeRichHtml } from './RichTextEditor';
 import { SafeHtml } from './ticketUi';
 
@@ -372,6 +372,164 @@ describe('pasting HTML that carries embedded pictures', () => {
     const html = pasteHtml({});
     expect(html).toContain('data:image/png;base64,');
     expect(html).not.toContain('TPIMG');
+  });
+
+  // QA 12-14 #1: a restored draft's pasted picture shows in place again, and still
+  // goes out as the marker.
+  test('a value with "[Image: name]" shows the picture the host still has; unknown names stay text', () => {
+    const onChange = vi.fn();
+    const pictureSrc = (name) => (name === 'pasted-image-1.png' ? 'blob:restored-1' : null);
+    render(
+      <RichTextEditor
+        value="<p>Before <i>[Image: pasted-image-1.png]</i> and <i>[Image: pasted-image-9.png]</i></p>"
+        onChange={onChange}
+        ariaLabel="Reply body"
+        pictureSrc={pictureSrc}
+      />,
+    );
+    const editor = screen.getByLabelText('Reply body');
+    const thumb = editor.querySelector('img.tp-editor-thumb');
+    expect(thumb.getAttribute('src')).toBe('blob:restored-1');
+    expect(thumb.getAttribute('data-tp-img')).toBe('pasted-image-1.png');
+    expect(editor.textContent).toContain('[Image: pasted-image-9.png]');
+    fireEvent.blur(editor);
+    const emitted = onChange.mock.calls.at(-1)[0];
+    expect(emitted.html).toContain('<i>[Image: pasted-image-1.png]</i>');
+    expect(emitted.html).not.toContain('blob:');
+  });
+});
+
+// Review round 1 (UI Design): Annotate / Remove on a pasted picture, from the mouse or the keyboard.
+describe('the tools on a pasted picture', () => {
+  const VALUE = '<p>Look <i>[Image: pasted-image-1.png]</i> here</p>';
+  const setup = (props = {}) => {
+    const onChange = vi.fn();
+    const onAnnotatePicture = vi.fn();
+    const utils = render(
+      <RichTextEditor
+        value={VALUE}
+        onChange={onChange}
+        ariaLabel="Reply body"
+        onImagePaste={() => null}
+        pictureSrc={() => 'blob:one'}
+        onAnnotatePicture={onAnnotatePicture}
+        {...props}
+      />,
+    );
+    const editor = screen.getByLabelText('Reply body');
+    return { ...utils, onChange, onAnnotatePicture, editor, img: () => editor.querySelector('img[data-tp-img]') };
+  };
+
+  test('the picture is focusable; focusing it shows Annotate and Remove', () => {
+    const { img, onAnnotatePicture } = setup();
+    expect(img().getAttribute('tabindex')).toBe('0');
+    fireEvent.focusIn(img());
+    const tools = screen.getByRole('toolbar', { name: 'Picture pasted-image-1.png' });
+    fireEvent.click(within(tools).getByRole('button', { name: 'Annotate' }));
+    expect(onAnnotatePicture).toHaveBeenCalledWith('pasted-image-1.png');
+  });
+
+  test('Remove takes the picture and its marker out of the message', () => {
+    const { img, onChange } = setup();
+    fireEvent.mouseOver(img());
+    fireEvent.click(within(screen.getByTestId('picture-tools')).getByRole('button', { name: 'Remove' }));
+    const emitted = onChange.mock.calls.at(-1)[0];
+    expect(emitted.html).not.toContain('[Image:');
+    expect(emitted.html).toContain('Look');
+  });
+
+  test('Delete on the focused picture removes it', () => {
+    const { img, onChange, editor } = setup();
+    fireEvent.keyDown(img(), { key: 'Delete' });
+    expect(editor.querySelector('img[data-tp-img]')).toBeNull();
+    expect(onChange.mock.calls.at(-1)[0].html).not.toContain('[Image:');
+  });
+
+  // Review round 2: the keyboard path through the toolbar. (user-event is not a dependency of
+  // this repo; Tab order is asserted from the DOM, the keys with fireEvent.)
+  test('keyboard: Enter on the picture enters the toolbar, arrows move, Escape goes back, Remove returns to the editor', async () => {
+    const { img, editor, onChange } = setup();
+    const picture = img();
+    picture.focus();
+    fireEvent.keyDown(picture, { key: 'Enter' });
+    const tools = screen.getByRole('toolbar', { name: 'Picture pasted-image-1.png' });
+    // The toolbar comes right after the editor in the DOM: Tab from the editor reaches it.
+    expect(editor.compareDocumentPosition(tools) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const annotate = within(tools).getByRole('button', { name: 'Annotate' });
+    const remove = within(tools).getByRole('button', { name: 'Remove' });
+    await waitFor(() => expect(document.activeElement).toBe(annotate));
+    // One tab stop: the current button only.
+    expect(annotate).toHaveAttribute('tabindex', '0');
+    expect(remove).toHaveAttribute('tabindex', '-1');
+    fireEvent.keyDown(annotate, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(remove);
+    expect(remove).toHaveAttribute('tabindex', '0');
+    fireEvent.keyDown(remove, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(annotate);
+    fireEvent.keyDown(annotate, { key: 'End' });
+    expect(document.activeElement).toBe(remove);
+    // Focus moving inside the toolbar does not hide it.
+    fireEvent.focusOut(annotate, { relatedTarget: remove });
+    await new Promise((r) => { setTimeout(r, 300); });
+    expect(screen.getByTestId('picture-tools')).toBeInTheDocument();
+    // Escape: back to the picture, and the composer above never hears it.
+    const outer = vi.fn();
+    document.addEventListener('keydown', outer);
+    fireEvent.keyDown(remove, { key: 'Escape' });
+    document.removeEventListener('keydown', outer);
+    expect(outer).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(picture);
+    // Remove from the keyboard: focus lands in the editor, not on the page.
+    fireEvent.keyDown(picture, { key: 'Enter' });
+    await waitFor(() => expect(document.activeElement).toBe(within(screen.getByTestId('picture-tools')).getByRole('button', { name: 'Annotate' })));
+    fireEvent.keyDown(document.activeElement, { key: 'ArrowRight' });
+    fireEvent.click(document.activeElement);
+    expect(editor.querySelector('img[data-tp-img]')).toBeNull();
+    expect(document.activeElement).toBe(editor);
+    expect(onChange.mock.calls.at(-1)[0].html).not.toContain('[Image:');
+  });
+
+  test('Delete and Enter on a focused picture go no further than the tools', () => {
+    const { img } = setup();
+    const outer = vi.fn();
+    document.addEventListener('keydown', outer);
+    fireEvent.keyDown(img(), { key: 'Enter' });
+    document.removeEventListener('keydown', outer);
+    expect(outer).not.toHaveBeenCalled();
+  });
+
+  test('Ctrl+Enter on a focused picture is not taken: the composer still sends', () => {
+    const onSubmit = vi.fn();
+    const { img } = setup({ onSubmit });
+    const picture = img();
+    picture.focus();
+    // The picture tools let it through (only the composer's own send handler acts on it).
+    fireEvent.keyDown(picture, { key: 'Enter', ctrlKey: true });
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    // Focus stays on the picture (it did not move into the toolbar).
+    expect(document.activeElement).toBe(picture);
+  });
+
+  test('no paste host, no tools', () => {
+    const { img } = setup({ onImagePaste: undefined });
+    fireEvent.focusIn(img());
+    expect(screen.queryByTestId('picture-tools')).not.toBeInTheDocument();
+  });
+
+  test('a new picture version brings the previews up to date (an annotated picture)', () => {
+    const { img, rerender, onChange, onAnnotatePicture } = setup();
+    expect(img().getAttribute('src')).toBe('blob:one');
+    rerender(<RichTextEditor value={VALUE} onChange={onChange} ariaLabel="Reply body" onImagePaste={() => null} pictureSrc={() => 'blob:two'} pictureVersion={1} onAnnotatePicture={onAnnotatePicture} />);
+    expect(img().getAttribute('src')).toBe('blob:two');
+  });
+
+  test('a picture that arrives after the text (an async restore) replaces its marker', () => {
+    let held = null;
+    const { editor, rerender, onChange } = setup({ pictureSrc: () => held });
+    expect(editor.querySelector('img[data-tp-img]')).toBeNull();
+    held = 'blob:late';
+    rerender(<RichTextEditor value={VALUE} onChange={onChange} ariaLabel="Reply body" onImagePaste={() => null} pictureSrc={() => held} pictureVersion={1} />);
+    expect(editor.querySelector('img[data-tp-img]').getAttribute('src')).toBe('blob:late');
   });
 });
 

@@ -3,6 +3,8 @@ import DOMPurify from 'dompurify';
 import { Bold, Code, Heading2, Heading3, Italic, Link2, List, ListOrdered, Maximize2, Minimize2, Pilcrow, RemoveFormatting, SquareCode, TextQuote, Underline } from 'lucide-react';
 import { PersonAvatar } from './ticketUi';
 import { awayTag } from '../../utils/away';
+import { markersToThumbs } from '../../utils/pastedPictures';
+import PastedPictureTools from './composer/PastedPictureTools';
 
 const ALLOWED = {
   ALLOWED_TAGS: [
@@ -321,6 +323,13 @@ const RichTextEditor = forwardRef(function RichTextEditor({
   // host's callback when one is picked. Without them "@" is just a character.
   mentionPeople = null,
   onMention = null,
+  // The preview URL of a pasted picture the host still holds (name → url | null), so a
+  // value that comes back with "[Image: name]" (a restored draft) shows the picture again.
+  pictureSrc = null,
+  // Bumped by the host when its pictures change: the previews follow (review round 1).
+  pictureVersion = 0,
+  // "Annotate" on a pasted picture (review round 1): the host opens the markup editor.
+  onAnnotatePicture = null,
 }, ref) {
   const editorRef = useRef(null);
   const frameRef = useRef(null);
@@ -358,6 +367,7 @@ const RichTextEditor = forwardRef(function RichTextEditor({
   // "Insert variable", "Insert picture" — QA 11-05 #2) can drop content there
   // after focus moved to the button.
   const lastRangeRef = useRef(null);
+  const focusPictureRef = useRef(null);
   const rememberRange = () => {
     const el = editorRef.current;
     const sel = typeof window !== 'undefined' ? window.getSelection() : null;
@@ -391,6 +401,7 @@ const RichTextEditor = forwardRef(function RichTextEditor({
 
   useImperativeHandle(ref, () => ({
     focus: () => editorRef.current?.focus(),
+    focusPicture: (name) => focusPictureRef.current?.(name),
     insertText: (text) => insertAtCaret('insertText', String(text ?? '')),
     insertHtml: (html) => insertAtCaret('insertHTML', String(html ?? '')),
     // Writing help: the selected part of the draft, and a way to replace exactly that part later.
@@ -420,10 +431,68 @@ const RichTextEditor = forwardRef(function RichTextEditor({
     const el = editorRef.current;
     if (!el) return;
     const html = /<[a-z][\s\S]*>/i.test(value) ? sanitize(value) : textToHtml(value);
-    el.innerHTML = html;
+    // A restored draft's pasted pictures show again where the host still has them (QA 12-14 #1).
+    el.innerHTML = markersToThumbs(html, pictureSrc);
     lastEmittedRef.current = value;
-    setIsEmpty(!el.textContent.trim());
+    setIsEmpty(!el.textContent.trim() && !el.querySelector('img[data-tp-img]'));
   }, [value]);
+
+  // The host's pictures changed (review round 1): a restored draft's pictures
+  // arrived (markers become previews) or one was annotated (its preview follows).
+  useEffect(() => {
+    const el = editorRef.current;
+    if (!el || typeof pictureSrc !== 'function') return;
+    if (/\[Image:/i.test(el.innerHTML)) {
+      const next = markersToThumbs(el.innerHTML, pictureSrc);
+      if (next !== el.innerHTML) el.innerHTML = next;
+    }
+    el.querySelectorAll('img[data-tp-img]').forEach((img) => {
+      const src = pictureSrc(img.getAttribute('data-tp-img'));
+      if (src && img.getAttribute('src') !== src) img.setAttribute('src', src);
+    });
+    setIsEmpty(!el.textContent.trim() && !el.querySelector('img[data-tp-img]'));
+  }, [pictureVersion, pictureSrc]);
+
+  // Review round 1: "Remove" on a pasted picture takes it (and so its marker) out.
+  // Review round 2: through the browser's own delete when it can (so Ctrl+Z brings it back),
+  // and the caret is left where the picture was.
+  const removePicture = (name, img) => {
+    const el = editorRef.current;
+    if (!el || !name) return;
+    const targets = img && el.contains(img)
+      ? [img]
+      : Array.from(el.querySelectorAll('img[data-tp-img]')).filter((node) => node.getAttribute('data-tp-img') === name);
+    if (!targets.length) return;
+    const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+    for (const node of targets) {
+      let removed = false;
+      if (sel && typeof document.execCommand === 'function') {
+        el.focus();
+        const range = document.createRange();
+        range.selectNode(node);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        try { removed = document.execCommand('delete', false) && !el.contains(node); } catch { removed = false; }
+      }
+      if (!removed) {
+        const at = document.createRange();
+        at.setStartBefore(node);
+        at.collapse(true);
+        node.remove();
+        if (sel) { sel.removeAllRanges(); sel.addRange(at); }
+      }
+    }
+    el.focus();
+    rememberRange();
+    emit();
+  };
+  // Focus a pasted picture (after Annotate the host brings the agent back to it).
+  const focusPicture = (name) => {
+    const el = editorRef.current;
+    const img = el && Array.from(el.querySelectorAll('img[data-tp-img]')).find((node) => node.getAttribute('data-tp-img') === name);
+    if (img) img.focus(); else el?.focus();
+  };
+  focusPictureRef.current = focusPicture;
 
   // QA 10-13 #2: a pasted picture shows in the editor as a small preview. What the editor
   // hands on (and what is stored and mailed) is unchanged: the marker "[Image: name]" at that
@@ -438,7 +507,7 @@ const RichTextEditor = forwardRef(function RichTextEditor({
     esc.textContent = label;
     const name = esc.innerHTML.replace(/"/g, '&quot;');
     if (!src) return `&nbsp;<i>[Image:&nbsp;${esc.innerHTML}]</i>&nbsp;`;
-    return `&nbsp;<img class="tp-editor-thumb" data-tp-img="${name}" alt="[Image: ${name}]" title="${name}" src="${src}">&nbsp;`;
+    return `&nbsp;<img class="tp-editor-thumb" data-tp-img="${name}" alt="[Image: ${name}]" title="${name}" tabindex="0" src="${src}">&nbsp;`;
   };
   const previewUrlFor = (file) => {
     try {
@@ -978,8 +1047,9 @@ const RichTextEditor = forwardRef(function RichTextEditor({
               if (pre) onCodeKey(e, pre);
             }}
             onPaste={(e) => {
-            // Pasted images (e.g. a screenshot) become staged attachments rather
-            // than base64-bloated inline HTML — the host handles them.
+            // Pasted images (e.g. a screenshot) are handed to the host rather than
+            // kept as base64-bloated inline HTML. The ticket composer keeps them as
+            // inline pictures only, sent while their marker is in the text (QA 12-14 #1).
               const images = Array.from(e.clipboardData?.items || [])
                 .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
                 .map((it) => it.getAsFile())
@@ -1039,6 +1109,8 @@ const RichTextEditor = forwardRef(function RichTextEditor({
             className={`tp-rich-editor w-full text-sm text-foreground px-3 py-2.5 outline-none ${footer ? 'min-h-[5.5rem] only:flex-1' : `rounded-b-lg overflow-y-auto settings-scrollbar${expanded ? ' flex-1' : ''}`} [&_a]:text-blue-600 dark:[&_a]:text-blue-300 [&_a]:underline [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_h2]:mt-3 [&_h2]:mb-1 [&_h2]:text-[15px] [&_h2]:font-semibold [&_h3]:mt-2.5 [&_h3]:mb-1 [&_h3]:font-semibold [&_h4]:mt-2 [&_h4]:font-medium [&>:first-child]:mt-0 [&_.tp-mention]:text-blue-700 dark:[&_.tp-mention]:text-blue-300`}
             style={footer ? undefined : { minHeight, maxHeight: expanded ? 'none' : 460 }}
           />
+          {/* Right after the editor in the DOM, so Tab from it reaches the tools (review round 2). */}
+          {onImagePaste && <PastedPictureTools frameRef={frameRef} onAnnotate={onAnnotatePicture} onRemove={removePicture} />}
           {footer}
         </div>
       </div>

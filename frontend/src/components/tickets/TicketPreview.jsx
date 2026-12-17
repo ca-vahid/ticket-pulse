@@ -11,9 +11,7 @@ import {
   Loader2, Lock, Mail, MapPin, Pencil, Phone, Sparkles, Trash2, UserPlus, VolumeX, X,
 } from 'lucide-react';
 import {
-  ExternalChip, MirrorChip, OriginChip, LinkedText, PersonAvatar, PriorityDot, ProvenanceChip, SlaChip, SlaTargetChip, StateChip, StatusPill,
-  TagChip, TypePill, PRIORITY_LABELS, formatDayTime, isConversationEntry, pipelineRunLabel, pipelineTriggerLabel,
-  ticketCategoryLabels, timeAgo, freshserviceEnabledFrom,
+  ExternalChip, MirrorChip, OriginChip, LinkedText, PersonAvatar, PriorityDot, ProvenanceChip, SlaChip, SlaTargetChip, StateChip, StatusPill, TagChip, TypePill, PRIORITY_LABELS, isConversationEntry, pipelineRunLabel, pipelineTriggerLabel, ticketCategoryLabels, freshserviceEnabledFrom,
 } from './ticketUi';
 import FsProvenanceLine from './FsProvenanceLine';
 import { TicketHtml } from './InlineImageBody';
@@ -31,12 +29,14 @@ import { mayTakeTicket } from '../../utils/assignToMe';
 import { FRESHSERVICE_DOMAIN } from '../tech-detail/constants';
 import { useWorkspaceRole } from '../nav/navDestinations';
 import { looksLikeRealHtml } from '../../utils/htmlContent';
-import { agoWords, formatPacificFull, formatPacificWhen } from '../../utils/ticketDates';
+import { agoWords } from '../../utils/ticketDates';
 import { readHideMachinePreference } from './activityKind';
 import { HistoryRow } from './TicketHistoryTimeline';
 import { buildHistoryItems, countMachine } from '../../utils/ticketHistory';
 import { cityOf, departmentOf, ticketRequesterPlace, useDepartmentMap } from '../../utils/requesterDepartment';
 
+import { TicketTimeProvider, makeTicketTime, ticketZones } from './TicketTime';
+import { useWorkspaceOptional } from '../../contexts/WorkspaceContext';
 // Known-tag detector (QA 08-06 #5): plain text carrying angle-bracket tokens
 // like <Processed> renders via the plain-text branch with the tokens intact.
 function looksLikeHtml(s) {
@@ -56,6 +56,11 @@ const TABS = [
  * Double-click still opens the full page.
  */
 export default function TicketPreview({ ticketId, meta, metaPending = false, pulse = 0, onClose, onChanged, onStep, stepInfo }) {
+  // The ticket page's one time-zone rule, in the peek too (review round 1).
+  const { currentWorkspace } = useWorkspaceOptional() || {};
+  const zones = ticketZones({ profileZone: meta?.actor?.timeZone, workspaceZone: currentWorkspace?.defaultTimezone, ready: Boolean(meta) });
+  const tt = makeTicketTime(zones);
+  const listZone = zones.viewerZone; // the same text where its clock matches the workspace's
   const navigate = useNavigate();
   const location = useLocation();
   const departmentMap = useDepartmentMap();
@@ -277,7 +282,8 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
     workflowRuns: ticket?.workflowRuns || [],
     thread: ticket?.thread || [],
     techNameById: new Map((peekTechs || []).map((t) => [t.id, t.name])),
-  }), [ticket?.activities, ticket?.assignmentEpisodes, ticket?.pipelineRuns, ticket?.workflowRuns, ticket?.thread, peekTechs]);
+    timeZone: listZone,
+  }), [ticket?.activities, ticket?.assignmentEpisodes, ticket?.pipelineRuns, ticket?.workflowRuns, ticket?.thread, peekTechs, listZone]);
   const peekPhotoForName = useCallback((name) => (peekTechs || []).find((t) => t.photoUrl && String(t.name || '').trim().toLowerCase() === String(name || '').trim().toLowerCase())?.photoUrl || null, [peekTechs]);
   const machineHiddenCount = useMemo(() => (hideMachine ? countMachine(peekHistory) : 0), [peekHistory, hideMachine]);
   const activity = useMemo(() => (hideMachine ? peekHistory.filter((i) => !i.machine) : peekHistory).slice(0, 15), [peekHistory, hideMachine]);
@@ -318,9 +324,10 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
     setAiDeciding(false);
   };
 
+  const withTime = (node) => <TicketTimeProvider zones={zones}>{node}</TicketTimeProvider>;
   const fieldClass = 'tp-focus-ring w-full text-xs bg-card border border-input rounded-lg px-2 py-1.5 text-foreground/85 disabled:bg-muted/50 disabled:text-muted-foreground/75';
 
-  return (
+  return withTime(
     <aside
       className="fixed inset-y-0 right-0 z-40 max-w-[94vw] bg-card border-l border-border shadow-soft flex flex-col animate-slide-in-right"
       style={{ width: peekWidth ? `${peekWidth}px` : 'clamp(440px, 32vw, 760px)' }}
@@ -687,9 +694,9 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
               <dl className="rounded-lg border border-border/60 divide-y divide-border/60 text-xs">
                 <div className="flex items-center gap-2 px-2.5 py-1.5">
                   <dt className="flex items-center gap-1.5 text-muted-foreground/75 w-24 flex-shrink-0"><CalendarDays className="w-3 h-3" aria-hidden="true" />Created</dt>
-                  <dd className="text-muted-foreground truncate" title={formatPacificFull(ticket.createdAt)}>
+                  <dd className="text-muted-foreground truncate" title={tt.title(ticket.createdAt)}>
                     {/* QA 11-05 #7: Pacific weekday date, then its age once (it read "Oct 20, 9:14 AM · Oct 20"). */}
-                    <span className="font-medium text-foreground">{formatPacificWhen(ticket.createdAt)}</span>
+                    <span className="font-medium text-foreground">{tt.when(ticket.createdAt)}</span>
                     <span className="text-muted-foreground/75"> · {agoWords(ticket.createdAt)}</span>
                   </dd>
                 </div>
@@ -697,7 +704,7 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
                   <div className="flex items-center gap-2 px-2.5 py-1.5">
                     <dt className="text-muted-foreground/75 w-24 flex-shrink-0 pl-[18px]">First response</dt>
                     <dd className="flex items-center gap-1.5 min-w-0">
-                      <span className="text-muted-foreground" title={`${new Date(ticket.frDueBy).toLocaleString()}${isNative ? '' : ' — FreshService owns this date'}`}>{formatDayTime(ticket.frDueBy)}</span>
+                      <span className="text-muted-foreground" title={`${tt.title(ticket.frDueBy)}${isNative ? '' : ' — FreshService owns this date'}`}>{tt.dayTime(ticket.frDueBy)}</span>
                       <SlaTargetChip target={ticket.frDueBy} metAt={ticket.firstPublicAgentReplyAt} status={ticket.status} terminal={ticketTerminal} paused={ticketSlaPaused} calendarAware={meta?.slaCalendarAware === true} kind="response" className="!px-1.5 !text-[10px]" />
                       {canWrite && (
                         <button
@@ -722,7 +729,7 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
                     <dd className="flex items-center gap-1.5 min-w-0">
                       {ticket.dueBy ? (
                         <>
-                          <span className="text-muted-foreground" title={`${new Date(ticket.dueBy).toLocaleString()}${isNative ? '' : ' — FreshService owns this date'}`}>{formatDayTime(ticket.dueBy)}</span>
+                          <span className="text-muted-foreground" title={`${tt.title(ticket.dueBy)}${isNative ? '' : ' — FreshService owns this date'}`}>{tt.dayTime(ticket.dueBy)}</span>
                           <SlaTargetChip target={ticket.dueBy} metAt={ticket.resolvedAt || ticket.closedAt} status={ticket.status} terminal={ticketTerminal} paused={ticketSlaPaused} calendarAware={meta?.slaCalendarAware === true} kind="resolution" className="!px-1.5 !text-[10px]" />
                         </>
                       ) : (
@@ -799,7 +806,7 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
                           >
                             <Bot className="w-3 h-3 flex-shrink-0" aria-hidden="true" />
                             {pipelineRunLabel(lead)}
-                            <span className="text-muted-foreground/75"> · {timeAgo(lead.decidedAt || lead.createdAt)}</span>
+                            <span className="text-muted-foreground/75"> · {tt.ago(lead.decidedAt || lead.createdAt)}</span>
                             {queuedToo && <span className="text-amber-600 dark:text-amber-300"> · +1 queued</span>}
                             {runs.length > 1 && !queuedToo && <span className="text-muted-foreground/75"> · {runs.length} runs</span>}
                           </Link>
@@ -839,12 +846,12 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
                       {e.editedAt && (
                         <span
                           className="text-[9px] font-medium text-muted-foreground/75 bg-muted/80 border border-border rounded-full px-1 py-px"
-                          title={`Edited ${e.editedBy ? `by ${e.editedBy} · ` : ''}${new Date(e.editedAt).toLocaleString()}`}
+                          title={`Edited ${e.editedBy ? `by ${e.editedBy} · ` : ''}${tt.title(e.editedAt)}`}
                         >
                           edited
                         </span>
                       )}
-                      <span className="text-[10px] text-muted-foreground/75">{timeAgo(e.occurredAt)}</span>
+                      <span className="text-[10px] text-muted-foreground/75">{tt.ago(e.occurredAt)}</span>
                     </span>
                   </div>
                   {e.bodyHtml && looksLikeHtml(e.bodyHtml) ? (
@@ -958,6 +965,6 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
           }}
         />
       )}
-    </aside>
+    </aside>,
   );
 }

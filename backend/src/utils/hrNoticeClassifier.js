@@ -142,7 +142,14 @@ function newHireStart(body, createdAt) {
 
 // The labelled fields of a BambooHR "New Hire" e-mail, in their order there.
 const NEW_HIRE_LABELS = ['Start Date', 'Employee #', 'Position', 'Employee Status', 'Department', 'Division', 'Location', 'Reports To'];
-const NEW_HIRE_STOP = new RegExp(`(?:${NEW_HIRE_LABELS.map((l) => l.replace(/[#]/g, '\\$&')).join('|')})\\s*:|View Employee Record`, 'i');
+// QA 12-16 #2: the Active Directory name, when HR adds it to BambooHR's new-hire
+// alert ("AD Name", "AD Username", "Active Directory Name", …) — read as 'AD Name'.
+const AD_NAME_PATTERN = '\\b(?:Active\\s+Directory|AD)\\s*(?:User\\s*name|Name)';
+const NEW_HIRE_FIELDS = [
+  ...NEW_HIRE_LABELS.map((label) => ({ label, pattern: label.replace(/[#]/g, '\\$&') })),
+  { label: 'AD Name', pattern: AD_NAME_PATTERN },
+];
+const NEW_HIRE_STOP = new RegExp(`(?:${NEW_HIRE_FIELDS.map((f) => f.pattern).join('|')})\\s*:|View Employee Record`, 'i');
 
 /**
  * [{ label, value }] for every labelled field a new-hire notice carries
@@ -152,10 +159,10 @@ const NEW_HIRE_STOP = new RegExp(`(?:${NEW_HIRE_LABELS.map((l) => l.replace(/[#]
 export function newHireFields(text) {
   const body = stripSecrets(String(text || '')).replace(/\s+/g, ' ');
   const out = [];
-  for (const label of NEW_HIRE_LABELS) {
-    const at = body.search(new RegExp(`${label.replace(/[#]/g, '\\$&')}\\s*:`, 'i'));
-    if (at < 0) continue;
-    const rest = body.slice(at).replace(new RegExp(`^${label.replace(/[#]/g, '\\$&')}\\s*:\\s*`, 'i'), '');
+  for (const { label, pattern } of NEW_HIRE_FIELDS) {
+    const found = new RegExp(`(?:${pattern})\\s*:\\s*`, 'i').exec(body);
+    if (!found) continue;
+    const rest = body.slice(found.index + found[0].length);
     const stop = rest.search(NEW_HIRE_STOP);
     const value = clean(stop < 0 ? rest : rest.slice(0, stop));
     if (value) out.push({ label, value: value.slice(0, 200) });

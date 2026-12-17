@@ -937,6 +937,12 @@ code {
     border-radius: 0.375rem;
     border: 1px solid hsl(var(--border));
   }
+  /* Review round 1: a pasted picture is focusable (its Annotate / Remove tools). */
+  .tp-rich-editor img.tp-editor-thumb:focus-visible,
+  .tp-rich-editor img.tp-editor-thumb.ProseMirror-selectednode {
+    outline: 2px solid hsl(var(--ring));
+    outline-offset: 2px;
+  }
 
   /* Inside a PAPER email body (light panel) the light chip stays; everywhere
      else — themed bodies included (Phase DW) — it takes the dark accent tint. */

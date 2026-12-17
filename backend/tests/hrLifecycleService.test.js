@@ -535,6 +535,40 @@ describe('live: family creation', () => {
     expect(mailMock.sendTransactionalEmail).toHaveBeenCalled();
   });
 
+  // Review round 1 (QA 12-16 #2): a re-sent notice with another AD name is a correction.
+  test('a re-sent new hire with a different AD name is a correction, and the account task shows the new name', async () => {
+    await setMode('live');
+    const nh = (ad) => `New Team Member Start Date: ${day(12)} Employee #: 2210 Position: Analyst Employee Status: FTR Department: Engineering Location: Calgary Reports To: Kim Lee AD Name: ${ad} View Employee Record`;
+    const first = fsNotice({ subject: 'New Hire: Dana Quill', sender: BAMBOO, text: nh('DQuil') });
+    await hr.onTicketCreated(first.id, 1);
+    const fam = db.families.find((f) => f.parentTicketId === first.id);
+    const kids = db.members.filter((m) => m.familyId === fam.id && m.role === 'child').map((m) => ticketById(m.ticketId));
+    jest.clearAllMocks();
+    const again = fsNotice({ subject: 'New Hire: Dana Quill', sender: BAMBOO, text: nh('DQuill') });
+    const ev = await hr.onTicketCreated(again.id, 1);
+    expect(ev).toMatchObject({ decision: 'hr_correction', outcome: 'done' });
+    expect(ev.summary).toMatch(/AD name DQuil → DQuill/);
+    expect(kids.find((t) => t.subject.includes('User Creation')).description).toContain('<strong>AD name:</strong> DQuill');
+  });
+
+  // Review round 2: a first AD name counts; placeholders do not.
+  test.each([
+    ['a first real AD name is a correction', 'N/A', 'DQuill', 'hr_correction'],
+    ['no AD field, then a real one: a correction', null, 'DQuill', 'hr_correction'],
+    ['placeholder to placeholder is not', 'N/A', 'TBD', 'duplicate_linked'],
+    ['a real AD name going back to a placeholder is not', 'DQuill', '-', 'duplicate_linked'],
+  ])('%s', async (_title, before, after, decision) => {
+    await setMode('live');
+    const nh = (ad) => `New Team Member Start Date: ${day(12)} Employee #: 2211 Position: Analyst Employee Status: FTR Department: Engineering Location: Calgary Reports To: Kim Lee${ad ? ` AD Name: ${ad}` : ''} View Employee Record`;
+    const first = fsNotice({ subject: 'New Hire: Remy Vale', sender: BAMBOO, text: nh(before) });
+    await hr.onTicketCreated(first.id, 1);
+    jest.clearAllMocks();
+    const again = fsNotice({ subject: 'New Hire: Remy Vale', sender: BAMBOO, text: nh(after) });
+    const ev = await hr.onTicketCreated(again.id, 1);
+    expect(ev.decision).toBe(decision);
+    if (decision === 'hr_correction') expect(ev.summary).toMatch(/AD name not given → DQuill/);
+  });
+
   test('the very same new-hire notice again is linked and closed, nobody is alerted', async () => {
     await setMode('live');
     const text = `New Team Member Start Date: ${day(12)} Employee #: 2201 Position: Engineer Employee Status: FTR Department: Engineering Location: Calgary Reports To: Kim Lee View Employee Record`;

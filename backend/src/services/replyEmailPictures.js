@@ -78,9 +78,13 @@ export function plainTextPictures(text) {
   return String(text ?? '').replace(MARKER_RE, '[picture]');
 }
 
-/** A fresh budget for one e-mail. `inline` collects the attachments to send; `reused` maps the reply's own file ids to their cid. */
-export function createInlineBudget() {
-  return { used: 0, pictures: 0, seq: 0, inline: [], reused: new Map(), faces: new Map(), files: null };
+/**
+ * A fresh budget for one e-mail. `inline` collects the attachments to send; `reused` maps the
+ * reply's own file ids to their cid. `publicOnly` (mail to a requester or anyone outside, QA
+ * 12-14 review): pictures kept with an internal note are never looked up for it.
+ */
+export function createInlineBudget({ publicOnly = false } = {}) {
+  return { used: 0, pictures: 0, seq: 0, inline: [], reused: new Map(), faces: new Map(), files: null, publicOnly: Boolean(publicOnly) };
 }
 
 const room = (budget) => Math.min(MAX_PICTURE_BYTES, INLINE_BUDGET_BYTES - budget.used);
@@ -228,7 +232,30 @@ async function ticketImageFiles(budget, ticketId) {
   } catch (err) {
     logger.debug(`Reply pictures: files of ticket ${ticketId} unavailable (${err.message})`);
   }
+  if (budget.publicOnly && budget.files.length) budget.files = await publicFilesOnly(budget.files, ticketId);
   return budget.files;
+}
+
+/**
+ * The files that do not belong to an internal note. When which entries are private cannot be
+ * read, only the files kept with no message (the opening e-mail's) are used: a requester never
+ * gets a picture from a note by accident.
+ */
+async function publicFilesOnly(files, ticketId) {
+  const withEntry = [...new Set(files.map((f) => f.threadEntryId).filter((id) => id !== null && id !== undefined))];
+  if (!withEntry.length) return files;
+  try {
+    if (!prisma.ticketThreadEntry?.findMany) throw new Error('thread entries unavailable');
+    const rows = await prisma.ticketThreadEntry.findMany({
+      where: { ticketId, id: { in: withEntry }, isPrivate: false },
+      select: { id: true },
+    }) || [];
+    const open = new Set(rows.map((r) => r.id));
+    return files.filter((f) => f.threadEntryId === null || f.threadEntryId === undefined || open.has(f.threadEntryId));
+  } catch (err) {
+    logger.debug(`Reply pictures: private entries of ticket ${ticketId} unknown (${err.message}); message files left out`);
+    return files.filter((f) => f.threadEntryId === null || f.threadEntryId === undefined);
+  }
 }
 
 /**
@@ -357,13 +384,14 @@ async function fitted(budget, buffer, displayWidth, cacheKey) {
 /**
  * `html` with each "[Image: name]" it can afford replaced by the picture. `own` is the reply's
  * own files ({ attachment, buffer }): those are already going out as attachments, so they are
- * marked inline (budget.reused) instead of being sent twice — unless they had to be resized,
- * when the smaller copy goes inline and the file stays an attachment. `sizes` is the message's
+ * marked inline (budget.reused) instead of being sent twice — or, when they had to be resized,
+ * the smaller copy goes inline and the file is not attached as well (ownFilePart, QA 12-14 #1).
+ * `sizes` is the message's
  * raw_payload.inlineSizes ({ "<name>": { w, h } }); an object, even empty, means the entry was
- * recorded and no size is guessed.
+ * recorded and no size is guessed. `ownOnly`: no lookup among the ticket's other pictures.
  */
 export async function inlinePictures(html, {
-  budget, ticketId, entryId = null, at = null, own = [], maxWidth = 600, sizes = null,
+  budget, ticketId, entryId = null, at = null, own = [], ownOnly = false, maxWidth = 600, sizes = null,
 } = {}) {
   const source = String(html || '');
   if (!budget || !/\[Image:/i.test(source)) return source;
@@ -400,6 +428,9 @@ export async function inlinePictures(html, {
         chosen.set(name, pictureTag(cid, mine.attachment.fileName, fit.buffer, maxWidth, { display }));
         continue;
       }
+      // The reply's own text (QA 12-14 review): only its own files. A marker with no file of its
+      // own stays as text; the newest same-named picture on the ticket was often another one.
+      if (ownOnly) continue;
       const file = pickPicture(await ticketImageFiles(budget, ticketId), name, { entryId, at });
       if (!file) continue;
       const already = budget.inline.find((a) => a.fileId === file.id);
@@ -459,12 +490,27 @@ export async function faceFor(budget, email) {
   }
 }
 
+/**
+ * How one of the reply's own files goes out (QA 12-14 #1). A file the body shows in place
+ * travels inside the message only: as itself ({ contentId }) or, when it had to be made
+ * smaller, as the smaller copy already in budget.inline ({ skip: true }: not attached a second
+ * time; the requester's mail listed every pasted screenshot as an attachment below the picture).
+ * Any other file is an ordinary attachment ({}).
+ */
+export function ownFilePart(budget, attachmentId) {
+  if (!budget || attachmentId === null || attachmentId === undefined) return {};
+  const contentId = budget.reused.get(attachmentId);
+  if (contentId) return { contentId };
+  if (budget.inline.some((a) => a.ownId === attachmentId)) return { skip: true };
+  return {};
+}
+
 /** The attachments to send for the pictures and photos the budget took (the reply's own files excluded). */
 export function inlineAttachments(budget) {
   return (budget?.inline || []).map(({ name, contentType, contentBytes, contentId }) => ({ name, contentType, contentBytes, contentId }));
 }
 
 export default {
-  createInlineBudget, pickPicture, inlinePictures, faceFor, inlineAttachments, pictureTag, signatureCap, inSignatureBlock,
+  createInlineBudget, pickPicture, inlinePictures, faceFor, inlineAttachments, ownFilePart, pictureTag, signatureCap, inSignatureBlock,
   shrinkPicture, loadSharp, notIncludedHtml, plainTextPictures,
 };

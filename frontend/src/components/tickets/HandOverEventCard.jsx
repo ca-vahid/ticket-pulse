@@ -1,6 +1,7 @@
 import { ArrowRightLeft, Lock } from 'lucide-react';
-import { timeAgo } from './ticketUi';
+
 import { entryMeta } from '../../utils/threadEntryMeta';
+import { useTicketTime } from './TicketTime';
 
 /**
  * A hand-over in the ticket conversation (DS hand-over, Nov 2026): one quiet
@@ -43,6 +44,7 @@ export function handOverCardParts(entry) {
 }
 
 export default function HandOverEventCard({ entry }) {
+  const tt = useTicketTime();
   const parts = handOverCardParts(entry);
   return (
     <li className="flex justify-center">
@@ -58,9 +60,9 @@ export default function HandOverEventCard({ entry }) {
               <span key={fact} className="text-muted-foreground"> · {fact}</span>
             ))}
           </p>
-          <span className="ml-auto flex items-center gap-1 whitespace-nowrap text-xs text-muted-foreground/75" title={new Date(entry.occurredAt).toLocaleString()}>
+          <span className="ml-auto flex items-center gap-1 whitespace-nowrap text-xs text-muted-foreground/75" title={tt.title(entry.occurredAt)}>
             <Lock className="h-3 w-3" aria-label="Only your team sees this" />
-            {timeAgo(entry.occurredAt)}
+            {tt.ago(entry.occurredAt)}
           </span>
         </div>
         {parts.to.length > 0 && (

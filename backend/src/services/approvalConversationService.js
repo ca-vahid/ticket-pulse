@@ -720,7 +720,9 @@ class ApprovalConversationService {
         }));
         const { default: ticketService } = await import('./ticketService.js');
         const { createInlineBudget, inlineAttachments } = await import('./replyEmailPictures.js');
-        const budget = createInlineBudget();
+        // Requester-audience mail (QA 12-14 review round 2): its quoted history never takes a
+        // picture kept with an internal note. Its own body is not inlined (markers stay text).
+        const budget = createInlineBudget({ publicOnly: true });
         const quote = await ticketService._lastInboundQuote(ticket.id, null, {
           reply: { text: message.bodyText, authorName: from.name, authorEmail: from.email }, budget, extra,
         });

@@ -9,6 +9,8 @@ import { PersonAvatar, STATUS_COLORS } from './ticketUi.jsx';
 import { integrationIdentity } from '../../utils/integrationIdentity';
 import { IntegrationAvatar } from './IntegrationAvatar';
 import { groupByActor } from '../../utils/ticketHistory';
+import { sameClock, zoneAbbreviation } from '../../utils/ticketDates';
+import { useTicketTime } from './TicketTime';
 
 /**
  * Activity tab — one line per event (QA 11-05 #9).
@@ -25,7 +27,8 @@ import { groupByActor } from '../../utils/ticketHistory';
  * on a thin rail. Day headings stay. No pills: status and priority are
  * coloured words with a dot.
  *
- * All times are Pacific time ("Thu 22 Oct, 2:14 PM").
+ * Times read "Thu 22 Oct, 2:14 PM", in the ticket page's zone (the viewer's;
+ * Pacific outside a ticket page).
  */
 
 const TZ = 'America/Vancouver';
@@ -92,23 +95,46 @@ const TERMINAL = new Set(['resolved', 'closed']);
 const key = (s) => String(s || '').trim().toLowerCase();
 const has = (v) => v !== null && v !== undefined && v !== '';
 
-// ── Pacific-time labels ──────────────────────────────────────────────────
-const dayKey = (ts) => new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ts));
-const timeLabel = (ts) => new Date(ts).toLocaleTimeString('en-US', { timeZone: TZ, hour: 'numeric', minute: '2-digit' });
-function dayName(ts, withYear) {
-  return new Date(ts).toLocaleDateString('en-GB', { timeZone: TZ, weekday: 'short', day: 'numeric', month: 'short', ...(withYear ? { year: 'numeric' } : {}) }).replace(',', '');
+// ── Labels, in the zone the page reads in ────────────────────────────────
+// Review round 1 (one zone rule per ticket page): the viewer's zone when the
+// page provides one (useTicketTime), Pacific otherwise. Rows carry no zone
+// label (the time column is narrow): the heading says "Times in MT" once
+// when that zone is not the workspace's, and each row's tooltip gives the
+// workspace time.
+const dayKey = (ts, zone = TZ) => new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ts));
+const timeLabel = (ts, zone = TZ) => new Date(ts).toLocaleTimeString('en-US', { timeZone: zone, hour: 'numeric', minute: '2-digit' });
+function dayName(ts, withYear, zone = TZ) {
+  return new Date(ts).toLocaleDateString('en-GB', { timeZone: zone, weekday: 'short', day: 'numeric', month: 'short', ...(withYear ? { year: 'numeric' } : {}) }).replace(',', '');
 }
 /** "Thu 22 Oct, 2:14 PM" — the format the QA pack uses everywhere. */
-export function fullTime(ts) {
-  const y = (t) => new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric' }).format(new Date(t));
-  return `${dayName(ts, y(ts) !== y(Date.now()))}, ${timeLabel(ts)}`;
+export function fullTime(ts, zone = TZ) {
+  const y = (t) => new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric' }).format(new Date(t));
+  return `${dayName(ts, y(ts) !== y(Date.now()), zone)}, ${timeLabel(ts, zone)}`;
 }
-export function dayHeading(ts, nowTs = Date.now()) {
-  const k = dayKey(ts);
-  if (k === dayKey(nowTs)) return 'Today';
-  if (k === dayKey(nowTs - 86400000)) return 'Yesterday';
-  const y = (t) => new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric' }).format(new Date(t));
-  return dayName(ts, y(ts) !== y(nowTs));
+export function dayHeading(ts, nowTs = Date.now(), zone = TZ) {
+  const k = dayKey(ts, zone);
+  if (k === dayKey(nowTs, zone)) return 'Today';
+  if (k === dayKey(nowTs - 86400000, zone)) return 'Yesterday';
+  const y = (t) => new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric' }).format(new Date(t));
+  return dayName(ts, y(ts) !== y(nowTs), zone);
+}
+/**
+ * The zone this list reads in: always the viewer's (the same text where its
+ * clock matches the workspace's). Review round 2: the heading's "Times in MT"
+ * is decided per moment, as zonedTime does — shown when ANY of `items` falls
+ * at a time when the viewer's clock is not the workspace's (a July row for an
+ * Edmonton viewer, though in December the two read the same).
+ */
+export function useListZone(items = null) {
+  const tt = useTicketTime();
+  if (!tt.zoned) return { zone: TZ, label: null, title: (ts) => fullTime(ts) };
+  const { viewerZone, workspaceZone } = tt.zones;
+  let label = null;
+  if (Array.isArray(items)) {
+    const differing = items.find((item) => item?.at && !sameClock(viewerZone, workspaceZone, new Date(item.at)));
+    if (differing) label = zoneAbbreviation(viewerZone, new Date(differing.at));
+  }
+  return { zone: viewerZone, label, title: (ts) => tt.title(ts) };
 }
 
 // ── What a row says ─────────────────────────────────────────────────────
@@ -277,6 +303,7 @@ const STEP_LABEL = {
 };
 
 function Details({ item, id }) {
+  const lz = useListZone([item]); // this moment's label, when its clock differs
   const reason = reasonFor(item);
   const kindMeta = ACTOR_KIND_META[item.kind];
   const where = item.event === 'wfrun' && item.actorType === 'workflow'
@@ -302,8 +329,8 @@ function Details({ item, id }) {
         </ol>
       )}
       <p className="text-[11px] text-muted-foreground/80 tabular-nums">
-        {fullTime(item.at)}
-        {item.count > 1 && <span data-testid="collapsed-span"> · ×{item.count}, {spanLabel(item.from_at, item.to_at)}</span>}
+        {fullTime(item.at, lz.zone)}{lz.label ? ` ${lz.label}` : ''}
+        {item.count > 1 && <span data-testid="collapsed-span"> · ×{item.count}, {spanLabel(item.from_at, item.to_at, lz.zone)}</span>}
         {item.duration && <span> · took {item.duration}</span>}
         {where && <span data-testid="actor-kind" data-kind={item.kind}> · {where}</span>}
       </p>
@@ -322,6 +349,7 @@ function Details({ item, id }) {
  * it). A 2nd+ row of a run (`showActor` false) puts its change on line 1.
  */
 export function HistoryRow({ item, showActor = true, statusTone, photoForName, isNew = false, compact = false }) {
+  const lz = useListZone();
   const [open, setOpen] = useState(false);
   const id = useId();
   const S = styleFor(item);
@@ -343,10 +371,10 @@ export function HistoryRow({ item, showActor = true, statusTone, photoForName, i
         className={`tp-focus-ring group w-full grid items-start gap-x-2 gap-y-0.5 rounded-md px-1.5 py-1 text-left text-[13px] leading-5 hover:bg-muted/60 grid-cols-[44px_20px_minmax(0,1fr)_14px] ${sm('sm:grid-cols-[64px_168px_16px_minmax(0,1fr)_14px] sm:items-center')} ${item.machine ? 'text-muted-foreground' : 'text-foreground'}`}
       >
         {/* The peek has no day headings: an older row shows its day instead. */}
-        <span className={`col-start-1 row-start-1 text-[11px] tabular-nums text-muted-foreground/80 whitespace-nowrap ${sm('sm:col-start-1')}`} title={fullTime(item.at)}>
-          {compact && dayKey(item.at) !== dayKey(Date.now())
-            ? new Date(item.at).toLocaleDateString('en-GB', { timeZone: TZ, day: 'numeric', month: 'short' })
-            : timeLabel(item.at)}
+        <span className={`col-start-1 row-start-1 text-[11px] tabular-nums text-muted-foreground/80 whitespace-nowrap ${sm('sm:col-start-1')}`} title={lz.title(item.at)}>
+          {compact && dayKey(item.at, lz.zone) !== dayKey(Date.now(), lz.zone)
+            ? new Date(item.at).toLocaleDateString('en-GB', { timeZone: lz.zone, day: 'numeric', month: 'short' })
+            : timeLabel(item.at, lz.zone)}
         </span>
         <span className={`row-start-1 col-start-2 ${showActor ? 'col-span-2' : 'col-span-1'} ${sm('sm:col-span-1')} flex items-center gap-1.5 min-w-0`}>
           {showActor ? <ActorPicture name={item.actor} actorType={item.actorType} photoForName={photoForName} /> : <span className="h-5 w-5 flex-shrink-0" aria-hidden="true" />}
@@ -392,21 +420,23 @@ export default function TicketHistoryTimeline({
   items, hideMachine, onToggleMachine, hiddenMachineCount, statusTone, photoForName, newSinceMs = 2 * 60 * 1000,
 }) {
   const visible = useMemo(() => (hideMachine ? items.filter((i) => !i.machine) : items), [items, hideMachine]);
+  const lz = useListZone(visible);
   const days = useMemo(() => {
     const out = [];
     for (const item of visible) {
-      const label = dayHeading(item.at);
+      const label = dayHeading(item.at, Date.now(), lz.zone);
       const last = out[out.length - 1];
       if (last && last.label === label) last.items.push(item); else out.push({ label, items: [item] });
     }
     return out.map((d) => ({ ...d, runs: groupByActor(d.items) }));
-  }, [visible]);
+  }, [visible, lz.zone]);
   const now = Date.now();
   return (
     <section className="tp-card rounded-xl p-4 sm:p-5" aria-label="Ticket history">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 mb-2">
         <History className="w-4 h-4 text-primary" aria-hidden="true" />
         <h2 className="text-sm font-bold text-foreground">Everything that happened on this ticket</h2>
+        {lz.label && <span className="text-xs text-muted-foreground" data-testid="history-zone">Times in {lz.label}</span>}
         <label className="ml-auto inline-flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
           <input type="checkbox" checked={hideMachine} onChange={onToggleMachine} className="tp-focus-ring h-3.5 w-3.5 rounded border-input accent-primary" />
           Hide machine activity

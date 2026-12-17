@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Check, Copy, ExternalLink, ListFilter, Pencil, Sparkles } from 'lucide-react';
 import { formatDayTime, timeAgo } from './ticketUi';
+import { useTicketTime } from './TicketTime';
 import { entryMeta } from '../../utils/threadEntryMeta';
 
 /**
@@ -47,10 +48,10 @@ const isEmpty = (v) => v === null || v === undefined || v === '';
 const norm = (v) => (v === null || v === undefined ? '' : String(v));
 
 /** Human rendering of a field value (dates through the shared formatter). */
-function formatFieldValue(type, value) {
+function formatFieldValue(type, value, tt = null) {
   if (isEmpty(value)) return '';
   if (type === 'boolean') return value === true || value === 'true' ? 'Yes' : 'No';
-  if (type === 'date') return formatDayTime(value);
+  if (type === 'date') return tt ? tt.dayTime(value) : formatDayTime(value);
   return String(value);
 }
 
@@ -60,12 +61,13 @@ function formatFieldValue(type, value) {
  * the ticket's current value has drifted from the snapshot.
  */
 export function FieldValueChip({ field, currentValues = null, onCopied = null, compact = false }) {
+  const tt = useTicketTime(); // the ticket page's zone rule (review round 1)
   const [copied, setCopied] = useState(false);
   const hasCurrent = Boolean(currentValues) && Object.prototype.hasOwnProperty.call(currentValues, field.key);
   const changed = hasCurrent && norm(currentValues[field.key]) !== norm(field.value);
   const shown = changed ? currentValues[field.key] : field.value;
   const overlayTitle = changed
-    ? `Updated since this note — was: ${formatFieldValue(field.type, field.value) || '—'}`
+    ? `Updated since this note — was: ${formatFieldValue(field.type, field.value, tt) || '—'}`
     : undefined;
   const overlayCls = changed ? 'underline decoration-dashed decoration-slate-400 underline-offset-2' : '';
   const textSize = compact ? 'text-[11px]' : 'text-sm';
@@ -106,7 +108,7 @@ export function FieldValueChip({ field, currentValues = null, onCopied = null, c
     );
   }
 
-  const display = formatFieldValue(field.type, shown);
+  const display = formatFieldValue(field.type, shown, tt);
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(display);
@@ -141,6 +143,7 @@ export default function FieldCardNote({
   // so the card stays usable outside a Router context (builder preview).
   onFilterNavigate = (url) => window.location.assign(url),
 }) {
+  const tt = useTicketTime();
   const payload = fieldCardPayload(entry) || {};
   const tones = accentTones(payload.accent);
   const fields = Array.isArray(payload.fields) ? payload.fields : [];
@@ -159,7 +162,7 @@ export default function FieldCardNote({
           {payload.workflowName ? `via ${payload.workflowName} · Auto` : 'Auto'}
         </span>
         {entry?.occurredAt && (
-          <span className="ml-auto text-xs text-muted-foreground/75 whitespace-nowrap" title={new Date(entry.occurredAt).toLocaleString()}>
+          <span className="ml-auto text-xs text-muted-foreground/75 whitespace-nowrap" title={tt.title(entry.occurredAt)}>
             {timeAgo(entry.occurredAt)}
           </span>
         )}

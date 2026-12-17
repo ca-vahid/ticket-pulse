@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, FileStack, FileText, Image as ImageIcon, Inbox, LayoutGrid, List, Loader2, MessageSquare, Paperclip, Send, StickyNote, Trash2, Upload } from 'lucide-react';
 import { ticketsAPI } from '../../services/api';
-import { formatBytes, formatDayTime } from './ticketUi';
+import { formatBytes } from './ticketUi';
 import { DownloadAllButton, DownloadAllPanel } from './AttachmentsDownloadAll';
 import { useDownloadAll } from './useDownloadAll';
 import MergePdfDialog from './MergePdfDialog';
@@ -10,6 +10,7 @@ import AttachmentName from './AttachmentName';
 import { attachmentName } from './attachmentNames';
 import AttachmentThumbnail from './attachmentPreview/AttachmentThumbnail';
 import { canThumb } from './attachmentPreview/thumbnails';
+import { useTicketTime } from './TicketTime';
 
 /**
  * Attachments tab (30 Sep 2026): every file on the ticket in one place,
@@ -81,6 +82,7 @@ export default function TicketAttachmentsTab({
   // had the only Remove, is hidden in some layouts). canRemove(a) decides per file.
   canRemove = null, onRemoved = null,
 }) {
+  const tt = useTicketTime();
   // A rename shows straight away; the ticket's next load carries it for real.
   const [nameOverrides, setNameOverrides] = useState({});
   useEffect(() => { setNameOverrides((o) => (Object.keys(o).length ? {} : o)); }, [attachmentsIn]);
@@ -321,7 +323,7 @@ export default function TicketAttachmentsTab({
               <div className="flex min-w-0 flex-1 flex-col gap-0.5 p-2.5">
                 <AttachmentName ticketId={ticketId} a={a} variant="grid" canRename={canRename} onChanged={nameChanged} />
                 <span className="line-clamp-2 break-words text-[11px] text-muted-foreground" title={`${KIND_WORD[kind]}${who ? ` · ${who}` : ''}`}>{KIND_WORD[kind]}{who ? ` · ${who}` : ''}</span>
-                <span className="text-[11px] text-muted-foreground/75"><span className="whitespace-nowrap">{formatDayTime(at)}</span> · <span className="whitespace-nowrap">{formatBytes(a.sizeBytes)}</span></span>
+                <span className="text-[11px] text-muted-foreground/75"><span className="whitespace-nowrap">{tt.dayTime(at)}</span> · <span className="whitespace-nowrap">{formatBytes(a.sizeBytes)}</span></span>
                 <span className="mt-1 flex items-center gap-2">
                   {entryId && (
                     <button type="button" onClick={() => onJumpToEntry?.(entryId)} title="Show in conversation" className="tp-focus-ring inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-semibold text-primary hover:underline">
@@ -348,7 +350,7 @@ export default function TicketAttachmentsTab({
                 <AttachmentName ticketId={ticketId} a={a} variant="list" canRename={canRename} onChanged={nameChanged} onPreview={(x) => onPreview?.(x, shown.map((r) => r.a))} />
               </div>
               <span className="hidden flex-none text-xs text-muted-foreground sm:inline">{KIND_WORD[kind]}{who ? ` · ${who}` : ''}</span>
-              <span className="hidden flex-none text-xs text-muted-foreground/75 md:inline">{formatDayTime(at)}</span>
+              <span className="hidden flex-none text-xs text-muted-foreground/75 md:inline">{tt.dayTime(at)}</span>
               <span className="w-16 flex-none text-right text-xs text-muted-foreground/75">{formatBytes(a.sizeBytes)}</span>
               {entryId
                 ? <button type="button" onClick={() => onJumpToEntry?.(entryId)} title="Show in conversation" aria-label="Show in conversation" className="tp-focus-ring flex-none rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"><MessageSquare className="h-3.5 w-3.5" aria-hidden="true" /></button>

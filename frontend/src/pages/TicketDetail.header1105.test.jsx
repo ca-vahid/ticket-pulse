@@ -44,7 +44,8 @@ const BASE = {
 const META = {
   nativeTicketingEnabled: true, technicians: [], categoryTree: [], categoryGroupLinks: [], groups: [], tags: [],
   approvalCategories: [], statuses: [],
-  actor: { kind: 'admin', email: 'qa@example.com', workspaceRole: 'admin', technicianId: null },
+  // The viewer's own zone (QA 12-14 #2) is pinned, so the machine's zone never matters here.
+  actor: { kind: 'admin', email: 'qa@example.com', workspaceRole: 'admin', technicianId: null, timeZone: 'America/Vancouver' },
 };
 
 const pending = () => new Promise(() => {});
@@ -112,7 +113,12 @@ async function closeTicket() {
   return screen.findByTestId('tickets-list');
 }
 
+// The browser's own zone is pinned to Vancouver (the viewer-zone rule reads it).
+const realResolvedOptions = Intl.DateTimeFormat.prototype.resolvedOptions;
 beforeEach(() => {
+  vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(function resolved() {
+    return { ...realResolvedOptions.call(this), timeZone: 'America/Vancouver' };
+  });
   localStorage.clear();
   sessionStorage.clear();
   vi.clearAllMocks();
@@ -182,6 +188,52 @@ describe('QA 11-05 #7: the creation date leads, the number is quieter', () => {
     expect(last).toHaveTextContent(formatPacificWhen('2026-10-22T20:05:00Z'));
     expect(screen.getByTestId('ticket-dates').textContent).not.toMatch(/Oct 22.*·.*Oct 22/);
     expect(last.textContent).not.toContain('·');
+  });
+
+  // QA 12-14 #2: an agent in Edmonton read Vancouver times.
+  test('a viewer in another zone reads the times in theirs, with the workspace time in the tooltip', async () => {
+    apiOverrides.meta = vi.fn(() => Promise.resolve({ data: { ...META, actor: { ...META.actor, timeZone: 'America/Edmonton' } } }));
+    await renderAt(FROM);
+    const created = screen.getByTestId('ticket-created');
+    await waitFor(() => expect(created.textContent).toMatch(/^Tue 20 Oct(?: 2026)?, 10:14 AM MT$/));
+    expect(created.getAttribute('title')).toBe('Tue 20 Oct 2026, 9:14 AM in Vancouver');
+    const last = screen.getByTestId('ticket-last-activity');
+    expect(last.textContent).toMatch(/^Thu 22 Oct(?: 2026)?, 2:05 PM MT$/);
+    expect(last.getAttribute('title')).toBe('Thu 22 Oct 2026, 1:05 PM in Vancouver');
+  });
+
+  // Review round 1: one zone rule for the whole page — the conversation and the due dates too.
+  test('the same rule on a message time and the due dates (no mixed zones on one screen)', async () => {
+    apiOverrides.meta = vi.fn(() => Promise.resolve({ data: { ...META, actor: { ...META.actor, timeZone: 'America/Edmonton' } } }));
+    apiOverrides.get = vi.fn(() => Promise.resolve({
+      data: {
+        ...BASE,
+        frDueBy: '2026-10-23T23:00:00Z',
+        dueBy: '2026-10-24T23:00:00Z',
+        thread: [{
+          id: 70, eventType: 'reply', source: 'ticketpulse_user', isPrivate: false, visibility: 'public', authorType: 'agent',
+          actorName: 'Sam Tech', actorEmail: 'sam.tech@example.com', bodyText: 'On it.', content: 'On it.', occurredAt: '2026-10-21T16:36:00Z',
+        }],
+      },
+    }));
+    await renderAt(FROM);
+    const entryTime = await screen.findByTestId('entry-time');
+    await waitFor(() => expect(entryTime.textContent).toMatch(/^Oct 21(?:, 2026)?, 10:36 AM MT · /));
+    expect(entryTime.getAttribute('title')).toBe('Wed 21 Oct 2026, 9:36 AM in Vancouver');
+    const frDue = screen.queryByTestId('fr-due-time');
+    if (frDue) {
+      expect(frDue.textContent).toMatch(/^Oct 23(?:, 2026)?, 5:00 PM MT$/);
+      expect(frDue.getAttribute('title')).toMatch(/^Fri 23 Oct 2026, 4:00 PM in Vancouver/);
+    }
+  });
+
+  test('a technician zone left at the Vancouver default yields to a browser in another zone', async () => {
+    Intl.DateTimeFormat.prototype.resolvedOptions.mockImplementation(function resolved() {
+      return { ...realResolvedOptions.call(this), timeZone: 'America/Toronto' };
+    });
+    await renderAt(FROM);
+    const created = screen.getByTestId('ticket-created');
+    await waitFor(() => expect(created.textContent).toMatch(/^Tue 20 Oct(?: 2026)?, 12:14 PM ET$/));
   });
 
   test('a recent last activity reads as relative time only', async () => {

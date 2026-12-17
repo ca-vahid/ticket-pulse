@@ -267,6 +267,7 @@ describe('TicketDetail note editing', () => {
     const chip = within(editedNote).getByText(/^edited/);
     expect(chip).toBeInTheDocument();
     expect(chip.title).toContain('olga@example.com');
-    expect(chip.title).toContain(new Date('2026-08-05T12:00:00Z').toLocaleString());
+    // Review round 1: the page's one zone rule — the tooltip gives the workspace time and its city.
+    expect(chip.title).toMatch(/Wed 5 Aug 2026, \d{1,2}:00 AM in Vancouver$/);
   });
 });

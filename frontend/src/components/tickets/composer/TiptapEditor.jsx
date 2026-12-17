@@ -6,7 +6,7 @@ import { Placeholder } from '@tiptap/extensions';
 import { TableKit } from '@tiptap/extension-table';
 import Image from '@tiptap/extension-image';
 import { Suggestion } from '@tiptap/suggestion';
-import { Plugin, PluginKey } from '@tiptap/pm/state';
+import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import {
   Bold, Code, FileText, Heading2, Heading3, Italic, Link2, List, ListOrdered, Maximize2, Minimize2, Pilcrow, Redo2,
@@ -18,6 +18,8 @@ import {
   INLINE_IMAGE_KEEP_BYTES, cleanPastedHtml, extractInlineImages, htmlToPlainText, inlineImageToFile, sanitizeRichHtml,
 } from '../RichTextEditor';
 import { firstWord, suggestCompletion } from '../../../utils/composerPhrases';
+import { markersToThumbs } from '../../../utils/pastedPictures';
+import PastedPictureTools from './PastedPictureTools';
 
 /**
  * The new editor (Nov 2026, early access): the same contract as RichTextEditor
@@ -83,7 +85,8 @@ const MentionMark = Mark.create({
 
 const TpImage = Image.extend({
   addAttributes() {
-    return { ...this.parent?.(), class: keep('class'), 'data-tp-img': keep('data-tp-img'), width: keep('width'), height: keep('height') };
+    // tabindex: a pasted picture is focusable, for its tools (review round 1).
+    return { ...this.parent?.(), class: keep('class'), 'data-tp-img': keep('data-tp-img'), tabindex: keep('tabindex'), width: keep('width'), height: keep('height') };
   },
 });
 
@@ -227,6 +230,13 @@ const TiptapEditor = forwardRef(function TiptapEditor({
   // person's own switch. Off or empty = no grey text, Tab is an ordinary Tab.
   completionPhrases = null,
   completionOn = false,
+  // A pasted picture's preview URL the host still holds (name → url | null): a
+  // restored draft's "[Image: name]" shows the picture again (QA 12-14 #1).
+  pictureSrc = null,
+  // Bumped by the host when its pictures change: the previews follow (review round 1).
+  pictureVersion = 0,
+  // "Annotate" on a pasted picture (review round 1): the host opens the markup editor.
+  onAnnotatePicture = null,
 }, ref) {
   const frameRef = useRef(null);
   const lastEmittedRef = useRef(null);
@@ -241,7 +251,7 @@ const TiptapEditor = forwardRef(function TiptapEditor({
 
   // Latest props for the handlers Tiptap binds once.
   const live = useRef({});
-  live.current = { onChange, onSubmit, onImagePaste, mentionPeople, onMention, slashItems, headings, phrases: completionPhrases, completionOn };
+  live.current = { onChange, onSubmit, onImagePaste, mentionPeople, onMention, slashItems, headings, phrases: completionPhrases, completionOn, pictureSrc };
   const sanitize = (html) => sanitizeRichHtml(html, { headings: live.current.headings });
 
   useEffect(() => () => {
@@ -256,7 +266,32 @@ const TiptapEditor = forwardRef(function TiptapEditor({
     esc.textContent = label;
     const name = esc.innerHTML.replace(/"/g, '&quot;');
     if (!src) return `&nbsp;<i>[Image:&nbsp;${esc.innerHTML}]</i>&nbsp;`;
-    return `&nbsp;<img class="tp-editor-thumb" data-tp-img="${name}" alt="[Image: ${name}]" title="${name}" src="${src}">&nbsp;`;
+    return `&nbsp;<img class="tp-editor-thumb" data-tp-img="${name}" alt="[Image: ${name}]" title="${name}" tabindex="0" src="${src}">&nbsp;`;
+  };
+
+  // Review round 1: "Remove" on a pasted picture takes it (and so its marker) out.
+  const removePicture = (name) => {
+    const ed = editorRef.current;
+    if (!ed || ed.isDestroyed || !name) return;
+    const at = [];
+    ed.state.doc.descendants((node, pos) => {
+      if (node.type.name === 'image' && node.attrs['data-tp-img'] === name) at.push([pos, node.nodeSize]);
+    });
+    if (!at.length) return;
+    // One undoable step; the caret is left where the (first) picture was (review round 2).
+    let tr = ed.state.tr;
+    for (const [pos, size] of [...at].reverse()) tr = tr.delete(pos, pos + size);
+    const caret = Math.min(at[0][0], tr.doc.content.size);
+    tr = tr.setSelection(TextSelection.near(tr.doc.resolve(caret)));
+    ed.view.dispatch(tr);
+    ed.view.focus();
+  };
+  // Focus a pasted picture (after Annotate the host brings the agent back to it).
+  const focusPicture = (name) => {
+    const ed = editorRef.current;
+    if (!ed || ed.isDestroyed) return;
+    const img = Array.from(ed.view.dom.querySelectorAll('img[data-tp-img]')).find((node) => node.getAttribute('data-tp-img') === name);
+    if (img) img.focus(); else ed.commands.focus();
   };
 
   const placeMenu = (clientRect) => {
@@ -395,7 +430,7 @@ const TiptapEditor = forwardRef(function TiptapEditor({
       MentionMark,
       Menus,
     ],
-    content: /<[a-z][\s\S]*>/i.test(value) ? sanitizeRichHtml(value, { headings }) : textToHtml(value),
+    content: /<[a-z][\s\S]*>/i.test(value) ? markersToThumbs(sanitizeRichHtml(value, { headings }), pictureSrc) : textToHtml(value),
     editorProps: {
       attributes: {
         role: 'textbox',
@@ -473,14 +508,35 @@ const TiptapEditor = forwardRef(function TiptapEditor({
   useEffect(() => {
     if (!editor || editor.isDestroyed || value === lastEmittedRef.current) return;
     const html = /<[a-z][\s\S]*>/i.test(value) ? sanitize(value) : textToHtml(value);
-    editor.commands.setContent(html, { emitUpdate: false });
+    // A restored draft's pasted pictures show again where the host still has them (QA 12-14 #1).
+    editor.commands.setContent(markersToThumbs(html, live.current.pictureSrc), { emitUpdate: false });
     lastEmittedRef.current = value;
     bump((n) => n + 1);
   }, [value, editor]);
 
+  // The host's pictures changed (review round 1): a restored draft's pictures
+  // arrived (markers become previews) or one was annotated (its preview follows).
+  useEffect(() => {
+    const resolve = live.current.pictureSrc;
+    if (!editor || editor.isDestroyed || typeof resolve !== 'function') return;
+    const html = editor.getHTML();
+    const next = markersToThumbs(html, resolve);
+    if (next !== html) editor.commands.setContent(next, { emitUpdate: false });
+    let tr = editor.state.tr;
+    let changed = false;
+    editor.state.doc.descendants((node, pos) => {
+      const name = node.type.name === 'image' ? node.attrs['data-tp-img'] : null;
+      if (!name) return;
+      const src = resolve(name);
+      if (src && src !== node.attrs.src) { tr = tr.setNodeMarkup(pos, undefined, { ...node.attrs, src }); changed = true; }
+    });
+    if (changed) { tr.setMeta('addToHistory', false); editor.view.dispatch(tr); }
+  }, [pictureVersion, editor]);
+
   const liveEditor = () => (editorRef.current && !editorRef.current.isDestroyed ? editorRef.current : null);
   useImperativeHandle(ref, () => ({
     focus: () => { const ed = liveEditor(); if (ed) ed.commands.focus(); },
+    focusPicture: (name) => focusPicture(name),
     insertText: (text) => { const ed = liveEditor(); if (ed) ed.chain().focus().insertContent({ type: 'text', text: String(text ?? '') }).run(); },
     insertHtml: (html) => { const ed = liveEditor(); if (ed) ed.chain().focus().insertContent(sanitize(String(html ?? ''))).run(); },
     // For add-ons (inline completion): the live editor.
@@ -645,6 +701,8 @@ const TiptapEditor = forwardRef(function TiptapEditor({
           onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); editor?.commands.focus('end'); } }}
         >
           <EditorContent editor={editor} className={footer ? 'min-h-[5.5rem]' : 'flex-1'} />
+          {/* Right after the editor in the DOM, so Tab from it reaches the tools (review round 2). */}
+          {onImagePaste && <PastedPictureTools frameRef={frameRef} onAnnotate={onAnnotatePicture} onRemove={removePicture} />}
           {footer}
         </div>
       </div>

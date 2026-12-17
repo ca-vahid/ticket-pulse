@@ -2,7 +2,7 @@
 import '@testing-library/jest-dom/vitest';
 import { createRef } from 'react';
 import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 vi.mock('../../../hooks/useRequesterPhoto', () => ({ useRequesterPhoto: () => null }));
 
@@ -122,6 +122,74 @@ describe('nothing is lost on the way through', () => {
     expect(result).toContain('<strong class="tp-mention">@Sam Ortiz</strong>');
     expect(result).toContain('<i>[Image: pasted-image-1.png]</i>');
     expect(result).not.toContain('<img');
+  });
+
+  // QA 12-14 #1: a restored draft's pasted picture shows in place again (and still goes out as its marker).
+  test('a value with "[Image: name]" shows the picture the host still has', async () => {
+    const pictureSrc = (name) => (name === 'pasted-image-1.png' ? 'blob:restored-1' : null);
+    const { editor, out } = await load('<p>Before <i>[Image: pasted-image-1.png]</i> and <i>[Image: pasted-image-9.png]</i></p>', { pictureSrc });
+    const thumb = editor.view.dom.querySelector('img.tp-editor-thumb');
+    expect(thumb.getAttribute('src')).toBe('blob:restored-1');
+    expect(thumb.getAttribute('data-tp-img')).toBe('pasted-image-1.png');
+    const result = out();
+    expect(result).toContain('<i>[Image: pasted-image-1.png]</i>');
+    expect(result).toContain('[Image: pasted-image-9.png]');
+    expect(result).not.toContain('blob:');
+  });
+
+  // Review round 1 (UI Design): Annotate / Remove on a pasted picture in the new editor too.
+  test('a pasted picture is focusable and has Annotate and Remove; Remove takes it and its marker out', async () => {
+    const onAnnotatePicture = vi.fn();
+    const { editor, out } = await load('<p>Look <i>[Image: pasted-image-1.png]</i> here</p>', {
+      pictureSrc: () => 'blob:one', onImagePaste: () => null, onAnnotatePicture,
+    });
+    const img = editor.view.dom.querySelector('img.tp-editor-thumb');
+    expect(img.getAttribute('tabindex')).toBe('0');
+    act(() => { fireEvent.focusIn(img); });
+    const tools = screen.getByRole('toolbar', { name: 'Picture pasted-image-1.png' });
+    fireEvent.click(within(tools).getByRole('button', { name: 'Annotate' }));
+    expect(onAnnotatePicture).toHaveBeenCalledWith('pasted-image-1.png');
+    act(() => { fireEvent.mouseOver(editor.view.dom.querySelector('img.tp-editor-thumb')); });
+    act(() => { fireEvent.click(within(screen.getByTestId('picture-tools')).getByRole('button', { name: 'Remove' })); });
+    expect(out()).not.toContain('[Image:');
+    expect(out()).toContain('Look');
+  });
+
+  // Review round 2: keys on a focused picture are taken before ProseMirror sees them.
+  test('Delete on a focused picture removes the picture only; Enter enters the toolbar after the editor', async () => {
+    const { editor, out } = await load('<p>Look <i>[Image: pasted-image-1.png]</i> here</p>', {
+      pictureSrc: () => 'blob:one', onImagePaste: () => null, onAnnotatePicture: vi.fn(),
+    });
+    const img = () => editor.view.dom.querySelector('img.tp-editor-thumb');
+    act(() => { img().focus(); });
+    act(() => { fireEvent.keyDown(img(), { key: 'Enter' }); });
+    const tools = screen.getByRole('toolbar', { name: 'Picture pasted-image-1.png' });
+    expect(editor.view.dom.compareDocumentPosition(tools) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(within(tools).getByRole('button', { name: 'Annotate' })));
+    act(() => { fireEvent.keyDown(document.activeElement, { key: 'Escape' }); });
+    expect(document.activeElement).toBe(img());
+    const before = out();
+    act(() => { fireEvent.keyDown(img(), { key: 'Delete' }); });
+    const after = out();
+    expect(after).not.toContain('[Image:');
+    // Only the picture went: every letter around it is still there.
+    expect(after.replace(/<[^>]+>|&nbsp;|\s/g, '')).toBe(before.replace(/<i>\[Image: pasted-image-1\.png\]<\/i>/, '').replace(/<[^>]+>|&nbsp;|\s/g, ''));
+  });
+
+  test('a new picture version brings the previews up to date, and a late picture replaces its marker', async () => {
+    let held = null;
+    const ref = createRef();
+    const props = { ariaLabel: 'Body', onChange: vi.fn(), onImagePaste: () => null, value: '<p>A <i>[Image: pasted-image-1.png]</i></p>' };
+    const { rerender } = render(<TiptapEditor ref={ref} {...props} pictureSrc={() => held} pictureVersion={0} />);
+    await waitFor(() => expect(ref.current?.getEditor?.()).toBeTruthy());
+    const ed = ref.current.getEditor();
+    expect(ed.view.dom.querySelector('img.tp-editor-thumb')).toBeNull();
+    held = 'blob:late';
+    rerender(<TiptapEditor ref={ref} {...props} pictureSrc={() => held} pictureVersion={1} />);
+    await waitFor(() => expect(ed.view.dom.querySelector('img.tp-editor-thumb')?.getAttribute('src')).toBe('blob:late'));
+    held = 'blob:annotated';
+    rerender(<TiptapEditor ref={ref} {...props} pictureSrc={() => held} pictureVersion={2} />);
+    await waitFor(() => expect(ed.view.dom.querySelector('img.tp-editor-thumb')?.getAttribute('src')).toBe('blob:annotated'));
   });
 
   test('headings only exist where the host asks for them (Knowledge articles)', async () => {

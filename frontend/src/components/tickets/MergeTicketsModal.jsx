@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, GitMerge, Loader2, Search, Sparkles, X } from 'lucide-react';
 import { ticketsAPI } from '../../services/api';
-import { StatusPill, formatDay } from './ticketUi';
+import { StatusPill } from './ticketUi';
+import { useTicketTime } from './TicketTime';
 import { baseStatusOf, isTerminalStatus } from './statusDefs';
 // Survivor rules shared with the detail header's Merge button (Phase MB1/MB2).
 import { mergeSurvivorBlockedReason } from './mergeRules';
@@ -21,6 +22,7 @@ const refOf = (t) => t?.displayRef
  * FreshService ticket is closed with a pointer note (QA 07-16 #5).
  */
 export default function MergeTicketsModal({ ticket, onClose, onMerged, statusDefs = null, initialTickets = [], fsEnabled = true }) {
+  const tt = useTicketTime(); // the ticket page's zone rule (review round 1)
   const [candidates, setCandidates] = useState(null); // [{...ticket, why}]
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
@@ -179,7 +181,7 @@ export default function MergeTicketsModal({ ticket, onClose, onMerged, statusDef
         <span className="block truncate text-sm font-medium text-foreground/85">{t.subject || '(no subject)'}</span>
         <span className="block text-xs text-muted-foreground/75">
           {refOf(t)}
-          {t.createdAt ? ` · ${formatDay(t.createdAt)}` : ''}
+          {t.createdAt ? ` · ${tt.day(t.createdAt)}` : ''}
           {why && <span className="ml-1 inline-flex items-center gap-0.5 text-violet-500"><Sparkles className="h-3 w-3" aria-hidden="true" />{why}</span>}
           {terminalNote(t)}
         </span>
@@ -197,7 +199,7 @@ export default function MergeTicketsModal({ ticket, onClose, onMerged, statusDef
         <span className="block truncate text-sm font-medium text-foreground/85">{t.subject || '(no subject)'}</span>
         <span className="block text-xs text-muted-foreground/75">
           {refOf(t)}
-          {t.createdAt ? ` · ${formatDay(t.createdAt)}` : ''}
+          {t.createdAt ? ` · ${tt.day(t.createdAt)}` : ''}
           {t.why && <span className="ml-1 inline-flex items-center gap-0.5 text-violet-500"><Sparkles className="h-3 w-3" aria-hidden="true" />{t.why}</span>}
           {terminalNote(t)}
         </span>

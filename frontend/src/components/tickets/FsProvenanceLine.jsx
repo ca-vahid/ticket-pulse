@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Archive, ExternalLink, Loader2, TicketCheck } from 'lucide-react';
 import { adoptedAtOf, isAdoptedTicket, isImportedTicket, ticketFsUrl } from './ticketUi';
+import { useTicketTime } from './TicketTime';
 
 /**
  * FreshService switch (25 Nov 2026): one quiet line under the ticket subject.
@@ -19,23 +20,26 @@ import { adoptedAtOf, isAdoptedTicket, isImportedTicket, ticketFsUrl } from './t
 const PACIFIC = 'America/Vancouver';
 
 /** "2 Dec" (Pacific), with the year when it isn't this year. Exported for tests. */
-export function adoptedDateLabel(iso, now = new Date()) {
+export function adoptedDateLabel(iso, now = new Date(), zone = PACIFIC) {
   if (!iso) return null;
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return null;
-  const year = (x) => Number(x.toLocaleString('en-US', { timeZone: PACIFIC, year: 'numeric' }));
+  const year = (x) => Number(x.toLocaleString('en-US', { timeZone: zone, year: 'numeric' }));
   return d.toLocaleDateString('en-GB', {
-    timeZone: PACIFIC, day: 'numeric', month: 'short', ...(year(d) !== year(now) ? { year: 'numeric' } : {}),
+    timeZone: zone, day: 'numeric', month: 'short', ...(year(d) !== year(now) ? { year: 'numeric' } : {}),
   });
 }
 
 export default function FsProvenanceLine({ ticket, fsEnabled = true, canAdopt = false, onAdopt = null, adopting = false, error = null }) {
   const [confirming, setConfirming] = useState(false);
+  // The ticket page's zone rule (review round 1): the day in the zone the page reads in.
+  const tt = useTicketTime();
   if (!ticket) return null;
   const fsRef = ticket.freshserviceTicketId ? `#${String(ticket.freshserviceTicketId)}` : null;
 
   if (isAdoptedTicket(ticket)) {
-    const when = adoptedDateLabel(adoptedAtOf(ticket));
+    const at = adoptedAtOf(ticket);
+    const when = adoptedDateLabel(at, new Date(), tt.zoned ? tt.at(at, 'day').zone : PACIFIC);
     const text = `Adopted from FreshService${fsRef ? ` ${fsRef}` : ''}${when ? ` on ${when}` : ''}`;
     const url = ticketFsUrl(ticket, { fsEnabled });
     return (

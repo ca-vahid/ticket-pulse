@@ -1,6 +1,6 @@
 import { ArrowRightLeft } from 'lucide-react';
 import { handedOverByName } from '../../utils/handOver';
-import { formatDay } from './ticketUi';
+import { useTicketTime } from './TicketTime';
 
 /**
  * The hand-back line (8 Dec 2026): the requester wrote to us again on a ticket
@@ -22,15 +22,16 @@ export function handBackWords(handBack, technicians = []) {
 }
 
 export default function HandBackMarker({ handBack, technicians = [] }) {
+  const tt = useTicketTime(); // the ticket page's zone rule (review round 1)
   const words = handBackWords(handBack, technicians);
   if (!words) return null;
   const at = handBack.at ? new Date(handBack.at) : null;
-  const when = at && !Number.isNaN(at.getTime()) ? formatDay(handBack.at) : '';
+  const when = at && !Number.isNaN(at.getTime()) ? tt.day(handBack.at) : '';
   return (
     <p className="mt-3 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground" data-testid="handed-back-marker">
       <ArrowRightLeft className="h-3.5 w-3.5 flex-none text-primary" aria-hidden="true" />
       <span className="font-medium text-foreground/85">Back from {words.team}</span>
-      <span title={at ? at.toLocaleString() : undefined}>
+      <span title={at ? tt.title(handBack.at) : undefined}>
         · {words.writer} wrote to {words.ws}{when ? ` on ${when}` : ''}
       </span>
     </p>

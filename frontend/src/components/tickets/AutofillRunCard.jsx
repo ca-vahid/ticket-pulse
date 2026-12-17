@@ -2,8 +2,9 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Check, ChevronDown, Minus, Sparkles } from 'lucide-react';
 import { ticketsAPI } from '../../services/api';
-import { PRIORITY_LABELS, formatDayTime } from './ticketUi';
+import { PRIORITY_LABELS } from './ticketUi';
 import { confidenceTier } from './AutofillModal';
+import { useTicketTime } from './TicketTime';
 
 /**
  * "Autofill run" card on the ticket's AI & Routing tab (Autofill v2).
@@ -109,13 +110,14 @@ function summaryLine(run) {
 }
 
 function RunBlock({ run, defaultOpen = false }) {
+  const tt = useTicketTime();
   const [open, setOpen] = useState(defaultOpen);
   const result = run.result && typeof run.result === 'object' ? run.result : {};
   const rows = proposalRows(result);
   const hasKept = rows.some((row) => keptState(run.resolved, row.key) !== null);
   const tokens = [fmtTokens(run.inputTokens), fmtTokens(run.outputTokens)];
   const stats = [
-    formatDayTime(run.createdAt),
+    tt.dayTime(run.createdAt),
     run.actorName ? `by ${run.actorName}` : null,
     run.model || run.provider || null,
     fmtDuration(run.durationMs),

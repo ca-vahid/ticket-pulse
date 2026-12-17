@@ -192,7 +192,8 @@ export function collapseConsecutive(items) {
 }
 
 /** "10:51–10:54" for a collapsed span. */
-export function spanLabel(from, to) {
-  const fmt = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+export function spanLabel(from, to, timeZone = undefined) {
+  // `timeZone`: the ticket page's zone (review round 1); the browser's when not given.
+  const fmt = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', ...(timeZone ? { timeZone } : {}) });
   return `${fmt(from)}–${fmt(to)}`;
 }

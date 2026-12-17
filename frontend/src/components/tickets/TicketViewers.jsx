@@ -1,8 +1,9 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import TypingDots from './TypingDots';
 import { motionReduced } from '../../utils/motionPreference';
-import { agoWords, formatPacificFull } from '../../utils/ticketDates';
+import { agoWords } from '../../utils/ticketDates';
 import './TicketViewers.css';
+import { useTicketTime } from './TicketTime';
 
 /**
  * Who else is on this ticket (MEGA 11-14 Part K). Replaces the small
@@ -177,6 +178,7 @@ export function TicketViewersView({
   compact = false,
   lineClassName = 'max-w-[15rem]',
 }) {
+  const tt = useTicketTime();
   const count = viewers.length;
   if (!count && !departed?.length) return null;
 
@@ -264,7 +266,7 @@ export function TicketViewersView({
                   )}
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-medium text-foreground">{nameOf(v)}</span>
-                    <span className="block text-xs text-muted-foreground" title={entry?.at ? formatPacificFull(entry.at) : undefined}>
+                    <span className="block text-xs text-muted-foreground" title={entry?.at ? tt.title(entry.at) : undefined}>
                       {sinceWords(entry, now)}
                     </span>
                   </span>

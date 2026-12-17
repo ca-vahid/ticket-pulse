@@ -103,17 +103,17 @@ export function priorityChangeLine(details = {}, performedBy = null) {
   }
 }
 
-/** "today, 10:17 AM" / "Fri 20 Nov, 10:17 AM" in Pacific time. */
-export function pacificWhen(at, nowTs = Date.now()) {
+/** "today, 10:17 AM" / "Fri 20 Nov, 10:17 AM" in Pacific time (or in `zone`: the ticket page's, review round 1). */
+export function pacificWhen(at, nowTs = Date.now(), zone = TZ) {
   const d = new Date(at);
   if (Number.isNaN(d.getTime())) return null;
-  const dayKey = (t) => new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(t));
-  const time = d.toLocaleTimeString('en-US', { timeZone: TZ, hour: 'numeric', minute: '2-digit' });
+  const dayKey = (t) => new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(t));
+  const time = d.toLocaleTimeString('en-US', { timeZone: zone, hour: 'numeric', minute: '2-digit' });
   if (dayKey(d) === dayKey(nowTs)) return `today, ${time}`;
   if (dayKey(d) === dayKey(nowTs - 86400000)) return `yesterday, ${time}`;
-  const sameYear = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric' }).format(d)
-    === new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric' }).format(new Date(nowTs));
-  const day = d.toLocaleDateString('en-GB', { timeZone: TZ, weekday: 'short', day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) }).replace(',', '');
+  const sameYear = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric' }).format(d)
+    === new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric' }).format(new Date(nowTs));
+  const day = d.toLocaleDateString('en-GB', { timeZone: zone, weekday: 'short', day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) }).replace(',', '');
   return `${day}, ${time}`;
 }
 

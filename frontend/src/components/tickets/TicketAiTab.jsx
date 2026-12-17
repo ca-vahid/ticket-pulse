@@ -5,10 +5,11 @@ import {
   ExternalLink, Hand, Loader2, Plus, RotateCcw, Sparkles, UserRound, X, Zap,
 } from 'lucide-react';
 import { ticketsAPI } from '../../services/api';
-import { PersonAvatar, formatDayTime, pipelineTriggerLabel, timeAgo } from './ticketUi';
+import { PersonAvatar, pipelineTriggerLabel } from './ticketUi';
 import { getRecommendationList } from '../../utils/assignmentRecommendations';
 import { fullRunHref, fullRunLabel } from '../../utils/aiRunLink';
 import RunEscalationLine from '../assignment/RunEscalationLine';
+import { useTicketTime } from './TicketTime';
 
 /**
  * "AI & Routing" tab on the ticket page: every assignment pipeline run for
@@ -75,6 +76,7 @@ function chipFor(run) {
 }
 
 function WritebackChip({ label, status, error, at }) {
+  const tt = useTicketTime();
   if (!status) return null;
   const ok = /^(synced|success|written|done)$/i.test(status);
   const failed = /fail/i.test(status);
@@ -83,7 +85,7 @@ function WritebackChip({ label, status, error, at }) {
     : failed
       ? 'bg-red-50 dark:bg-red-500/15 text-red-700 dark:text-red-200 ring-red-200 dark:ring-red-500/30'
       : 'bg-muted text-muted-foreground ring-border';
-  const title = [error, at ? `at ${new Date(at).toLocaleString()}` : null].filter(Boolean).join('\n') || undefined;
+  const title = [error, at ? `at ${tt.title(at)}` : null].filter(Boolean).join('\n') || undefined;
   return (
     <span className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold ring-1 ${tone}`} title={title}>
       {failed ? <AlertTriangle className="h-2.5 w-2.5" aria-hidden="true" /> : ok ? <Check className="h-2.5 w-2.5" aria-hidden="true" /> : null}
@@ -116,6 +118,7 @@ export function runKindTitle(run) {
 }
 
 function RunCard({ run, techById, expanded, onToggle, returnTo, runHref, showRunFacts }) {
+  const tt = useTicketTime();
   const recs = getRecommendationList(run.recommendation);
   const topScore = typeof recs[0]?.score === 'number' ? Math.round(recs[0].score * 100) : null;
   const rebound = run.reboundFrom || null;
@@ -149,9 +152,9 @@ function RunCard({ run, techById, expanded, onToggle, returnTo, runHref, showRun
             {topScore !== null ? ` · top match ${topScore}%` : ''}
           </span>
         </span>
-        <span className="flex-none text-[11px] text-muted-foreground/75" title={new Date(run.decidedAt || run.createdAt).toLocaleString()}>
-          {formatDayTime(run.decidedAt || run.createdAt)}
-          {' · '}{timeAgo(run.decidedAt || run.createdAt)}
+        <span className="flex-none text-[11px] text-muted-foreground/75" title={tt.title(run.decidedAt || run.createdAt)}>
+          {tt.dayTime(run.decidedAt || run.createdAt)}
+          {' · '}{tt.ago(run.decidedAt || run.createdAt)}
         </span>
         <ChevronDown className={`h-4 w-4 flex-none text-muted-foreground/75 transition-transform ${expanded ? 'rotate-180' : ''}`} aria-hidden="true" />
       </button>
@@ -163,7 +166,7 @@ function RunCard({ run, techById, expanded, onToggle, returnTo, runHref, showRun
               <RotateCcw className="mr-1 inline h-3 w-3" aria-hidden="true" />
               Triggered by a bounce — <b>{rebound.previousTechName || 'the previous assignee'}</b> returned this ticket
               {rebound.unassignedByName && rebound.unassignedByName !== rebound.previousTechName ? ` (unassigned by ${rebound.unassignedByName})` : ''}
-              {rebound.unassignedAt ? ` on ${formatDayTime(rebound.unassignedAt)} · ${timeAgo(rebound.unassignedAt)}` : ''}.
+              {rebound.unassignedAt ? ` on ${tt.dayTime(rebound.unassignedAt)} · ${tt.ago(rebound.unassignedAt)}` : ''}.
               {Number(rebound.reboundCount) > 1 ? ` Return #${rebound.reboundCount} for this ticket.` : ''}
             </p>
           )}
@@ -263,7 +266,7 @@ function RunCard({ run, techById, expanded, onToggle, returnTo, runHref, showRun
               <Fact label="Tokens">{run.totalTokensUsed ? run.totalTokensUsed.toLocaleString() : null}</Fact>
               <Fact label="Attempts">{run.llmAttemptCount > 1 ? run.llmAttemptCount : null}</Fact>
               <Fact label="Decided by">{run.decidedByEmail}</Fact>
-              <Fact label="Decided">{run.decidedAt ? new Date(run.decidedAt).toLocaleString() : null}</Fact>
+              <Fact label="Decided">{run.decidedAt ? <span title={tt.title(run.decidedAt)}>{tt.when(run.decidedAt)}</span> : null}</Fact>
             </dl>
           )}
 
@@ -332,6 +335,7 @@ const END_METHOD_META = {
  * so the cards render what they get and drop the sections that are empty.
  */
 export default function TicketAiTab({ ticket, technicians = [], canReview = false, isAdmin = false, aiVisibility = null }) {
+  const tt = useTicketTime();
   const visibility = aiVisibility || (canReview ? { level: 3, full: true } : { level: 0, full: false });
   const canSeeRuns = visibility.full || Number(visibility.level) >= 1;
   const showRunFacts = visibility.full || Number(visibility.level) >= 3;
@@ -506,9 +510,9 @@ export default function TicketAiTab({ ticket, technicians = [], canReview = fals
                       <span className={`text-[10px] font-semibold ${node.activeDot ? 'text-emerald-600 dark:text-emerald-300' : 'text-muted-foreground/75'}`}>{node.meta}</span>
                     )}
                   </div>
-                  <p className="mt-0.5 text-[10px] text-muted-foreground/75" title={new Date(node.at).toLocaleString()}>
-                    {formatDayTime(node.at)}
-                    {' · '}{timeAgo(node.at)}
+                  <p className="mt-0.5 text-[10px] text-muted-foreground/75" title={tt.title(node.at)}>
+                    {tt.dayTime(node.at)}
+                    {' · '}{tt.ago(node.at)}
                   </p>
                 </li>
               );

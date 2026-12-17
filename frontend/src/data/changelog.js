@@ -1,6 +1,16 @@
-export const APP_VERSION = '4.4.79-preview';
+export const APP_VERSION = '4.4.80-preview';
 
 export const changelog = [
+  {
+    version: '4.4.80-preview',
+    date: 'December 16, 2026',
+    entries: [
+      { type: 'fixed', html: '<strong>Pasted pictures stay in the message</strong> &mdash; a screenshot pasted into a reply or an internal note shows where you pasted it and is no longer added as an attachment; one you delete from the text is not sent or kept, and the requester&rsquo;s e-mail shows the picture without listing it again as an attachment. A saved draft keeps its pictures.' },
+      { type: 'improved', html: '<strong>Ticket times in your own time zone</strong> &mdash; the created, resolved and last-activity times at the top of a ticket follow your time zone, with the zone shown (&ldquo;10:36 AM MT&rdquo;) and the workspace&rsquo;s time in the tooltip when they differ.' },
+      { type: 'improved', html: '<strong>BambooHR link on new-hire tickets</strong> &mdash; the User Creation and other new-hire tickets have an &ldquo;Employee record: Open in BambooHR&rdquo; line.' },
+      { type: 'improved', html: '<strong>AD name on new-hire tickets</strong> &mdash; the AD name from the HR notice when it has one; otherwise the expected AD name from the BGC naming rule, marked to confirm in BambooHR before the account is made.' },
+    ],
+  },
   {
     version: '4.4.79-preview',
     date: 'December 16, 2026',

@@ -249,3 +249,50 @@ describe('the quoted history', () => {
     expect(quote.html).not.toContain('Sam Tech · IT');
   });
 });
+
+// QA 12-14 review: the wrong picture in requester mail. The reply's own text used the newest
+// same-named picture on the ticket, internal-note pictures included.
+describe("requester mail: only the reply's own pictures, never a note's", () => {
+  test('a marker with no file of its own stays as text (no same-name guess on the ticket)', async () => {
+    attachments.mockResolvedValue([file({ id: 9, threadEntryId: 70 })]);
+    bufferFor.mockResolvedValue(png(800));
+    const budget = pictures.createInlineBudget({ publicOnly: true });
+    const html = await pictures.inlinePictures('<p>See <i>[Image: pasted-image-1.png]</i></p>', {
+      budget, ticketId: 1, entryId: 90, own: [], ownOnly: true,
+    });
+    expect(html).toContain('<i>[Image: pasted-image-1.png]</i>');
+    expect(pictures.inlineAttachments(budget)).toEqual([]);
+    expect(bufferFor).not.toHaveBeenCalled();
+  });
+
+  test('outside mail: a picture kept with an internal note is never looked up', async () => {
+    attachments.mockResolvedValue([file({ id: 9, threadEntryId: 70 }), file({ id: 10, fileName: 'image001.png', threadEntryId: 71 })]);
+    findMany.mockResolvedValue([{ id: 71 }]); // 71 is public; 70 is a note
+    bufferFor.mockResolvedValue(png(800));
+    const budget = pictures.createInlineBudget({ publicOnly: true });
+    const html = await pictures.inlinePictures('<p><i>[Image: pasted-image-1.png]</i> <i>[Image: image001.png]</i></p>', { budget, ticketId: 1 });
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ ticketId: 1, isPrivate: false }) }));
+    expect(html).toContain('<i>[Image: pasted-image-1.png]</i>');
+    expect(html).toContain('cid:tp-pic-1');
+    expect(bufferFor).toHaveBeenCalledTimes(1);
+    expect(bufferFor.mock.calls[0][0]).toMatchObject({ id: 10 });
+  });
+
+  test('private entries unknown: only the files kept with no message are used', async () => {
+    attachments.mockResolvedValue([file({ id: 9, threadEntryId: 70 }), file({ id: 11, fileName: 'logo.png', threadEntryId: null })]);
+    findMany.mockRejectedValue(new Error('db down'));
+    bufferFor.mockResolvedValue(png(800));
+    const budget = pictures.createInlineBudget({ publicOnly: true });
+    const html = await pictures.inlinePictures('<p><i>[Image: pasted-image-1.png]</i> <i>[Image: logo.png]</i></p>', { budget, ticketId: 1 });
+    expect(html).toContain('<i>[Image: pasted-image-1.png]</i>');
+    expect(bufferFor.mock.calls.map((c) => c[0].id)).toEqual([11]);
+  });
+
+  test('internal mail (no publicOnly) still finds a note picture', async () => {
+    attachments.mockResolvedValue([file({ id: 9, threadEntryId: 70 })]);
+    bufferFor.mockResolvedValue(png(800));
+    const budget = pictures.createInlineBudget();
+    const html = await pictures.inlinePictures('<p><i>[Image: pasted-image-1.png]</i></p>', { budget, ticketId: 1, entryId: 70 });
+    expect(html).toContain('cid:tp-pic-1');
+  });
+});

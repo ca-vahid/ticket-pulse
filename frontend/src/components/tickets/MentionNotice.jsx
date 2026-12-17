@@ -1,4 +1,5 @@
 import { AtSign, X } from 'lucide-react';
+import { useTicketTime } from './TicketTime';
 
 /**
  * "You were mentioned" (29 Oct 2026): shown on the ticket the first time the
@@ -12,20 +13,22 @@ function whenLabel(at) {
   return d.toLocaleString('en-CA', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 }
 
-export function mentionNoticeText(mentions = []) {
+export function mentionNoticeText(mentions = [], fmt = whenLabel) {
   const list = Array.isArray(mentions) ? mentions.filter(Boolean) : [];
   if (!list.length) return '';
   const names = [...new Set(list.map((m) => String(m.by || 'A colleague').trim()))];
   const who = names.length === 1 ? names[0] : names.length === 2 ? `${names[0]} and ${names[1]}` : `${names[0]} and ${names.length - 1} others`;
   const what = list.length === 1 ? 'a note' : `${list.length} notes`;
-  const when = list.length === 1 && whenLabel(list[0].at) ? ` · ${whenLabel(list[0].at)}` : '';
+  const when = list.length === 1 && fmt(list[0].at) ? ` · ${fmt(list[0].at)}` : '';
   const line = `${who} mentioned you in ${what}${when}`;
   // en-CA times end in "p.m.", which already closes the sentence.
   return line.endsWith('.') ? line : `${line}.`;
 }
 
 export default function MentionNotice({ mentions, onJump, onDismiss }) {
-  const text = mentionNoticeText(mentions);
+  // The ticket page's zone rule (review round 1).
+  const tt = useTicketTime();
+  const text = mentionNoticeText(mentions, tt.zoned ? (at) => (at ? tt.dayTime(at) : '') : whenLabel);
   if (!text) return null;
   const last = mentions[mentions.length - 1];
   return (

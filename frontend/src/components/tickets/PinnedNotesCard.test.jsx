@@ -3,7 +3,9 @@ import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import PinnedNotesCard, { PINNED_VISIBLE } from './PinnedNotesCard';
-import { formatPacificFull } from '../../utils/ticketDates';
+import { TicketTimeProvider, makeTicketTime } from './TicketTime';
+
+const ZONES = { viewerZone: 'America/Vancouver', workspaceZone: 'America/Vancouver' };
 
 // QA 12-07 #1: the pinned internal notes under the description.
 
@@ -30,7 +32,8 @@ describe('PinnedNotesCard', () => {
   });
 
   test('reads as private: the lock line, the body, author and "Pinned by"', () => {
-    render(<PinnedNotesCard notes={[note(1, { bodyHtml: '<p>Spare laptop in <strong>locker 4</strong></p>' })]} />);
+    // Review round 1: on the ticket page, the page's one time-zone rule.
+    render(<TicketTimeProvider zones={ZONES}><PinnedNotesCard notes={[note(1, { bodyHtml: '<p>Spare laptop in <strong>locker 4</strong></p>' })]} /></TicketTimeProvider>);
     const card = screen.getByRole('region', { name: 'Pinned note' });
     expect(card).toHaveTextContent('Internal, only your team sees this');
     expect(card.className).toMatch(/bg-amber-50/);
@@ -40,9 +43,10 @@ describe('PinnedNotesCard', () => {
     const by = within(card).getByTestId('pinned-note-by');
     expect(by).toHaveTextContent(/^Pinned by Sam Ortiz · \S/);
     expect(by.textContent).not.toMatch(/ago|·.*·/);
-    // Tooltips in Pacific time, like the header.
-    expect(by).toHaveAttribute('title', formatPacificFull('2026-12-07T17:00:00.000Z'));
-    expect(card.querySelector('time')).toHaveAttribute('title', formatPacificFull('2026-12-07T16:00:00.000Z'));
+    // Tooltips give the workspace time and city, like the header.
+    expect(by).toHaveAttribute('title', makeTicketTime(ZONES).title('2026-12-07T17:00:00.000Z'));
+    expect(by.getAttribute('title')).toMatch(/ in Vancouver$/);
+    expect(card.querySelector('time')).toHaveAttribute('title', makeTicketTime(ZONES).title('2026-12-07T16:00:00.000Z'));
   });
 
   test(`shows ${PINNED_VISIBLE}, then "N more pinned" opens the rest`, () => {

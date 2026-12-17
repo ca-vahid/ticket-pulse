@@ -91,7 +91,7 @@ async function resolveTicketActor(req, _res, next) {
           isActive: true,
           email: { equals: email, mode: 'insensitive' },
         },
-        select: { id: true, name: true },
+        select: { id: true, name: true, timezone: true },
       }),
     ]);
 
@@ -110,6 +110,9 @@ async function resolveTicketActor(req, _res, next) {
       technicianId: technician?.id || null,
       kind: user.role === 'admin' ? 'admin' : (workspaceRole ? 'member' : 'agent'),
     };
+    // The viewer's own time zone (QA 12-14 #2): the ticket header shows times in
+    // it. Kept beside the actor, not on it (the actor is written into audits).
+    req.ticketViewerTimeZone = technician?.timezone || null;
     next();
   } catch (err) {
     next(err);
@@ -423,7 +426,9 @@ router.get('/meta', asyncHandler(async (req, res) => {
     .catch(() => false);
   // QA 12-08 #5: how much of AI assignment this viewer may see ({ level, full }).
   const aiVisibility = await aiVisibilityFor(req.workspaceId, req.ticketActor);
-  res.json({ success: true, data: { ...meta, ...(technicians ? { technicians } : {}), ...(statuses ? { statuses } : {}), resolvedRetired, freshserviceEnabled, freshserviceMode, pinnedNotesEnabled, actor: req.ticketActor, aiVisibility, ...(replyGreeting ? { replyGreeting } : {}) } });
+  // actor.timeZone (QA 12-14 #2): the viewer's technician time zone, null without one.
+  const actor = { ...req.ticketActor, timeZone: req.ticketViewerTimeZone || null };
+  res.json({ success: true, data: { ...meta, ...(technicians ? { technicians } : {}), ...(statuses ? { statuses } : {}), resolvedRetired, freshserviceEnabled, freshserviceMode, pinnedNotesEnabled, actor, aiVisibility, ...(replyGreeting ? { replyGreeting } : {}) } });
 }));
 
 // Stat cards: several tabs (and the page + its refresh) asked at the same
