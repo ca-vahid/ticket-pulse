@@ -413,6 +413,12 @@ describe('the same markup in the text field: the stored text is derived plain te
     expect(data.bodyHtml).toBeNull();
   });
 
+  test('the note event marks its text as plain, so the webhook sends a typed "<div>x</div>" as typed', async () => {
+    await ticketService.addPrivateNote(501, 1, { bodyText: '<div>x</div>' }, author);
+    const call = emitTicketEventMock.mock.calls.find(([type]) => type === 'ticket.note_added');
+    expect(call[2].extra).toEqual(expect.objectContaining({ bodyText: '<div>x</div>', bodyTextIsPlain: true }));
+  });
+
   test('a text-only reply is stored as typed (it is e-mailed through textToReplyHtml, escaped)', async () => {
     await ticketService.addReply(501, 1, { bodyText: 'Please use <b> for bold\nThanks' }, author).catch(() => null);
     const { data } = prismaMock.ticketThreadEntry.create.mock.calls[0][0];

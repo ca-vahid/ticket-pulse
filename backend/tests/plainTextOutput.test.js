@@ -27,6 +27,10 @@ const LITERAL = [
   'Fetch failed: <title>Error</title>',
   'a < b',
   'use <hostname> here',
+  // Re-review: only FORMATTING tags count towards "two or more".
+  'Set List<Option> and Optional<Time>',
+  '<Input> and <Select> components',
+  '<code>x</code> and <kbd>y</kbd>',
 ];
 
 describe('the strict trigger (no HTML companion)', () => {
@@ -41,6 +45,11 @@ describe('the strict trigger (no HTML companion)', () => {
     expect(looksLikeStoredMarkup('Printer jammed</p>')).toBe(true);
     expect(looksLikeStoredMarkup('Line one<br>line <b>two</b>')).toBe(true);
     expect(looksLikeStoredMarkup('cell</td>')).toBe(true);
+  });
+
+  test('accepted: two formatting tags in a sentence still read as markup (rare)', () => {
+    expect(plainTextOut('Hi <b>Bob</b>, see <i>this</i>')).toBe('Hi Bob, see this');
+    expect(looksLikeStoredMarkup('Use <p> and </p> tags')).toBe(true);
   });
 });
 
@@ -94,6 +103,16 @@ describe('webhook payload extra', () => {
     expect(payload.extra.bodyText).toBe(NOTE_TEXT);
     expect(payload.extra.entryId).toBe(3);
     expect(extra.bodyText).toBe(NOTE_HTML);
+  });
+
+  test('a freshly written note marks its text as plain: a typed "<div>x</div>" stays as typed', () => {
+    // The shape ticketService emits for ticket.note_added / public_reply_added.
+    const extra = { entryId: 4, isPrivate: true, bodyText: '<div>x</div>', bodyTextIsPlain: true };
+    const payload = webhookPayloadFromContext(ctx(extra));
+    expect(payload.extra.bodyText).toBe('<div>x</div>');
+    expect(payload.extra).toBe(extra);
+    // Without the mark, the same value reads as stored markup.
+    expect(plainTextExtra({ bodyText: '<div>x</div>' }).bodyText).toBe('x');
   });
 
   test('extra.bodyHtml is the companion when present', () => {

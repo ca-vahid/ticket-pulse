@@ -7249,6 +7249,9 @@ class TicketService {
           stage: stageMeta?.stage || null,
           agent: stageMeta?.agent || null,
           bodyText: String(bodyText || '').slice(0, 20000),
+          // 4.4.81: this text is already plain (derived from the HTML, or kept as
+          // typed), so the webhook sends it as it is — a typed "<div>x</div>" stays.
+          bodyTextIsPlain: true,
           occurredAt: now.toISOString(),
         },
       },

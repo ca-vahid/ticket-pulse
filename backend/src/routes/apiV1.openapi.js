@@ -218,7 +218,7 @@ const T = {
   Message: {
     type: 'object', required: ['body'],
     properties: {
-      body: { type: 'string', description: 'Plain text. A body carrying formatting tags (<p>, <b>, <br>, …) with no bodyHtml is read as HTML. When bodyHtml is sent too, a body carrying formatting tags is dropped and bodyHtml wins: the stored text is worked out from bodyHtml.' }, bodyHtml: { type: 'string', description: 'Optional HTML version of the message (sanitized). A plain-text body sent with it is kept as the text.' },
+      body: { type: 'string', description: 'Plain text. A body carrying formatting tags (<p>, <b>, <br>, …) with no bodyHtml is read as HTML. When bodyHtml is sent too, a body carrying formatting tags is dropped and bodyHtml wins: the stored text is worked out from bodyHtml. Any known HTML tag in body counts (not only formatting ones): to send literal tags as text, escape them (&lt;b&gt;).' }, bodyHtml: { type: 'string', description: 'Optional HTML version of the message (sanitized). A plain-text body sent with it is kept as the text.' },
       stage: { type: 'string', enum: ['tier1', 'tier2', 'tier3'], nullable: true, description: 'Which stage of the calling system wrote this. Rendered into the author: "Simorgh · Tier 2 (Rostam)". Notes only.' },
       agent: { type: 'string', maxLength: 60, nullable: true, description: 'Display name of the sub-agent for that stage, e.g. "Rostam". Notes only.' },
     },

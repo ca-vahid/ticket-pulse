@@ -21,7 +21,7 @@
  */
 // htmlContent.js imports decodeEntities from here; the cycle is safe because
 // neither module calls the other's functions while it loads.
-import { looksLikeRealHtml, knownOpeningTagCount } from './htmlContent.js';
+import { looksLikeRealHtml } from './htmlContent.js';
 
 // The named entities that turn up in mail and pasted Office / web text.
 // Case matters for the accented letters (&Eacute; vs &eacute;); the four
@@ -126,17 +126,23 @@ export function htmlToPlainText(html, { trim = true } = {}) {
 
 // The strict trigger (4.4.81 review): with no HTML companion to compare with, a
 // stored "plain" value counts as markup only when it starts with a formatting
-// tag, has a closing block tag, or has two or more known opening tags. One tag
-// mentioned in passing ("use <b> for bold", "shows <br> tags", "List<Option>",
-// "<Button onClick>", a log line's "<title>Error</title>") stays text.
-const MARKUP_START_RE = /^\s*<(?:html|body|div|p|br|span|font|table|tbody|tr|td|ul|ol|li|h[1-6]|blockquote|pre|hr|b|strong|i|em|u|a|img|section|article)(?=[\s/>])[^>]*>/i;
+// tag, has a closing block tag, or has two or more FORMATTING opening tags. Tags
+// mentioned in passing ("use <b> for bold", "shows <br> tags", "Set List<Option>
+// and Optional<Time>", "<Input> and <Select>", "<code>x</code> and <kbd>y</kbd>",
+// "<Button onClick>", a log line's "<title>Error</title>") stay text. Accepted:
+// "Hi <b>Bob</b>, see <i>this</i>" and "Use <p> and </p> tags" still convert —
+// rare, and they read as markup.
+const FORMATTING_TAGS = 'p|div|br|b|strong|i|em|u|a|ul|ol|li|span|table|tr|td|th|h[1-6]|blockquote|pre|hr|img';
+const MARKUP_START_RE = new RegExp(`^\\s*<(?:html|body|font|tbody|section|article|${FORMATTING_TAGS})(?=[\\s/>])[^>]*>`, 'i');
+const FORMATTING_OPENING_TAG_RE_G = new RegExp(`<(?:${FORMATTING_TAGS})(?=[\\s/>])[^>]*>`, 'gi');
 const CLOSING_BLOCK_RE = /<\/(?:p|div|li|td|tr)\s*>/i;
 
 /** The strict trigger above, for a value that has no HTML companion. */
 export function looksLikeStoredMarkup(value) {
   const s = String(value ?? '');
   if (!looksLikeRealHtml(s)) return false;
-  return MARKUP_START_RE.test(s) || CLOSING_BLOCK_RE.test(s) || knownOpeningTagCount(s) >= 2;
+  return MARKUP_START_RE.test(s) || CLOSING_BLOCK_RE.test(s)
+    || (s.match(FORMATTING_OPENING_TAG_RE_G) || []).length >= 2;
 }
 
 const squash = (s) => String(s).replace(/\s+/g, ' ').trim();

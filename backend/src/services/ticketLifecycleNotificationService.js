@@ -580,6 +580,9 @@ const PLAIN_TEXT_EXTRA_KEYS = Object.freeze({
 });
 export function plainTextExtra(extra) {
   if (!extra || typeof extra !== 'object') return extra || null;
+  // A freshly written note / reply (ticketService) marks its text as already
+  // plain: derived from the HTML, or kept as typed. Passed through untouched.
+  if (extra.bodyTextIsPlain === true) return extra;
   let out = extra;
   for (const [key, companionKey] of Object.entries(PLAIN_TEXT_EXTRA_KEYS)) {
     const value = extra[key];
