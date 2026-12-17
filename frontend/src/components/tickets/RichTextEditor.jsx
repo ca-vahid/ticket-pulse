@@ -3,6 +3,7 @@ import DOMPurify from 'dompurify';
 import { Bold, Code, Heading2, Heading3, Italic, Link2, List, ListOrdered, Maximize2, Minimize2, Pilcrow, RemoveFormatting, SquareCode, TextQuote, Underline } from 'lucide-react';
 import { PersonAvatar } from './ticketUi';
 import { awayTag } from '../../utils/away';
+import { markersToThumbs } from '../../utils/pastedPictures';
 
 const ALLOWED = {
   ALLOWED_TAGS: [
@@ -321,6 +322,9 @@ const RichTextEditor = forwardRef(function RichTextEditor({
   // host's callback when one is picked. Without them "@" is just a character.
   mentionPeople = null,
   onMention = null,
+  // The preview URL of a pasted picture the host still holds (name → url | null), so a
+  // value that comes back with "[Image: name]" (a restored draft) shows the picture again.
+  pictureSrc = null,
 }, ref) {
   const editorRef = useRef(null);
   const frameRef = useRef(null);
@@ -420,9 +424,10 @@ const RichTextEditor = forwardRef(function RichTextEditor({
     const el = editorRef.current;
     if (!el) return;
     const html = /<[a-z][\s\S]*>/i.test(value) ? sanitize(value) : textToHtml(value);
-    el.innerHTML = html;
+    // A restored draft's pasted pictures show again where the host still has them (QA 12-14 #1).
+    el.innerHTML = markersToThumbs(html, pictureSrc);
     lastEmittedRef.current = value;
-    setIsEmpty(!el.textContent.trim());
+    setIsEmpty(!el.textContent.trim() && !el.querySelector('img[data-tp-img]'));
   }, [value]);
 
   // QA 10-13 #2: a pasted picture shows in the editor as a small preview. What the editor
@@ -978,8 +983,9 @@ const RichTextEditor = forwardRef(function RichTextEditor({
               if (pre) onCodeKey(e, pre);
             }}
             onPaste={(e) => {
-            // Pasted images (e.g. a screenshot) become staged attachments rather
-            // than base64-bloated inline HTML — the host handles them.
+            // Pasted images (e.g. a screenshot) are handed to the host rather than
+            // kept as base64-bloated inline HTML. The ticket composer keeps them as
+            // inline pictures only, sent while their marker is in the text (QA 12-14 #1).
               const images = Array.from(e.clipboardData?.items || [])
                 .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
                 .map((it) => it.getAsFile())

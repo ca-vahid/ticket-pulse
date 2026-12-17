@@ -59,7 +59,7 @@ import {
 } from './handOverForward.js';
 import { EMAIL_SANITIZE_OPTIONS } from './notificationWorkflowSignatureService.js';
 import { appendSignatureToEmail, getEnabledSignatureForSend, signatureAsSent, trimTrailingBlankHtml, closeLastParagraphTight } from './userSignatureService.js';
-import { createInlineBudget, inlinePictures, faceFor, inlineAttachments, plainTextPictures } from './replyEmailPictures.js';
+import { createInlineBudget, inlinePictures, faceFor, inlineAttachments, ownFilePart, plainTextPictures } from './replyEmailPictures.js';
 import { stripQuotedHtml } from '../utils/replyQuoteStripper.js';
 import { inlineAnswersHtml, inlineAnswersText, withoutOriginalBody } from '../utils/inlineAnswers.js';
 import { sseManager } from '../routes/sse.routes.js';
@@ -8806,11 +8806,13 @@ class TicketService {
     // download-only in Ticket Pulse (the thread still lists them). The same
     // per-file cap applies on the SendGrid/SMTP path (30 MB message total).
     // A file of this reply shown in the body goes once, inline (contentId); the
-    // pictures and photos of the quoted history follow it.
+    // pictures and photos of the quoted history follow it. One shown as a smaller
+    // copy is that copy only, never also attached below (QA 12-14 #1).
     const mailableAttachments = attachments
+      .filter((a) => !ownFilePart(budget, a.attachment?.id).skip)
       .filter((a) => a.buffer && a.buffer.length <= 3 * 1024 * 1024)
       .map((a) => {
-        const contentId = budget.reused.get(a.attachment?.id);
+        const { contentId } = ownFilePart(budget, a.attachment?.id);
         return {
           name: a.attachment.fileName,
           contentType: a.attachment.contentType,

@@ -18,6 +18,7 @@ import {
   INLINE_IMAGE_KEEP_BYTES, cleanPastedHtml, extractInlineImages, htmlToPlainText, inlineImageToFile, sanitizeRichHtml,
 } from '../RichTextEditor';
 import { firstWord, suggestCompletion } from '../../../utils/composerPhrases';
+import { markersToThumbs } from '../../../utils/pastedPictures';
 
 /**
  * The new editor (Nov 2026, early access): the same contract as RichTextEditor
@@ -227,6 +228,9 @@ const TiptapEditor = forwardRef(function TiptapEditor({
   // person's own switch. Off or empty = no grey text, Tab is an ordinary Tab.
   completionPhrases = null,
   completionOn = false,
+  // A pasted picture's preview URL the host still holds (name → url | null): a
+  // restored draft's "[Image: name]" shows the picture again (QA 12-14 #1).
+  pictureSrc = null,
 }, ref) {
   const frameRef = useRef(null);
   const lastEmittedRef = useRef(null);
@@ -241,7 +245,7 @@ const TiptapEditor = forwardRef(function TiptapEditor({
 
   // Latest props for the handlers Tiptap binds once.
   const live = useRef({});
-  live.current = { onChange, onSubmit, onImagePaste, mentionPeople, onMention, slashItems, headings, phrases: completionPhrases, completionOn };
+  live.current = { onChange, onSubmit, onImagePaste, mentionPeople, onMention, slashItems, headings, phrases: completionPhrases, completionOn, pictureSrc };
   const sanitize = (html) => sanitizeRichHtml(html, { headings: live.current.headings });
 
   useEffect(() => () => {
@@ -395,7 +399,7 @@ const TiptapEditor = forwardRef(function TiptapEditor({
       MentionMark,
       Menus,
     ],
-    content: /<[a-z][\s\S]*>/i.test(value) ? sanitizeRichHtml(value, { headings }) : textToHtml(value),
+    content: /<[a-z][\s\S]*>/i.test(value) ? markersToThumbs(sanitizeRichHtml(value, { headings }), pictureSrc) : textToHtml(value),
     editorProps: {
       attributes: {
         role: 'textbox',
@@ -473,7 +477,8 @@ const TiptapEditor = forwardRef(function TiptapEditor({
   useEffect(() => {
     if (!editor || editor.isDestroyed || value === lastEmittedRef.current) return;
     const html = /<[a-z][\s\S]*>/i.test(value) ? sanitize(value) : textToHtml(value);
-    editor.commands.setContent(html, { emitUpdate: false });
+    // A restored draft's pasted pictures show again where the host still has them (QA 12-14 #1).
+    editor.commands.setContent(markersToThumbs(html, live.current.pictureSrc), { emitUpdate: false });
     lastEmittedRef.current = value;
     bump((n) => n + 1);
   }, [value, editor]);

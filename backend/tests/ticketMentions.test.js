@@ -35,6 +35,7 @@ jest.unstable_mockModule('../src/services/replyEmailPictures.js', () => ({
   createInlineBudget: () => ({}),
   inlinePictures: async (html, options) => { inlinePicturesCalls.push(options); return html; },
   inlineAttachments: () => [],
+  ownFilePart: () => ({}),
   faceFor: async () => null,
   plainTextPictures: (text) => text,
 }));

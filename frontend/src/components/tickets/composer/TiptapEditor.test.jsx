@@ -124,6 +124,19 @@ describe('nothing is lost on the way through', () => {
     expect(result).not.toContain('<img');
   });
 
+  // QA 12-14 #1: a restored draft's pasted picture shows in place again (and still goes out as its marker).
+  test('a value with "[Image: name]" shows the picture the host still has', async () => {
+    const pictureSrc = (name) => (name === 'pasted-image-1.png' ? 'blob:restored-1' : null);
+    const { editor, out } = await load('<p>Before <i>[Image: pasted-image-1.png]</i> and <i>[Image: pasted-image-9.png]</i></p>', { pictureSrc });
+    const thumb = editor.view.dom.querySelector('img.tp-editor-thumb');
+    expect(thumb.getAttribute('src')).toBe('blob:restored-1');
+    expect(thumb.getAttribute('data-tp-img')).toBe('pasted-image-1.png');
+    const result = out();
+    expect(result).toContain('<i>[Image: pasted-image-1.png]</i>');
+    expect(result).toContain('[Image: pasted-image-9.png]');
+    expect(result).not.toContain('blob:');
+  });
+
   test('headings only exist where the host asks for them (Knowledge articles)', async () => {
     const withH = await load('<h2>Fix</h2><p>Steps</p>', { headings: true });
     expect(sanitizeRichHtml(classicShape(withH.editor.getHTML()), { headings: true })).toContain('<h2>Fix</h2>');

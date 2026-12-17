@@ -224,4 +224,22 @@ describe('newHireFields (the User Creation child lists them)', () => {
   test('never carries a password', () => {
     expect(JSON.stringify(newHireFields('Position: Engineer\nPassword: Hunter2!\nLocation: Calgary'))).not.toMatch(/Hunter2/);
   });
+
+  // QA 12-16 #2: HR may add the AD name to BambooHR's new-hire alert.
+  test.each([
+    ['AD Name', 'Position: Analyst AD Name: DQuill Location: Calgary View Employee Record'],
+    ['AD Username', 'Position: Analyst AD Username: DQuill Location: Calgary'],
+    ['Active Directory Name', 'Position: Analyst Active Directory Name: DQuill Location: Calgary'],
+    ['AD User Name, last', 'Position: Analyst Location: Calgary AD User Name: DQuill View Employee Record'],
+  ])('an explicit AD name (%s) is read as "AD Name" and stops the field before it', (_label, body) => {
+    const f = Object.fromEntries(newHireFields(body).map((x) => [x.label, x.value]));
+    expect(f['AD Name']).toBe('DQuill');
+    expect(f.Position).toBe('Analyst');
+    expect(f.Location).toBe('Calgary');
+  });
+
+  test('no AD field, no AD name; a word ending in "ad" is not one', () => {
+    expect(newHireFields('Position: Lead Name: Analyst Location: Calgary').some((x) => x.label === 'AD Name')).toBe(false);
+    expect(newHireFields('Position: Analyst Location: Calgary').some((x) => x.label === 'AD Name')).toBe(false);
+  });
 });

@@ -373,5 +373,29 @@ describe('pasting HTML that carries embedded pictures', () => {
     expect(html).toContain('data:image/png;base64,');
     expect(html).not.toContain('TPIMG');
   });
+
+  // QA 12-14 #1: a restored draft's pasted picture shows in place again, and still
+  // goes out as the marker.
+  test('a value with "[Image: name]" shows the picture the host still has; unknown names stay text', () => {
+    const onChange = vi.fn();
+    const pictureSrc = (name) => (name === 'pasted-image-1.png' ? 'blob:restored-1' : null);
+    render(
+      <RichTextEditor
+        value="<p>Before <i>[Image: pasted-image-1.png]</i> and <i>[Image: pasted-image-9.png]</i></p>"
+        onChange={onChange}
+        ariaLabel="Reply body"
+        pictureSrc={pictureSrc}
+      />,
+    );
+    const editor = screen.getByLabelText('Reply body');
+    const thumb = editor.querySelector('img.tp-editor-thumb');
+    expect(thumb.getAttribute('src')).toBe('blob:restored-1');
+    expect(thumb.getAttribute('data-tp-img')).toBe('pasted-image-1.png');
+    expect(editor.textContent).toContain('[Image: pasted-image-9.png]');
+    fireEvent.blur(editor);
+    const emitted = onChange.mock.calls.at(-1)[0];
+    expect(emitted.html).toContain('<i>[Image: pasted-image-1.png]</i>');
+    expect(emitted.html).not.toContain('blob:');
+  });
 });
 

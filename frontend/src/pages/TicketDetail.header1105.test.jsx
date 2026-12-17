@@ -44,7 +44,8 @@ const BASE = {
 const META = {
   nativeTicketingEnabled: true, technicians: [], categoryTree: [], categoryGroupLinks: [], groups: [], tags: [],
   approvalCategories: [], statuses: [],
-  actor: { kind: 'admin', email: 'qa@example.com', workspaceRole: 'admin', technicianId: null },
+  // The viewer's own zone (QA 12-14 #2) is pinned, so the machine's zone never matters here.
+  actor: { kind: 'admin', email: 'qa@example.com', workspaceRole: 'admin', technicianId: null, timeZone: 'America/Vancouver' },
 };
 
 const pending = () => new Promise(() => {});
@@ -182,6 +183,18 @@ describe('QA 11-05 #7: the creation date leads, the number is quieter', () => {
     expect(last).toHaveTextContent(formatPacificWhen('2026-10-22T20:05:00Z'));
     expect(screen.getByTestId('ticket-dates').textContent).not.toMatch(/Oct 22.*·.*Oct 22/);
     expect(last.textContent).not.toContain('·');
+  });
+
+  // QA 12-14 #2: an agent in Edmonton read Vancouver times.
+  test('a viewer in another zone reads the times in theirs, with the workspace time in the tooltip', async () => {
+    apiOverrides.meta = vi.fn(() => Promise.resolve({ data: { ...META, actor: { ...META.actor, timeZone: 'America/Edmonton' } } }));
+    await renderAt(FROM);
+    const created = screen.getByTestId('ticket-created');
+    await waitFor(() => expect(created.textContent).toMatch(/^Tue 20 Oct(?: 2026)?, 10:14 AM MT$/));
+    expect(created.getAttribute('title')).toMatch(/^Tue 20 Oct(?: 2026)?, 9:14 AM PT in Vancouver$/);
+    const last = screen.getByTestId('ticket-last-activity');
+    expect(last.textContent).toMatch(/^Thu 22 Oct(?: 2026)?, 2:05 PM MT$/);
+    expect(last.getAttribute('title')).toMatch(/1:05 PM PT in Vancouver$/);
   });
 
   test('a recent last activity reads as relative time only', async () => {

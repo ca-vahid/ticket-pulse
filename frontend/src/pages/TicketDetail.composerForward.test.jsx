@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
 // QA 11-16: Forward carries files (#2) and the note's links (#1b); the
@@ -108,12 +108,13 @@ vi.mock('../components/tickets/CcChips', () => ({
 }));
 // The editor stand-in: what is typed is the HTML (so a link can be typed), and
 // it hands its paste hook to the test.
-const editor = { onImagePaste: null };
+const editor = { onImagePaste: null, pictureSrc: null };
 vi.mock('../components/tickets/RichTextEditor', async () => {
   const { forwardRef, useImperativeHandle } = await import('react');
   return {
-    default: forwardRef(({ ariaLabel, onChange, onImagePaste }, ref) => {
+    default: forwardRef(({ ariaLabel, onChange, onImagePaste, pictureSrc }, ref) => {
       editor.onImagePaste = onImagePaste;
+      editor.pictureSrc = pictureSrc;
       useImperativeHandle(ref, () => ({ focus: () => {}, insertHtml: () => {}, insertText: () => {} }));
       return (
         <textarea
@@ -191,9 +192,16 @@ describe('Ticket composer — Forward and files (QA 11-16)', () => {
     dropFiles(Array.from({ length: 19 }, (_, i) => png(`shot-${i + 1}.png`)));
     await waitFor(() => expect(screen.getAllByTestId('staged-file')).toHaveLength(19));
     // Two screenshots in one paste: the first fits, the second does not.
-    expect(editor.onImagePaste(new Blob(['a'], { type: 'image/png' }))).toBe('pasted-image-1.png');
-    expect(editor.onImagePaste(new Blob(['b'], { type: 'image/png' }))).toBeNull();
-    await waitFor(() => expect(screen.getAllByTestId('staged-file')).toHaveLength(20));
+    let first;
+    let second;
+    act(() => {
+      first = editor.onImagePaste(new Blob(['a'], { type: 'image/png' }));
+      second = editor.onImagePaste(new Blob(['b'], { type: 'image/png' }));
+    });
+    expect(first).toBe('pasted-image-1.png');
+    expect(second).toBeNull();
+    // QA 12-14 #1: the pasted one is an inline picture, not a chip.
+    expect(screen.getAllByTestId('staged-file')).toHaveLength(19);
   });
 
   test('a file the server could not store is named in a red notice', async () => {
@@ -208,5 +216,71 @@ describe('Ticket composer — Forward and files (QA 11-16)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add note' }));
     await waitFor(() => expect(apiOverrides.note).toHaveBeenCalledTimes(1));
     expect(await screen.findByText(/Note added\. One file was not stored: pasted-image-6\.png\./)).toBeInTheDocument();
+  });
+});
+
+// QA 12-14 #1: a pasted screenshot became an attachment that stayed even after
+// the picture was deleted from the message.
+describe('Ticket composer — pasted pictures are inline only (QA 12-14 #1)', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    for (const fn of [apiOverrides.reply, apiOverrides.note, apiOverrides.forward]) fn.mockClear();
+  });
+  afterEach(cleanup);
+
+  const paste = () => {
+    let name;
+    act(() => { name = editor.onImagePaste(new Blob(['shot'], { type: 'image/png' })); });
+    return name;
+  };
+  const write = (label, value) => fireEvent.change(screen.getByRole('textbox', { name: label }), { target: { value } });
+
+  test('no chip; the picture goes with the note while it is in the text', async () => {
+    renderPage();
+    await ready();
+    expect(paste()).toBe('pasted-image-1.png');
+    write('Internal note body', 'See the error: <i>[Image: pasted-image-1.png]</i>');
+    expect(screen.queryByTestId('staged-file')).not.toBeInTheDocument();
+    expect(screen.queryByRole('list', { name: 'Files to attach' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Add note' }));
+    await waitFor(() => expect(apiOverrides.note).toHaveBeenCalledTimes(1));
+    expect(apiOverrides.note.mock.calls[0][1].files.map((f) => f.name)).toEqual(['pasted-image-1.png']);
+  });
+
+  test('a picture taken out of the text is not sent; attached files still are', async () => {
+    renderPage();
+    await ready();
+    fireEvent.click(screen.getByRole('button', { name: /reply\s?to requester/i }));
+    paste();
+    paste();
+    write('Reply body', 'Only the second one matters <i>[Image: pasted-image-2.png]</i>');
+    dropFiles([png('event-log.png')]);
+    await screen.findByText('event-log.png');
+    fireEvent.click(screen.getByRole('button', { name: 'Send reply' }));
+    await waitFor(() => expect(apiOverrides.reply).toHaveBeenCalledTimes(1));
+    expect(apiOverrides.reply.mock.calls[0][1].files.map((f) => f.name)).toEqual(['event-log.png', 'pasted-image-2.png']);
+  });
+
+  test('a stashed draft keeps its pasted pictures: they come back and are sent', async () => {
+    renderPage();
+    await ready();
+    paste();
+    write('Internal note body', 'Draft with a shot <i>[Image: pasted-image-1.png]</i>');
+    await waitFor(() => expect(localStorage.getItem('tp_ticket_draft_pictures_501')).toContain('pasted-image-1.png'), { timeout: 3000 });
+    cleanup();
+
+    renderPage();
+    await ready();
+    // The editor can show the restored picture in place.
+    expect(typeof editor.pictureSrc).toBe('function');
+    // The next paste does not reuse the restored picture's name.
+    expect(paste()).toBe('pasted-image-2.png');
+    fireEvent.click(screen.getByRole('button', { name: 'Add note' }));
+    await waitFor(() => expect(apiOverrides.note).toHaveBeenCalledTimes(1));
+    const files = apiOverrides.note.mock.calls[0][1].files;
+    expect(files.map((f) => f.name)).toEqual(['pasted-image-1.png']);
+    expect(files[0].type).toBe('image/png');
+    // Sent: the kept pictures are gone with the draft.
+    await waitFor(() => expect(localStorage.getItem('tp_ticket_draft_pictures_501')).toBeNull());
   });
 });

@@ -357,8 +357,9 @@ async function fitted(budget, buffer, displayWidth, cacheKey) {
 /**
  * `html` with each "[Image: name]" it can afford replaced by the picture. `own` is the reply's
  * own files ({ attachment, buffer }): those are already going out as attachments, so they are
- * marked inline (budget.reused) instead of being sent twice — unless they had to be resized,
- * when the smaller copy goes inline and the file stays an attachment. `sizes` is the message's
+ * marked inline (budget.reused) instead of being sent twice — or, when they had to be resized,
+ * the smaller copy goes inline and the file is not attached as well (ownFilePart, QA 12-14 #1).
+ * `sizes` is the message's
  * raw_payload.inlineSizes ({ "<name>": { w, h } }); an object, even empty, means the entry was
  * recorded and no size is guessed.
  */
@@ -459,12 +460,27 @@ export async function faceFor(budget, email) {
   }
 }
 
+/**
+ * How one of the reply's own files goes out (QA 12-14 #1). A file the body shows in place
+ * travels inside the message only: as itself ({ contentId }) or, when it had to be made
+ * smaller, as the smaller copy already in budget.inline ({ skip: true }: not attached a second
+ * time; the requester's mail listed every pasted screenshot as an attachment below the picture).
+ * Any other file is an ordinary attachment ({}).
+ */
+export function ownFilePart(budget, attachmentId) {
+  if (!budget || attachmentId === null || attachmentId === undefined) return {};
+  const contentId = budget.reused.get(attachmentId);
+  if (contentId) return { contentId };
+  if (budget.inline.some((a) => a.ownId === attachmentId)) return { skip: true };
+  return {};
+}
+
 /** The attachments to send for the pictures and photos the budget took (the reply's own files excluded). */
 export function inlineAttachments(budget) {
   return (budget?.inline || []).map(({ name, contentType, contentBytes, contentId }) => ({ name, contentType, contentBytes, contentId }));
 }
 
 export default {
-  createInlineBudget, pickPicture, inlinePictures, faceFor, inlineAttachments, pictureTag, signatureCap, inSignatureBlock,
+  createInlineBudget, pickPicture, inlinePictures, faceFor, inlineAttachments, ownFilePart, pictureTag, signatureCap, inSignatureBlock,
   shrinkPicture, loadSharp, notIncludedHtml, plainTextPictures,
 };

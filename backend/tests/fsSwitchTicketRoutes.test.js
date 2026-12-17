@@ -87,6 +87,19 @@ describe('meta flag', () => {
     expect(getMode).toHaveBeenCalledWith(5);
   });
 
+  // QA 12-14 #2: the ticket header shows times in the viewer's own zone.
+  test('the actor carries the viewer\'s technician time zone; null without a technician', async () => {
+    prismaMock.technician.findFirst.mockImplementation(async ({ where, select }) => {
+      expect(select).toEqual(expect.objectContaining({ timezone: true }));
+      return String(where.email?.equals || '').toLowerCase() === 'agent@example.com' ? { id: 12, name: 'Agent', timezone: 'America/Edmonton' } : null;
+    });
+    const mine = await request(buildApp(agent)).get('/api/tickets/meta');
+    expect(mine.status).toBe(200);
+    expect(mine.body.data.actor).toMatchObject({ email: 'agent@example.com', technicianId: 12, timeZone: 'America/Edmonton' });
+    const noTech = await request(buildApp(admin)).get('/api/tickets/meta');
+    expect(noTech.body.data.actor).toMatchObject({ email: 'root@example.com', technicianId: null, timeZone: null });
+  });
+
   test('a mode read error reads as connected (today\'s behaviour)', async () => {
     getMode.mockRejectedValue(new Error('db'));
     const res = await request(buildApp(admin)).get('/api/tickets/meta');

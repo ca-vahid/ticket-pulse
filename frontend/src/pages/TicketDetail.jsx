@@ -13,6 +13,9 @@ import EmojiPicker from '../components/tickets/composer/EmojiPicker';
 import useComposerAssist from '../components/tickets/composer/ComposerAssist';
 import { forgetPhrases, ownPhrases, phrasesFor, rememberSentText } from '../utils/composerPhrases';
 import { MAX_COMPOSER_FILES, droppedFilesMessage, failedFilesMessage, mergeComposerFiles } from '../utils/composerFiles';
+import {
+  forgetPastedPictures, highestPasteNumber, pastedInBody, restorePastedPictures, stashPastedPictures,
+} from '../utils/pastedPictures';
 // The new editor (early access) loads only for the people who switch it on.
 const TiptapEditor = lazy(() => import('../components/tickets/composer/TiptapEditor'));
 import QuoteSelection from '../components/tickets/composer/QuoteSelection';
@@ -131,7 +134,7 @@ import { baseStatusOf, fsBornStatusNames, isTerminalStatus, statusDefsFromMeta, 
 import { looksLikeRealHtml } from '../utils/htmlContent';
 import { readTicketList } from '../utils/lastTicketList';
 import { cityOf, departmentOf, ticketRequesterPlace, useDepartmentMap } from '../utils/requesterDepartment';
-import { agoWords, formatPacificFull, formatPacificWhen, whenOnce } from '../utils/ticketDates';
+import { PACIFIC, agoWords, viewerTimeZone, viewerWhen, viewerWhenOnce } from '../utils/ticketDates';
 
 // Canonical 4 — FS-born tickets keep this vocabulary (FreshService owns their
 // fields; custom labels can't write back until 8c). TP-born tickets use the
@@ -1350,6 +1353,7 @@ export default function TicketDetail() {
     ticketsAPI.reply(held.ticketId, held.request)
       .then(() => {
         try { localStorage.removeItem(held.draftKey); } catch { /* no-op */ }
+        forgetPastedPictures(held.ticketId);
         forgetServerDraft(held.ticketId);
         if (held.thenStatus) ticketsAPI.setStatus(held.ticketId, held.thenStatus).catch(() => {});
         say('emerald', `Your reply on ${held.displayRef} was sent when you left the ticket`);
@@ -1367,6 +1371,39 @@ export default function TicketDetail() {
   const [composerText, setComposerText] = useState(''); // plain-text mirror for guards/sending
   const [composerCc, setComposerCc] = useState([]);
   const [composerFiles, setComposerFiles] = useState([]);
+  // Pictures pasted into the text (QA 12-14 #1): inline only — no chip, and
+  // sent with the message only while their "[Image: name]" is still in it.
+  // Kept in a ref (a paste of several pictures sees the ones before it) with a
+  // preview URL each, which the editor uses to show a restored draft's pictures.
+  const composerPastedRef = useRef([]);
+  const pastedUrlsRef = useRef(new Map());
+  const [composerPasted, setComposerPastedState] = useState([]);
+  const setComposerPasted = useCallback((files) => {
+    const list = Array.isArray(files) ? files : [];
+    const keep = new Set(list.map((f) => f.name.toLowerCase()));
+    for (const [name, url] of pastedUrlsRef.current) {
+      if (!keep.has(name)) { try { URL.revokeObjectURL(url); } catch { /* nothing to release */ } pastedUrlsRef.current.delete(name); }
+    }
+    composerPastedRef.current = list;
+    setComposerPastedState(list);
+  }, []);
+  const pastedPictureSrc = useCallback((name) => {
+    const key = String(name || '').trim().toLowerCase();
+    if (pastedUrlsRef.current.has(key)) return pastedUrlsRef.current.get(key);
+    const file = composerPastedRef.current.find((f) => f.name.toLowerCase() === key);
+    if (!file) return null;
+    try {
+      const url = URL.createObjectURL(file);
+      pastedUrlsRef.current.set(key, url);
+      return url;
+    } catch {
+      return null;
+    }
+  }, []);
+  useEffect(() => () => {
+    for (const url of pastedUrlsRef.current.values()) { try { URL.revokeObjectURL(url); } catch { /* nothing to release */ } }
+    pastedUrlsRef.current.clear();
+  }, []);
   // @mentions picked in a note (29 Oct 2026): sent only if the name is still in the text.
   const [composerMentions, setComposerMentions] = useState([]);
   // "You were mentioned": kept from the first load, until dismissed.
@@ -1445,6 +1482,7 @@ export default function TicketDetail() {
     setComposerText('');
     setComposerCc([]);
     setComposerFiles([]);
+    setComposerPasted([]);
     setHeldDraftNotice(false);
     setReplyTarget(null);
     setForwardPick(null);
@@ -1454,6 +1492,10 @@ export default function TicketDetail() {
       if (raw) {
         const draft = JSON.parse(raw);
         if (draft.body) {
+          // Its pasted pictures first, so the editor can show them in place (QA 12-14 #1).
+          const pictures = pastedInBody(restorePastedPictures(ticketId), draft.body, '');
+          setComposerPasted(pictures);
+          pasteCountRef.current = Math.max(pasteCountRef.current, highestPasteNumber(pictures));
           restored = draft.body;
           setComposerBody(draft.body);
           setComposerText(htmlToText(draft.body));
@@ -1504,8 +1546,10 @@ export default function TicketDetail() {
     onDrop: () => {
       setComposerBody('');
       setComposerText('');
+      setComposerPasted([]);
       setHeldDraftNotice(false);
       try { localStorage.removeItem(draftKey); } catch { /* no-op */ }
+      forgetPastedPictures(ticketId);
     },
   });
 
@@ -1535,13 +1579,16 @@ export default function TicketDetail() {
             ...(composerMode === 'reply' && replyTarget ? { replyTo: replyTarget } : {}),
             ...(pendingSend ? { held: true } : {}),
           }));
+          // The pictures still in the text go with the draft (QA 12-14 #1).
+          stashPastedPictures(ticketId, pastedInBody(composerPastedRef.current, composerBody, composerText));
         } else {
           localStorage.removeItem(draftKey);
+          forgetPastedPictures(ticketId);
         }
       } catch { /* storage full/unavailable */ }
     }, 400);
     return () => clearTimeout(timer);
-  }, [composerBody, composerText, composerCc, composerMode, draftKey, pendingSend, replyTarget]);
+  }, [composerBody, composerText, composerCc, composerMode, draftKey, pendingSend, replyTarget, composerPasted, ticketId]);
 
   // Tab-close guard while a draft is in flight (SPA navigation is already safe:
   // the stash restores the draft when the user comes back to this ticket).
@@ -1693,7 +1740,9 @@ export default function TicketDetail() {
   const composerFilesRef = useRef(composerFiles);
   useEffect(() => { composerFilesRef.current = composerFiles; }, [composerFiles]);
   const addComposerFiles = (fileList) => {
-    const { merged, dropped } = mergeComposerFiles(composerFilesRef.current, [...(fileList || [])]);
+    // Pasted pictures still in the text share the per-message cap (QA 12-14 #1).
+    const pictures = pastedInBody(composerPastedRef.current, composerBody, composerText).length;
+    const { merged, dropped } = mergeComposerFiles(composerFilesRef.current, [...(fileList || [])], Math.max(0, MAX_COMPOSER_FILES - pictures));
     composerFilesRef.current = merged;
     setComposerFiles(merged);
     if (dropped.length) showToast('red', droppedFilesMessage(dropped), { duration: 6000 });
@@ -3179,6 +3228,13 @@ export default function TicketDetail() {
     setEditOpen(false);
   };
 
+  // What goes with the message: the files the agent attached, and the pasted
+  // pictures still in the text (one taken out again is not sent — QA 12-14 #1).
+  const composerSendFiles = () => [...composerFiles, ...pastedInBody(composerPastedRef.current, composerBody, composerText)];
+  const clearComposerPictures = () => {
+    setComposerPasted([]);
+    forgetPastedPictures(ticketId);
+  };
   // `opts.thenStatus`: after a successful send, set this status too (the
   // split button and Ctrl+Shift+Enter). Called with a click event otherwise.
   const sendComposer = async (opts) => {
@@ -3218,11 +3274,12 @@ export default function TicketDetail() {
         // staged files go with the forward (they were Reply/Note only).
         // QA 11-24 #5: the ticket's own files that are ticked go too.
         const includeAttachmentIds = forwardAttachmentIds(forwardSelection, ticketAttachments);
+        const forwardFiles = composerSendFiles();
         const res = await ticketsAPI.forward(ticketId, {
           to: forwardTo,
           note: body,
           ...(isRichContent(composerBody) ? { noteHtml: composerBody } : {}),
-          ...(composerFiles.length ? { files: composerFiles } : {}),
+          ...(forwardFiles.length ? { files: forwardFiles } : {}),
           ...(includeAttachmentIds.length ? { includeAttachmentIds } : {}),
           // Only when the agent ticked a file under "From internal notes".
           ...(includesInternal(includeAttachmentIds, forwardGroups.internal) ? { includePrivateAttachments: true } : {}),
@@ -3233,6 +3290,7 @@ export default function TicketDetail() {
         setForwardTo([]);
         setForwardPick(null);
         setComposerFiles([]);
+        clearComposerPictures();
         setComposerExpanded(false);
         try { localStorage.removeItem(draftKey); } catch { /* no-op */ }
         await fetchTicket({ silent: true });
@@ -3255,7 +3313,7 @@ export default function TicketDetail() {
       const payload = {
         bodyText: body,
         ...(isRichContent(composerBody) ? { bodyHtml: composerBody } : {}),
-        files: composerFiles,
+        files: composerSendFiles(),
         idempotencyKey: idemKeyRef.current,
       };
       if (composerMode === 'reply' && replyTarget) {
@@ -3317,6 +3375,7 @@ export default function TicketDetail() {
       setComposerText('');
       setComposerCc([]);
       setComposerFiles([]);
+      clearComposerPictures();
       setComposerSubject('');
       setSubjectOpen(false);
       setComposerExpanded(false);
@@ -3362,7 +3421,7 @@ export default function TicketDetail() {
       request: {
         bodyText: text,
         ...(isRichContent(composerBody) ? { bodyHtml: composerBody } : {}),
-        files: composerFiles,
+        files: composerSendFiles(),
         idempotencyKey: idemKeyRef.current,
         cc: composerCc,
         ...(replyTarget
@@ -3381,6 +3440,19 @@ export default function TicketDetail() {
   const secondaryActionClass = 'tp-focus-ring inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 text-xs font-medium text-muted-foreground hover:border-blue-300 dark:hover:border-blue-500/40 hover:text-blue-700 dark:hover:text-blue-200';
   const moreItemClass = 'tp-focus-ring flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-foreground/85 hover:bg-blue-50 dark:hover:bg-blue-500/15 hover:text-blue-700 dark:hover:text-blue-200';
   const pipelineRuns = ticket?.pipelineRuns || [];
+  // Header dates in the viewer's own zone (QA 12-14 #2): their technician time
+  // zone, else the browser's; the workspace's reading in the tooltip when the
+  // two differ. Everything else on the page still reads the workspace zone.
+  // Until the page's meta (who is looking) has loaded, the workspace zone: no
+  // flash of the browser's zone first.
+  const workspaceZone = currentWorkspace?.defaultTimezone || PACIFIC;
+  const headerZones = {
+    viewerZone: meta ? viewerTimeZone(meta.actor?.timeZone) : workspaceZone,
+    workspaceZone,
+  };
+  const headerCreated = viewerWhen(ticket?.createdAt, headerZones);
+  const headerResolved = viewerWhenOnce(ticket?.resolvedAt, headerZones);
+  const headerLastActivity = viewerWhenOnce(ticket?.lastActivityAt, headerZones);
   // "Assign to me" (Dec 2026, was the header's "Pick up this ticket"): an
   // UNASSIGNED ticket that is still open and not handed over to another team.
   // One rule for every pick-up surface (utils/assignToMe).
@@ -3680,8 +3752,8 @@ export default function TicketDetail() {
                           <p className="text-xs leading-relaxed text-muted-foreground" data-testid="ticket-dates">
                             <span className="whitespace-nowrap">
                             Created{' '}
-                              <time dateTime={ticket.createdAt} title={formatPacificFull(ticket.createdAt)} className="text-foreground/80" data-testid="ticket-created">
-                                {formatPacificWhen(ticket.createdAt)}
+                              <time dateTime={ticket.createdAt} title={headerCreated.title} className="text-foreground/80" data-testid="ticket-created">
+                                {headerCreated.text}
                               </time>
                               {' · '}{agoWords(ticket.createdAt)}
                             </span>
@@ -3691,7 +3763,7 @@ export default function TicketDetail() {
                                 {' · '}
                                 <span className="whitespace-nowrap">
                                 resolved{' '}
-                                  <time dateTime={ticket.resolvedAt} title={formatPacificFull(ticket.resolvedAt)}>{whenOnce(ticket.resolvedAt)}</time>
+                                  <time dateTime={ticket.resolvedAt} title={headerResolved.title} data-testid="ticket-resolved">{headerResolved.text}</time>
                                 </span>
                               </>
                             ) : null}
@@ -3700,7 +3772,7 @@ export default function TicketDetail() {
                                 {' · '}
                                 <span className="whitespace-nowrap">
                                 last activity{' '}
-                                  <time dateTime={ticket.lastActivityAt} title={formatPacificFull(ticket.lastActivityAt)} data-testid="ticket-last-activity">{whenOnce(ticket.lastActivityAt)}</time>
+                                  <time dateTime={ticket.lastActivityAt} title={headerLastActivity.title} data-testid="ticket-last-activity">{headerLastActivity.text}</time>
                                 </span>
                               </>
                             ) : null}
@@ -5313,11 +5385,22 @@ export default function TicketDetail() {
                               const ext = ((file.type || 'image/png').split('/')[1] || 'png').replace('jpeg', 'jpg');
                               const name = `pasted-image-${pasteCountRef.current + 1}.${ext}`;
                               // A picture the message cannot carry gets no "[Image: …]" in the text
-                              // (QA 11-16 #3: those became chips that opened nothing).
-                              if (addComposerFiles([new File([file], name, { type: file.type || 'image/png' })]).length) return null;
+                              // (QA 11-16 #3). Pasted pictures and attached files share the cap.
+                              // A picture counts while it is in the text, or was pasted a moment ago
+                              // (several in one paste reach the text together); one taken out does not.
+                              const pasted = composerPastedRef.current;
+                              const inText = new Set(pastedInBody(pasted, composerBody, composerText));
+                              const counted = pasted.filter((f) => inText.has(f) || Date.now() - (f.lastModified || 0) < 2000).length;
+                              if (composerFilesRef.current.length + counted + 1 > MAX_COMPOSER_FILES) {
+                                showToast('red', droppedFilesMessage([{ name: 'The pasted picture' }]), { duration: 6000 });
+                                return null;
+                              }
+                              // QA 12-14 #1: an inline picture only — no chip under the editor.
+                              setComposerPasted([...pasted, new File([file], name, { type: file.type || 'image/png' })]);
                               pasteCountRef.current += 1;
                               return name;
                             }}
+                            pictureSrc={pastedPictureSrc}
                             // Phase D: read-only signature — the server appends it
                             // to the outbound email; never seeded into the editable
                             // HTML (draft/double-append safety). QA 10-09 #4: shown

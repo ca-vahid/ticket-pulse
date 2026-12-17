@@ -5,6 +5,7 @@ import businessCalendarService from './businessCalendarService.js';
 import assigneeAwayService from './assigneeAwayService.js';
 import { ConflictError, NotFoundError, ValidationError } from '../utils/errors.js';
 import { ticketDisplayRef } from '../utils/ticketOrigin.js';
+import { decodeEntities, htmlToPlainText } from '../utils/htmlText.js';
 import {
   DETECTION_RULES, HR_SENDERS, NOTICE_EFFECT, classifyHrNotice, localDate, newHireFields, normalizePersonName, stripSecrets,
 } from '../utils/hrNoticeClassifier.js';
@@ -394,16 +395,80 @@ const catPair = (v) => ({
 });
 const hasOwn = (o, k) => Boolean(o) && Object.prototype.hasOwnProperty.call(o, k);
 
+/**
+ * A notice as plain text: its stored text (entities decoded once, as on any
+ * display since 4.4.79), else its HTML read the way a mail client reads it.
+ * One shared converter (utils/htmlText.js) instead of the &nbsp; / &amp; only
+ * replacements this file had, which left &quot; and the rest as codes.
+ */
+function noticeText(ticket) {
+  if (ticket?.descriptionText) return decodeEntities(String(ticket.descriptionText));
+  return htmlToPlainText(String(ticket?.description || ''));
+}
+
 function plainBody(ticket) {
-  const raw = ticket?.descriptionText
-    || String(ticket?.description || '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li|tr)>/gi, '\n').replace(/<[^>]+>/g, ' ');
-  return stripSecrets(String(raw || '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')).replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, MAX_BODY_CHARS);
+  return stripSecrets(noticeText(ticket)).replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, MAX_BODY_CHARS);
 }
 
 /** label → value of a new-hire notice's fields (Start Date, Employee Status, Location, …). */
 function noticeFieldMap(ticket) {
-  const raw = ticket?.descriptionText || String(ticket?.description || '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li|tr|td)>/gi, '\n').replace(/<[^>]+>/g, ' ');
-  return new Map(newHireFields(String(raw).replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')).map((f) => [f.label, f.value]));
+  return new Map(newHireFields(noticeText(ticket)).map((f) => [f.label, f.value]));
+}
+
+const SAFE_LINKS_HOST = /(^|\.)safelinks\.protection\.outlook\.com$/i;
+
+/**
+ * QA 12-16 #1: the BambooHR record a new-hire notice links to ("View Employee
+ * Record"), or null. The notice's HTML carries it Safe Links-wrapped
+ * (…safelinks.protection.outlook.com/?url=<the BambooHR link>&data=…); the
+ * wrapper is taken off, and only an https link on a *.bamboohr.com host is
+ * kept, so a forwarded or edited notice cannot put another site's link on the
+ * account ticket. The first such "employee record" link wins.
+ */
+export function employeeRecordUrl(html) {
+  const source = String(html || '');
+  if (!/employee\s+record/i.test(source)) return null;
+  const anchor = /<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi;
+  for (const m of source.matchAll(anchor)) {
+    if (!/employee\s+record/i.test(htmlToPlainText(m[2]))) continue;
+    const href = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(m[1]);
+    const raw = href ? decodeEntities(href[1] ?? href[2] ?? href[3] ?? '').trim() : '';
+    let url;
+    try { url = new URL(raw); } catch { continue; }
+    if (SAFE_LINKS_HOST.test(url.hostname) && url.searchParams.get('url')) {
+      try { url = new URL(url.searchParams.get('url')); } catch { continue; }
+    }
+    if (url.protocol !== 'https:' || !/\.bamboohr\.com$/i.test(url.hostname) || url.username || url.password) continue;
+    return url.toString();
+  }
+  return null;
+}
+
+/**
+ * QA 12-16 #2: the Active Directory name BGC would give a new hire — first
+ * initial and every last name, letters only, accents off, each part capitalised
+ * ("Mira Santos Oliveira" → "MSantosOliveira", "Zoë O'Brien-Hale" → "ZOBrienHale").
+ * A suggestion only (the rule matches most, not all, staff names); null when
+ * the name has no first and last part.
+ */
+export function expectedAdName(name) {
+  const parts = String(name || '')
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .split(/\s+/)
+    .map((p) => p.replace(/[^A-Za-z'-]/g, ''))
+    .filter((p) => /[A-Za-z]/.test(p));
+  if (parts.length < 2) return null;
+  // "McDonald" keeps its inner capital; "SMITH" and "smith" both read "Smith".
+  const cap = (s) => {
+    const rest = s.slice(1);
+    return s.charAt(0).toUpperCase() + (rest === rest.toUpperCase() || rest === rest.toLowerCase() ? rest.toLowerCase() : rest);
+  };
+  const first = parts[0].replace(/[^A-Za-z]/g, '').charAt(0).toUpperCase();
+  const last = parts.slice(1)
+    .map((p) => p.split(/[-']/).filter(Boolean).map(cap).join(''))
+    .join('');
+  return first && last ? `${first}${last}` : null;
 }
 
 /** The fields whose change in a re-sent notice is a correction (the start date is compared as a date). */
@@ -424,12 +489,21 @@ export function childDescription({ key, title, familyKind, c = {}, effectiveDate
     ? `Phase II: please decommission the account of the following user — ${DECOMMISSION_STEP}.`
     : (CHILD_INTRO[key]?.[familyKind] || `${title} for the following ${familyKind === 'onboarding' ? 'new hire' : 'user'}.`);
   let facts;
+  // QA 12-16 #1: the notice's "View Employee Record" link (BambooHR), kept as a link.
+  const recordUrl = familyKind === 'onboarding' ? employeeRecordUrl(notice?.description) : null;
+  const recordLink = recordUrl ? `<a href="${esc(recordUrl)}" target="_blank" rel="noopener noreferrer">Open in BambooHR</a>` : '';
   if (familyKind === 'onboarding') {
-    const raw = notice?.descriptionText || String(notice?.description || '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li|tr|td)>/gi, '\n').replace(/<[^>]+>/g, ' ');
-    const fields = newHireFields(String(raw).replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&'));
+    const fields = newHireFields(noticeText(notice));
     const get = (label) => fields.find((f) => f.label === label)?.value || null;
+    // QA 12-16 #2: the AD name when the notice carries one (HR may add it to the
+    // BambooHR alert), else the name the BGC rule gives, marked as a suggestion.
+    const givenAd = get('AD Name');
+    const adName = givenAd && /[A-Za-z]{2,}/.test(givenAd) && !/^(?:n\/?a|none|tbd|tba|pending|-+)$/i.test(givenAd.trim()) ? givenAd : null;
+    const expected = adName ? null : expectedAdName(c.person);
     const rows = [
       ['Name', c.person],
+      adName ? ['AD name', adName] : null,
+      expected ? ['Expected AD name', expected, ' <em style="color:#64748b;">— BGC naming rule, confirm in BambooHR before creating the account</em>'] : null,
       ['Employee #', get('Employee #') || c.employeeId],
       ['Position', get('Position') || c.title],
       ['Employee status', get('Employee Status')],
@@ -438,8 +512,10 @@ export function childDescription({ key, title, familyKind, c = {}, effectiveDate
       ['Office', get('Location') || c.office],
       ['Reports to', get('Reports To') || c.manager],
       ['Start date', effectiveDate ? fmtDay(effectiveDate) : null],
-    ].filter(([, v]) => v);
-    facts = `<p>${rows.map(([k, v]) => `<strong>${esc(k)}:</strong> ${esc(v)}`).join('<br>')}</p>`;
+    ].filter((row) => row && row[1]);
+    const lines = rows.map(([k, v, tail = '']) => `<strong>${esc(k)}:</strong> ${esc(v)}${tail}`);
+    if (recordLink) lines.push(`<strong>Employee record:</strong> ${recordLink}`);
+    facts = `<p>${lines.join('<br>')}</p>`;
   } else {
     facts = `<p>${esc(c.person || '')}${c.office ? ` — ${esc(c.office)}` : ''}${effectiveDate ? ` — last day ${esc(fmtDay(effectiveDate))}` : ''}${afterTheFact ? ' (after the fact)' : ''}</p>`;
   }
@@ -450,8 +526,15 @@ export function childDescription({ key, title, familyKind, c = {}, effectiveDate
     facts,
     stepList,
     holdForHr ? `<p><strong>${esc(PHASE2_HOLD_TEXT)}</strong></p>` : '',
-    body ? `<p>From the HR notice ${esc(ticketDisplayRef(notice))}:</p><p>${esc(body).replace(/\n/g, '<br>')}</p>` : '',
+    body ? `<p>From the HR notice ${esc(ticketDisplayRef(notice))}:</p><p>${noticeCopyHtml(body, recordUrl)}</p>` : '',
   ].join('');
+}
+
+/** The notice's text as HTML; its first "View Employee Record" stays a link when the record's link is known. */
+function noticeCopyHtml(body, recordUrl) {
+  const html = esc(body).replace(/\n/g, '<br>');
+  if (!recordUrl) return html;
+  return html.replace(/View Employee Record/i, (text) => `<a href="${esc(recordUrl)}" target="_blank" rel="noopener noreferrer">${text}</a>`);
 }
 
 /** The combined task's step list, and the pattern that finds exactly the list as this service wrote it. */
