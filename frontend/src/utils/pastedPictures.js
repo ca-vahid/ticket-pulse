@@ -8,17 +8,21 @@
  * with the message only while that marker is still in the text, and the server
  * puts the picture back in place (inside the e-mail, cid:) from it.
  *
- * The draft stash (localStorage) keeps the pictures too, as data URLs under
- * their own key, so a draft restored on this ticket shows them again. Kept
- * small: past STASH_MAX_CHARS the rest are left out and come back as the
- * "[Image: name]" text only.
+ * The draft keeps its pictures (review round 1): as Blobs in IndexedDB, one
+ * record per ticket + name with the time it was kept, never in localStorage
+ * (data URLs there filled the browser's storage and then the text draft could
+ * not be saved on any ticket). All tickets together keep at most
+ * STASH_TOTAL_BYTES (oldest out first); a ticket's pictures go when its text
+ * draft is gone or after STASH_MAX_AGE_MS.
  */
 
-export const STASH_MAX_CHARS = 2.5 * 1024 * 1024;
+export const STASH_TOTAL_BYTES = 30 * 1024 * 1024;
+export const STASH_MAX_AGE_MS = 14 * 24 * 3600 * 1000;
 
-const MARKER_RE = /\[Image:(?:\s|&nbsp;|&#160;|\u00a0)*([^\]<]+?)\]/gi;
+// \s covers the no-break space as well.
+const MARKER_RE = /\[Image:(?:\s|&nbsp;|&#160;)*([^\]<]+?)\]/gi;
 
-const clean = (name) => String(name || '').replace(/&nbsp;|&#160;|\u00a0/gi, ' ').replace(/&amp;/gi, '&').trim().toLowerCase();
+const clean = (name) => String(name || '').replace(/&nbsp;|&#160;/gi, ' ').replace(/&amp;/gi, '&').replace(/\s+/g, ' ').trim().toLowerCase();
 
 /** The picture names the message still carries (lower case). */
 export function markerNames(...texts) {
@@ -40,12 +44,21 @@ export function pastedInBody(files, html, text) {
   return list.filter((f) => f && names.has(clean(f.name)));
 }
 
+/** The pictures the message names that are not held (a restored draft whose picture was lost). */
+export function missingPictures(files, html, text) {
+  const held = new Set((Array.isArray(files) ? files : []).map((f) => clean(f?.name)));
+  return [...markerNames(html, text)].filter((name) => !held.has(name));
+}
+
 const escapeAttr = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-/** The editor's preview of a pasted picture (both editors read it back to the marker). */
+/**
+ * The editor's preview of a pasted picture (both editors read it back to the
+ * marker). Focusable, so the picture tools reach it from the keyboard.
+ */
 export function thumbHtml(name, src) {
   const n = escapeAttr(name);
-  return `<img class="tp-editor-thumb" data-tp-img="${n}" alt="[Image: ${n}]" title="${n}" src="${escapeAttr(src)}">`;
+  return `<img class="tp-editor-thumb" data-tp-img="${n}" alt="[Image: ${n}]" title="${n}" tabindex="0" src="${escapeAttr(src)}">`;
 }
 
 /**
@@ -56,85 +69,192 @@ export function thumbHtml(name, src) {
 export function markersToThumbs(html, resolve) {
   const source = String(html || '');
   if (typeof resolve !== 'function' || !/\[Image:/i.test(source)) return source;
-  return source.replace(/<(i|em)>\s*(\[Image:(?:\s|&nbsp;|&#160;|\u00a0)*([^\]<]+?)\])\s*<\/\1>/gi, (whole, _tag, _marker, raw) => {
-    const name = String(raw).replace(/&nbsp;|&#160;|\u00a0/gi, ' ').replace(/&amp;/gi, '&').trim();
+  return source.replace(/<(i|em)>\s*(\[Image:(?:\s|&nbsp;|&#160;)*([^\]<]+?)\])\s*<\/\1>/gi, (whole, _tag, _marker, raw) => {
+    const name = String(raw).replace(/&nbsp;|&#160;/gi, ' ').replace(/&amp;/gi, '&').replace(/\s+/g, ' ').trim();
     let src = null;
     try { src = resolve(name); } catch { src = null; }
     return src ? thumbHtml(name, src) : whole;
   });
 }
 
-/** The highest N among "pasted-image-N.ext" names, so the next paste does not reuse one. */
-export function highestPasteNumber(files) {
+/** The highest N among "pasted-image-N.ext" names (files or plain names), so the next paste does not reuse one. */
+export function highestPasteNumber(items) {
   let max = 0;
-  for (const f of files || []) {
-    const m = /^pasted-image-(\d+)\./i.exec(String(f?.name || ''));
+  for (const item of items || []) {
+    const name = typeof item === 'string' ? item : item?.name;
+    const m = /^pasted-image-(\d+)\./i.exec(String(name || ''));
     if (m) max = Math.max(max, Number(m[1]));
   }
   return max;
 }
 
-// ── The draft stash ────────────────────────────────────────────────────────
-export const stashKey = (ticketId) => `tp_ticket_draft_pictures_${ticketId}`;
+/** What a set of kept pictures is: names, sizes and edit times (an annotation changes it). */
+export function picturesSignature(files) {
+  return (Array.isArray(files) ? files : [])
+    .map((f) => `${clean(f?.name)}:${f?.size ?? 0}:${f?.lastModified ?? 0}`)
+    .sort()
+    .join('|');
+}
 
-const dataUrls = new WeakMap();
+// ── The store ──────────────────────────────────────────────────────────────
+// A tiny promise interface over IndexedDB, swappable in tests (memoryBackend).
+const DB_NAME = 'tp-composer';
+const STORE = 'pastedPictures';
 
-function readAsDataUrl(file) {
-  if (dataUrls.has(file)) return Promise.resolve(dataUrls.get(file));
-  return new Promise((resolve) => {
-    try {
-      const reader = new FileReader();
-      reader.onload = () => { const url = typeof reader.result === 'string' ? reader.result : null; if (url) dataUrls.set(file, url); resolve(url); };
-      reader.onerror = () => resolve(null);
-      reader.readAsDataURL(file);
-    } catch {
-      resolve(null);
-    }
+function idbRequest(req) {
+  return new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('IndexedDB request failed'));
   });
 }
 
-/** Keep these pictures with the ticket's draft (replaces what was kept). Never throws. */
-export async function stashPastedPictures(ticketId, files) {
-  const list = Array.isArray(files) ? files.filter(Boolean) : [];
-  try {
-    if (!list.length) { localStorage.removeItem(stashKey(ticketId)); return; }
-    const kept = [];
-    let used = 0;
-    for (const file of list) {
-      const url = await readAsDataUrl(file);
-      if (!url || used + url.length > STASH_MAX_CHARS) continue;
-      used += url.length;
-      kept.push({ name: file.name, type: file.type || 'image/png', url });
+export function indexedDbBackend(factory) {
+  let opened = null;
+  const open = () => {
+    if (!opened) {
+      opened = new Promise((resolve, reject) => {
+        const req = factory.open(DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          if (!req.result.objectStoreNames.contains(STORE)) req.result.createObjectStore(STORE, { keyPath: 'key' });
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => { opened = null; reject(req.error || new Error('IndexedDB unavailable')); };
+        req.onblocked = () => { opened = null; reject(new Error('IndexedDB blocked')); };
+      });
     }
-    if (kept.length) localStorage.setItem(stashKey(ticketId), JSON.stringify(kept));
-    else localStorage.removeItem(stashKey(ticketId));
-  } catch { /* storage full or unavailable: the draft keeps its text */ }
+    return opened;
+  };
+  const store = async (mode) => (await open()).transaction(STORE, mode).objectStore(STORE);
+  return {
+    getAll: async () => idbRequest((await store('readonly')).getAll()),
+    put: async (record) => { await idbRequest((await store('readwrite')).put(record)); },
+    delete: async (key) => { await idbRequest((await store('readwrite')).delete(key)); },
+  };
 }
 
-function dataUrlToFile({ name, type, url }) {
-  const m = /^data:([^;,]+)?(;base64)?,(.*)$/s.exec(String(url || ''));
-  if (!m || !m[2]) return null;
-  const bin = atob(m[3]);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-  const file = new File([bytes], String(name || 'pasted-image.png'), { type: type || m[1] || 'image/png' });
-  dataUrls.set(file, url);
-  return file;
+/** In-memory store (tests; a browser without IndexedDB keeps nothing). `quotaBytes` makes puts past it fail. */
+export function memoryBackend({ quotaBytes = Infinity } = {}) {
+  const records = new Map();
+  const used = () => [...records.values()].reduce((n, r) => n + (r.size || 0), 0);
+  return {
+    records,
+    getAll: async () => [...records.values()],
+    put: async (record) => {
+      const before = records.get(record.key)?.size || 0;
+      if (used() - before + (record.size || 0) > quotaBytes) {
+        const err = new Error('The quota has been exceeded.');
+        err.name = 'QuotaExceededError';
+        throw err;
+      }
+      records.set(record.key, record);
+    },
+    delete: async (key) => { records.delete(key); },
+  };
+}
+
+let backend;
+/** Test seam: the store to use (null = none; undefined = IndexedDB when the browser has it). */
+export function _setPictureBackend(next) { backend = next; }
+function store() {
+  if (backend !== undefined) return backend;
+  try {
+    backend = typeof indexedDB !== 'undefined' && indexedDB ? indexedDbBackend(indexedDB) : null;
+  } catch {
+    backend = null;
+  }
+  return backend;
+}
+
+const recordKey = (ticketId, name) => `${ticketId}::${clean(name)}`;
+const byTicket = (ticketId) => (r) => String(r?.ticketId) === String(ticketId);
+
+/** Oldest first, until all the kept pictures fit in STASH_TOTAL_BYTES. */
+async function enforceCap(db, cap = STASH_TOTAL_BYTES) {
+  const all = (await db.getAll()) || [];
+  let total = all.reduce((n, r) => n + (r.size || 0), 0);
+  for (const r of [...all].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))) {
+    if (total <= cap) break;
+    await db.delete(r.key);
+    total -= r.size || 0;
+  }
+}
+
+/**
+ * Keep exactly these pictures with the ticket's draft (others of the ticket go).
+ * Never throws; true when everything was kept. A picture that does not fit
+ * (storage full) is left out, the others are still kept.
+ */
+export async function stashPastedPictures(ticketId, files, { now = Date.now(), cap = STASH_TOTAL_BYTES } = {}) {
+  const db = store();
+  if (!db) return false;
+  const list = (Array.isArray(files) ? files : []).filter(Boolean);
+  let ok = true;
+  try {
+    const mine = ((await db.getAll()) || []).filter(byTicket(ticketId));
+    const wanted = new Set(list.map((f) => recordKey(ticketId, f.name)));
+    for (const r of mine) if (!wanted.has(r.key)) await db.delete(r.key);
+    for (const file of list) {
+      const key = recordKey(ticketId, file.name);
+      const had = mine.find((r) => r.key === key);
+      if (had && had.size === file.size && had.lastModified === file.lastModified) continue;
+      try {
+        await db.put({
+          key, ticketId: String(ticketId), name: file.name, type: file.type || 'image/png',
+          size: file.size || 0, lastModified: file.lastModified || now, createdAt: now, blob: file,
+        });
+      } catch {
+        ok = false; // storage full: this picture stays out of the draft
+      }
+    }
+    await enforceCap(db, cap);
+  } catch {
+    return false;
+  }
+  return ok;
 }
 
 /** The pictures kept with the ticket's draft, as files ([] when none). */
-export function restorePastedPictures(ticketId) {
+export async function restorePastedPictures(ticketId) {
+  const db = store();
+  if (!db) return [];
   try {
-    const raw = localStorage.getItem(stashKey(ticketId));
-    if (!raw) return [];
-    const list = JSON.parse(raw);
-    if (!Array.isArray(list)) return [];
-    return list.map((item) => { try { return dataUrlToFile(item); } catch { return null; } }).filter(Boolean);
+    const mine = ((await db.getAll()) || []).filter(byTicket(ticketId));
+    return mine
+      .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
+      .map((r) => {
+        try { return new File([r.blob], r.name, { type: r.type || r.blob?.type || 'image/png', lastModified: r.lastModified || Date.now() }); } catch { return null; }
+      })
+      .filter(Boolean);
   } catch {
     return [];
   }
 }
 
-export function forgetPastedPictures(ticketId) {
-  try { localStorage.removeItem(stashKey(ticketId)); } catch { /* nothing kept */ }
+export async function forgetPastedPictures(ticketId) {
+  const db = store();
+  if (!db) return;
+  try {
+    for (const r of ((await db.getAll()) || []).filter(byTicket(ticketId))) await db.delete(r.key);
+  } catch { /* nothing kept */ }
+}
+
+/**
+ * Clear out what no draft needs: pictures older than STASH_MAX_AGE_MS, and
+ * those of a ticket whose text draft is gone (`hasDraft(ticketId)` false).
+ */
+export async function sweepPastedPictures({ hasDraft = () => true, now = Date.now(), maxAge = STASH_MAX_AGE_MS } = {}) {
+  const db = store();
+  if (!db) return 0;
+  let removed = 0;
+  try {
+    for (const r of (await db.getAll()) || []) {
+      let draft = true;
+      try { draft = hasDraft(r.ticketId); } catch { draft = true; }
+      if (now - (r.createdAt || 0) > maxAge || !draft) {
+        await db.delete(r.key);
+        removed += 1;
+      }
+    }
+  } catch { /* the next sweep tries again */ }
+  return removed;
 }

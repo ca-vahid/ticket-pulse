@@ -3,8 +3,9 @@ import {
   Bell, Check, CheckSquare, Circle, Clock, Loader2, Pencil, Plus, Trash2, UserCircle2,
 } from 'lucide-react';
 import { ticketsAPI } from '../../services/api';
-import { formatDayTime } from './ticketUi';
+
 import { countNonEmptyLines, MAX_PASTED_TASKS, parsePastedTasks } from './taskPaste';
+import { useTicketTime } from './TicketTime';
 
 const STATUS_META = {
   open: { label: 'Open', cls: 'bg-muted text-muted-foreground border-border', Icon: Circle },
@@ -118,6 +119,7 @@ export function TaskDescription({ text }) {
 }
 
 export default function TicketTasksTab({ ticketId, technicians = [], canWrite = false, ticketOrigin, onCountChange }) {
+  const tt = useTicketTime();
   const [tasks, setTasks] = useState(null);
   const [error, setError] = useState(null);
   const [busyId, setBusyId] = useState(null);
@@ -369,7 +371,7 @@ export default function TicketTasksTab({ ticketId, technicians = [], canWrite = 
                         className={`inline-flex items-center gap-1 ${overdue ? 'font-semibold text-rose-600 dark:text-rose-300' : ''}`}
                         title={overdue ? 'Past due' : undefined}
                       >
-                        <Clock className="h-3 w-3" aria-hidden="true" />Due {formatDayTime(task.dueAt)}
+                        <Clock className="h-3 w-3" aria-hidden="true" />Due {tt.dayTime(task.dueAt)}
                       </span>
                     )}
                     {task.dueAt && task.remindBeforeMinutes && task.status !== 'done' ? (

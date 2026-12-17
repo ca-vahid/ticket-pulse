@@ -5,7 +5,7 @@ import {
   Activity, ArrowUpRight, Ban, CheckCircle2, ChevronDown, ChevronRight, CircleMinus, Clock, Forward, Hourglass, MessageCircleQuestion, Minimize2, RefreshCw, Reply, Trash2, XCircle,
 } from 'lucide-react';
 import { closedWords, closedByTicketClose, TICKET_CLOSED_TITLE } from '../../utils/approvalCloseReasons';
-import { PersonAvatar, SafeHtml, formatDayTime, timeAgo } from './ticketUi';
+import { PersonAvatar, SafeHtml } from './ticketUi';
 import { AmountChip, TierChip } from './ApprovalHandoff';
 import ApprovalComposer from './ApprovalComposer';
 import { ConditionsAnswerForm, ConditionsReview, conditionsWaitingOn, readConditions } from './ApprovalConditions';
@@ -16,6 +16,7 @@ import { useRequesterPhoto } from '../../hooks/useRequesterPhoto';
 import { cleanNoteText } from '../../utils/noteText';
 import { motionReduced } from '../../utils/motionPreference';
 import { StatusIcon, ageText, rowToggleProps, spanText } from '../approvals/ApprovalRows';
+import { useTicketTime } from './TicketTime';
 
 const firstName = (name) => String(name || '').trim().split(/\s+/)[0] || '';
 const orList = (names) => {
@@ -186,6 +187,7 @@ export default function ApprovalTimeline({
   // it and put the cursor in the answer box (the "asked you a question" banner).
   focusQuestion = null,
 }) {
+  const tt = useTicketTime();
   // Assetron laptop holds for this ticket's requests — one read for the whole
   // timeline, refreshed when the approvals change. Never breaks the timeline.
   const [holds, setHolds] = useState({});
@@ -424,8 +426,8 @@ export default function ApprovalTimeline({
             ? (verdict === 'cancelled' || !decider
               ? `Cancelled · requested by ${agentName}`
               : byTicketClose
-                ? `${TICKET_CLOSED_TITLE}: the ticket was closed${decider.decidedAt ? ` ${formatDayTime(decider.decidedAt)}` : ''} · requested by ${agentName}`
-                : `${verdict === 'closed' ? closedWords(decider.closeReason) : vMeta.verb} by ${decider.approverName || decider.approverEmail}${decider.decidedAt ? ` ${formatDayTime(decider.decidedAt)}` : ''} · requested by ${agentName}`)
+                ? `${TICKET_CLOSED_TITLE}: the ticket was closed${decider.decidedAt ? ` ${tt.dayTime(decider.decidedAt)}` : ''} · requested by ${agentName}`
+                : `${verdict === 'closed' ? closedWords(decider.closeReason) : vMeta.verb} by ${decider.approverName || decider.approverEmail}${decider.decidedAt ? ` ${tt.dayTime(decider.decidedAt)}` : ''} · requested by ${agentName}`)
             : `${waiting ? waiting.line : 'Open'} · requested by ${agentName}`;
           return (
             <li key={groupId} className={`border-t border-border/70 first:border-t-0 ${isOpen ? 'bg-muted/30' : ''}`} data-testid="ticket-approval" data-status={verdict} data-open={isOpen ? 'true' : 'false'} data-group-key={groupId}>
@@ -447,8 +449,8 @@ export default function ApprovalTimeline({
                     </p>
                   )}
                 </div>
-                <span className="text-right text-[12px] leading-snug tabular-nums text-muted-foreground" title={new Date(head.createdAt).toLocaleString()}>
-                  <span className="block text-foreground/85">{formatDayTime(head.createdAt)}</span>
+                <span className="text-right text-[12px] leading-snug tabular-nums text-muted-foreground" title={tt.title(head.createdAt)}>
+                  <span className="block text-foreground/85">{tt.dayTime(head.createdAt)}</span>
                   <span className="block">{decided ? (decider?.decidedAt ? `took ${spanText(head.createdAt, decider.decidedAt)}` : '') : `open ${ageText(head.createdAt)}`}</span>
                 </span>
                 <ChevronDown className={`mt-0.5 h-4 w-4 text-muted-foreground transition-transform sm:mt-0 ${isOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
@@ -480,7 +482,7 @@ export default function ApprovalTimeline({
                               <div className="min-w-0">
                                 <p className="text-[15px] text-foreground/85">
                                   <span className={`font-semibold ${vMeta.text}`}>{TICKET_CLOSED_TITLE}</span>: the ticket was closed
-                                  {decider.decidedAt && <span className="text-muted-foreground/75" title={new Date(decider.decidedAt).toLocaleString()}> · {formatDayTime(decider.decidedAt)} · {timeAgo(decider.decidedAt)}</span>}
+                                  {decider.decidedAt && <span className="text-muted-foreground/75" title={tt.title(decider.decidedAt)}> · {tt.dayTime(decider.decidedAt)} · {tt.ago(decider.decidedAt)}</span>}
                                 </p>
                                 <p className="text-[13px] text-muted-foreground mt-0.5">
                                   Nobody decided it and nobody was told · requested by {head.requestedByName || people.find((p) => p.email === String(head.requestedBy || '').toLowerCase())?.name || head.requestedBy}
@@ -498,7 +500,7 @@ export default function ApprovalTimeline({
                               <div className="min-w-0">
                                 <p className="text-[15px] text-foreground/85">
                                   <span className={`font-semibold ${vMeta.text}`}>{vMeta.verb}</span> by <span className="font-semibold text-foreground">{decider.approverName || decider.approverEmail}</span>
-                                  {decider.decidedAt && <span className="text-muted-foreground/75" title={new Date(decider.decidedAt).toLocaleString()}> · {formatDayTime(decider.decidedAt)} · {timeAgo(decider.decidedAt)}</span>}
+                                  {decider.decidedAt && <span className="text-muted-foreground/75" title={tt.title(decider.decidedAt)}> · {tt.dayTime(decider.decidedAt)} · {tt.ago(decider.decidedAt)}</span>}
                                 </p>
                                 <p className="text-[13px] text-muted-foreground mt-0.5">
                           Requested by {head.requestedByName || people.find((p) => p.email === String(head.requestedBy || '').toLowerCase())?.name || head.requestedBy}
@@ -590,7 +592,7 @@ export default function ApprovalTimeline({
                                   <div className="min-w-0">
                                     <p className="text-[15px] font-semibold leading-snug text-foreground">
                                       {waiting.line}
-                                      {waiting.at && <span className="font-normal text-muted-foreground" title={new Date(waiting.at).toLocaleString()}> · {waiting.atVerb || 'since'} {formatDayTime(waiting.at)}</span>}
+                                      {waiting.at && <span className="font-normal text-muted-foreground" title={tt.title(waiting.at)}> · {waiting.atVerb || 'since'} {tt.dayTime(waiting.at)}</span>}
                                     </p>
                                     {waiting.sub && <p className="mt-0.5 text-[13px] text-muted-foreground">{waiting.sub}</p>}
                                   </div>
@@ -599,7 +601,7 @@ export default function ApprovalTimeline({
                               <p className={`${waiting ? 'mt-1.5 sm:pl-11' : ''} text-[12.5px] text-muted-foreground`} data-testid="approval-requested-by">
                         Requested by <span className="font-medium text-foreground/85">{agentName}</span>
                                 {lastEvent?.by?.name && items.length > 1 && (
-                                  <> · last update from <span className="font-medium text-foreground/85">{String(lastEvent.by.email || '').toLowerCase() === actorEmail ? 'you' : lastEvent.by.name}</span>{lastEvent.at ? `, ${formatDayTime(lastEvent.at)}` : ''}</>
+                                  <> · last update from <span className="font-medium text-foreground/85">{String(lastEvent.by.email || '').toLowerCase() === actorEmail ? 'you' : lastEvent.by.name}</span>{lastEvent.at ? `, ${tt.dayTime(lastEvent.at)}` : ''}</>
                                 )}
                               </p>
 
@@ -644,7 +646,7 @@ export default function ApprovalTimeline({
                                         {tierCount > 1 && <span className="text-muted-foreground"> · {tierLabel(ap)}</span>}
                                         {ap.isFinal && <span className="text-muted-foreground" title="Forwarded as the final approver"> · final</span>}
                                         <span className={` ${sm.text}`} data-testid="approver-status"> · {what}</span>
-                                        {at && <span className="text-muted-foreground/75" title={new Date(at).toLocaleString()}> {formatDayTime(at)}</span>}
+                                        {at && <span className="text-muted-foreground/75" title={tt.title(at)}> {tt.dayTime(at)}</span>}
                                       </span>
                                     </li>
                                   );

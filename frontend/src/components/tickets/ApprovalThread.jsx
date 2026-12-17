@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { ArrowUpRight, CheckCircle2, Clock, CornerDownRight, Forward, Hourglass, Lock, MessageCircleQuestion, PenLine, Reply, Send, XCircle } from 'lucide-react';
-import { PersonAvatar, SafeHtml, formatDayTime } from './ticketUi';
+import { PersonAvatar, SafeHtml } from './ticketUi';
 import { handoffSentence } from './ApprovalHandoff';
 import { useRequesterPhoto } from '../../hooks/useRequesterPhoto';
+import { useTicketTime } from './TicketTime';
 
 /**
  * Approvals v3 — the conversation on a request, oldest first, newest last:
@@ -163,6 +164,7 @@ export function andList(names) {
 }
 
 function ThreadItem({ item, viewerEmail, viewerRole, isDark, onAnswer, onAskRequester, participants, answeredIds, compact, nameOf = (e) => e, latest = false, last = false, showOpenState = true, lookupPhotos = false }) {
+  const tt = useTicketTime();
   const [confirmAsk, setConfirmAsk] = useState(false);
   const [askBusy, setAskBusy] = useState(false);
   // Real faces (27 Oct 2026, Vahid: "I only see initials"): the directory
@@ -172,7 +174,7 @@ function ThreadItem({ item, viewerEmail, viewerRole, isDark, onAnswer, onAskRequ
   const meta = KIND_META[item.kind] || KIND_META.comment;
   const Icon = meta.Icon;
   const internal = item.audience === 'internal';
-  const when = item.at ? formatDayTime(item.at) : null;
+  const when = item.at ? tt.dayTime(item.at) : null;
   const viewer = lc(viewerEmail);
   const isMine = viewer && item.author?.email && lc(item.author.email) === viewer;
   const who = isMine ? 'You' : (item.author?.name || item.author?.email || 'Someone');
@@ -255,7 +257,7 @@ function ThreadItem({ item, viewerEmail, viewerRole, isDark, onAnswer, onAskRequ
             </span>
           )}
           {when && (
-            <span className={`ml-auto whitespace-nowrap text-[12px] ${latest && !latestOnRelay ? 'font-semibold text-primary' : 'text-muted-foreground'}`} title={item.at ? new Date(item.at).toLocaleString() : undefined}>
+            <span className={`ml-auto whitespace-nowrap text-[12px] ${latest && !latestOnRelay ? 'font-semibold text-primary' : 'text-muted-foreground'}`} title={item.at ? tt.title(item.at) : undefined}>
               {latest && !latestOnRelay ? `Latest · ${when}` : when}
             </span>
           )}
@@ -278,7 +280,7 @@ function ThreadItem({ item, viewerEmail, viewerRole, isDark, onAnswer, onAskRequ
             <CornerDownRight className="mt-0.5 h-3.5 w-3.5 shrink-0 text-violet-500 dark:text-violet-300" aria-hidden="true" />
             <span>
               {relayLine}
-              {relay.at && <span className={latestOnRelay ? 'font-semibold text-primary' : 'text-muted-foreground'} title={new Date(relay.at).toLocaleString()}> · {latestOnRelay ? 'Latest · ' : ''}{formatDayTime(relay.at)}</span>}
+              {relay.at && <span className={latestOnRelay ? 'font-semibold text-primary' : 'text-muted-foreground'} title={tt.title(relay.at)}> · {latestOnRelay ? 'Latest · ' : ''}{tt.dayTime(relay.at)}</span>}
             </span>
           </p>
         )}

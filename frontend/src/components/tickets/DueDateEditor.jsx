@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { CalendarClock, Pencil, Trash2 } from 'lucide-react';
-import { formatDayTime } from './ticketUi';
+
+import { useTicketTime } from './TicketTime';
 
 /**
  * Due-date presets (QA 08-04 #13), each resolving to 11:59 PM local — mirrors
@@ -43,6 +44,7 @@ function toLocalInputValue(date) {
  * carry a resolution due date, so it can be moved but not removed).
  */
 export default function DueDateEditor({ label, value, onSave, saving = false, allowRemove = true }) {
+  const tt = useTicketTime();
   const [open, setOpen] = useState(false);
   const [picking, setPicking] = useState(false);
   const [custom, setCustom] = useState('');
@@ -100,7 +102,7 @@ export default function DueDateEditor({ label, value, onSave, saving = false, al
             {presets.map((p) => (
               <button key={p.key} onClick={() => choose(p.date)} className={rowClass}>
                 <span className="font-medium">{p.label}</span>
-                <span className="text-[11px] text-muted-foreground/75">{formatDayTime(p.date)}</span>
+                <span className="text-[11px] text-muted-foreground/75">{tt.dayTime(p.date)}</span>
               </button>
             ))}
           </div>

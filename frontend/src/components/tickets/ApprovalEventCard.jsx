@@ -1,10 +1,11 @@
 import { CheckCircle2, CircleMinus, MessageCircleQuestion, ShieldCheck, XCircle } from 'lucide-react';
 import { closedWords } from '../../utils/approvalCloseReasons';
 import { ConditionsReview } from './ApprovalConditions';
-import { PersonAvatar, SafeHtml, timeAgo } from './ticketUi';
+import { PersonAvatar, SafeHtml } from './ticketUi';
 import { useRequesterPhoto } from '../../hooks/useRequesterPhoto';
 import { cleanNoteText } from '../../utils/noteText';
 import { entryMeta } from '../../utils/threadEntryMeta';
+import { useTicketTime } from './TicketTime';
 
 /**
  * An approval verdict in the ticket conversation (18 Sep 2026 redesign).
@@ -104,6 +105,7 @@ function Block({ label, labelClass = 'text-muted-foreground/75', children }) {
 }
 
 export default function ApprovalEventCard({ entry, meta, body, nameForEmail = null }) {
+  const tt = useTicketTime();
   const request = meta?.label === 'Requested' ? parseApprovalRequest(entry) : null;
   const parsed = request ? null : (entryMeta(entry).parts || parseApprovalSentence(entry?.bodyText || entry?.content));
   // Every note reads as text: stored notes could carry "&nbsp;" and friends.
@@ -120,8 +122,8 @@ export default function ApprovalEventCard({ entry, meta, body, nameForEmail = nu
   const photo = useRequesterPhoto(structured || request ? entry?.actorEmail : null);
   const personName = (email) => (typeof nameForEmail === 'function' && nameForEmail(email)) || prettyFromEmail(email);
   const when = (
-    <span className="ml-auto text-xs text-muted-foreground/75 whitespace-nowrap" title={new Date(entry.occurredAt).toLocaleString()}>
-      {timeAgo(entry.occurredAt)}
+    <span className="ml-auto text-xs text-muted-foreground/75 whitespace-nowrap" title={tt.title(entry.occurredAt)}>
+      {tt.ago(entry.occurredAt)}
     </span>
   );
 

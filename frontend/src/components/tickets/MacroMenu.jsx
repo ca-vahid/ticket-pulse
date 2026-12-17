@@ -4,6 +4,7 @@ import {
 } from 'lucide-react';
 import { ticketsAPI } from '../../services/api';
 import { SafeHtml } from './ticketUi';
+import { TicketTime } from './TicketTime';
 
 /**
  * The ticket header's Macros button (QA 11-05 #2). Picking a macro opens a
@@ -95,7 +96,8 @@ export function MacroPreviewDialog({ ticketId, macro, onClose, onApplied }) {
                         <Info className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" /> {s.notice}
                       </p>
                     )}
-                    {s.dueAt && <p className="text-xs text-muted-foreground">Due {new Date(s.dueAt).toLocaleString('en-CA', { timeZone: 'America/Vancouver', weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</p>}
+                    {/* The ticket page's zone rule (review round 1). */}
+                    {s.dueAt && <p className="text-xs text-muted-foreground">Due <TicketTime at={s.dueAt} style="when" /></p>}
                     {s.run && s.subject && (
                       <p className="mt-1 text-xs text-muted-foreground">
                         Subject: <span className="text-foreground/85">{s.subject}</span>

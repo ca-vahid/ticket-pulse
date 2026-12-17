@@ -19,6 +19,7 @@ import {
 } from '../RichTextEditor';
 import { firstWord, suggestCompletion } from '../../../utils/composerPhrases';
 import { markersToThumbs } from '../../../utils/pastedPictures';
+import PastedPictureTools from './PastedPictureTools';
 
 /**
  * The new editor (Nov 2026, early access): the same contract as RichTextEditor
@@ -84,7 +85,8 @@ const MentionMark = Mark.create({
 
 const TpImage = Image.extend({
   addAttributes() {
-    return { ...this.parent?.(), class: keep('class'), 'data-tp-img': keep('data-tp-img'), width: keep('width'), height: keep('height') };
+    // tabindex: a pasted picture is focusable, for its tools (review round 1).
+    return { ...this.parent?.(), class: keep('class'), 'data-tp-img': keep('data-tp-img'), tabindex: keep('tabindex'), width: keep('width'), height: keep('height') };
   },
 });
 
@@ -231,6 +233,10 @@ const TiptapEditor = forwardRef(function TiptapEditor({
   // A pasted picture's preview URL the host still holds (name → url | null): a
   // restored draft's "[Image: name]" shows the picture again (QA 12-14 #1).
   pictureSrc = null,
+  // Bumped by the host when its pictures change: the previews follow (review round 1).
+  pictureVersion = 0,
+  // "Annotate" on a pasted picture (review round 1): the host opens the markup editor.
+  onAnnotatePicture = null,
 }, ref) {
   const frameRef = useRef(null);
   const lastEmittedRef = useRef(null);
@@ -260,7 +266,22 @@ const TiptapEditor = forwardRef(function TiptapEditor({
     esc.textContent = label;
     const name = esc.innerHTML.replace(/"/g, '&quot;');
     if (!src) return `&nbsp;<i>[Image:&nbsp;${esc.innerHTML}]</i>&nbsp;`;
-    return `&nbsp;<img class="tp-editor-thumb" data-tp-img="${name}" alt="[Image: ${name}]" title="${name}" src="${src}">&nbsp;`;
+    return `&nbsp;<img class="tp-editor-thumb" data-tp-img="${name}" alt="[Image: ${name}]" title="${name}" tabindex="0" src="${src}">&nbsp;`;
+  };
+
+  // Review round 1: "Remove" on a pasted picture takes it (and so its marker) out.
+  const removePicture = (name) => {
+    const ed = editorRef.current;
+    if (!ed || ed.isDestroyed || !name) return;
+    const at = [];
+    ed.state.doc.descendants((node, pos) => {
+      if (node.type.name === 'image' && node.attrs['data-tp-img'] === name) at.push([pos, node.nodeSize]);
+    });
+    if (!at.length) return;
+    let tr = ed.state.tr;
+    for (const [pos, size] of at.reverse()) tr = tr.delete(pos, pos + size);
+    ed.view.dispatch(tr);
+    ed.commands.focus();
   };
 
   const placeMenu = (clientRect) => {
@@ -483,6 +504,25 @@ const TiptapEditor = forwardRef(function TiptapEditor({
     bump((n) => n + 1);
   }, [value, editor]);
 
+  // The host's pictures changed (review round 1): a restored draft's pictures
+  // arrived (markers become previews) or one was annotated (its preview follows).
+  useEffect(() => {
+    const resolve = live.current.pictureSrc;
+    if (!editor || editor.isDestroyed || typeof resolve !== 'function') return;
+    const html = editor.getHTML();
+    const next = markersToThumbs(html, resolve);
+    if (next !== html) editor.commands.setContent(next, { emitUpdate: false });
+    let tr = editor.state.tr;
+    let changed = false;
+    editor.state.doc.descendants((node, pos) => {
+      const name = node.type.name === 'image' ? node.attrs['data-tp-img'] : null;
+      if (!name) return;
+      const src = resolve(name);
+      if (src && src !== node.attrs.src) { tr = tr.setNodeMarkup(pos, undefined, { ...node.attrs, src }); changed = true; }
+    });
+    if (changed) { tr.setMeta('addToHistory', false); editor.view.dispatch(tr); }
+  }, [pictureVersion, editor]);
+
   const liveEditor = () => (editorRef.current && !editorRef.current.isDestroyed ? editorRef.current : null);
   useImperativeHandle(ref, () => ({
     focus: () => { const ed = liveEditor(); if (ed) ed.commands.focus(); },
@@ -604,6 +644,7 @@ const TiptapEditor = forwardRef(function TiptapEditor({
       </div>
 
       <div ref={frameRef} className={expanded ? 'relative flex flex-col flex-1 min-h-0' : 'relative'}>
+        {onImagePaste && <PastedPictureTools frameRef={frameRef} onAnnotate={onAnnotatePicture} onRemove={removePicture} />}
         {menu && menu.items.length > 0 && (
           <div
             role="listbox"

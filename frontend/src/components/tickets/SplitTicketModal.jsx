@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, GitBranch, ListChecks, Loader2, Scissors, UserRound, X } from 'lucide-react';
 import { ticketsAPI } from '../../services/api';
 import AssigneePicker from './AssigneePicker';
+import { TicketTime } from './TicketTime';
 
 /**
  * Split a conversation out of a ticket (QA 09-08) — the inverse of
@@ -239,7 +240,8 @@ export default function SplitTicketModal({ ticket, onClose, onSplit, technicians
                         {e.isPrivate && (
                           <span className="text-[10px] uppercase tracking-wide font-semibold text-amber-700 dark:text-amber-300">internal note</span>
                         )}
-                        <span className="text-[11px] text-muted-foreground">{new Date(e.occurredAt).toLocaleString()}</span>
+                        {/* The ticket page's zone rule (review round 1). */}
+                        <TicketTime at={e.occurredAt} style="when" className="text-[11px] text-muted-foreground" />
                       </span>
                       <span className={`block text-[11px] mt-0.5 line-clamp-2 ${stays ? 'text-muted-foreground/60' : 'text-muted-foreground'}`}>{e.excerpt || '(no text)'}</span>
                     </span>

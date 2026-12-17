@@ -1,5 +1,6 @@
 import { Lock, UsersRound } from 'lucide-react';
 import { handedOverByName } from '../../utils/handOver';
+import { useTicketTime } from './TicketTime';
 
 /**
  * The Assignee slot of a ticket handed over to another team (DS hand-over,
@@ -10,11 +11,13 @@ import { handedOverByName } from '../../utils/handOver';
  * size 'md' — ticket page / preview panel; 'sm' — a queue row.
  */
 export default function HandedOverAssignee({ team, at = null, by = null, technicians = [], size = 'md', className = '' }) {
+  // The ticket page's zone rule (review round 1); the browser's on a queue row.
+  const tt = useTicketTime();
   if (!team) return null;
   const who = handedOverByName(by, technicians);
   const when = at ? new Date(at) : null;
   const whenText = when && !Number.isNaN(when.getTime())
-    ? when.toLocaleDateString([], { month: 'short', day: 'numeric' })
+    ? tt.day(at)
     : null;
   const detail = ['Handed over', whenText, who ? `by ${who}` : null].filter(Boolean).join(' ');
   const lockHint = 'Locked while handed over. Reopen the ticket to take it back.';
@@ -49,7 +52,7 @@ export default function HandedOverAssignee({ team, at = null, by = null, technic
         </span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-semibold text-foreground">{team}</span>
-          <span className="block truncate text-xs text-muted-foreground" title={when ? when.toLocaleString() : undefined}>{detail}</span>
+          <span className="block truncate text-xs text-muted-foreground" title={when ? tt.title(at) : undefined}>{detail}</span>
         </span>
         <Lock className="h-3.5 w-3.5 flex-none text-muted-foreground/60" aria-hidden="true" />
       </div>

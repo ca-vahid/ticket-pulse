@@ -8744,9 +8744,11 @@ class TicketService {
     let text = entry.bodyText || stripHtml(entry.bodyHtml) || '';
     // A picture pasted into the reply shows in place (23 Oct 2026), not as "[Image: …]"
     // with the file attached below. One budget covers it and the quoted history.
-    const budget = createInlineBudget();
+    // QA 12-14 review: outside mail never takes a picture from an internal note, and
+    // the reply's own text uses only its own files (no same-name guess on the ticket).
+    const budget = createInlineBudget({ publicOnly: true });
     try {
-      html = await inlinePictures(html, { budget, ticketId: ticket.id, entryId: entry.id, at: entry.occurredAt, own: attachments, maxWidth: 600 });
+      html = await inlinePictures(html, { budget, ticketId: ticket.id, entryId: entry.id, at: entry.occurredAt, own: attachments, ownOnly: true, maxWidth: 600 });
     } catch (err) {
       logger.debug(`Reply pictures skipped for ticket ${ticket.id}: ${err.message}`);
     }

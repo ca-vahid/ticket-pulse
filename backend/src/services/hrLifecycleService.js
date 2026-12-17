@@ -450,14 +450,26 @@ export function employeeRecordUrl(html) {
  * ("Mira Santos Oliveira" → "MSantosOliveira", "Zoë O'Brien-Hale" → "ZOBrienHale").
  * A suggestion only (the rule matches most, not all, staff names); null when
  * the name has no first and last part.
+ * Review round 1: letters with no accent to drop are spelled out (ł → l,
+ * ß → ss, …), a nickname in brackets, a middle initial and a suffix (Jr, Sr,
+ * II, III, IV) are left out: "Łukasz Nowak" → "LNowak", "Dana J. Quill" → "DQuill".
  */
+const AD_LETTERS = Object.freeze({
+  ł: 'l', Ł: 'L', ø: 'o', Ø: 'O', æ: 'ae', Æ: 'Ae', œ: 'oe', Œ: 'Oe', ß: 'ss', đ: 'd', Đ: 'D', þ: 'th', Þ: 'Th', ð: 'd', Ð: 'D', ı: 'i',
+});
+const AD_SUFFIX = /^(?:jr|sr|ii|iii|iv)$/i;
+
 export function expectedAdName(name) {
-  const parts = String(name || '')
+  const words = String(name || '')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[łŁøØæÆœŒßđĐþÞðÐı]/g, (ch) => AD_LETTERS[ch] || ch)
     .normalize('NFD')
     .replace(/\p{M}/gu, '')
-    .split(/\s+/)
+    .split(/[\s,]+/)
     .map((p) => p.replace(/[^A-Za-z'-]/g, ''))
     .filter((p) => /[A-Za-z]/.test(p));
+  // The first name stays even when it is an initial; later initials and suffixes go.
+  const parts = words.filter((p, i) => i === 0 || (p.replace(/[^A-Za-z]/g, '').length > 1 && !AD_SUFFIX.test(p)));
   if (parts.length < 2) return null;
   // "McDonald" keeps its inner capital; "SMITH" and "smith" both read "Smith".
   const cap = (s) => {
@@ -475,6 +487,8 @@ export function expectedAdName(name) {
 const CORRECTION_FIELDS = [
   ['Employee Status', 'Employee status'], ['Position', 'Position'], ['Location', 'Office'], ['Reports To', 'Reports to'],
   ['Department', 'Department'], ['Division', 'Division'], ['Employee #', 'Employee #'],
+  // Review round 1: a re-sent notice with another AD name is a correction too.
+  ['AD Name', 'AD name'],
 ];
 const sameText = (a, b) => String(a || '').replace(/\s+/g, ' ').trim().toLowerCase() === String(b || '').replace(/\s+/g, ' ').trim().toLowerCase();
 const changesText = (changes = []) => changes.map((x) => `${x.label} ${x.from} → ${x.to}`).join('; ');

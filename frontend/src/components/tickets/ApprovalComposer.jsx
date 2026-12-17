@@ -5,9 +5,10 @@ import {
 } from 'lucide-react';
 import RichTextEditor, { isRichContent } from './RichTextEditor';
 import { HandoffPanel } from './ApprovalHandoff';
-import { SafeHtml, formatDay } from './ticketUi';
+import { SafeHtml } from './ticketUi';
 import { ConditionsEditor, ConditionsReview, conditionsWaitingOn, readConditions } from './ApprovalConditions';
 import { CLOSE_REASON_OPTIONS, closeReasonLabel } from '../../utils/approvalCloseReasons';
+import { useTicketTime } from './TicketTime';
 
 /**
  * Approvals v3 — the one composer every approver surface uses (magic-link
@@ -245,6 +246,7 @@ export default function ApprovalComposer({
   // the row it sits in is the card. 'tabs' is the ticket page's tab bar.
   layout = 'tabs',
 }) {
+  const tt = useTicketTime();
   const [tab, setTab] = useState(() => {
     const fallback = canDecide ? 'approved' : 'forward';
     if (!initialTab) return fallback;
@@ -435,7 +437,7 @@ export default function ApprovalComposer({
     return () => window.removeEventListener('keydown', onKey);
   }, [stage, hasNote, pending, tab, showShortcuts]);
 
-  const expires = approval?.expiresAt ? formatDay(approval.expiresAt) : null;
+  const expires = approval?.expiresAt ? tt.day(approval.expiresAt) : null;
   const isHandoff = tab === 'escalate' || tab === 'forward';
   const isDecision = tab === 'approved' || tab === 'condition' || tab === 'rejected' || tab === 'closed';
 
@@ -627,7 +629,7 @@ export default function ApprovalComposer({
                   {earlier && (
                     <div className="mb-2 border-l-2 border-amber-400 pl-3 text-[12.5px] text-muted-foreground dark:border-amber-500/60" data-testid="earlier-conditions">
                       <p>
-                        Filled in from the conditions {earlier.setByName || 'the approver'} set{earlier.setAt ? ` on ${formatDay(earlier.setAt)}` : ''}. Edit or remove any that no longer apply.
+                        Filled in from the conditions {earlier.setByName || 'the approver'} set{earlier.setAt ? ` on ${tt.day(earlier.setAt)}` : ''}. Edit or remove any that no longer apply.
                       </p>
                       {earlier.lead && <p className="mt-1 italic">“{earlier.lead}”</p>}
                     </div>

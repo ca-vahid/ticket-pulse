@@ -213,7 +213,9 @@ function baseItem(partial) {
 /**
  * Build the normalised, deduplicated, folded history list (newest first).
  */
-export function buildHistoryItems({ activities = [], assignmentEpisodes = [], pipelineRuns = [], workflowRuns = [], thread = [], techNameById = new Map() } = {}) {
+export function buildHistoryItems({ activities = [], assignmentEpisodes = [], pipelineRuns = [], workflowRuns = [], thread = [], techNameById = new Map(), timeZone = undefined } = {}) {
+  // timeZone: the ticket page's zone for the dates written into a row (review round 1).
+  const fmtDay = (v) => fmtDayIn(v, timeZone);
   const items = [];
   const attributed = { status: [], assignment: [], priority: [] };
 
@@ -767,9 +769,9 @@ export function countMachine(items) {
   return items.reduce((n, i) => n + (i.machine ? (i.count || 1) : 0), 0);
 }
 
-function fmtDay(v) {
+function fmtDayIn(v, timeZone) {
   const d = new Date(v);
-  return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', ...(timeZone ? { timeZone } : {}) });
 }
 
 function pipelineRunLabelSafe(pr) {

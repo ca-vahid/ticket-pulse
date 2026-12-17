@@ -14,7 +14,8 @@ import useComposerAssist from '../components/tickets/composer/ComposerAssist';
 import { forgetPhrases, ownPhrases, phrasesFor, rememberSentText } from '../utils/composerPhrases';
 import { MAX_COMPOSER_FILES, droppedFilesMessage, failedFilesMessage, mergeComposerFiles } from '../utils/composerFiles';
 import {
-  forgetPastedPictures, highestPasteNumber, pastedInBody, restorePastedPictures, stashPastedPictures,
+  forgetPastedPictures, highestPasteNumber, markerNames, missingPictures, pastedInBody, picturesSignature, restorePastedPictures,
+  stashPastedPictures, sweepPastedPictures,
 } from '../utils/pastedPictures';
 // The new editor (early access) loads only for the people who switch it on.
 const TiptapEditor = lazy(() => import('../components/tickets/composer/TiptapEditor'));
@@ -81,10 +82,7 @@ import PriorityReasonLine from '../components/tickets/PriorityReasonLine';
 import GroupedBanner, { isGroupedCopy as isGroupedCopyOf } from '../components/tickets/GroupedBanner';
 import MentionNotice from '../components/tickets/MentionNotice';
 import {
-  BrandArt, ExternalChip, SolutionMark, MirrorBadge, OriginChip, LinkedText, PersonAvatar, PriorityBadge, ProvenanceChip, SafeHtml, SlaTargetChip, StateChip, StatusBadge, StatusPill, TypeBadge,
-  PRIORITY_LABELS, PRIORITY_STRIP_COLORS, formatBytes, formatDayTime, formatPhone, isConversationEntry, phoneCopyValue,
-  sourcePickerOptions, ticketCategoryLabels, timeAgo,
-  freshserviceEnabledFrom, isAdoptedTicket, isImportedTicket,
+  BrandArt, ExternalChip, SolutionMark, MirrorBadge, OriginChip, LinkedText, PersonAvatar, PriorityBadge, ProvenanceChip, SafeHtml, SlaTargetChip, StateChip, StatusBadge, StatusPill, TypeBadge, PRIORITY_LABELS, PRIORITY_STRIP_COLORS, formatBytes, formatPhone, isConversationEntry, phoneCopyValue, sourcePickerOptions, ticketCategoryLabels, timeAgo, freshserviceEnabledFrom, isAdoptedTicket, isImportedTicket,
 } from '../components/tickets/ticketUi';
 import FsProvenanceLine from '../components/tickets/FsProvenanceLine';
 import ParkDialog, { ParkLine, ParkSuggestion, formatParkDate, formatWakeTime } from '../components/tickets/ParkControls';
@@ -134,7 +132,8 @@ import { baseStatusOf, fsBornStatusNames, isTerminalStatus, statusDefsFromMeta, 
 import { looksLikeRealHtml } from '../utils/htmlContent';
 import { readTicketList } from '../utils/lastTicketList';
 import { cityOf, departmentOf, ticketRequesterPlace, useDepartmentMap } from '../utils/requesterDepartment';
-import { PACIFIC, agoWords, viewerTimeZone, viewerWhen, viewerWhenOnce } from '../utils/ticketDates';
+import { agoWords, sameClock, viewerWhen, viewerWhenOnce } from '../utils/ticketDates';
+import { TicketTimeProvider, makeTicketTime, ticketZones, useTicketTime } from '../components/tickets/TicketTime';
 
 // Canonical 4 — FS-born tickets keep this vocabulary (FreshService owns their
 // fields; custom labels can't write back until 8c). TP-born tickets use the
@@ -459,6 +458,8 @@ export function ticketCreatedByOther(ticket) {
 
 export function ThreadEntry({ entry, attachments = [], ticketId = null, onPreview, onImageRef, photoFor, nameForEmail = null, onCopy, canDelete = false, onDelete, deleting = false, canEdit = false, onEdit, customFields = null, onEditField = null, onCopied = null, onFilterNavigate = undefined, onSplitFrom = null, openingHtml = null, openingImages = null, authorRole = null, onReplyToSender = null, pinned = false, onTogglePin = null }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // The page's one time-zone rule (review round 1).
+  const tt = useTicketTime();
   // QA 10-13 #3: the opening e-mail's entry held only a 255-character plain-text preview;
   // `openingHtml` is the description's formatted body for those older entries (display only).
   const shownHtml = entry.bodyHtml || openingHtml || null;
@@ -587,7 +588,7 @@ export function ThreadEntry({ entry, attachments = [], ticketId = null, onPrevie
       forwarded.kind === 'agent_cc' ? `Filed by ${forwardedBy} (Cc'd on the original email)` : `Forwarded by ${forwardedBy}`,
       forwarded.originalFrom?.email ? `Original sender: ${forwarded.originalFrom.name || ''} <${forwarded.originalFrom.email}>`.replace('  ', ' ') : null,
       forwarded.originalSubject ? `Original subject: ${forwarded.originalSubject}` : null,
-      forwarded.receivedAt ? `Received by mailbox ${new Date(forwarded.receivedAt).toLocaleString()}` : null,
+      forwarded.receivedAt ? `Received by mailbox ${tt.when(forwarded.receivedAt)}` : null,
     ].filter(Boolean).join('\n')
     : '';
 
@@ -832,20 +833,21 @@ export function ThreadEntry({ entry, attachments = [], ticketId = null, onPrevie
             {entry.editedAt && (
               <span
                 className="inline-flex items-center text-[10px] font-medium text-muted-foreground/75 bg-muted/80 border border-border rounded-full px-1.5 py-0.5 whitespace-nowrap"
-                title={`Edited ${entry.editedBy ? `by ${entry.editedBy} · ` : ''}${new Date(entry.editedAt).toLocaleString()}`}
+                title={`Edited ${entry.editedBy ? `by ${entry.editedBy} · ` : ''}${tt.title(entry.editedAt)}`}
               >
-                edited {formatDayTime(entry.editedAt)} · {timeAgo(entry.editedAt)}
+                edited {tt.dayTime(entry.editedAt)} · {tt.ago(entry.editedAt)}
               </span>
             )}
             <span className="flex flex-col items-end">
               <span
                 className="text-xs text-muted-foreground/75 whitespace-nowrap"
+                data-testid="entry-time"
                 title={forwarded?.originalDate
-                  ? `Original message date · received by mailbox ${new Date(forwarded.receivedAt || entry.occurredAt).toLocaleString()}`
-                  : new Date(entry.occurredAt).toLocaleString()}
+                  ? `Original message date · received by mailbox ${tt.when(forwarded.receivedAt || entry.occurredAt)} · ${tt.title(forwarded.receivedAt || entry.occurredAt)}`
+                  : tt.title(entry.occurredAt)}
               >
-                {formatDayTime(forwarded?.originalDate || entry.occurredAt)}
-                {' · '}{timeAgo(forwarded?.originalDate || entry.occurredAt)}
+                {tt.dayTime(forwarded?.originalDate || entry.occurredAt)}
+                {' · '}{tt.ago(forwarded?.originalDate || entry.occurredAt)}
               </span>
               {/* Personal API keys (4.4.05): how a 2 am reply arrived. */}
               {personalKeyName && (
@@ -1014,6 +1016,7 @@ function SidebarField({ label, children, flash = false, onAck }) {
 /** One event on the History tab's vertical timeline. Exported for tests.
  * Timestamps follow the "absolute · relative" convention (QA 08-14 #3). */
 export function HistoryEvent({ icon: Icon, tone, title, meta, at, isLast }) {
+  const tt = useTicketTime();
   return (
     <li className="relative flex gap-3 pb-5">
       {!isLast && <span aria-hidden="true" className="absolute left-[15px] top-8 bottom-0 w-px bg-secondary" />}
@@ -1026,10 +1029,10 @@ export function HistoryEvent({ icon: Icon, tone, title, meta, at, isLast }) {
       </div>
       <span
         className="text-xs text-muted-foreground/75 whitespace-nowrap pt-1"
-        title={new Date(at).toLocaleString()}
+        title={tt.title(at)}
       >
-        {formatDayTime(at)}
-        {' · '}{timeAgo(at)}
+        {tt.dayTime(at)}
+        {' · '}{tt.ago(at)}
       </span>
     </li>
   );
@@ -1378,6 +1381,17 @@ export default function TicketDetail() {
   const composerPastedRef = useRef([]);
   const pastedUrlsRef = useRef(new Map());
   const [composerPasted, setComposerPastedState] = useState([]);
+  // Bumped on every change, so the editor brings its previews up to date
+  // (a restored draft's pictures arriving, an annotated picture).
+  const [pictureVersion, setPictureVersion] = useState(0);
+  // Review round 1: the draft's pictures come back from IndexedDB (async); until
+  // they have, nothing is re-stashed (it would wipe them) and no "not available" hint shows.
+  const [picturesReady, setPicturesReady] = useState(false);
+  const lastStashSigRef = useRef('');
+  const draftSaveWarnedRef = useRef(false);
+  // Pasted, not yet in the text (several pictures in one paste reach it together).
+  const pendingPastedRef = useRef(new Set());
+  const [annotateName, setAnnotateName] = useState(null);
   const setComposerPasted = useCallback((files) => {
     const list = Array.isArray(files) ? files : [];
     const keep = new Set(list.map((f) => f.name.toLowerCase()));
@@ -1386,7 +1400,17 @@ export default function TicketDetail() {
     }
     composerPastedRef.current = list;
     setComposerPastedState(list);
+    setPictureVersion((n) => n + 1);
   }, []);
+  // Annotate (review round 1): the edited picture replaces the pasted one under
+  // the same name (the marker in the text stays right); its old preview URL goes.
+  const replacePastedPicture = useCallback((name, edited) => {
+    const key = String(name || '').toLowerCase();
+    const old = pastedUrlsRef.current.get(key);
+    if (old) { try { URL.revokeObjectURL(old); } catch { /* nothing to release */ } pastedUrlsRef.current.delete(key); }
+    const file = new File([edited], name, { type: edited.type || 'image/png' });
+    setComposerPasted(composerPastedRef.current.map((f) => (f.name.toLowerCase() === key ? file : f)));
+  }, [setComposerPasted]);
   const pastedPictureSrc = useCallback((name) => {
     const key = String(name || '').trim().toLowerCase();
     if (pastedUrlsRef.current.has(key)) return pastedUrlsRef.current.get(key);
@@ -1483,19 +1507,37 @@ export default function TicketDetail() {
     setComposerCc([]);
     setComposerFiles([]);
     setComposerPasted([]);
+    pendingPastedRef.current.clear();
+    lastStashSigRef.current = '';
+    setPicturesReady(false);
     setHeldDraftNotice(false);
     setReplyTarget(null);
     setForwardPick(null);
     let restored = '';
+    let waitForPictures = false;
     try {
       const raw = localStorage.getItem(draftKey);
       if (raw) {
         const draft = JSON.parse(raw);
         if (draft.body) {
-          // Its pasted pictures first, so the editor can show them in place (QA 12-14 #1).
-          const pictures = pastedInBody(restorePastedPictures(ticketId), draft.body, '');
-          setComposerPasted(pictures);
-          pasteCountRef.current = Math.max(pasteCountRef.current, highestPasteNumber(pictures));
+          // A name the draft still names is never given to a new paste, even when
+          // its picture did not come back (review round 1).
+          pasteCountRef.current = Math.max(pasteCountRef.current, highestPasteNumber([...markerNames(draft.body)]));
+          // Its pasted pictures come back from IndexedDB; the editor shows them in
+          // place when they arrive (pictureVersion) (QA 12-14 #1).
+          waitForPictures = true;
+          const forTicket = ticketId;
+          restorePastedPictures(ticketId).then((files) => {
+            if (ticketIdRef.current !== forTicket) return;
+            const kept = pastedInBody(files, draft.body, '');
+            const keptNames = new Set(kept.map((f) => f.name.toLowerCase()));
+            // A picture pasted while they were on their way stays.
+            setComposerPasted([...kept, ...composerPastedRef.current.filter((f) => !keptNames.has(f.name.toLowerCase()))]);
+            lastStashSigRef.current = picturesSignature(kept);
+            pasteCountRef.current = Math.max(pasteCountRef.current, highestPasteNumber(kept));
+          }).finally(() => {
+            if (ticketIdRef.current === forTicket) setPicturesReady(true);
+          });
           restored = draft.body;
           setComposerBody(draft.body);
           setComposerText(htmlToText(draft.body));
@@ -1520,6 +1562,7 @@ export default function TicketDetail() {
         setHeldDraftNotice(Boolean(draft.held && draft.body));
       }
     } catch { /* corrupt stash — start clean */ }
+    if (!waitForPictures) setPicturesReady(true);
     draftLoadedRef.current = true;
     setRestoredDraft({ id: ticketId, body: restored });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1572,23 +1615,49 @@ export default function TicketDetail() {
   useEffect(() => {
     if (!draftLoadedRef.current) return undefined;
     const timer = setTimeout(() => {
-      try {
-        if (composerText.trim() || composerCc.length) {
+      if (composerText.trim() || composerCc.length) {
+        // The text draft on its own (review round 1): a full browser storage
+        // costs this copy only, said once, and never stops the pictures' copy.
+        try {
           localStorage.setItem(draftKey, JSON.stringify({
             body: composerBody, cc: composerCc, mode: composerMode, savedAt: Date.now(),
             ...(composerMode === 'reply' && replyTarget ? { replyTo: replyTarget } : {}),
             ...(pendingSend ? { held: true } : {}),
           }));
-          // The pictures still in the text go with the draft (QA 12-14 #1).
-          stashPastedPictures(ticketId, pastedInBody(composerPastedRef.current, composerBody, composerText));
-        } else {
-          localStorage.removeItem(draftKey);
+        } catch {
+          if (!draftSaveWarnedRef.current) {
+            draftSaveWarnedRef.current = true;
+            showToast('amber', 'This browser could not keep a copy of your draft (its storage is full). Send it, or copy it, before you leave the ticket.', { duration: 8000 });
+          }
+        }
+        // The pictures still in the text go with the draft, kept again only when
+        // that set changes — and never before the draft's own pictures are back.
+        if (picturesReady) {
+          const kept = pastedInBody(composerPastedRef.current, composerBody, composerText);
+          const sig = picturesSignature(kept);
+          if (sig !== lastStashSigRef.current) {
+            lastStashSigRef.current = sig;
+            stashPastedPictures(ticketId, kept);
+          }
+        }
+      } else {
+        try { localStorage.removeItem(draftKey); } catch { /* storage unavailable */ }
+        if (picturesReady && lastStashSigRef.current !== '') {
+          lastStashSigRef.current = '';
           forgetPastedPictures(ticketId);
         }
-      } catch { /* storage full/unavailable */ }
+      }
     }, 400);
     return () => clearTimeout(timer);
-  }, [composerBody, composerText, composerCc, composerMode, draftKey, pendingSend, replyTarget, composerPasted, ticketId]);
+  }, [composerBody, composerText, composerCc, composerMode, draftKey, pendingSend, replyTarget, composerPasted, ticketId, picturesReady, showToast]);
+
+  // Review round 1: pictures no draft needs any more (its text draft is gone,
+  // or kept over 14 days) are cleared out once per page load.
+  useEffect(() => {
+    sweepPastedPictures({
+      hasDraft: (id) => { try { return localStorage.getItem(`tp_ticket_draft_${id}`) !== null; } catch { return true; } },
+    });
+  }, []);
 
   // Tab-close guard while a draft is in flight (SPA navigation is already safe:
   // the stash restores the draft when the user comes back to this ticket).
@@ -2328,6 +2397,11 @@ export default function TicketDetail() {
 
   // Activity tab model (14 Sep overhaul): one normalised, deduplicated,
   // burst-folded list — see utils/ticketHistory.js.
+  // Dates written into a row read in the page's zone (review round 1; the list says "Times in MT" once).
+  const historyZone = (() => {
+    const zones = ticketZones({ profileZone: meta?.actor?.timeZone, workspaceZone: currentWorkspace?.defaultTimezone, ready: Boolean(meta) });
+    return sameClock(zones.viewerZone, zones.workspaceZone) ? zones.workspaceZone : zones.viewerZone;
+  })();
   const historyItems = useMemo(() => buildHistoryItems({
     activities: ticket?.activities || [],
     assignmentEpisodes: ticket?.assignmentEpisodes || [],
@@ -2335,7 +2409,8 @@ export default function TicketDetail() {
     workflowRuns: ticket?.workflowRuns || [],
     thread: ticket?.thread || [],
     techNameById,
-  }), [ticket?.activities, ticket?.assignmentEpisodes, ticket?.pipelineRuns, ticket?.workflowRuns, ticket?.thread, techNameById]);
+    timeZone: historyZone,
+  }), [ticket?.activities, ticket?.assignmentEpisodes, ticket?.pipelineRuns, ticket?.workflowRuns, ticket?.thread, techNameById, historyZone]);
   const techPhotoByName = useMemo(() => {
     const map = new Map();
     for (const t of meta?.technicians || []) if (t.name && t.photoUrl) map.set(String(t.name).trim().toLowerCase(), t.photoUrl);
@@ -3231,8 +3306,12 @@ export default function TicketDetail() {
   // What goes with the message: the files the agent attached, and the pasted
   // pictures still in the text (one taken out again is not sent — QA 12-14 #1).
   const composerSendFiles = () => [...composerFiles, ...pastedInBody(composerPastedRef.current, composerBody, composerText)];
+  // Pictures the draft names but this browser no longer holds (review round 1).
+  const lostPictures = picturesReady ? missingPictures(composerPasted, composerBody, '') : [];
   const clearComposerPictures = () => {
     setComposerPasted([]);
+    pendingPastedRef.current.clear();
+    lastStashSigRef.current = '';
     forgetPastedPictures(ticketId);
   };
   // `opts.thenStatus`: after a successful send, set this status too (the
@@ -3445,11 +3524,10 @@ export default function TicketDetail() {
   // two differ. Everything else on the page still reads the workspace zone.
   // Until the page's meta (who is looking) has loaded, the workspace zone: no
   // flash of the browser's zone first.
-  const workspaceZone = currentWorkspace?.defaultTimezone || PACIFIC;
-  const headerZones = {
-    viewerZone: meta ? viewerTimeZone(meta.actor?.timeZone) : workspaceZone,
-    workspaceZone,
-  };
+  const headerZones = ticketZones({ profileZone: meta?.actor?.timeZone, workspaceZone: currentWorkspace?.defaultTimezone, ready: Boolean(meta) });
+  // The same rule for the page's own times (the provider below covers its children).
+  const pageTime = makeTicketTime(headerZones);
+  const withPageTime = (node) => <TicketTimeProvider zones={headerZones}>{node}</TicketTimeProvider>;
   const headerCreated = viewerWhen(ticket?.createdAt, headerZones);
   const headerResolved = viewerWhenOnce(ticket?.resolvedAt, headerZones);
   const headerLastActivity = viewerWhenOnce(ticket?.lastActivityAt, headerZones);
@@ -3649,7 +3727,8 @@ export default function TicketDetail() {
   // "Created … by <name>" only when an agent wrote it for someone else.
   const createdByOther = ticketCreatedByOther(ticket);
 
-  return (
+  // One time-zone rule for every absolute time on this page (review round 1).
+  return withPageTime(
     <div className="tp-tickets-backdrop tp-dock-shift min-h-screen md:pl-[var(--tp-rail-w,58px)] print:pl-0">
       <div className="print-hide"><AppHeader activePage="tickets" /></div>
 
@@ -4258,8 +4337,8 @@ export default function TicketDetail() {
                       <ArrowRightLeft className="h-3.5 w-3.5 flex-none text-primary" aria-hidden="true" />
                       <span className="font-medium text-foreground/85">{handedOverLabel(ticket)}</span>
                       {ticket.handedOverAt && (
-                        <span title={new Date(ticket.handedOverAt).toLocaleString()}>
-                          · {formatDayTime(ticket.handedOverAt)}{handedOverByLabel ? <> by <span data-testid="handed-over-by">{handedOverByLabel}</span></> : null}
+                        <span title={pageTime.title(ticket.handedOverAt)}>
+                          · {pageTime.dayTime(ticket.handedOverAt)}{handedOverByLabel ? <> by <span data-testid="handed-over-by">{handedOverByLabel}</span></> : null}
                         </span>
                       )}
                     </p>
@@ -4509,7 +4588,7 @@ export default function TicketDetail() {
                             data-testid="requester-forwarded-chip"
                             className="flex items-center gap-2 min-w-0 text-violet-700 dark:text-violet-200"
                             title={forwardedIntake.receivedAt
-                              ? `Received by mailbox ${new Date(forwardedIntake.receivedAt).toLocaleString()}${forwardedIntake.originalSubject ? ` · original subject: ${forwardedIntake.originalSubject}` : ''}`
+                              ? `Received by mailbox ${pageTime.when(forwardedIntake.receivedAt)}${forwardedIntake.originalSubject ? ` · original subject: ${forwardedIntake.originalSubject}` : ''}`
                               : undefined}
                           >
                             <Inbox className="w-3.5 h-3.5 flex-shrink-0" aria-hidden="true" />
@@ -5361,6 +5440,8 @@ export default function TicketDetail() {
                             onChange={({ html, text }) => {
                               setComposerBody(html);
                               setComposerText(text);
+                              // A paste's pictures have reached the text with this change.
+                              pendingPastedRef.current.clear();
                               if (!text.trim()) { noteOriginRef.current = false; setNoteToReplyNotice(false); setMentionInReplyConfirm(false); }
                               else if (composerMode === 'note') noteOriginRef.current = true;
                             }}
@@ -5386,21 +5467,26 @@ export default function TicketDetail() {
                               const name = `pasted-image-${pasteCountRef.current + 1}.${ext}`;
                               // A picture the message cannot carry gets no "[Image: …]" in the text
                               // (QA 11-16 #3). Pasted pictures and attached files share the cap.
-                              // A picture counts while it is in the text, or was pasted a moment ago
+                              // A picture counts while it is in the text, or pasted and not there yet
                               // (several in one paste reach the text together); one taken out does not.
                               const pasted = composerPastedRef.current;
-                              const inText = new Set(pastedInBody(pasted, composerBody, composerText));
-                              const counted = pasted.filter((f) => inText.has(f) || Date.now() - (f.lastModified || 0) < 2000).length;
-                              if (composerFilesRef.current.length + counted + 1 > MAX_COMPOSER_FILES) {
+                              const inText = pastedInBody(pasted, composerBody, composerText).length;
+                              if (composerFilesRef.current.length + inText + pendingPastedRef.current.size + 1 > MAX_COMPOSER_FILES) {
                                 showToast('red', droppedFilesMessage([{ name: 'The pasted picture' }]), { duration: 6000 });
                                 return null;
                               }
                               // QA 12-14 #1: an inline picture only — no chip under the editor.
                               setComposerPasted([...pasted, new File([file], name, { type: file.type || 'image/png' })]);
+                              pendingPastedRef.current.add(name);
                               pasteCountRef.current += 1;
                               return name;
                             }}
                             pictureSrc={pastedPictureSrc}
+                            pictureVersion={pictureVersion}
+                            // Review round 1: "Annotate" on a pasted picture opens the markup editor.
+                            onAnnotatePicture={(name) => {
+                              if (composerPastedRef.current.some((f) => f.name.toLowerCase() === String(name || '').toLowerCase())) setAnnotateName(name);
+                            }}
                             // Phase D: read-only signature — the server appends it
                             // to the outbound email; never seeded into the editable
                             // HTML (draft/double-append safety). QA 10-09 #4: shown
@@ -5416,6 +5502,15 @@ export default function TicketDetail() {
                           />
                         </Suspense>
                         {assist.panel}
+                        {/* Review round 1: a restored draft names a picture this browser no longer has. */}
+                        {lostPictures.length > 0 && (
+                          <p className="mt-1.5 flex items-center gap-1.5 text-xs text-amber-700 dark:text-amber-300" role="status" data-testid="lost-pictures">
+                            <AlertTriangle className="h-3.5 w-3.5 flex-none" aria-hidden="true" />
+                            {lostPictures.length === 1
+                              ? 'A picture in this draft is not available any more. Paste it again, or it goes as the text “[Image: …]”.'
+                              : `${lostPictures.length} pictures in this draft are not available any more. Paste them again, or they go as the text “[Image: …]”.`}
+                          </p>
+                        )}
                         {composerFiles.length > 0 && (
                           <ul className="mt-2 flex flex-wrap gap-2 items-start" aria-label="Files to attach">
                             {composerFiles.map((file) => (
@@ -5729,7 +5824,7 @@ export default function TicketDetail() {
                                     >
                                       <span className="font-mono text-[10px] font-semibold text-amber-600 dark:text-amber-300 whitespace-nowrap">{r.displayRef}</span>
                                       <span className="min-w-0 flex-1 text-xs text-foreground/85 truncate">{r.subject || '(no subject)'}</span>
-                                      <span className="text-[10px] text-muted-foreground/75 whitespace-nowrap">{timeAgo(r.createdAt)}</span>
+                                      <span className="text-[10px] text-muted-foreground/75 whitespace-nowrap" title={pageTime.title(r.createdAt)}>{pageTime.ago(r.createdAt)}</span>
                                     </Link>
                                     {mergeableHere(r) && <RelatedMergeButton source={r} target={ticket} canDeleteFs={canReview && fsOn} fsEnabled={fsOn} onMerged={afterRelatedMerge} />}
                                   </li>
@@ -5941,7 +6036,7 @@ export default function TicketDetail() {
                         <div className="flex items-center gap-2 text-xs">
                           <span className="text-muted-foreground font-medium">First response</span>
                           {ticket.frDueBy ? (
-                            <span className="ml-auto text-muted-foreground/75" title={`${new Date(ticket.frDueBy).toLocaleString()}${isNative ? '' : ' — FreshService owns this date'}`}>{formatDayTime(ticket.frDueBy)}</span>
+                            <span className="ml-auto text-muted-foreground/75" data-testid="fr-due-time" title={`${pageTime.title(ticket.frDueBy)}${isNative ? '' : ' — FreshService owns this date'}`}>{pageTime.dayTime(ticket.frDueBy)}</span>
                           ) : (
                             <span className="ml-auto text-muted-foreground/50">Not set</span>
                           )}
@@ -5954,7 +6049,7 @@ export default function TicketDetail() {
                               onSave={(iso) => {
                                 const prev = ticket.frDueBy ? new Date(ticket.frDueBy).toISOString() : null;
                                 applyChange('frDueBy', () => ticketsAPI.update(ticketId, { frDueBy: iso }), {
-                                  label: iso ? `First response due → ${formatDayTime(iso)}` : 'First response due removed',
+                                  label: iso ? `First response due → ${pageTime.dayTime(iso)}` : 'First response due removed',
                                   undo: () => ticketsAPI.update(ticketId, { frDueBy: prev }),
                                 });
                               }}
@@ -5966,7 +6061,7 @@ export default function TicketDetail() {
                         <div className="flex items-center gap-2 text-xs">
                           <span className="text-muted-foreground font-medium">Resolution</span>
                           {ticket.dueBy ? (
-                            <span className="ml-auto text-muted-foreground/75" title={`${new Date(ticket.dueBy).toLocaleString()}${isNative ? '' : ' — changes are written to FreshService'}`}>{formatDayTime(ticket.dueBy)}</span>
+                            <span className="ml-auto text-muted-foreground/75" data-testid="due-time" title={`${pageTime.title(ticket.dueBy)}${isNative ? '' : ' — changes are written to FreshService'}`}>{pageTime.dayTime(ticket.dueBy)}</span>
                           ) : (
                             <span className="ml-auto text-muted-foreground/50">Not set</span>
                           )}
@@ -5979,7 +6074,7 @@ export default function TicketDetail() {
                               onSave={(iso) => {
                                 const prev = ticket.dueBy ? new Date(ticket.dueBy).toISOString() : null;
                                 applyChange('dueBy', () => ticketsAPI.update(ticketId, { dueBy: iso }), {
-                                  label: iso ? `Resolution due → ${formatDayTime(iso)}` : 'Resolution due removed',
+                                  label: iso ? `Resolution due → ${pageTime.dayTime(iso)}` : 'Resolution due removed',
                                   undo: () => ticketsAPI.update(ticketId, { dueBy: prev }),
                                 });
                               }}
@@ -5993,7 +6088,7 @@ export default function TicketDetail() {
                               onSave={(iso) => {
                                 if (!iso) return;
                                 requestFsSync(
-                                  [{ field: 'Resolution due', from: ticket.dueBy ? formatDayTime(ticket.dueBy) : 'Not set', to: formatDayTime(iso) }],
+                                  [{ field: 'Resolution due', from: ticket.dueBy ? pageTime.dayTime(ticket.dueBy) : 'Not set', to: pageTime.dayTime(iso) }],
                                   { dueBy: iso },
                                 ).catch(() => { /* cancelled or refused — the dialog showed why */ });
                               }}
@@ -6502,6 +6597,17 @@ export default function TicketDetail() {
         />
       )}
 
+      {annotateName && composerPasted.some((f) => f.name.toLowerCase() === annotateName.toLowerCase()) && (
+        <ImageMarkupModal
+          file={composerPasted.find((f) => f.name.toLowerCase() === annotateName.toLowerCase())}
+          onCancel={() => setAnnotateName(null)}
+          onSave={(edited) => {
+            replacePastedPicture(annotateName, edited);
+            setAnnotateName(null);
+          }}
+        />
+      )}
+
       {editFile && (
         <ImageMarkupModal
           file={editFile}
@@ -6770,6 +6876,6 @@ export default function TicketDetail() {
       )}
 
       <div className="print-hide"><MobileTabBar /></div>
-    </div>
+    </div>,
   );
 }

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { Activity, AlertCircle, ArrowRight, ChevronDown, ChevronRight, Layers, Loader2, Repeat, Undo2 } from 'lucide-react';
 import { ticketGroupingAPI } from '../../services/api';
-import { formatDayTime, timeAgo } from './ticketUi';
+
+import { useTicketTime } from './TicketTime';
 
 const KIND_WORDS = { duplicate: 'Same request', update: 'Follow-up', related: 'Related', repeat: 'Repeat', new_request: 'A reply that looks like a new request' };
 const SENDER_KINDS = [
@@ -41,6 +42,7 @@ function TicketLine({ ticket, backState, strong = false }) {
 
 /** One pair: the newer ticket, the ticket it joins, and why. */
 function Pair({ event, backState, children }) {
+  const tt = useTicketTime();
   return (
     <li className="flex flex-wrap items-start gap-3 px-4 py-3" data-testid={`grouping-event-${event.id}`}>
       <div className="min-w-0 flex-1 space-y-1">
@@ -59,7 +61,7 @@ function Pair({ event, backState, children }) {
           <span className="font-semibold text-foreground/85">{KIND_WORDS[event.kind] || event.kind}</span>
           {event.reason ? `: ${event.reason}` : ''}
           {event.via && VIA_WORDS[event.via] ? ` (${VIA_WORDS[event.via]})` : ''}
-          <span className="text-muted-foreground/75"> · {timeAgo(event.createdAt)}</span>
+          <span className="text-muted-foreground/75"> · {tt.ago(event.createdAt)}</span>
         </p>
         {event.retraction && <p className="text-xs font-medium text-amber-700 dark:text-amber-300">The requester says it is no longer needed.</p>}
       </div>
@@ -74,6 +76,7 @@ function Pair({ event, backState, children }) {
  * learned. Everything it did has an Undo; a person never has to hunt for it.
  */
 export default function GroupedTicketsPanel() {
+  const tt = useTicketTime();
   const location = useLocation();
   const backState = { from: `${location.pathname}${location.search}` };
   const [data, setData] = useState(null);
@@ -191,7 +194,7 @@ export default function GroupedTicketsPanel() {
                       <TicketLine ticket={g.target} backState={backState} strong />
                       <p className="mt-0.5 text-xs text-muted-foreground">
                         <span className="font-semibold tabular-nums text-foreground/85">{g.count} repeat{g.count === 1 ? '' : 's'} closed</span>
-                        {g.target.occurrenceCount > 0 ? `, seen ${g.target.occurrenceCount} times in all` : ''} · latest {formatDayTime(g.latestAt)} · this ticket is {g.target.status}{g.target.assignee ? `, with ${g.target.assignee}` : ', nobody assigned'}
+                        {g.target.occurrenceCount > 0 ? `, seen ${g.target.occurrenceCount} times in all` : ''} · latest {tt.dayTime(g.latestAt)} · this ticket is {g.target.status}{g.target.assignee ? `, with ${g.target.assignee}` : ', nobody assigned'}
                       </p>
                     </div>
                   </div>
@@ -200,7 +203,7 @@ export default function GroupedTicketsPanel() {
                       {g.events.map((r) => (
                         <li key={r.id} className="flex flex-wrap items-center gap-3 py-1.5 text-xs">
                           <Link to={`/tickets/${r.ticket.id}`} state={backState} className="tp-focus-ring rounded tabular-nums text-primary hover:underline">{r.ticket.ref}</Link>
-                          <span className="text-muted-foreground">{formatDayTime(r.ticket.createdAt)}</span>
+                          <span className="text-muted-foreground">{tt.dayTime(r.ticket.createdAt)}</span>
                           <button type="button" className={`${button} ml-auto`} disabled={busy === `undo:${r.id}`} onClick={() => act(`undo:${r.id}`, () => ticketGroupingAPI.undo(r.id))}>
                             {busy === `undo:${r.id}` ? spin(`undo:${r.id}`) : <Undo2 className="h-3 w-3" aria-hidden="true" />}Undo
                           </button>
@@ -283,7 +286,7 @@ export default function GroupedTicketsPanel() {
                 <Link to={`/tickets/${e.ticket.id}`} state={backState} className="tp-focus-ring rounded tabular-nums text-primary hover:underline">{e.ticket.ref}</Link>
                 <span>{e.state === 'undone' ? 'put back from' : 'not related to'}</span>
                 <Link to={`/tickets/${e.target.id}`} state={backState} className="tp-focus-ring rounded tabular-nums text-primary hover:underline">{e.target.ref}</Link>
-                <span className="text-muted-foreground/75">{e.decidedBy ? `by ${e.decidedBy}` : ''} {e.decidedAt ? timeAgo(e.decidedAt) : ''}</span>
+                <span className="text-muted-foreground/75">{e.decidedBy ? `by ${e.decidedBy}` : ''} {e.decidedAt ? tt.ago(e.decidedAt) : ''}</span>
               </li>
             ))}
           </ul>

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Activity, CheckCircle2, CircleAlert, ListChecks, Plus, Send, Trash2, Users, XCircle } from 'lucide-react';
-import { formatDayTime } from './ticketUi';
+
+import { useTicketTime } from './TicketTime';
 
 /**
  * Approve with conditions, as a conversation (Vahid, 26 Oct 2026).
@@ -117,6 +118,7 @@ function ResponseLine({ item }) {
 
 /** The conditions with their answers. `variant="agreed"` once the request is approved. */
 export function ConditionsReview({ conditions, title = null, variant = 'review', className = '' }) {
+  const tt = useTicketTime();
   const c = readConditions(conditions);
   if (!c) return null;
   const cant = c.items.filter((i) => i.response === 'cant_meet').length;
@@ -140,7 +142,7 @@ export function ConditionsReview({ conditions, title = null, variant = 'review',
       </ol>
       {variant !== 'agreed' && c.submittedAt && (
         <p className="mt-2 text-[12px] text-muted-foreground">
-          Answered by {c.submittedByName || 'IT'}{c.submittedAt ? ` · ${formatDayTime(c.submittedAt)}` : ''}
+          Answered by {c.submittedByName || 'IT'}{c.submittedAt ? ` · ${tt.dayTime(c.submittedAt)}` : ''}
           {cant > 0 && <span className="font-semibold text-red-700 dark:text-red-300"> · {cant} can&apos;t be met as asked</span>}
         </p>
       )}

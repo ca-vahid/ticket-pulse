@@ -4,6 +4,7 @@ import { Bold, Code, Heading2, Heading3, Italic, Link2, List, ListOrdered, Maxim
 import { PersonAvatar } from './ticketUi';
 import { awayTag } from '../../utils/away';
 import { markersToThumbs } from '../../utils/pastedPictures';
+import PastedPictureTools from './composer/PastedPictureTools';
 
 const ALLOWED = {
   ALLOWED_TAGS: [
@@ -325,6 +326,10 @@ const RichTextEditor = forwardRef(function RichTextEditor({
   // The preview URL of a pasted picture the host still holds (name → url | null), so a
   // value that comes back with "[Image: name]" (a restored draft) shows the picture again.
   pictureSrc = null,
+  // Bumped by the host when its pictures change: the previews follow (review round 1).
+  pictureVersion = 0,
+  // "Annotate" on a pasted picture (review round 1): the host opens the markup editor.
+  onAnnotatePicture = null,
 }, ref) {
   const editorRef = useRef(null);
   const frameRef = useRef(null);
@@ -430,6 +435,33 @@ const RichTextEditor = forwardRef(function RichTextEditor({
     setIsEmpty(!el.textContent.trim() && !el.querySelector('img[data-tp-img]'));
   }, [value]);
 
+  // The host's pictures changed (review round 1): a restored draft's pictures
+  // arrived (markers become previews) or one was annotated (its preview follows).
+  useEffect(() => {
+    const el = editorRef.current;
+    if (!el || typeof pictureSrc !== 'function') return;
+    if (/\[Image:/i.test(el.innerHTML)) {
+      const next = markersToThumbs(el.innerHTML, pictureSrc);
+      if (next !== el.innerHTML) el.innerHTML = next;
+    }
+    el.querySelectorAll('img[data-tp-img]').forEach((img) => {
+      const src = pictureSrc(img.getAttribute('data-tp-img'));
+      if (src && img.getAttribute('src') !== src) img.setAttribute('src', src);
+    });
+    setIsEmpty(!el.textContent.trim() && !el.querySelector('img[data-tp-img]'));
+  }, [pictureVersion, pictureSrc]);
+
+  // Review round 1: "Remove" on a pasted picture takes it (and so its marker) out.
+  const removePicture = (name, img) => {
+    const el = editorRef.current;
+    if (!el || !name) return;
+    const targets = img && el.contains(img)
+      ? [img]
+      : Array.from(el.querySelectorAll('img[data-tp-img]')).filter((node) => node.getAttribute('data-tp-img') === name);
+    targets.forEach((node) => node.remove());
+    if (targets.length) { emit(); el.focus(); }
+  };
+
   // QA 10-13 #2: a pasted picture shows in the editor as a small preview. What the editor
   // hands on (and what is stored and mailed) is unchanged: the marker "[Image: name]" at that
   // spot, with the picture itself as an attached file.
@@ -443,7 +475,7 @@ const RichTextEditor = forwardRef(function RichTextEditor({
     esc.textContent = label;
     const name = esc.innerHTML.replace(/"/g, '&quot;');
     if (!src) return `&nbsp;<i>[Image:&nbsp;${esc.innerHTML}]</i>&nbsp;`;
-    return `&nbsp;<img class="tp-editor-thumb" data-tp-img="${name}" alt="[Image: ${name}]" title="${name}" src="${src}">&nbsp;`;
+    return `&nbsp;<img class="tp-editor-thumb" data-tp-img="${name}" alt="[Image: ${name}]" title="${name}" tabindex="0" src="${src}">&nbsp;`;
   };
   const previewUrlFor = (file) => {
     try {
@@ -911,6 +943,7 @@ const RichTextEditor = forwardRef(function RichTextEditor({
       </div>
 
       <div ref={frameRef} className={expanded ? 'relative flex flex-col flex-1 min-h-0' : 'relative'}>
+        {onImagePaste && <PastedPictureTools frameRef={frameRef} onAnnotate={onAnnotatePicture} onRemove={removePicture} />}
         {mention && mentionMatches.length > 0 && (
           <div
             role="listbox"

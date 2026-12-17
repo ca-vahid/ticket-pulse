@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import RichTextEditor, { cleanPastedHtml, extractInlineImages, inlineImageToFile, isRichContent, sanitizeRichHtml } from './RichTextEditor';
 import { SafeHtml } from './ticketUi';
 
@@ -396,6 +396,75 @@ describe('pasting HTML that carries embedded pictures', () => {
     const emitted = onChange.mock.calls.at(-1)[0];
     expect(emitted.html).toContain('<i>[Image: pasted-image-1.png]</i>');
     expect(emitted.html).not.toContain('blob:');
+  });
+});
+
+// Review round 1 (UI Design): Annotate / Remove on a pasted picture, from the mouse or the keyboard.
+describe('the tools on a pasted picture', () => {
+  const VALUE = '<p>Look <i>[Image: pasted-image-1.png]</i> here</p>';
+  const setup = (props = {}) => {
+    const onChange = vi.fn();
+    const onAnnotatePicture = vi.fn();
+    const utils = render(
+      <RichTextEditor
+        value={VALUE}
+        onChange={onChange}
+        ariaLabel="Reply body"
+        onImagePaste={() => null}
+        pictureSrc={() => 'blob:one'}
+        onAnnotatePicture={onAnnotatePicture}
+        {...props}
+      />,
+    );
+    const editor = screen.getByLabelText('Reply body');
+    return { ...utils, onChange, onAnnotatePicture, editor, img: () => editor.querySelector('img[data-tp-img]') };
+  };
+
+  test('the picture is focusable; focusing it shows Annotate and Remove', () => {
+    const { img, onAnnotatePicture } = setup();
+    expect(img().getAttribute('tabindex')).toBe('0');
+    fireEvent.focusIn(img());
+    const tools = screen.getByRole('toolbar', { name: 'Picture pasted-image-1.png' });
+    fireEvent.click(within(tools).getByRole('button', { name: 'Annotate' }));
+    expect(onAnnotatePicture).toHaveBeenCalledWith('pasted-image-1.png');
+  });
+
+  test('Remove takes the picture and its marker out of the message', () => {
+    const { img, onChange } = setup();
+    fireEvent.mouseOver(img());
+    fireEvent.click(within(screen.getByTestId('picture-tools')).getByRole('button', { name: 'Remove' }));
+    const emitted = onChange.mock.calls.at(-1)[0];
+    expect(emitted.html).not.toContain('[Image:');
+    expect(emitted.html).toContain('Look');
+  });
+
+  test('Delete on the focused picture removes it', () => {
+    const { img, onChange, editor } = setup();
+    fireEvent.keyDown(img(), { key: 'Delete' });
+    expect(editor.querySelector('img[data-tp-img]')).toBeNull();
+    expect(onChange.mock.calls.at(-1)[0].html).not.toContain('[Image:');
+  });
+
+  test('no paste host, no tools', () => {
+    const { img } = setup({ onImagePaste: undefined });
+    fireEvent.focusIn(img());
+    expect(screen.queryByTestId('picture-tools')).not.toBeInTheDocument();
+  });
+
+  test('a new picture version brings the previews up to date (an annotated picture)', () => {
+    const { img, rerender, onChange, onAnnotatePicture } = setup();
+    expect(img().getAttribute('src')).toBe('blob:one');
+    rerender(<RichTextEditor value={VALUE} onChange={onChange} ariaLabel="Reply body" onImagePaste={() => null} pictureSrc={() => 'blob:two'} pictureVersion={1} onAnnotatePicture={onAnnotatePicture} />);
+    expect(img().getAttribute('src')).toBe('blob:two');
+  });
+
+  test('a picture that arrives after the text (an async restore) replaces its marker', () => {
+    let held = null;
+    const { editor, rerender, onChange } = setup({ pictureSrc: () => held });
+    expect(editor.querySelector('img[data-tp-img]')).toBeNull();
+    held = 'blob:late';
+    rerender(<RichTextEditor value={VALUE} onChange={onChange} ariaLabel="Reply body" onImagePaste={() => null} pictureSrc={() => held} pictureVersion={1} />);
+    expect(editor.querySelector('img[data-tp-img]').getAttribute('src')).toBe('blob:late');
   });
 });
 
