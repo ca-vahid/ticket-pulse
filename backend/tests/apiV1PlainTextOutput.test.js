@@ -57,6 +57,10 @@ const TICKET = {
     entry({ id: 2, bodyText: NOTE_HTML, content: NOTE_HTML }),
     entry({ id: 3, bodyText: 'disk a < b, load > 4', content: 'disk a < b, load > 4' }),
     entry({ id: 4, bodyText: 'See [Image: screen-1.png]', content: 'See [Image: screen-1.png]' }),
+    // Review of #815: text that mentions a tag, typed as plain text.
+    entry({ id: 5, bodyText: 'Please use <b> for bold\nThanks', content: 'Please use <b> for bold\nThanks' }),
+    // ...and with an HTML companion that says the brackets are text.
+    entry({ id: 6, bodyHtml: '<p>use &lt;p&gt; for paragraphs</p>', bodyText: '<p> for paragraphs, use <p>', content: null }),
   ],
 };
 
@@ -74,6 +78,8 @@ describe('GET /api/v1/tickets/:id/conversations', () => {
     expect(body[2]).toBe(NOTE_TEXT);
     expect(body[3]).toBe('disk a < b, load > 4');
     expect(body[4]).toBe('See [Image: screen-1.png]');
+    expect(body[5]).toBe('Please use <b> for bold\nThanks');
+    expect(body[6]).toBe('<p> for paragraphs, use <p>');
   });
 });
 
@@ -93,8 +99,10 @@ describe('helpers', () => {
     expect(textWithPictures(null, null)).toBeNull();
   });
 
-  test('searchSnippet reads stored HTML as plain text', () => {
+  test('searchSnippet reads stored markup as plain text, checked against the description HTML', () => {
     expect(searchSnippet('<div>Printer <b>jammed</b></div>', 'printer')).toBe('Printer jammed');
+    expect(searchSnippet('<div>Printer jammed</div>', 'printer', 300, '<div>Printer jammed</div>')).toBe('Printer jammed');
+    expect(searchSnippet('use <b> for bold', 'bold', 300, '<p>use &lt;b&gt; for bold</p>')).toBe('use <b> for bold');
     expect(searchSnippet('a < b', 'a')).toBe('a < b');
   });
 

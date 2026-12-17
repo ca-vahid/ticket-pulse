@@ -9,23 +9,31 @@
  * (utils/textEntityBackfill.js), run with this module's targets and plan. The
  * database adapter is the same shape: scan / update / restore.
  *
+ * Only real markup is rewritten (review of #815): the value is read with its
+ * row's HTML column (body_html / description). No HTML → the value must pass
+ * the strict trigger (starts with a formatting tag, a closing block tag, or two
+ * or more known tags); HTML present → the value must be that same markup
+ * (equal, or the same plain text). Anything else is text with literal brackets
+ * ("use <b> for bold") and is reported, never rewritten.
+ *
  * Idempotent by construction: a value is rewritten only when the plain text no
  * longer looks like HTML, so a second run over the same rows changes nothing.
  * A value whose plain text still has a known tag (escaped markup that decodes to
  * tags) or comes out empty is reported and left alone.
  */
 import { looksLikeRealHtml } from './htmlContent.js';
-import { htmlToPlainText } from './htmlText.js';
+import { htmlToPlainText, storedTextIsMarkup } from './htmlText.js';
 import {
   SANDBOX_WS, parseBackfillArgs, runApply, runRestore,
 } from './textEntityBackfill.js';
 
 export { SANDBOX_WS };
 
+// `companion`: the HTML column read beside each value (row.c in the adapter).
 export const HTML_TARGETS = Object.freeze([
-  { table: 'tickets', column: 'description_text' },
-  { table: 'ticket_thread_entries', column: 'body_text' },
-  { table: 'ticket_thread_entries', column: 'content' },
+  { table: 'tickets', column: 'description_text', companion: 'description' },
+  { table: 'ticket_thread_entries', column: 'body_text', companion: 'body_html' },
+  { table: 'ticket_thread_entries', column: 'content', companion: 'body_html' },
 ]);
 export const HTML_TABLES = Object.freeze([...new Set(HTML_TARGETS.map((t) => t.table))]);
 
@@ -47,12 +55,18 @@ export function parseHtmlBackfillArgs(argv) {
 }
 
 /**
- * What one stored value would become: 'rewrite' (with next), 'unstable' (its
- * plain text still looks like HTML: left alone), 'empty' (no text would be
- * left: left alone) or 'unchanged' (not HTML, or already plain).
+ * What one stored value would become, given its row's HTML companion
+ * (`row.c`: body_html / description). Rewritten only when the value really is
+ * markup (storedTextIsMarkup): with no companion it must pass the strict
+ * trigger; with one it must be the same markup (equal, or the same plain text).
+ * Actions: 'rewrite' (with next), 'literal' (has a tag but reads as text with
+ * literal brackets: left alone), 'unstable' (its plain text still looks like
+ * HTML: left alone), 'empty' (no text would be left: left alone) or
+ * 'unchanged' (no known tag).
  */
-export function planHtmlValue(value) {
+export function planHtmlValue(value, row = null) {
   if (typeof value !== 'string' || !looksLikeRealHtml(value)) return { action: 'unchanged' };
+  if (!storedTextIsMarkup(value, row?.c ?? null)) return { action: 'literal' };
   const next = htmlToPlainText(value);
   if (next === value) return { action: 'unchanged' };
   if (!next.trim()) return { action: 'empty' };
@@ -90,7 +104,7 @@ function tagNames(value) {
 }
 
 const scanArgs = (opts, target) => ({
-  table: target.table, column: target.column, ws: opts.ws,
+  table: target.table, column: target.column, companion: target.companion, ws: opts.ws,
   afterId: opts.afterId[target.table] || 0, beforeId: opts.beforeId[target.table],
 });
 
@@ -101,10 +115,11 @@ export async function runHtmlDry(db, opts, log = () => {}) {
     const perWs = new Map();
     const tags = new Map();
     const shapes = [];
-    let scanned = 0; let changing = 0; let unstable = 0; let empty = 0; let lastId = null;
+    let scanned = 0; let changing = 0; let literal = 0; let unstable = 0; let empty = 0; let lastId = null;
     for await (const row of db.scan(scanArgs(opts, target))) {
       scanned += 1; lastId = row.id;
-      const plan = planHtmlValue(row.v);
+      const plan = planHtmlValue(row.v, row);
+      if (plan.action === 'literal') { literal += 1; continue; }
       if (plan.action === 'unstable') { unstable += 1; continue; }
       if (plan.action === 'empty') { empty += 1; continue; }
       if (plan.action !== 'rewrite') continue;
@@ -113,8 +128,8 @@ export async function runHtmlDry(db, opts, log = () => {}) {
       for (const t of new Set(tagNames(row.v))) tags.set(t, (tags.get(t) || 0) + 1);
       if (shapes.length < 3) shapes.push(htmlShape(row.v));
     }
-    report.push({ ...target, scanned, changing, unstable, empty, lastId, perWs: Object.fromEntries(perWs), tags: Object.fromEntries(tags), shapes });
-    log(`\n${target.table}.${target.column}: ${changing} would change (${scanned} scanned; left alone: ${unstable} still HTML after one pass, ${empty} would be empty)`);
+    report.push({ ...target, scanned, changing, literal, unstable, empty, lastId, perWs: Object.fromEntries(perWs), tags: Object.fromEntries(tags), shapes });
+    log(`\n${target.table}.${target.column}: ${changing} would change (${scanned} scanned; left alone: ${literal} literal brackets, ${unstable} still HTML after one pass, ${empty} would be empty)`);
     for (const [ws, n] of [...perWs.entries()].sort((a, b) => a[0] - b[0])) log(`  workspace ${ws}: ${n}`);
     if (changing) {
       log(`  tags (values containing each): ${[...tags.entries()].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([n, c]) => `${n} ${c}`).join(', ')}`);

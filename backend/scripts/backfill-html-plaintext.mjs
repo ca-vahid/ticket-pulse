@@ -5,9 +5,12 @@
 // out; the note writers now store derived text. This fixes the stored rows.
 //
 // Columns: tickets.description_text, ticket_thread_entries.body_text and .content.
-// A value is rewritten only when it has a known HTML tag (looksLikeRealHtml) AND
-// htmlToPlainText of it no longer does (a value still HTML after one pass, or one
-// that would come out empty, is reported and left alone), so running it twice
+// A value is rewritten only when it really is markup, read with its row's HTML
+// column (description / body_html): with no HTML, it must start with a formatting
+// tag, have a closing block tag, or have two or more known tags; with HTML, it
+// must be that same markup (equal, or the same plain text). Text with literal
+// brackets ("use <b> for bold") is reported as such and left alone, as is a value
+// still HTML after one pass or one that would come out empty, so running it twice
 // changes nothing more. Workspaces 6–9 (sandboxes) are never read or written.
 // Writes are raw UPDATEs guarded on the old value, so tickets.updated_at is not
 // bumped and a row edited in the meantime is left alone. The logic lives in
@@ -73,11 +76,11 @@ const NOT_SANDBOX = `workspace_id NOT IN (${SANDBOX_WS.join(',')})`;
 
 // Table and column names come only from the fixed HTML_TARGETS list (never from input).
 const db = {
-  async* scan({ table, column, afterId, beforeId, ws }) {
+  async* scan({ table, column, companion, afterId, beforeId, ws }) {
     let after = afterId;
     for (;;) {
       const rows = await prisma.$queryRawUnsafe(
-        `SELECT id, workspace_id AS ws, "${column}" AS v FROM "${table}"
+        `SELECT id, workspace_id AS ws, "${column}" AS v, "${companion}" AS c FROM "${table}"
           WHERE id > $1 AND id < $2 AND ${NOT_SANDBOX}${ws ? ` AND workspace_id = ${Number(ws)}` : ''}
             AND "${column}" ~ $3
           ORDER BY id LIMIT ${SCAN_PAGE}`,

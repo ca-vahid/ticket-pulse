@@ -209,7 +209,7 @@ function eventText(eventKey, ctx) {
     // 4.4.81: stored text that holds HTML tags reads as plain text here (the digest line).
     return plainTextOut(t.descriptionText) || '';
   case 'teammate_update':
-    return plainTextOut(x.bodyText) || (x.author ? `${x.author} added an update.` : '');
+    return plainTextOut(x.bodyText, x.bodyHtml) || (x.author ? `${x.author} added an update.` : '');
   case 'status_changed':
     return `Now ${t.status}${x.actor?.name ? ` — by ${x.actor.name}` : ''}.`;
   case 'reopened':

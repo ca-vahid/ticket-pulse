@@ -569,19 +569,23 @@ export function webhookPayloadFromContext(eventContext) {
   };
 }
 
-// event.extra fields that are documented as plain text (4.4.81). A stored value
-// holding real HTML tags goes out as plain text (plainTextOut); the event the
-// workflows and Teams read is not changed — this is a copy for the webhook.
-const PLAIN_TEXT_EXTRA_KEYS = Object.freeze([
-  'bodyText', 'text', 'snippet', 'preview', 'excerpt', 'noteText', 'replyText', 'descriptionText', 'content',
-]);
+// event.extra fields that are documented as plain text (4.4.81), each with the
+// extra field holding its HTML companion when an event carries one. A stored
+// value that really is markup goes out as plain text (plainTextOut: checked
+// against the companion, else the strict trigger); the event the workflows and
+// Teams read is not changed — this is a copy for the webhook.
+const PLAIN_TEXT_EXTRA_KEYS = Object.freeze({
+  bodyText: 'bodyHtml', content: 'bodyHtml', descriptionText: 'description',
+  text: null, snippet: null, preview: null, excerpt: null, noteText: null, replyText: null,
+});
 export function plainTextExtra(extra) {
   if (!extra || typeof extra !== 'object') return extra || null;
   let out = extra;
-  for (const key of PLAIN_TEXT_EXTRA_KEYS) {
+  for (const [key, companionKey] of Object.entries(PLAIN_TEXT_EXTRA_KEYS)) {
     const value = extra[key];
     if (typeof value !== 'string') continue;
-    const next = plainTextOut(value);
+    const companion = companionKey && typeof extra[companionKey] === 'string' ? extra[companionKey] : null;
+    const next = plainTextOut(value, companion);
     if (next === value) continue;
     if (out === extra) out = { ...extra };
     out[key] = next;

@@ -1,24 +1,74 @@
 /**
- * 4.4.81: values documented as plain text go out as plain text, even when the
- * stored value holds real HTML tags — plainTextOut (utils/htmlText.js), the
- * webhook payload's event.extra, and Teams card text. Invented text only.
+ * 4.4.81: values documented as plain text go out as plain text when the stored
+ * value really is markup — plainTextOut (utils/htmlText.js), the webhook
+ * payload's event.extra, and Teams card text. Text that only mentions a tag is
+ * left alone (review of #815): with an HTML companion the value must be the
+ * same markup; without one it must pass the strict trigger. Invented text only.
  */
-import { plainTextOut } from '../src/utils/htmlText.js';
+import {
+  looksLikeStoredMarkup, plainTextOut, sameMarkup, storedTextIsMarkup,
+} from '../src/utils/htmlText.js';
 import { webhookPayloadFromContext, plainTextExtra } from '../src/services/ticketLifecycleNotificationService.js';
 import { textToCardMarkdown } from '../src/services/teamsCards.js';
 
 const NOTE_HTML = '<p>Hello <b>team</b></p><ul><li>one</li></ul>';
 const NOTE_TEXT = 'Hello team\n\none'; // htmlToPlainText's format: block and list items on their own lines
 
-describe('plainTextOut', () => {
-  test('a stored value with real HTML tags goes out as htmlToPlainText of it', () => {
-    expect(plainTextOut(NOTE_HTML)).toBe(NOTE_TEXT);
+// Stored text that mentions tags but is text (the review table + API Dev's cases).
+const LITERAL = [
+  'use <b> for bold',
+  'Please use <b> for bold\nThanks',
+  'List<Option>',
+  '<Button onClick>',
+  'Error 5 < 10 > 3 <u>',
+  'Call Pat <pat@example.com> about <b>',
+  'Page <title> missing',
+  'My signature shows <br> tags',
+  'Fetch failed: <title>Error</title>',
+  'a < b',
+  'use <hostname> here',
+];
+
+describe('the strict trigger (no HTML companion)', () => {
+  test.each(LITERAL)('text, not markup: %j', (value) => {
+    expect(looksLikeStoredMarkup(value)).toBe(false);
+    expect(plainTextOut(value)).toBe(value);
   });
 
-  test('plain text goes out exactly as stored', () => {
-    expect(plainTextOut('a < b')).toBe('a < b');
-    expect(plainTextOut('use <hostname> here')).toBe('use <hostname> here');
-    expect(plainTextOut('Line one\nline two')).toBe('Line one\nline two');
+  test('markup: starts with a formatting tag, has a closing block tag, or two or more known tags', () => {
+    expect(looksLikeStoredMarkup(NOTE_HTML)).toBe(true); // the production shape: <p><b><ul><li>
+    expect(looksLikeStoredMarkup('  <div>Printer jammed')).toBe(true);
+    expect(looksLikeStoredMarkup('Printer jammed</p>')).toBe(true);
+    expect(looksLikeStoredMarkup('Line one<br>line <b>two</b>')).toBe(true);
+    expect(looksLikeStoredMarkup('cell</td>')).toBe(true);
+  });
+});
+
+describe('the HTML companion', () => {
+  test('equal, or the same plain text, is the same markup', () => {
+    expect(sameMarkup(NOTE_HTML, NOTE_HTML)).toBe(true);
+    expect(sameMarkup(` ${NOTE_HTML}\n`, NOTE_HTML)).toBe(true);
+    expect(sameMarkup('Hello <b>team</b> one', NOTE_HTML)).toBe(true);
+  });
+
+  test('text whose HTML says the brackets are text is not', () => {
+    expect(sameMarkup('use <b> for bold', '<p>use &lt;b&gt; for bold</p>')).toBe(false);
+    expect(plainTextOut('use <b> for bold', '<p>use &lt;b&gt; for bold</p>')).toBe('use <b> for bold');
+  });
+
+  test('a companion that disagrees wins over the strict trigger', () => {
+    expect(storedTextIsMarkup('<p>Literal markup example</p>', '<p>&lt;p&gt;Literal markup example&lt;/p&gt;</p>')).toBe(false);
+  });
+
+  test('companion == stored converts even a single tag', () => {
+    expect(plainTextOut('see <b>this</b>', 'see <b>this</b>')).toBe('see this');
+  });
+});
+
+describe('plainTextOut', () => {
+  test('stored markup goes out as htmlToPlainText of it', () => {
+    expect(plainTextOut(NOTE_HTML)).toBe(NOTE_TEXT);
+    expect(plainTextOut(NOTE_HTML, NOTE_HTML)).toBe(NOTE_TEXT);
   });
 
   test('the [Image: …] marker is kept, bare or inside HTML', () => {
@@ -38,7 +88,7 @@ describe('webhook payload extra', () => {
     event: { type: 'ticket.note_added', extra },
   });
 
-  test('extra.bodyText with HTML tags goes out as plain text; the event itself is not changed', () => {
+  test('extra.bodyText that is markup goes out as plain text; the event itself is not changed', () => {
     const extra = { entryId: 3, author: 'Pat Example', bodyText: NOTE_HTML };
     const payload = webhookPayloadFromContext(ctx(extra));
     expect(payload.extra.bodyText).toBe(NOTE_TEXT);
@@ -46,9 +96,17 @@ describe('webhook payload extra', () => {
     expect(extra.bodyText).toBe(NOTE_HTML);
   });
 
-  test('plain values, markers and non-text fields are untouched', () => {
-    const extra = { bodyText: 'a < b [Image: x.png]', changes: { status: { from: 'Open', to: 'Pending' } } };
+  test('extra.bodyHtml is the companion when present', () => {
+    expect(plainTextExtra({ bodyText: 'see <b>this</b>', bodyHtml: 'see <b>this</b>' }).bodyText).toBe('see this');
+    expect(plainTextExtra({ bodyText: 'use <b> for bold', bodyHtml: '<p>use &lt;b&gt; for bold</p>' }).bodyText).toBe('use <b> for bold');
+  });
+
+  test.each(LITERAL)('literal text is untouched: %j', (value) => {
+    const extra = { bodyText: value };
     expect(webhookPayloadFromContext(ctx(extra)).extra).toBe(extra);
+  });
+
+  test('non-text fields and other keys are untouched', () => {
     expect(plainTextExtra(null)).toBeNull();
     expect(plainTextExtra({ descriptionText: '<div>Printer jammed</div>', subject: '<b>kept</b>' }))
       .toEqual({ descriptionText: 'Printer jammed', subject: '<b>kept</b>' });
@@ -56,14 +114,23 @@ describe('webhook payload extra', () => {
 });
 
 describe('Teams card text', () => {
-  test('stored text with HTML tags reads as markdown, never as tags', () => {
+  test('stored markup reads as markdown, never as tags', () => {
     const md = textToCardMarkdown(NOTE_HTML);
     expect(md).not.toMatch(/<\/?(p|b|ul|li)>/);
     expect(md).toContain('**team**');
     expect(md).toContain('- one');
   });
 
-  test('plain text keeps its old treatment', () => {
+  test('a converted link becomes a markdown link', () => {
+    expect(textToCardMarkdown('<p>See <a href="https://example.com/kb">the guide</a></p>')).toBe('See [the guide](https://example.com/kb)');
+  });
+
+  test.each(LITERAL)('literal text keeps its old treatment: %j', (value) => {
+    expect(textToCardMarkdown(value)).not.toBe('');
+    expect(textToCardMarkdown(value)).toContain('<');
+  });
+
+  test('plain text keeps paragraphs as before', () => {
     expect(textToCardMarkdown('a < b\nnext')).toBe('a < b\n\nnext');
   });
 });

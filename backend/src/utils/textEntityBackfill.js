@@ -143,8 +143,10 @@ function entityNames(value) {
   return [...String(value || '').matchAll(NAME_RE)].map((m) => (m[1][0] === '#' ? (m[1][1] === 'x' || m[1][1] === 'X' ? '#x…' : '#…') : m[1]));
 }
 
+// `companion` (a sibling backfill's: the HTML column read beside the value) is
+// passed on to the adapter; this script's targets have none.
 const scanArgs = (opts, target) => ({
-  table: target.table, column: target.column, ws: opts.ws,
+  table: target.table, column: target.column, companion: target.companion || null, ws: opts.ws,
   afterId: opts.afterId[target.table] || 0, beforeId: opts.beforeId[target.table],
 });
 
@@ -181,7 +183,7 @@ export async function runDry(db, opts, log = () => {}) {
 
 /**
  * What a backfill rewrites (the default: this script's entity decode). A sibling
- * backfill passes its own: `targets` ({ table, column } list), `plan(value)` →
+ * backfill passes its own: `targets` ({ table, column, companion? } list), `plan(value, row)` →
  * { action: 'rewrite' | 'decode' | other, next }, `applied(old)` → exactly the
  * value the apply wrote for `old` (restore only puts a value back while the row
  * still holds that), and `verb` for the log ("decoded").
@@ -215,7 +217,7 @@ export async function runApply(db, opts, undo, log = () => {}, spec = ENTITY_SPE
     };
     for await (const row of db.scan(scanArgs(opts, target))) {
       if (total + done + batch.length >= opts.limit) break;
-      const plan = spec.plan(row.v);
+      const plan = spec.plan(row.v, row);
       if (!REWRITE_ACTIONS.has(plan.action)) continue;
       batch.push({ id: row.id, old: row.v, next: plan.next });
       if (batch.length >= BATCH) await flush();

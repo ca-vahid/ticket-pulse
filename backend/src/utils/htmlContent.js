@@ -11,19 +11,21 @@
  */
 import { decodeEntities } from './htmlText.js';
 
-const KNOWN_HTML_TAG_RE = new RegExp(
-  '</?(?:'
-  + 'a|abbr|address|article|aside|b|bdi|blockquote|body|br|button|caption|cite|code|col|colgroup|'
+const KNOWN_TAG_NAMES = 'a|abbr|address|article|aside|b|bdi|blockquote|body|br|button|caption|cite|code|col|colgroup|'
   + 'dd|del|details|dfn|div|dl|dt|em|fieldset|figcaption|figure|font|footer|form|h[1-6]|head|header|hr|html|'
   + 'i|iframe|img|input|ins|kbd|label|legend|li|main|mark|nav|ol|optgroup|option|p|picture|pre|q|'
   + 's|samp|section|select|small|source|span|strike|strong|style|sub|summary|sup|'
-  + 'table|tbody|td|textarea|tfoot|th|thead|time|title|tr|u|ul|var|video'
-  + ')(?=[\\s/>])[^>]*>',
-  'i',
-);
+  + 'table|tbody|td|textarea|tfoot|th|thead|time|title|tr|u|ul|var|video';
+const KNOWN_HTML_TAG_RE = new RegExp(`</?(?:${KNOWN_TAG_NAMES})(?=[\\s/>])[^>]*>`, 'i');
+const KNOWN_OPENING_TAG_RE_G = new RegExp(`<(?:${KNOWN_TAG_NAMES})(?=[\\s/>])[^>]*>`, 'gi');
 
 export function looksLikeRealHtml(value) {
   return KNOWN_HTML_TAG_RE.test(String(value || ''));
+}
+
+/** How many known OPENING tags the value has (`<p>`, `<br/>`; never `</p>`). Backend only. */
+export function knownOpeningTagCount(value) {
+  return (String(value || '').match(KNOWN_OPENING_TAG_RE_G) || []).length;
 }
 
 /**
