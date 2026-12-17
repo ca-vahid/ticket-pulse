@@ -9,6 +9,15 @@ const MAX_TICKETS_PER_WORKFLOW_TICK = 200;
 // "Check who owes the next step" (review I2, 10 Dec 2026): new model calls per
 // pass across all requester-silent workflows; the rest wait for the next pass.
 const NEXT_STEP_CALLS_PER_PASS = 10;
+// Scan health (17 Dec 2026): a per-workflow scan error is logged at most once
+// an hour per workflow, and every workflow's last scan (tickets due, runs
+// started, last error) is kept in app_settings for the workflow watch, which
+// flags a time-trigger workflow that has had tickets due but no run for 48 h.
+export const SCAN_ERROR_LOG_EVERY_MS = 60 * 60 * 1000;
+export const SCAN_HEALTH_PERSIST_EVERY_MS = 60 * 60 * 1000;
+export const SCAN_HEALTH_KEY = 'time_trigger_scan_health';
+// The who-owes answers that mean "could not tell" (the reminder goes out).
+const NEXT_STEP_FAIL_OPEN_VIA = new Set(['timeout', 'fallback', 'error']);
 // Phase 8b: status scopes resolve per workspace through the registry —
 // CRITICAL for custom statuses: a ticket sitting in an Open-base custom
 // status ("In triage") must keep its SLA pre-breach/breach triggers alive,
@@ -50,6 +59,95 @@ class NotificationTimeTriggerService {
   constructor() {
     this._timer = null;
     this._ticking = false;
+    this._health = new Map(); // workflowId -> last scan (see scanHealth)
+    this._errorLoggedAt = new Map(); // workflowId -> ms of the last logged scan error
+    this._healthPersistedAt = 0;
+    this._healthDirty = false;
+  }
+
+  /** The last scan of every time-trigger workflow this instance saw: { [workflowId]: {...} }. */
+  scanHealth() {
+    return Object.fromEntries([...this._health.entries()].map(([id, h]) => [id, { ...h }]));
+  }
+
+  _recordScan(workflow, { due = 0, dispatched = 0 } = {}, now = new Date()) {
+    const prev = this._health.get(workflow.id) || {};
+    const at = now.toISOString();
+    this._health.set(workflow.id, {
+      ...prev,
+      workflowId: workflow.id,
+      workspaceId: workflow.workspaceId,
+      triggerType: workflow.triggerType,
+      lastScanAt: at,
+      due,
+      dispatched,
+      ...(due > 0 ? { lastDueAt: at } : {}),
+      ...(dispatched > 0 ? { lastDispatchAt: at } : {}),
+      lastOk: true,
+    });
+    // Healthy again: the next failure is logged straight away, not an hour later.
+    this._errorLoggedAt.delete(workflow.id);
+  }
+
+  /**
+   * Forget the scan health of workflows that are no longer scanned (archived,
+   * deleted, switched off or no longer a time trigger), so app_settings does
+   * not keep stale entries.
+   */
+  _pruneHealth(activeIds) {
+    const keep = new Set(activeIds.map(Number));
+    for (const id of [...this._health.keys()]) {
+      if (keep.has(Number(id))) continue;
+      this._health.delete(id);
+      this._errorLoggedAt.delete(id);
+      this._healthDirty = true;
+    }
+  }
+
+  /**
+   * A scan that failed for one workflow: logged at most once an hour per
+   * workflow (with its id), and recorded for the workflow watch. Never silent.
+   */
+  _recordScanError(workflow, err, now = new Date()) {
+    const prev = this._health.get(workflow.id) || {};
+    const message = String(err?.message || err || 'unknown error').slice(0, 300);
+    this._health.set(workflow.id, {
+      ...prev,
+      workflowId: workflow.id,
+      workspaceId: workflow.workspaceId,
+      triggerType: workflow.triggerType,
+      lastScanAt: now.toISOString(),
+      lastOk: false,
+      lastError: message,
+      lastErrorAt: now.toISOString(),
+      errorCount: (Number(prev.errorCount) || 0) + 1,
+    });
+    const last = this._errorLoggedAt.get(workflow.id) || 0;
+    if (now.getTime() - last >= SCAN_ERROR_LOG_EVERY_MS) {
+      this._errorLoggedAt.set(workflow.id, now.getTime());
+      this._healthDirty = true;
+      logger.warn(`Time-trigger workflow ${workflow.id} (${workflow.triggerType}, workspace ${workflow.workspaceId}) scan failed — it starts no runs until this is fixed: ${message}`);
+    }
+  }
+
+  /** Keep the scan health in app_settings (hourly, or right after a newly logged error). Never throws. */
+  async _persistHealth(now = new Date()) {
+    if (!this._healthDirty && now.getTime() - this._healthPersistedAt < SCAN_HEALTH_PERSIST_EVERY_MS) return false;
+    if (!this._health.size && !this._healthDirty) return false;
+    this._healthPersistedAt = now.getTime();
+    this._healthDirty = false;
+    try {
+      const value = JSON.stringify({ at: now.toISOString(), workflows: this.scanHealth() });
+      await prisma.appSettings.upsert({
+        where: { key: SCAN_HEALTH_KEY },
+        update: { value },
+        create: { key: SCAN_HEALTH_KEY, value, description: 'Time-trigger workflows: last scan per workflow (tickets due, runs started, last error), for the workflow watch.' },
+      });
+      return true;
+    } catch (err) {
+      logger.debug?.(`Time-trigger scan health not saved (non-fatal): ${err.message}`);
+      return false;
+    }
   }
 
   isEnabled() {
@@ -101,16 +199,26 @@ class NotificationTimeTriggerService {
           mockModeEnabled: true,
         },
       });
-      if (workflows.length === 0) return { workflows: 0, dispatched: 0 };
+      this._pruneHealth(workflows.map((w) => w.id));
+      if (workflows.length === 0) {
+        await this._persistHealth();
+        return { workflows: 0, dispatched: 0 };
+      }
 
       let dispatched = 0;
       for (const workflow of workflows) {
+        const stats = { due: 0, dispatched: 0 };
         try {
-          dispatched += await this._processWorkflow(workflow);
+          const count = await this._processWorkflow(workflow, stats);
+          dispatched += count;
+          this._recordScan(workflow, { due: stats.due, dispatched: count });
         } catch (err) {
-          logger.warn(`Time-trigger workflow ${workflow.id} failed (non-fatal): ${err.message}`);
+          // A failed scan may still have run what its other scan found.
+          dispatched += Number(stats.dispatched) || 0;
+          this._recordScanError(workflow, err);
         }
       }
+      await this._persistHealth();
       return { workflows: workflows.length, dispatched };
     } finally {
       this._ticking = false;
@@ -361,7 +469,7 @@ class NotificationTimeTriggerService {
    * backlog-guard moment, workflow.enabledAt): older entries never get this
    * clock. See ticketReplyClockService.requesterSilentStatusCandidates.
    */
-  async _processRequesterSilent(workflow, config, now) {
+  async _processRequesterSilent(workflow, config, now, stats = {}) {
     const silentHours = Math.max(1, Number(config.silentHours) || 72);
     const cutoff = new Date(now.getTime() - silentHours * 3600 * 1000);
     const explicit = (Array.isArray(config.statuses) ? config.statuses : []).map((s) => String(s || '').trim()).filter(Boolean);
@@ -372,7 +480,17 @@ class NotificationTimeTriggerService {
     // (review I1, 10 Dec 2026: across published versions — the stamp is
     // unique per agent reply / status entry, so a republish never re-sends).
     const run = { workflowId: workflow.id, workflowVersion: workflow.publishedVersion ?? null, silentHours, anyVersion: true };
-    const found = await clockService.requesterSilentCandidates(workflow.workspaceId, { statuses, cutoff, limit: MAX_TICKETS_PER_WORKFLOW_TICK, run });
+    // strict (17 Dec 2026): a failed scan throws instead of reading as
+    // "nobody is silent". The two scans run independently: what the other one
+    // found still runs, and the failure is thrown to tick() after both
+    // (logged and recorded per workflow there).
+    const scanErrors = [];
+    let found = [];
+    try {
+      found = await clockService.requesterSilentCandidates(workflow.workspaceId, { statuses, cutoff, limit: MAX_TICKETS_PER_WORKFLOW_TICK, run, strict: true });
+    } catch (err) {
+      scanErrors.push(`reply clock: ${err.message}`);
+    }
     // QA 12-01 #2: the reply clock starts at the later of our last public
     // reply and the moment the ticket entered its current status (the scan
     // hands back silentSince); the stamp stays the reply's, so nothing that
@@ -416,10 +534,18 @@ class NotificationTimeTriggerService {
       const globalFloor = typeof clockService.silenceStatusFallbackSince === 'function'
         ? await clockService.silenceStatusFallbackSince(now)
         : now;
+      // The floor is exactly enabledAt (17 Dec 2026: a republish of a
+      // workflow that is on keeps it, unless the trigger's scope changed —
+      // notificationWorkflowRepository.publishWorkflow).
       const fallbackSince = statusClockFloor(globalFloor, workflow.enabledAt, now);
-      const byStatus = await clockService.requesterSilentStatusCandidates(workflow.workspaceId, {
-        statuses: pendingStatuses, cutoff, fallbackSince, limit: MAX_TICKETS_PER_WORKFLOW_TICK, run,
-      });
+      let byStatus = [];
+      try {
+        byStatus = await clockService.requesterSilentStatusCandidates(workflow.workspaceId, {
+          statuses: pendingStatuses, cutoff, fallbackSince, limit: MAX_TICKETS_PER_WORKFLOW_TICK, run, strict: true,
+        });
+      } catch (err) {
+        scanErrors.push(`status clock: ${err.message}`);
+      }
       const statusDue = await this._dueByClock(workflow.workspaceId, config.clock, byStatus || [], silentHours, (c) => new Date(c.silentSince), now);
       for (const c of statusDue) {
         if (fired.has(c.ticketId)) continue;
@@ -439,7 +565,16 @@ class NotificationTimeTriggerService {
         });
       }
     }
-    if (!items.length) return 0;
+    stats.due = 0;
+    const throwScanErrors = (dispatchedSoFar) => {
+      if (!scanErrors.length) return;
+      stats.dispatched = dispatchedSoFar;
+      throw new Error(scanErrors.join('; '));
+    };
+    if (!items.length) {
+      throwScanErrors(0);
+      return 0;
+    }
 
     // Review C1 (10 Dec 2026): a requester-silent workflow that CLOSES or
     // RESOLVES never closes a ticket whose reminder the "who owes the next
@@ -463,12 +598,19 @@ class NotificationTimeTriggerService {
     // "Check who owes the next step" (off unless switched on): the answers
     // for this pass, capped and a few at a time (review I2).
     const guards = await this._nextStepGuards(workflow, config, eligible);
+    this._warnUnanswered(workflow, guards);
 
+    // What the workflow watch reads as "tickets due" (time_trigger_quiet):
+    // tickets this pass meant to run for whose event was NOT skipped on
+    // purpose — routing suppressed it, a stopping workflow, a hand-over —
+    // plus the ones waiting for the next pass's who-owes budget. Held
+    // tickets were left out above.
+    let due = 0;
     let dispatched = 0;
     for (const item of eligible) {
       const guard = guards.get(item.stamp) || null;
       // Past this pass's cap: the ticket waits for the next pass (not fired, so it is picked again).
-      if (guard?.deferred) continue;
+      if (guard?.deferred) { due += 1; continue; }
       const before = guard ? await this._beforeNextStepEmit(workflow, item.ticketId, guard, item.stamp) : null;
       const result = await emitTicketEvent(workflow.triggerType, item.ticketId, {
         source: 'time_trigger',
@@ -477,9 +619,30 @@ class NotificationTimeTriggerService {
         onlyWorkflowId: workflow.id,
       });
       if (guard && before?.eventFacts) await this._afterNextStepGuard(workflow, item.ticketId, guard, result, item.stamp);
+      if (!emitSkipped(result)) due += 1;
       if (result?.status === 'completed' && (result.workflowCount || 0) > 0) dispatched += 1;
     }
+    stats.due = due;
+    throwScanErrors(dispatched);
     return dispatched;
+  }
+
+  /**
+   * "Check who owes the next step" fails open — never silently: one warn per
+   * workflow per pass when answers timed out or failed (those reminders go
+   * out as before).
+   */
+  _warnUnanswered(workflow, guards) {
+    if (!guards?.size) return;
+    const counts = {};
+    for (const guard of guards.values()) {
+      const via = guard?.judgement?.via;
+      if (NEXT_STEP_FAIL_OPEN_VIA.has(via)) counts[via] = (counts[via] || 0) + 1;
+    }
+    const total = Object.values(counts).reduce((a, b) => a + b, 0);
+    if (!total) return;
+    const detail = Object.entries(counts).map(([via, n]) => `${via} ×${n}`).join(', ');
+    logger.warn(`Who-owes check could not answer for ${total} ticket(s) of workflow ${workflow.id} (${detail}); those reminders go out as before`);
   }
 
   /** Does this workflow close or resolve the ticket (an update step to a Resolved / Closed base)? */
@@ -616,7 +779,7 @@ class NotificationTimeTriggerService {
     return trigger?.data || {};
   }
 
-  async _processWorkflow(workflow) {
+  async _processWorkflow(workflow, stats = {}) {
     const config = this._triggerConfig(workflow);
     const now = new Date();
 
@@ -658,7 +821,7 @@ class NotificationTimeTriggerService {
       stampFor = (t) => `sla_breach:${new Date(t.dueBy).toISOString()}`;
       extraFor = (t) => ({ dueBy: new Date(t.dueBy).toISOString() });
     } else if (workflow.triggerType === 'ticket.requester_silent_for') {
-      return this._processRequesterSilent(workflow, config, now);
+      return this._processRequesterSilent(workflow, config, now, stats);
     } else {
       return 0;
     }
@@ -700,6 +863,9 @@ class NotificationTimeTriggerService {
     } else if (workflow.triggerType === 'ticket.unassigned_for') {
       tickets = await this._dueByClock(workflow.workspaceId, config.clock, tickets, Number(config.unassignedHours) || 4, (t) => new Date(t.unassignedSince), now);
     }
+    // No stats.due here: these scans still return tickets the engine already
+    // fired for (its run-level dedupe skips them), so "due" would never drop
+    // to zero. Only the requester-silent scan leaves fired tickets out.
 
     let dispatched = 0;
     for (const ticket of tickets) {
@@ -715,6 +881,18 @@ class NotificationTimeTriggerService {
     }
     return dispatched;
   }
+}
+
+/**
+ * Was a time-trigger event skipped on purpose (17 Dec 2026)? Routing chose no
+ * workflow, or every run the engine reports was a skip (a stopping workflow,
+ * a hand-over, a duplicate). A failed run is not a skip. Exported for tests.
+ */
+export function emitSkipped(result) {
+  if (!result || result.status === 'skipped' || result.status === 'redirected') return true;
+  if (result.status === 'completed' && (result.workflowCount || 0) === 0) return true;
+  const runs = Array.isArray(result.results) ? result.results : [];
+  return runs.length > 0 && runs.every((r) => r?.status === 'skipped');
 }
 
 /**

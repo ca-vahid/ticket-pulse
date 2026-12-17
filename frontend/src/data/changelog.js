@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.4.81-preview';
+export const APP_VERSION = '4.4.82-preview';
 
 export const changelog = [
+  {
+    version: '4.4.82-preview',
+    date: 'December 17, 2026',
+    entries: [
+      { type: 'fixed', html: '<strong>The 72-hour Pending Response reminder runs again.</strong> Since the &lsquo;who owes the next step&rsquo; check went live on 10 Dec it had stopped; reminders are back, and tickets the team owes are held and shown as held.' },
+    ],
+  },
   {
     version: '4.4.81-preview',
     date: 'December 16, 2026',

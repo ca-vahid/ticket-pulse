@@ -109,7 +109,7 @@ export function replyClockStart(lastAgentReplyAt, statusEnteredAt = null) {
  * never fires again because of the later start. Ordered oldest-silence first,
  * capped.
  */
-export async function requesterSilentCandidates(workspaceId, { statuses, cutoff, limit = 200, run = null } = {}) {
+export async function requesterSilentCandidates(workspaceId, { statuses, cutoff, limit = 200, run = null, strict = false } = {}) {
   const names = (Array.isArray(statuses) ? statuses : []).map((s) => String(s)).filter(Boolean);
   if (!names.length || !(cutoff instanceof Date)) return [];
   // QA 11-30 review: tickets this workflow already fired for (same stamp as
@@ -160,6 +160,10 @@ export async function requesterSilentCandidates(workspaceId, { statuses, cutoff,
       };
     });
   } catch (err) {
+    // `strict` (the time-trigger worker, 17 Dec 2026): the error goes to the
+    // caller, which logs it per workflow and records it for the workflow
+    // watch — a failed scan must never look like "no silent tickets".
+    if (strict) throw err;
     logger.warn(`requesterSilentCandidates failed (non-fatal): ${err.message}`);
     return [];
   }
@@ -297,7 +301,7 @@ export function alreadyRanSql(run, ticketIdSql, stampSql) {
  * `run` = { workflowId, workflowVersion, silentHours } leaves out tickets
  * this workflow already fired for (same stamp as the trigger worker's).
  */
-export async function requesterSilentStatusCandidates(workspaceId, { statuses, cutoff, fallbackSince, limit = 200, run = null } = {}) {
+export async function requesterSilentStatusCandidates(workspaceId, { statuses, cutoff, fallbackSince, limit = 200, run = null, strict = false } = {}) {
   const names = (Array.isArray(statuses) ? statuses : []).map((s) => String(s)).filter(Boolean);
   if (!names.length || !(cutoff instanceof Date)) return [];
   const floor = validDate(fallbackSince) || new Date();
@@ -343,6 +347,7 @@ export async function requesterSilentStatusCandidates(workspaceId, { statuses, c
       .map((r) => statusSilenceCandidate(r, { cutoff, fallbackSince: floor }))
       .filter(Boolean);
   } catch (err) {
+    if (strict) throw err;
     logger.warn(`requesterSilentStatusCandidates failed (non-fatal): ${err.message}`);
     return [];
   }

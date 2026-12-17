@@ -25,11 +25,16 @@
 import prisma from './prisma.js';
 import logger from '../utils/logger.js';
 import { ruleVarPaths } from './notificationConditionModel.js';
-import { notificationVariableCatalog } from './notificationWorkflowDefinition.js';
+import { notificationVariableCatalog, TIME_TRIGGER_EVENT_TYPES } from './notificationWorkflowDefinition.js';
 
 export const QUIET_MIN_PRIOR = 7;
 export const QUIET_MIN_RUNS = 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** 17 Dec 2026: a time-trigger workflow with tickets due and no run for this long is flagged. */
+export const TIME_TRIGGER_QUIET_MS = 48 * 60 * 60 * 1000;
+// Kept in step with notificationTimeTriggerService.SCAN_HEALTH_KEY (not
+// imported: the watch must not load the worker and its imports).
+export const TIME_TRIGGER_HEALTH_KEY = 'time_trigger_scan_health';
 const CACHE_MS = 5 * 60 * 1000;
 const WATCH_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -134,6 +139,34 @@ export function wentQuiet({ runs24h = 0, sent24h = 0, sentPrior7d = 0 } = {}) {
   return sent24h === 0 && runs24h >= QUIET_MIN_RUNS && sentPrior7d >= QUIET_MIN_PRIOR;
 }
 
+const validDate = (v) => {
+  const d = v ? new Date(v) : null;
+  return d && !Number.isNaN(d.getTime()) ? d : null;
+};
+
+/**
+ * Pure (17 Dec 2026): a time-trigger workflow that has produced no live run
+ * for TIME_TRIGGER_QUIET_MS while its scan says tickets are due (or its scan
+ * keeps failing). `health` is the worker's last scan of this workflow
+ * ({ lastDueAt, due, lastErrorAt, lastError, lastOk }); `lastRunAt` its
+ * newest live run; `enabledAt` when it was switched on. Returns null or
+ * { quietSince, due, error }.
+ */
+export function timeTriggerQuiet({ health = null, lastRunAt = null, enabledAt = null, now = new Date() } = {}) {
+  if (!health) return null;
+  const since = validDate(lastRunAt) || validDate(enabledAt);
+  if (!since || now.getTime() - since.getTime() < TIME_TRIGGER_QUIET_MS) return null;
+  const recent = (v) => { const d = validDate(v); return Boolean(d && d > since && now.getTime() - d.getTime() <= TIME_TRIGGER_QUIET_MS); };
+  const dueRecently = recent(health.lastDueAt);
+  const failing = health.lastOk === false && recent(health.lastErrorAt);
+  if (!dueRecently && !failing) return null;
+  return {
+    quietSince: since.toISOString(),
+    due: dueRecently ? Number(health.due) || 0 : 0,
+    error: failing ? String(health.lastError || 'unknown error').slice(0, 200) : null,
+  };
+}
+
 class NotificationWorkflowWatchService {
   constructor() {
     this.cache = new Map(); // workspaceId -> { at, data }
@@ -154,7 +187,7 @@ class NotificationWorkflowWatchService {
   async _compute(workspaceId, now) {
     const workflows = await prisma.notificationWorkflow.findMany({
       where: { workspaceId, archivedAt: null },
-      select: { id: true, name: true, isEnabled: true, mockModeEnabled: true, publishedDefinition: true, draftDefinition: true },
+      select: { id: true, name: true, isEnabled: true, mockModeEnabled: true, publishedDefinition: true, draftDefinition: true, triggerType: true, enabledAt: true },
       take: 500,
     });
     const out = {};
@@ -181,6 +214,12 @@ class NotificationWorkflowWatchService {
         }),
       ]);
       const runs24h = new Map(runs.map((r) => [r.workflowId, r._count._all]));
+      // 17 Dec 2026: a run the "who owes the next step" check stopped (Live,
+      // the team owes it at high confidence) sends nothing on purpose — it is
+      // not a run that should have sent.
+      for (const [id, held] of await this._guardHeldRuns(live, workspaceId, dayAgo)) {
+        runs24h.set(id, Math.max(0, (runs24h.get(id) || 0) - held));
+      }
       const sent24h = new Map();
       const sentPrior = new Map();
       for (const d of sent) {
@@ -199,8 +238,84 @@ class NotificationWorkflowWatchService {
           });
         }
       }
+      await this._timeTriggerSignals(live, now, add);
     }
     return out;
+  }
+
+  /**
+   * Live runs since `since` that the next-step guard halted, per workflow
+   * whose trigger has "Check who owes the next step" on Live: the run's
+   * stored event says the team owes it at high confidence. Map(id → count);
+   * empty on any failure (never throws).
+   */
+  async _guardHeldRuns(live, workspaceId, since) {
+    const ids = live
+      .filter((w) => (w.publishedDefinition?.nodes || []).some((n) => n?.type === 'trigger' && n.data?.nextStepCheck === 'live'))
+      .map((w) => w.id);
+    if (!ids.length) return new Map();
+    try {
+      const rows = await prisma.notificationWorkflowRun.groupBy({
+        by: ['workflowId'],
+        where: {
+          workspaceId,
+          workflowId: { in: ids },
+          dryRun: false,
+          executionMode: 'live',
+          startedAt: { gte: since },
+          AND: [
+            { eventContext: { path: ['event', 'extra', 'nextStep', 'owes'], equals: 'team' } },
+            { eventContext: { path: ['event', 'extra', 'nextStep', 'confidence'], equals: 'high' } },
+          ],
+        },
+        _count: { _all: true },
+      });
+      return new Map((rows || []).map((r) => [r.workflowId, r._count?._all || 0]));
+    } catch (err) {
+      logger.warn(`Workflow watch: held-run count skipped: ${err.message}`);
+      return new Map();
+    }
+  }
+
+  /**
+   * 17 Dec 2026: time-trigger workflows (requester silent, aging, SLA …) that
+   * had tickets due at their last scan, or whose scan keeps failing, but have
+   * started no live run for 48 hours (time_trigger_quiet). The worker keeps
+   * its last scan per workflow in app_settings. Never throws.
+   */
+  async _timeTriggerSignals(live, now, add) {
+    const timed = live.filter((w) => TIME_TRIGGER_EVENT_TYPES.includes(w.triggerType));
+    if (!timed.length) return;
+    try {
+      const row = await prisma.appSettings.findUnique({ where: { key: TIME_TRIGGER_HEALTH_KEY } });
+      let health = {};
+      try { health = JSON.parse(row?.value || '{}')?.workflows || {}; } catch { health = {}; }
+      const withHealth = timed.filter((w) => health[w.id]);
+      if (!withHealth.length) return;
+      const last = await prisma.notificationWorkflowRun.groupBy({
+        by: ['workflowId'],
+        where: { workflowId: { in: withHealth.map((w) => w.id) }, executionMode: 'live', dryRun: false },
+        _max: { startedAt: true },
+      });
+      const lastRun = new Map((last || []).map((r) => [r.workflowId, r._max?.startedAt || null]));
+      for (const w of withHealth) {
+        const quiet = timeTriggerQuiet({ health: health[w.id], lastRunAt: lastRun.get(w.id), enabledAt: w.enabledAt, now });
+        if (!quiet) continue;
+        const days = Math.max(2, Math.floor((now.getTime() - new Date(quiet.quietSince).getTime()) / DAY_MS));
+        const why = quiet.error
+          ? `its ticket scan keeps failing (${quiet.error})`
+          : `${quiet.due} ticket${quiet.due === 1 ? ' was' : 's were'} due at its last check`;
+        add(w.id, {
+          code: 'time_trigger_quiet',
+          quietSince: quiet.quietSince,
+          due: quiet.due,
+          error: quiet.error,
+          message: `No run for ${days} days although ${why}.`,
+        });
+      }
+    } catch (err) {
+      logger.warn(`Workflow watch: time-trigger check skipped for this pass: ${err.message}`);
+    }
   }
 
   /** One warn line per workspace with signals. Never throws. */
