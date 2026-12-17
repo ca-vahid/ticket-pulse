@@ -479,7 +479,15 @@ export async function publishWorkflow(workspaceId, id, data = {}, actor = null) 
         publishedVersion: nextVersion,
         lastPublishedAt: version.publishedAt,
         isEnabled: nextIsEnabled,
-        enabledAt: nextIsEnabled ? version.publishedAt : workflow.enabledAt,
+        // 17 Dec 2026: republishing a workflow that is already on does not
+        // switch it on again. enabledAt is the backlog floor of the
+        // requester-silent status clock (notificationTimeTriggerService), so
+        // resetting it on every publish silently dropped every ticket already
+        // waiting (IT's 72 h reminder after "Check who owes the next step" was
+        // switched on, 11 Dec). Switching on (here or setWorkflowEnabled) still stamps now.
+        enabledAt: nextIsEnabled
+          ? (workflow.isEnabled && workflow.enabledAt ? workflow.enabledAt : version.publishedAt)
+          : workflow.enabledAt,
         lastChangedBy: changedBy,
       },
     });
