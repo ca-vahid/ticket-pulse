@@ -32,18 +32,85 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+// Makes "this computer" report a zone (Intl.DateTimeFormat().resolvedOptions().timeZone).
+function stubComputerZone(zone) {
+  const real = Intl.DateTimeFormat;
+  vi.spyOn(Intl, 'DateTimeFormat').mockImplementation((...args) => {
+    const f = new real(...args);
+    const ro = f.resolvedOptions.bind(f);
+    f.resolvedOptions = () => ({ ...ro(), timeZone: zone });
+    return f;
+  });
+}
+
+// The avatar menu's one quiet line: "Times: <short label>".
+describe('TimeZoneControl, avatar line', () => {
+  test('a Vacation Pulse trip: Times: Halifax', async () => {
+    api.myTimeZone.mockResolvedValue({ success: true, data: { zone: 'America/Halifax', source: 'trip', place: 'Halifax', preference: 'auto', profileZone: 'America/Vancouver' } });
+    render(<TimeZoneControl />);
+    const line = screen.getByRole('menuitem');
+    await waitFor(() => expect(line).toHaveTextContent('Times: Halifax'));
+    expect(screen.queryByText('Time zone')).toBeNull();
+  });
+
+  test('the profile: Times: Toronto, and Automatic in the picker says where it comes from', async () => {
+    api.myTimeZone.mockResolvedValue({ success: true, data: { ...profileToronto, automatic: { zone: 'America/Toronto', source: 'profile', place: null } } });
+    render(<TimeZoneControl />);
+    await waitFor(() => expect(screen.getByRole('menuitem')).toHaveTextContent('Times: Toronto'));
+    fireEvent.click(screen.getByRole('menuitem'));
+    expect(screen.getByTestId('time-zone-auto')).toHaveTextContent('Automatic — Toronto (from your profile)');
+  });
+
+  test('this computer: Times: <the computer zone>, and the picker says so', async () => {
+    stubComputerZone('Europe/London');
+    api.myTimeZone.mockResolvedValue({ success: true, data: { zone: null, source: 'browser', preference: 'auto', profileZone: null } });
+    render(<TimeZoneControl />);
+    await waitFor(() => expect(screen.getByRole('menuitem')).toHaveTextContent('Times: London'));
+    fireEvent.click(screen.getByRole('menuitem'));
+    expect(screen.getByTestId('time-zone-auto')).toHaveTextContent('Automatic — London (from this computer)');
+    vi.restoreAllMocks();
+  });
+
+  test('Vancouver reads Pacific (UTC−7), never Mountain', async () => {
+    api.myTimeZone.mockResolvedValue({ success: true, data: { zone: 'America/Vancouver', source: 'preference', preference: 'America/Vancouver', profileZone: 'America/Vancouver' } });
+    stubComputerZone('America/Vancouver');
+    render(<TimeZoneControl />);
+    await waitFor(() => expect(screen.getByRole('menuitem')).toHaveTextContent('Times: Pacific'));
+    fireEvent.click(screen.getByRole('menuitem'));
+    expect(screen.getByTestId('time-zone-auto')).toHaveTextContent('Automatic — Pacific (UTC−7) (from your profile)');
+    expect(screen.getByTestId('time-zone-option-America/Vancouver')).toHaveTextContent('Vancouver, Victoria, Kelowna');
+    expect(screen.getByTestId('time-zone-option-America/Vancouver')).toHaveTextContent('Pacific (UTC−7)');
+    expect(document.body.textContent).not.toMatch(/Mountain/);
+    vi.restoreAllMocks();
+  });
+
+  test('picking a zone updates the line and every TicketTime listener at once', async () => {
+    api.myTimeZone
+      .mockResolvedValueOnce({ success: true, data: profileToronto })
+      .mockResolvedValueOnce({ success: true, data: { zone: 'Australia/Sydney', source: 'preference', preference: 'Australia/Sydney', profileZone: 'America/Toronto' } });
+    api.setPref.mockResolvedValue({ success: true });
+    render(<><TimeZoneControl /><Watcher /></>);
+    await waitFor(() => expect(screen.getByRole('menuitem')).toHaveTextContent('Times: Toronto'));
+    fireEvent.click(screen.getByRole('menuitem'));
+    fireEvent.change(screen.getByPlaceholderText('Search a city or zone'), { target: { value: 'sydney' } });
+    await act(async () => { fireEvent.click(screen.getByTestId('time-zone-option-Australia/Sydney')); });
+    await waitFor(() => expect(screen.getByRole('menuitem')).toHaveTextContent('Times: Sydney'));
+    expect(screen.getByTestId('watcher')).toHaveTextContent('Australia/Sydney');
+  });
+});
+
 // QA 12-17 #1 — "Time zone" in the account menu.
 describe('TimeZoneControl', () => {
   test('loads: Automatic · the trip city, with why', async () => {
     api.myTimeZone.mockResolvedValue({ success: true, data: { zone: 'America/Halifax', source: 'trip', place: 'Halifax', preference: 'auto', profileZone: 'America/Vancouver' } });
-    render(<TimeZoneControl />);
+    render(<TimeZoneControl variant="row" />);
     await waitFor(() => expect(screen.getByTestId('time-zone-value')).toHaveTextContent('Automatic · Halifax'));
     expect(screen.getByText('from your Vacation Pulse trip to Halifax')).toBeInTheDocument();
   });
 
   test('a saved zone shows as the zone, set by you', async () => {
     api.myTimeZone.mockResolvedValue({ success: true, data: { zone: 'America/St_Johns', source: 'preference', preference: 'America/St_Johns', profileZone: null } });
-    render(<TimeZoneControl />);
+    render(<TimeZoneControl variant="row" />);
     await waitFor(() => expect(screen.getByTestId('time-zone-value')).toHaveTextContent("St. John's"));
     expect(screen.getByText('set by you')).toBeInTheDocument();
   });
@@ -53,7 +120,7 @@ describe('TimeZoneControl', () => {
       .mockResolvedValueOnce({ success: true, data: { zone: 'America/Vancouver', source: 'profile', preference: 'auto', profileZone: 'America/Vancouver', automatic: { zone: 'America/Vancouver', source: 'profile', place: null } } })
       .mockResolvedValueOnce({ success: true, data: { zone: 'Australia/Sydney', source: 'preference', preference: 'Australia/Sydney', profileZone: 'America/Vancouver' } });
     api.setPref.mockResolvedValue({ success: true });
-    render(<><TimeZoneControl /><Watcher /></>);
+    render(<><TimeZoneControl variant="row" /><Watcher /></>);
     await waitFor(() => expect(api.myTimeZone).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getByRole('menuitem'));
@@ -76,10 +143,10 @@ describe('TimeZoneControl', () => {
       .mockResolvedValueOnce({ success: true, data: { zone: 'Europe/London', source: 'preference', preference: 'Europe/London', profileZone: 'America/Toronto', automatic: { zone: 'America/Toronto', source: 'profile', place: null } } })
       .mockResolvedValueOnce({ success: true, data: profileToronto });
     api.setPref.mockResolvedValue({ success: true });
-    render(<TimeZoneControl />);
+    render(<TimeZoneControl variant="row" />);
     await waitFor(() => expect(screen.getByTestId('time-zone-value')).toHaveTextContent('London'));
     fireEvent.click(screen.getByRole('menuitem'));
-    expect(screen.getByTestId('time-zone-auto')).toHaveTextContent('Now Toronto, your profile');
+    expect(screen.getByTestId('time-zone-auto')).toHaveTextContent('Automatic — Toronto (from your profile)');
     await act(async () => { fireEvent.click(screen.getByTestId('time-zone-auto')); });
     expect(api.setPref).toHaveBeenCalledWith('ui.timeZone', 'auto');
     await waitFor(() => expect(screen.getByTestId('time-zone-value')).toHaveTextContent('Automatic · Toronto'));
@@ -88,7 +155,7 @@ describe('TimeZoneControl', () => {
   test('a failed save says so and keeps the picker open', async () => {
     api.myTimeZone.mockResolvedValue({ success: true, data: profileToronto });
     api.setPref.mockRejectedValue(new Error('Network Error'));
-    render(<TimeZoneControl />);
+    render(<TimeZoneControl variant="row" />);
     await waitFor(() => expect(api.myTimeZone).toHaveBeenCalled());
     fireEvent.click(screen.getByRole('menuitem'));
     await act(async () => { fireEvent.click(screen.getByTestId('time-zone-option-Europe/London')); });
@@ -100,7 +167,7 @@ describe('TimeZoneControl', () => {
   test('one listbox: roving tabindex, arrows move, Enter picks; Escape closes and focus returns', async () => {
     api.myTimeZone.mockResolvedValue({ success: true, data: profileToronto });
     api.setPref.mockResolvedValue({ success: true });
-    render(<TimeZoneControl />);
+    render(<TimeZoneControl variant="row" />);
     await waitFor(() => expect(api.myTimeZone).toHaveBeenCalled());
     fireEvent.click(screen.getByRole('menuitem'));
 
@@ -135,7 +202,7 @@ describe('TimeZoneControl', () => {
 
   test('Tab stays inside the dialog', async () => {
     api.myTimeZone.mockResolvedValue({ success: true, data: profileToronto });
-    render(<TimeZoneControl />);
+    render(<TimeZoneControl variant="row" />);
     await waitFor(() => expect(api.myTimeZone).toHaveBeenCalled());
     fireEvent.click(screen.getByRole('menuitem'));
     const close = screen.getByRole('button', { name: 'Close' });
@@ -150,7 +217,7 @@ describe('TimeZoneControl', () => {
   test('touch screens: the search is not focused (no keyboard pop-up); the chosen option is', async () => {
     vi.stubGlobal('matchMedia', (q) => ({ matches: q.includes('coarse'), media: q, addEventListener() {}, removeEventListener() {} }));
     api.myTimeZone.mockResolvedValue({ success: true, data: profileToronto });
-    render(<TimeZoneControl />);
+    render(<TimeZoneControl variant="row" />);
     await waitFor(() => expect(api.myTimeZone).toHaveBeenCalled());
     fireEvent.click(screen.getByRole('menuitem'));
     expect(screen.getByPlaceholderText('Search a city or zone')).not.toHaveFocus();

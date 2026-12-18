@@ -95,7 +95,7 @@ import { compactTemplateHtml, formatTemplateHtml } from '../../utils/templateHtm
 import { rawOutsiderErrors } from '../../utils/workflowTemplateEscaping';
 import { groupWorkflowsByStage } from '../../utils/workflowStages';
 import { swapFsTicketId, usesFsTicketId } from './fsTicketIdLint';
-import { applyLinkFlag, linkFlagState } from './workflowLinkFlags';
+import SendLinkSwitchRow from './SendLinkSwitchRow';
 import { Switch, SwitchCue, SwitchRow } from '../ui/switch';
 import {
   DraftRestoreLine,
@@ -7643,6 +7643,17 @@ export default function NotificationWorkflowsPanel({
     });
   }
 
+  // Puts an exact earlier definition back (the link switch's Undo) and drops the
+  // history entry that edit pushed.
+  function restoreDraftSnapshot(previous) {
+    const stack = undoStackRef.current;
+    if (stack.length && definitionFingerprint(stack[stack.length - 1]) === definitionFingerprint(previous)) {
+      stack.pop();
+      setUndoDepth(stack.length);
+    }
+    setDraft(cloneDefinition(previous));
+  }
+
   function undoDraftChange() {
     const stack = undoStackRef.current;
     if (!stack.length) return;
@@ -11580,40 +11591,16 @@ export default function NotificationWorkflowsPanel({
           {/* QA 12-17 Q-A: a Template step can carry its own copy of these
               switches, and the engine adds the link when either is on. Show
               what will be sent (either copy), and let this one switch own it. */}
-          {linkOptions.map((option) => {
-            const flag = linkFlagState(draft, selectedNode.id, option.key);
-            const enabled = flag.state !== 'off';
-            const sendNodeId = selectedNode.id;
-            return (
-              <SwitchRow
-                key={option.key}
-                testId={`send-email-link-${option.key}`}
-                className="rounded-lg border border-border bg-card px-3 py-3"
-                label={option.title}
-                description={option.description}
-                checked={enabled}
-                onCheckedChange={() => updateDraft((next) => applyLinkFlag(next, sendNodeId, option.key, !enabled))}
-              >
-                {flag.state === 'mixed' && (
-                  <span className="mt-1 block text-xs font-semibold leading-5 text-amber-700 dark:text-amber-300" data-testid={`send-email-link-mixed-${option.key}`}>
-                    On for some paths{flag.templates.length ? ` (set on ${flag.templates.join(', ')})` : ''}. Switching it off removes it everywhere.
-                  </span>
-                )}
-                {flag.suppressed && (
-                  <span className="mt-1 block text-xs font-semibold leading-5 text-amber-700 dark:text-amber-300" data-testid={`send-email-link-suppressed-${option.key}`}>
-                    On some paths an earlier step already marked this link as added, so this step does not add it again and the mail may go without it.
-                  </span>
-                )}
-                <span className="mt-1 block text-xs font-semibold leading-5 text-foreground/85">{option.liveRule}</span>
-                <span className="block text-xs leading-5 text-muted-foreground">Preview/test can force selected blocks so admins can inspect the full email.</span>
-                {enabled && (
-                  <span className="mt-2 block rounded-md border border-border bg-muted/50 px-3 py-2 text-xs leading-5 text-foreground/85">
-                    {option.activePreview}
-                  </span>
-                )}
-              </SwitchRow>
-            );
-          })}
+          {linkOptions.map((option) => (
+            <SendLinkSwitchRow
+              key={option.key}
+              definition={draft}
+              sendNodeId={selectedNode.id}
+              option={option}
+              onEdit={updateDraft}
+              onRestore={restoreDraftSnapshot}
+            />
+          ))}
           <SendEmailBrandingControls
             nodeData={selectedNode.data || {}}
             blocks={emailBlocks}

@@ -302,7 +302,7 @@ export default function MobileTabBar() {
               <ThemeControl itemRole="radio" className="px-4 py-2.5" />
               <LayoutControl itemRole="radio" className="px-4 py-2.5" />
               <MotionControl itemRole="radio" className="px-4 py-2.5" />
-              <TimeZoneControl itemRole={null} className="px-4 py-2.5" />
+              <TimeZoneControl variant="row" itemRole={null}className="px-4 py-2.5" />
 
               <div className="my-1 border-t border-border" />
 

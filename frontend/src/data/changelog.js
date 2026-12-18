@@ -1,6 +1,14 @@
-export const APP_VERSION = '4.4.83-preview';
+export const APP_VERSION = '4.4.84-preview';
 
 export const changelog = [
+  {
+    version: '4.4.84-preview',
+    date: 'December 17, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>A quieter time zone line</strong> &mdash; under your photo the time zone is now one small line, &ldquo;Times: Pacific&rdquo;; click it to change. In the picker, Automatic says what it follows now, for example &ldquo;Automatic &mdash; Halifax (from your Vacation Pulse trip to Halifax)&rdquo;, and BC reads &ldquo;Pacific (UTC&minus;7)&rdquo;.' },
+      { type: 'improved', html: '<strong>Mail workflow link switches show &ldquo;on for some paths&rdquo;</strong> &mdash; when a link is on for only some paths into a Send step, its switch sits half-way with a dash. One click turns it on for every path, and an Undo beside it puts everything back for ten seconds.' },
+    ],
+  },
   {
     version: '4.4.83-preview',
     date: 'December 17, 2026',
