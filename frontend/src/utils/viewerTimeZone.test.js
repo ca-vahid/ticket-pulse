@@ -114,7 +114,9 @@ describe('picker list', () => {
 
   test('offset labels read like UTC−8 / UTC+5:30', () => {
     const at = new Date('2026-12-17T12:00:00Z');
-    expect(zoneOffsetLabel('America/Vancouver', at)).toBe('UTC−8');
+    // Los Angeles, not Vancouver: BC is permanent UTC−7 from 1 Nov 2026 (tz 2026e),
+    // but older ICU data still reads Vancouver as UTC−8 in December.
+    expect(zoneOffsetLabel('America/Los_Angeles', at)).toBe('UTC−8');
     expect(zoneOffsetLabel('Asia/Kolkata', at)).toBe('UTC+5:30');
     expect(zoneOffsetLabel('UTC', at)).toBe('UTC');
   });
