@@ -1,5 +1,6 @@
 import { createContext, useContext, useMemo } from 'react';
 import { PACIFIC, agoWords, isRecent, viewerTimeZone, zonedTime } from '../../utils/ticketDates';
+import { resolveViewerZone } from '../../utils/viewerTimeZone';
 import { formatDay, formatDayTime, timeAgo, timeAgoShort } from './ticketUi';
 
 /**
@@ -15,10 +16,17 @@ import { formatDay, formatDayTime, timeAgo, timeAgoShort } from './ticketUi';
  */
 export const TicketTimeContext = createContext(null);
 
-/** { viewerZone, workspaceZone } for a ticket screen. `profileZone` = the viewer's technician zone (may be null). */
-export function ticketZones({ profileZone = null, workspaceZone = null, ready = true } = {}) {
+/**
+ * { viewerZone, workspaceZone } for a ticket screen. `profileZone` = the
+ * viewer's technician zone (may be null); `viewerTime` = the server's answer
+ * (QA 12-17 #1: their own choice or a Vacation Pulse trip wins; else today's
+ * profile/browser rule).
+ */
+export function ticketZones({ profileZone = null, viewerTime = null, workspaceZone = null, ready = true } = {}) {
   const work = workspaceZone || PACIFIC;
-  return { viewerZone: ready ? viewerTimeZone(profileZone) : work, workspaceZone: work };
+  if (!ready) return { viewerZone: work, workspaceZone: work };
+  const viewerZone = viewerTime ? resolveViewerZone({ viewerTime, profileZone }).zone : viewerTimeZone(profileZone);
+  return { viewerZone, workspaceZone: work };
 }
 
 export function TicketTimeProvider({ zones, children }) {

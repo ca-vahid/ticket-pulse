@@ -1,6 +1,17 @@
-export const APP_VERSION = '4.4.82-preview';
+export const APP_VERSION = '4.4.83-preview';
 
 export const changelog = [
+  {
+    version: '4.4.83-preview',
+    date: 'December 17, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>Ticket times follow you when you travel</strong> &mdash; pick a time zone under your photo (top right), or leave it on Automatic: during an approved Vacation Pulse trip to one of our offices or a named city, times show in that place&rsquo;s zone, then your profile&rsquo;s, then this computer&rsquo;s. The tooltip still gives the workspace&rsquo;s time.' },
+      { type: 'fixed', html: '<strong>Mail workflow link switches work in one place</strong> &mdash; &ldquo;Check status&rdquo;, &ldquo;Raise urgency&rdquo;, after-hours and feedback links are switched on and off on the Send email step only; a hidden copy on the Template step no longer keeps a link in the e-mail after you switch it off.' },
+      { type: 'fixed', html: '<strong>E-mail addresses with / or &rsquo; are accepted</strong> &mdash; mail from addresses like <code>name/team@&hellip;</code>, <code>o&rsquo;brien@&hellip;</code> or with &amp; or = is no longer held as &ldquo;Invalid email&rdquo;, and those addresses can be requesters and Cc&rsquo;d. The API takes them too.' },
+      { type: 'improved', html: '<strong>Urgent tickets go to someone with time left on their shift.</strong> The Urgent rule only picks a person with at least 30 minutes of their shift left (Settings &rarr; Urgent response &rarr; When assigning; 0 turns it off); when nobody has that long, the on-call person gets it and the log says who was about to go home. Level match and the other load rules can no longer hand such a ticket to someone who is leaving. In IT, a security problem reported by someone who asks to be contacted right away (&ldquo;virus, please call me immediately&rdquo;) is now rated Urgent; automated alerts are not.' },
+      { type: 'improved', html: '<strong>Level match can prefer the lowest qualified level.</strong> With the new switch on, a request that needs intermediate goes to the intermediate person rather than the expert, with the lightest day deciding within a level; a higher level gets it when nobody lower qualifies or the lower-level people are much busier. The score window is now a setting too, and each run lists who was not considered and why.' },
+    ],
+  },
   {
     version: '4.4.82-preview',
     date: 'December 17, 2026',

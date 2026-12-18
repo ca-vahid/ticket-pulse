@@ -56,8 +56,13 @@ import {
   isNoRecipientSkip,
 } from '../services/notificationWorkflowRunHealth.js';
 import { ticketDisplayRef } from '../utils/ticketOrigin.js';
+import { normalizeSendLinkFlags } from '../services/workflowLinkFlags.js';
 
 const router = express.Router();
+
+// QA 12-17 Q-A: Test / Preview of an unsaved draft runs the definition a save
+// would store (the link-switch normalisation never changes the mail).
+const linkNormalized = (definition) => normalizeSendLinkFlags(definition).definition;
 
 router.use(requireAdmin);
 
@@ -1868,7 +1873,7 @@ router.post(
     const eventContext = await buildPreviewEventContext({ ticket, triggerType: workflow.triggerType });
     const result = await notificationWorkflowEngine.executePreview({
       workflow,
-      definition: req.body.definition || workflow.draftDefinition,
+      definition: linkNormalized(req.body.definition || workflow.draftDefinition),
       eventContext,
       executeLlm: true,
       forceActionLinks: req.body.forceActionLinks !== false,
@@ -2369,7 +2374,7 @@ router.post(
           replyEntryId: req.body.replyEntryId,
           asStatus: typeof req.body.asStatus === 'string' && req.body.asStatus.trim() ? req.body.asStatus : 'Closed',
           executeLlm: req.body.executeLlm === true,
-          definition: req.body.definition || workflow.draftDefinition || workflow.publishedDefinition,
+          definition: linkNormalized(req.body.definition || workflow.draftDefinition || workflow.publishedDefinition),
         });
         eventContext = replyPreview.eventContext;
       }
@@ -2396,7 +2401,7 @@ router.post(
       });
       return;
     }
-    const previewDefinition = req.body.definition || workflow.draftDefinition;
+    const previewDefinition = linkNormalized(req.body.definition || workflow.draftDefinition);
     const result = await notificationWorkflowEngine.executePreview({
       workflow,
       definition: previewDefinition,

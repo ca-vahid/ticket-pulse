@@ -55,7 +55,7 @@ export const PICK_STEPS = [
 // ---------------------------------------------------------------- rules draft
 
 export const RULE_KEYS = [
-  'assignEnabled', 'assignPriorities', 'assignGraceMinutes',
+  'assignEnabled', 'assignPriorities', 'assignGraceMinutes', 'assignMinShiftLeftMinutes',
   'raiseEnabled', 'raisePriorities', 'raiseManualAction',
   'clockEnabled', 'clockPriorities', 'clockNotifyMinutes', 'clockMoveMinutes',
   'notifyAudience', 'notifyTechnicianIds', 'notifyChannels',
@@ -71,6 +71,7 @@ export function pickRules(s = {}) {
     assignEnabled: s.assignEnabled !== false,
     assignPriorities: sortedPriorities(s.assignPriorities ?? [4, 3]),
     assignGraceMinutes: s.assignGraceMinutes ?? 30,
+    assignMinShiftLeftMinutes: s.assignMinShiftLeftMinutes ?? 30,
     raiseEnabled: s.raiseEnabled !== false,
     raisePriorities: sortedPriorities(s.raisePriorities ?? [4]),
     raiseManualAction: s.raiseManualAction === 'move' ? 'move' : 'notify',
@@ -130,6 +131,7 @@ const whole = (v, min, max) => Number.isInteger(v) && v >= min && v <= max;
 export function validateRules(d) {
   const problems = [];
   if (!whole(d.assignGraceMinutes, 0, 480)) problems.push('“Starts within” needs a whole number of minutes from 0 to 480.');
+  if (!whole(d.assignMinShiftLeftMinutes, 0, 240)) problems.push('“Minutes of their shift left” needs a whole number from 0 to 240.');
   const notifyOk = whole(d.clockNotifyMinutes, 1, 480);
   const moveOk = whole(d.clockMoveMinutes, 1, 480);
   if (!notifyOk) problems.push('The minutes before people are told need a whole number from 1 to 480.');
@@ -245,6 +247,7 @@ const FIELD_LABEL = {
   assignEnabled: 'When assigning',
   assignPriorities: 'When assigning: applies to',
   assignGraceMinutes: 'When assigning: starts within',
+  assignMinShiftLeftMinutes: 'When assigning: minutes of shift left',
   raiseEnabled: 'When it becomes urgent',
   raisePriorities: 'When it becomes urgent: applies to',
   raiseManualAction: 'When it becomes urgent: assigned by hand',

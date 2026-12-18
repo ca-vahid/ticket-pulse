@@ -34,6 +34,7 @@ import SideRail from './nav/SideRail';
 import ThemeControl from './nav/ThemeControl';
 import LayoutControl from './nav/LayoutControl';
 import MotionControl from './nav/MotionControl';
+import TimeZoneControl from './nav/TimeZoneControl';
 import { useRequesterPhoto } from '../hooks/useRequesterPhoto';
 import HeaderSearch from './nav/HeaderSearch';
 import ChangelogModal from './LazyChangelogModal';
@@ -819,6 +820,7 @@ export default function AppHeader({
             <ThemeControl />
             <LayoutControl />
             <MotionControl />
+            <TimeZoneControl />
 
             <div className="my-1 border-t border-border" />
 

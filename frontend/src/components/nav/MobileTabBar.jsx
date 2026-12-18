@@ -24,6 +24,7 @@ import { canPromptInstall, isIos, isStandalone, onInstallChange, promptInstall }
 import ThemeControl from './ThemeControl';
 import LayoutControl from './LayoutControl';
 import MotionControl from './MotionControl';
+import TimeZoneControl from './TimeZoneControl';
 import { NAV_DESTINATIONS, destinationMatches, useCanAccessSettings, useNavDestinations } from './navDestinations';
 
 // Prefetch on intent: a touch, hover or focus starts loading the page's chunk.
@@ -301,6 +302,7 @@ export default function MobileTabBar() {
               <ThemeControl itemRole="radio" className="px-4 py-2.5" />
               <LayoutControl itemRole="radio" className="px-4 py-2.5" />
               <MotionControl itemRole="radio" className="px-4 py-2.5" />
+              <TimeZoneControl itemRole={null} className="px-4 py-2.5" />
 
               <div className="my-1 border-t border-border" />
 

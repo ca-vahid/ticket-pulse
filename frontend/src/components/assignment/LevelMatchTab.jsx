@@ -22,8 +22,105 @@ const MODE_NOTES = {
   shadow: 'judges the level and writes who it would choose on each run; nobody’s tickets change.',
   live: 'automatic assignments go to the qualified person with the lightest day.',
 };
+const LIVE_NOTE_LOWEST = 'automatic assignments go to the qualified person at the lowest level, with the lightest day at that level.';
 const OUTCOME_WORDS = { moved: 'Would have moved', kept: 'Kept', no_level: 'No level judged', no_skill: 'Nobody listed holds the skill' };
 const LEVEL_ORDER = ['basic', 'intermediate', 'advanced', 'expert'];
+const WINDOW_MIN = 0.05;
+const WINDOW_MAX = 0.5;
+/** QA 12-17: why someone the AI listed was not considered, in plain words. */
+const EXCLUDED_WORDS = {
+  no_skill: 'no skill rating here',
+  below_level: 'below the needed level',
+  outside_score_window: 'outside the score window',
+  off_shift: 'off shift',
+  on_leave: 'on leave',
+  rejected_this_ticket: 'handed this ticket back',
+  assignable_only: 'assignable only',
+  routing_note: 'routing note',
+  category_skill_only: 'category skill only',
+};
+
+/**
+ * QA 12-17: how the rule picks among the qualified — the lowest level first
+ * (Vahid's call, 17 Dec 2026), and how close to the AI's top score a person
+ * must be. Admins save; reviewers read.
+ */
+function PickingRule({ settings, canManage, onSave }) {
+  const savedLowest = settings.preferLowestLevel === true;
+  const savedWindow = Number.isFinite(Number(settings.scoreWindow)) ? Number(settings.scoreWindow) : 0.15;
+  const [lowest, setLowest] = useState(savedLowest);
+  const [windowText, setWindowText] = useState(String(savedWindow));
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState(null);
+  useEffect(() => { setLowest(savedLowest); setWindowText(String(savedWindow)); }, [savedLowest, savedWindow]);
+
+  const windowNum = Math.round(Number(windowText) * 100) / 100;
+  const windowOk = windowText.trim() !== '' && Number.isFinite(windowNum) && windowNum >= WINDOW_MIN && windowNum <= WINDOW_MAX;
+  const patch = {};
+  if (lowest !== savedLowest) patch.preferLowestLevel = lowest;
+  if (windowOk && windowNum !== savedWindow) patch.scoreWindow = windowNum;
+  const dirty = Object.keys(patch).length > 0;
+
+  const save = async () => {
+    if (!canManage || !dirty || !windowOk || saving) return;
+    setSaving(true); setMessage(null);
+    const error = await onSave(patch);
+    setMessage(error ? { error } : { ok: 'Saved.' });
+    setSaving(false);
+  };
+
+  return (
+    <div role="group" aria-labelledby="level-match-picking" data-testid="level-match-picking" className="space-y-1.5 text-sm text-foreground/85">
+      <h4 id="level-match-picking" className="text-xs font-medium text-muted-foreground">How it picks</h4>
+      <label className="flex items-start gap-2">
+        <input
+          type="checkbox"
+          checked={lowest}
+          disabled={!canManage || saving}
+          onChange={(e) => { setLowest(e.target.checked); setMessage(null); }}
+          className="tp-focus-ring mt-1 h-3.5 w-3.5 accent-[hsl(var(--primary))]"
+        />
+        <span>
+          Prefer the lowest qualified level
+          <span className="block text-xs text-muted-foreground" data-testid="level-match-lowest-help">
+            A higher level gets it when nobody lower qualifies, or when the lower-level people are much busier than the AI&rsquo;s pick (5 or more extra open tickets, or 3 or more extra tickets today). Within a level, the lightest day wins.
+          </span>
+        </span>
+      </label>
+      <p className="flex flex-wrap items-center gap-x-1 gap-y-1">
+        Only people scored within
+        <input
+          type="number"
+          inputMode="decimal"
+          step="0.05"
+          min={WINDOW_MIN}
+          max={WINDOW_MAX}
+          value={windowText}
+          disabled={!canManage || saving}
+          aria-label="Score window"
+          onChange={(e) => { setWindowText(e.target.value); setMessage(null); }}
+          className="tp-focus-ring mx-0.5 h-7 w-16 rounded-md border border-input bg-card px-1.5 text-center text-sm font-medium text-foreground shadow-subtle disabled:opacity-50"
+        />
+        of the AI&rsquo;s top score.
+      </p>
+      {!windowOk ? <p className="text-xs text-destructive" role="alert">The score window needs a number from {WINDOW_MIN} to {WINDOW_MAX}.</p> : null}
+      {canManage ? (
+        <div className="flex items-center gap-3 text-xs">
+          <button
+            type="button"
+            onClick={save}
+            disabled={!dirty || !windowOk || saving}
+            className="tp-focus-ring rounded-md bg-primary px-2.5 py-1 font-medium text-primary-foreground disabled:opacity-50"
+          >
+            {saving ? 'Saving…' : 'Save'}
+          </button>
+          {message?.ok ? <span className="text-muted-foreground" role="status">{message.ok}</span> : null}
+          {message?.error ? <span className="text-destructive" role="alert">{message.error}</span> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 function Fact({ label, value, note }) {
   return (
@@ -69,6 +166,18 @@ export default function LevelMatchTab({ workspaceTimezone = 'America/Vancouver' 
     setSaving(false);
   };
 
+  /** Save part of the rule; returns an error message, or null. */
+  const saveRule = async (patch) => {
+    try {
+      const res = await assignmentLevelMatchAPI.saveSettings(patch);
+      const next = res?.data?.settings;
+      if (next) setData((d) => ({ ...d, settings: next }));
+      return null;
+    } catch (err) {
+      return err.response?.data?.message || err.message || 'Could not save';
+    }
+  };
+
   if (!data && loading) {
     return <div className="flex items-center gap-2 py-10 text-sm text-muted-foreground"><Activity className="h-4 w-4 animate-spin" aria-hidden="true" /> Loading…</div>;
   }
@@ -87,9 +196,11 @@ export default function LevelMatchTab({ workspaceTimezone = 'America/Vancouver' 
         id="level-match"
         icon={Gauge}
         title="Level match"
-        help="The AI judges the skill level a request needs; among the people it listed who have that level or above, the one with the fewest tickets today gets it. Extra skill gives no edge."
+        help={settings.preferLowestLevel
+          ? 'The AI judges the skill level a request needs; among the people it listed who have that level or above, the lowest level gets it, and the fewest tickets today decides within a level.'
+          : 'The AI judges the skill level a request needs; among the people it listed who have that level or above, the one with the fewest tickets today gets it. Extra skill gives no edge.'}
         mode={settings.mode}
-        notes={MODE_NOTES}
+        notes={settings.preferLowestLevel ? { ...MODE_NOTES, live: LIVE_NOTE_LOWEST } : MODE_NOTES}
         onChange={choose}
         canManage={data.canManage}
         saving={saving}
@@ -101,6 +212,8 @@ export default function LevelMatchTab({ workspaceTimezone = 'America/Vancouver' 
         workspaceTimezone={workspaceTimezone}
         className="pb-6"
       >
+        <PickingRule settings={settings} canManage={data.canManage} onSave={saveRule} />
+
         <div aria-labelledby="level-match-results" role="region">
           <ResultsHeading
             id="level-match-results"
@@ -183,6 +296,14 @@ export default function LevelMatchTab({ workspaceTimezone = 'America/Vancouver' 
                         {r.sentence ? <span className="mt-0.5 block whitespace-normal break-words text-muted-foreground" data-testid="level-match-sentence">{r.sentence}</span> : null}
                         {r.outcome === 'kept' && r.skipReason && !String(r.sentence || '').includes(String(r.skipReason).replace(/^kept:\s*/i, ''))
                           ? <span className="mt-0.5 block whitespace-normal break-words text-muted-foreground" data-testid="level-match-skip-reason">{r.skipReason.replace(/^kept:\s*/i, 'Kept: ')}</span>
+                          : null}
+                        {/* QA 12-17: who the AI listed but the rule did not consider, and why. */}
+                        {Array.isArray(r.excluded) && r.excluded.length
+                          ? (
+                            <span className="mt-0.5 block whitespace-normal break-words text-muted-foreground/75" data-testid="level-match-excluded">
+                              Not considered: {r.excluded.map((x) => `${x.techName || 'someone'} (${EXCLUDED_WORDS[x.reason] || String(x.reason || '').replace(/_/g, ' ')})`).join(', ')}
+                            </span>
+                          )
                           : null}
                       </td>
                     </tr>

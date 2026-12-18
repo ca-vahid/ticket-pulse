@@ -3,8 +3,10 @@ import { Building2, Loader2, Search, X } from 'lucide-react';
 import { ticketsAPI } from '../../services/api';
 import { initials } from './ticketUi';
 import { cityOf, departmentOf, normalizeDepartment } from '../../utils/requesterDepartment';
+import { EMAIL_ADDRESS } from '../../utils/emailAddress';
 
-export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// QA 12-17 Q-B: the same check the server uses (accepts "/", "'", "&", "=" …).
+export const EMAIL_RE = EMAIL_ADDRESS;
 
 // Active option: the hover tint plus a thin left accent (keyboard and mouse agree).
 const ACTIVE_ROW = 'bg-blue-50 dark:bg-blue-500/15 shadow-[inset_2px_0_0_hsl(var(--primary))]';

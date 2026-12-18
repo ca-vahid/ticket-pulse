@@ -582,7 +582,8 @@ class GraphMailClient {
     try {
       const client = this._getClient();
       const user = await client
-        .api(`/users/${email}`)
+        // QA 12-17 Q-B: a requester address may hold "/", "?", "#" or "&" now — never part of the path.
+        .api(`/users/${encodeURIComponent(email)}`)
         .select('id,displayName,jobTitle,department,officeLocation,mail,employeeType,employeeId,companyName,city,state,country,usageLocation,preferredLanguage,businessPhones,mobilePhone')
         .get();
 

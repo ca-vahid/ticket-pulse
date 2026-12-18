@@ -13,6 +13,7 @@ import {
   normalizeRoutingPriority,
   normalizeRoutingRule,
 } from './notificationWorkflowRoutingService.js';
+import { normalizeSendLinkFlags } from './workflowLinkFlags.js';
 import { NotFoundError, ValidationError } from '../utils/errors.js';
 
 function actorEmail(actor = null) {
@@ -424,9 +425,13 @@ export async function getWorkflow(workspaceId, id) {
 export async function saveDraft(workspaceId, id, data = {}, actor = null) {
   const workflow = await getWorkflowOrThrow(workspaceId, id);
   if (workflow.archivedAt) throw new ValidationError('Restore the workflow variant before editing its draft');
-  const draftDefinition = assertValidWorkflowDefinition(data.definition || data.draftDefinition, {
-    triggerType: workflow.triggerType,
-  });
+  // QA 12-17 Q-A: a Template step's link switches follow its Send step (the
+  // editor shows them only there). Published definitions are not rewritten.
+  const { definition: draftDefinition } = normalizeSendLinkFlags(
+    assertValidWorkflowDefinition(data.definition || data.draftDefinition, {
+      triggerType: workflow.triggerType,
+    }),
+  );
 
   return prisma.notificationWorkflow.update({
     where: { id: workflow.id },
@@ -606,10 +611,11 @@ export async function createWorkflowVariant(workspaceId, data = {}, actor = null
     routingPriority: defaultRoutingPriorityForVariant(source),
     routingRule: source?.routingRule || null,
   });
-  const draftDefinition = assertValidWorkflowDefinition(
+  // QA 12-17 Q-A: the same link-switch normalisation as saveDraft.
+  const { definition: draftDefinition } = normalizeSendLinkFlags(assertValidWorkflowDefinition(
     data.draftDefinition || data.definition || source?.draftDefinition || buildDefaultWorkflowDefinition(triggerType),
     { triggerType },
-  );
+  ));
   const key = await uniqueWorkflowKey(workspaceId, triggerType, name);
 
   return prisma.notificationWorkflow.create({
@@ -668,7 +674,8 @@ export async function changeWorkflowTrigger(workspaceId, id, newTriggerType, act
     triggerNode.data.frequency = triggerNode.data.frequency || 'daily';
     triggerNode.data.time = triggerNode.data.time || '08:30';
   }
-  const draftDefinition = assertValidWorkflowDefinition(definition, { triggerType });
+  // QA 12-17 Q-A: the same link-switch normalisation as saveDraft.
+  const { definition: draftDefinition } = normalizeSendLinkFlags(assertValidWorkflowDefinition(definition, { triggerType }));
 
   const wasLive = workflow.isEnabled && workflow.publishedVersion > 0;
   return prisma.notificationWorkflow.update({

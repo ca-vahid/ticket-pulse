@@ -74,3 +74,6 @@ db-backups/
 *.pid
 *.seed
 *.pid.lock
+
+# Undo files written by production settings scripts (may name people; never commit)
+backend/scripts/.undo/

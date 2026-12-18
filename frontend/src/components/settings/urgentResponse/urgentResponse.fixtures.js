@@ -21,7 +21,7 @@ export const TECHS = [
 
 export const SETTINGS = {
   mode: 'observe',
-  assignEnabled: true, assignPriorities: [4, 3], assignGraceMinutes: 30,
+  assignEnabled: true, assignPriorities: [4, 3], assignGraceMinutes: 30, assignMinShiftLeftMinutes: 30,
   raiseEnabled: true, raisePriorities: [4], raiseManualAction: 'notify',
   clockEnabled: true, clockPriorities: [4], clockNotifyMinutes: 15, clockMoveMinutes: 30,
   notifyAudience: 'on_shift', notifyTechnicianIds: [], notifyChannels: ['teams', 'email'],

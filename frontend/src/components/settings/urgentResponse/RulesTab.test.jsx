@@ -130,6 +130,20 @@ describe('Urgent response: Rules', () => {
     await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ assignGraceMinutes: 0 }));
   });
 
+  test('QA 12-17: "minutes of their shift left" is edited in the When assigning step, 0 to 240', async () => {
+    setup();
+    const left = num('Minutes of their shift that must be left');
+    expect(left).toHaveValue(30);
+    expect(screen.getByTestId('urgent-min-shift-left')).toHaveTextContent(/Only pick someone with at least\s*minutes of their shift left\./);
+    fireEvent.change(left, { target: { value: '241' } });
+    expect(screen.getByTestId('urgent-rule-problems')).toHaveTextContent('“Minutes of their shift left” needs a whole number from 0 to 240.');
+    expect(saveButton()).toBeDisabled();
+    fireEvent.change(left, { target: { value: '45' } });
+    expect(screen.queryByTestId('urgent-rule-problems')).not.toBeInTheDocument();
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ assignMinShiftLeftMinutes: 45 }));
+  });
+
   test('the estimate waits while there is a problem', async () => {
     setup();
     await waitFor(() => expect(api.preview).toHaveBeenCalledTimes(1));

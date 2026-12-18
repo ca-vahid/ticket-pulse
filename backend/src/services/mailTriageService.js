@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import prisma from './prisma.js';
 import logger from '../utils/logger.js';
 import { decodeEntities } from '../utils/htmlText.js';
+import { isValidEmailAddress } from '../utils/emailAddress.js';
 import { ConflictError, NotFoundError, ValidationError } from '../utils/errors.js';
 import { ticketDisplayRef, TICKET_ORIGIN } from '../utils/ticketOrigin.js';
 import settingsRepository from './settingsRepository.js';
@@ -97,7 +98,8 @@ const RECHECK_MEMO_MAX = 5000;
 const CALL_TIMEOUT_MS = 30000;
 const BULK_MAX = 100;
 const JUNK_BULK_MAX = 200;
-const EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+// QA 12-17 Q-B: the shared requester/recipient address check.
+const EMAIL_RE = { test: (address) => isValidEmailAddress(address) };
 const TERMINAL_BASES = ['Closed', 'Resolved'];
 const RESOLVED_STATUSES = ['attached', 'created', 'discarded'];
 // Waiting: held mail, and mail being added to a ticket right now ('attaching', shown as "being filed").

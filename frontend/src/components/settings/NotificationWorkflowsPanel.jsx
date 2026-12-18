@@ -95,6 +95,7 @@ import { compactTemplateHtml, formatTemplateHtml } from '../../utils/templateHtm
 import { rawOutsiderErrors } from '../../utils/workflowTemplateEscaping';
 import { groupWorkflowsByStage } from '../../utils/workflowStages';
 import { swapFsTicketId, usesFsTicketId } from './fsTicketIdLint';
+import { applyLinkFlag, linkFlagState } from './workflowLinkFlags';
 import { Switch, SwitchCue, SwitchRow } from '../ui/switch';
 import {
   DraftRestoreLine,
@@ -11576,8 +11577,13 @@ export default function NotificationWorkflowsPanel({
           />
           {/* QA 11-05 (one app switch): the per-link colours carried no
               meaning, and the "Selected / Off" pill repeated the switch. */}
+          {/* QA 12-17 Q-A: a Template step can carry its own copy of these
+              switches, and the engine adds the link when either is on. Show
+              what will be sent (either copy), and let this one switch own it. */}
           {linkOptions.map((option) => {
-            const enabled = selectedNode.data?.[option.key] === true;
+            const flag = linkFlagState(draft, selectedNode.id, option.key);
+            const enabled = flag.state !== 'off';
+            const sendNodeId = selectedNode.id;
             return (
               <SwitchRow
                 key={option.key}
@@ -11586,8 +11592,18 @@ export default function NotificationWorkflowsPanel({
                 label={option.title}
                 description={option.description}
                 checked={enabled}
-                onCheckedChange={() => updateNodeData({ [option.key]: !enabled })}
+                onCheckedChange={() => updateDraft((next) => applyLinkFlag(next, sendNodeId, option.key, !enabled))}
               >
+                {flag.state === 'mixed' && (
+                  <span className="mt-1 block text-xs font-semibold leading-5 text-amber-700 dark:text-amber-300" data-testid={`send-email-link-mixed-${option.key}`}>
+                    On for some paths{flag.templates.length ? ` (set on ${flag.templates.join(', ')})` : ''}. Switching it off removes it everywhere.
+                  </span>
+                )}
+                {flag.suppressed && (
+                  <span className="mt-1 block text-xs font-semibold leading-5 text-amber-700 dark:text-amber-300" data-testid={`send-email-link-suppressed-${option.key}`}>
+                    On some paths an earlier step already marked this link as added, so this step does not add it again and the mail may go without it.
+                  </span>
+                )}
                 <span className="mt-1 block text-xs font-semibold leading-5 text-foreground/85">{option.liveRule}</span>
                 <span className="block text-xs leading-5 text-muted-foreground">Preview/test can force selected blocks so admins can inspect the full email.</span>
                 {enabled && (

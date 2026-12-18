@@ -45,10 +45,19 @@ export function browserTimeZone() {
 export function viewerTimeZone(profileZone, browser = browserTimeZone()) {
   const fromBrowser = isValidTimeZone(browser) ? browser : null;
   if (isValidTimeZone(profileZone)) {
-    if (profileZone === PACIFIC && fromBrowser && fromBrowser !== PACIFIC) return fromBrowser;
+    if (profileZone === PACIFIC && fromBrowser && !sameRegionAsPacific(fromBrowser)) return fromBrowser;
     return profileZone;
   }
   return fromBrowser || PACIFIC;
+}
+
+/**
+ * QA 12-17 #1 review: a browser that reports America/Los_Angeles beside a
+ * Vancouver profile is a BC computer, not a trip — and BC keeps UTC−7 all
+ * year since Nov 2026 while Los Angeles is UTC−8 in winter, so it must not win.
+ */
+export function sameRegionAsPacific(zone) {
+  return zone === PACIFIC || zone === 'America/Los_Angeles';
 }
 
 /** Two zones that read the same clock at this moment (Vancouver and Los Angeles) count as one. */

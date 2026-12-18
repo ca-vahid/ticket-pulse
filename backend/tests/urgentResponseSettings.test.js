@@ -69,6 +69,34 @@ describe('getSettings / getMode', () => {
     await expect(settings.listChanges(1)).resolves.toEqual([]);
   });
 
+  test('QA 12-17 review: a column the database lacks (P2022) is read again without it; the saved settings survive', async () => {
+    const saved = { ...ROW, mode: 'live', nobodyMode: 'on_call', onCallOrder: [5, 7], onCallAnchorDate: new Date('2026-12-14T00:00:00Z') };
+    prismaMock.urgentResponseSettings.findUnique
+      .mockRejectedValueOnce(Object.assign(new Error('The column `urgent_response_settings.assign_min_shift_left_minutes` does not exist in the current database.'), { code: 'P2022' }))
+      .mockResolvedValueOnce(saved);
+    const s = await settings.getSettings(1, { suggest: false });
+    expect(s).toMatchObject({ mode: 'live', nobodyMode: 'on_call', onCallOrder: [5, 7], assignMinShiftLeftMinutes: 30, persisted: true });
+    expect(s.unreadable).toBeUndefined();
+    const retry = prismaMock.urgentResponseSettings.findUnique.mock.calls[1][0];
+    expect(retry.select.nobodyMode).toBe(true);
+    expect(retry.select.assignMinShiftLeftMinutes).toBeUndefined();
+    expect(loggerMock.warn).toHaveBeenCalledWith(expect.stringContaining('read without the newer columns'));
+  });
+
+  test('QA 12-17 review: any other read failure is "unreadable" with mode off — never Live on the defaults — and a save is refused', async () => {
+    prismaMock.urgentResponseSettings.findUnique.mockRejectedValue(new Error('Connection pool timeout'));
+    const s = await settings.getSettings(1, { suggest: false });
+    expect(s).toMatchObject({ mode: 'off', unreadable: true, persisted: false });
+    expect(loggerMock.warn).toHaveBeenCalledWith(expect.stringContaining('could not be read'));
+    await expect(settings.updateSettings(1, { maxMoves: 3 }, ACTOR)).rejects.toThrow('could not be read');
+    expect(prismaMock.urgentResponseSettings.upsert).not.toHaveBeenCalled();
+    // The retry failing too is the same answer.
+    prismaMock.urgentResponseSettings.findUnique
+      .mockRejectedValueOnce(Object.assign(new Error('column missing'), { code: 'P2022' }))
+      .mockRejectedValueOnce(new Error('still broken'));
+    expect(await settings.getSettings(1)).toMatchObject({ mode: 'off', unreadable: true });
+  });
+
   test('an unknown mode in the row reads as off', async () => {
     prismaMock.urgentResponseSettings.findUnique.mockResolvedValue({ mode: 'loud' });
     expect(await settings.getMode(1)).toBe('off');

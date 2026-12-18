@@ -10,7 +10,7 @@ import groupCoordinatorService from '../groupCoordinatorService.js';
 import workspaceCoordinatorService from '../workspaceCoordinatorService.js';
 import {
   LAYERS, PRIORITY_LABELS, UNDOABLE_ACTIONS,
-  atWork, awayPhrase, localParts, minutesToTime, normalizeSettings, rankResponders, responderPhrase, sentenceFor, validateSettings,
+  atWork, awayPhrase, localParts, minutesToTime, nobodyAtWorkLine, normalizeSettings, rankResponders, responderPhrase, sentenceFor, validateSettings,
 } from './rules.js';
 
 /**
@@ -98,6 +98,9 @@ const lc = (v) => String(v ?? '').trim().toLowerCase();
 const uniq = (list) => [...new Set(list)];
 const who = (id, name) => (id === null || id === undefined ? null : { id, name: name || `Technician ${id}` });
 const nameOf = (tech, id = null) => tech?.name || (id ? `Technician ${id}` : 'the owner');
+/** The priority layer 1 judges: the run's assessed priority, then the ticket's assessed, then its own. */
+const assignPriorityOf = (row, assessedPriorityId) => [Number(assessedPriorityId), Number(row?.assessedPriorityId), Number(row?.priority)]
+  .find((p) => [1, 2, 3, 4].includes(p)) ?? null;
 const priorityWord = (p) => PRIORITY_LABELS[Number(p)] || 'Urgent';
 const isPositiveId = (n) => Number.isInteger(n) && n > 0;
 const away = (reason) => ({ atWork: false, reason, startsInMinutes: null, nextStartAt: null, nextStartLocal: null });
@@ -205,7 +208,13 @@ class UrgentResponseService {
   async _sweepWorkspace(row, now, out) {
     const ws = row.workspaceId;
     await this._coverCheck(ws, now);
-    const ctx = await this._context(ws, now, { mode: row.mode });
+    // QA 12-17 review: settings that could not be read are never swept with row.mode on the defaults.
+    const saved = await settingsService.getSettings(ws, { suggest: false });
+    if (saved.unreadable) {
+      logger.warn(`Urgent response: settings of workspace ${ws} could not be read; this sweep leaves it alone`);
+      return;
+    }
+    const ctx = await this._context(ws, now, { mode: row.mode, settings: saved });
     ctx.openStatuses = await this._openStatuses(ws);
     if (!row.baselinedAt) out.baselined += await this._baseline(ctx);
     await this._forgetLeft(ctx);
@@ -288,8 +297,12 @@ class UrgentResponseService {
     return row;
   }
 
-  /** rules.atWork() for a person at an instant, with the workspace's business days and their leave. */
-  _state(ctx, tech, at = ctx.now, graceMinutes = 0) {
+  /**
+   * rules.atWork() for a person at an instant, with the workspace's business days and their leave.
+   * `minShiftLeftMinutes` (assign and raise layers, QA 12-17): a shift ending sooner is not at work;
+   * someone with no end time of their own ends with the workspace's business hours of that day.
+   */
+  _state(ctx, tech, at = ctx.now, graceMinutes = 0, minShiftLeftMinutes = 0) {
     if (!tech) return away('unknown');
     if (!tech.isActive && !tech.assignableOnly) return away('inactive');
     return atWork(tech, at, {
@@ -297,7 +310,15 @@ class UrgentResponseService {
       isBusinessDay: ctx.isBusinessDay,
       graceMinutes,
       leaveTimezone: ctx.timezone,
+      minShiftLeftMinutes,
+      shiftEndFallback: ctx.calendar?.byDay ? (_dateStr, dayOfWeek) => ctx.calendar.byDay.get(dayOfWeek)?.endTime || null : null,
     });
+  }
+
+  /** The layer-1/2 "minutes of shift left" of the settings (0 = off). */
+  _minShiftLeft(settings) {
+    const n = Number(settings?.assignMinShiftLeftMinutes);
+    return Number.isInteger(n) && n > 0 ? n : 0;
   }
 
   /** The same definition of "open" as the workload counts of the AI's candidate list. */
@@ -707,18 +728,22 @@ class UrgentResponseService {
    * The next owner, in the fixed order: at work, has the skill (subcategory,
    * then category), fewest open tickets, least recently given a ticket.
    * FreshService tickets can only go to people with a FreshService seat.
-   * @param {{ exclude?: number[], now?: Date, graceMinutes?: number, ctx?: object }} opts
+   * @param {{ exclude?: number[], now?: Date, graceMinutes?: number, minShiftLeftMinutes?: number, ctx?: object }} opts
    *   `graceMinutes`: "starts within N minutes" counts as at work (layer 1 only).
-   * @returns {{ chosen: object|null, ranked: object[], considered: object[] }}
+   *   `minShiftLeftMinutes`: at work only with at least this much shift left (layers 1 and 2, QA 12-17).
+   * @returns {{ chosen: object|null, ranked: object[], considered: object[], shortShift: object[] }}
    *   `ranked` = the people at work, best first (the move falls back down this list);
-   *   `considered` = everyone looked at, with `why`.
+   *   `considered` = everyone looked at, with `why`;
+   *   `shortShift` = the people passed over only because their shift ends too soon ({ id, name, minutes }, best first).
    */
-  async pickResponder(workspaceId, ticket, { exclude = [], now = new Date(), graceMinutes = 0, ctx = null } = {}) {
+  async pickResponder(workspaceId, ticket, {
+    exclude = [], now = new Date(), graceMinutes = 0, minShiftLeftMinutes = 0, ctx = null,
+  } = {}) {
     const c = ctx || await this._context(workspaceId, now);
     const skip = new Set((exclude || []).map(Number));
     const fsBorn = ticket.origin !== 'ticketpulse';
     const team = c.technicians.filter((t) => t.isActive && !skip.has(t.id) && (!fsBorn || (t.freshserviceId && t.origin !== 'local')));
-    if (!team.length) return { chosen: null, ranked: [], considered: [] };
+    if (!team.length) return { chosen: null, ranked: [], considered: [], shortShift: [] };
     const ids = team.map((t) => t.id);
 
     const categoryIds = [ticket.internalSubcategoryId, ticket.internalCategoryId].map(Number).filter(isPositiveId);
@@ -755,19 +780,23 @@ class UrgentResponseService {
     const lastBy = new Map(last.map((g) => [g.assignedTechId, g._max?.assignedAt || null]));
 
     const considered = rankResponders(team.map((t) => {
-      const state = this._state(c, t, now, graceMinutes);
+      const state = this._state(c, t, now, graceMinutes, minShiftLeftMinutes);
       return {
         id: t.id,
         name: t.name,
         atWork: state.atWork,
         awayReason: state.atWork ? null : state.reason,
+        ...(state.shiftLeftMinutes !== undefined ? { shiftLeftMinutes: state.shiftLeftMinutes } : {}),
         ...skillOf(t.id),
         openTickets: openBy.get(t.id) || 0,
         lastAssignedAt: lastBy.get(t.id) || null,
       };
     }));
     const ranked = considered.filter((p) => p.atWork);
-    return { chosen: ranked[0] || null, ranked, considered };
+    const shortShift = considered
+      .filter((p) => !p.atWork && p.awayReason === 'shift_ending')
+      .map((p) => ({ id: p.id, name: p.name, minutes: p.shiftLeftMinutes ?? 0 }));
+    return { chosen: ranked[0] || null, ranked, considered, shortShift };
   }
 
   /**
@@ -889,10 +918,13 @@ class UrgentResponseService {
    * — every sweep looks again until somebody is at work.
    */
   async _nobodyAtWork(ctx, ticket, {
-    layer, owner, startedAt = ctx.now, notifyAt = null, moveAt = null, notifiedAt = null, moveCount = 0, chain = [], out,
+    layer, owner, startedAt = ctx.now, notifyAt = null, moveAt = null, notifiedAt = null, moveCount = 0, chain = [], shortShift = [], out,
   }) {
     const { settings, now } = ctx;
     const from = who(ticket.assignedTechId, nameOf(owner, ticket.assignedTechId));
+    // QA 12-17: who was passed over only because their shift was about to end (raise layer).
+    const short = Array.isArray(shortShift) && shortShift.length ? { shortShift } : {};
+    const shortDetails = short.shortShift ? { shortShift, minShiftLeftMinutes: this._minShiftLeft(settings) } : {};
     const iso = new Date(startedAt).toISOString();
     const waiting = () => this._setClock(ctx, ticket.id, this._waitingData(ctx, {
       ownerId: ticket.assignedTechId, startedAt, notifyAt, moveAt, notifiedAt, moveCount, chain,
@@ -914,7 +946,8 @@ class UrgentResponseService {
       const key = `clock:${ticket.id}:${iso}:on_call_assigned`;
       if (ctx.shadow) {
         await this._record(ctx, {
-          ticket, layer, action: 'on_call_assigned', from, to, sentence: sentenceFor('on_call_assigned', { shadow: true, to: to.name, priority: ticket.priority }), dedupeKey: key,
+          ticket, layer, action: 'on_call_assigned', from, to, sentence: sentenceFor('on_call_assigned', { shadow: true, to: to.name, priority: ticket.priority, ...short }), dedupeKey: key,
+          ...(short.shortShift ? { details: shortDetails } : {}),
         });
         await this._setClock(ctx, ticket.id, this._stoppedData(ctx, { ownerId: ticket.assignedTechId, reason: 'shadow_done', startedAt, moveCount, chain }));
         out.moved += 1;
@@ -933,11 +966,11 @@ class UrgentResponseService {
       if (moved) {
         const notifier = await soft(() => this._notifier(), null);
         const sms = notifier
-          ? await notifier.textOnCall(onCall, `Ticket Pulse: ${priorityWord(ticket.priority)} ticket ${this._subjectLine(ticket)} is yours as the on-call person. Nobody is at work.`)
+          ? await notifier.textOnCall(onCall, `Ticket Pulse: ${priorityWord(ticket.priority)} ticket ${this._subjectLine(ticket)} is yours as the on-call person. ${nobodyAtWorkLine(shortShift)}`)
           : { sent: false, reason: 'send_failed' };
-        const sentence = sentenceFor('on_call_assigned', { to: to.name, priority: ticket.priority, texted: sms?.sent === true });
+        const sentence = sentenceFor('on_call_assigned', { to: to.name, priority: ticket.priority, texted: sms?.sent === true, ...short });
         const row = await this._record(ctx, {
-          ticket, layer, action: 'on_call_assigned', from, to, sentence, details: { sms: { sent: sms?.sent === true, reason: sms?.reason || null } }, dedupeKey: key,
+          ticket, layer, action: 'on_call_assigned', from, to, sentence, details: { sms: { sent: sms?.sent === true, reason: sms?.reason || null }, ...shortDetails }, dedupeKey: key,
         });
         await this._setClock(ctx, ticket.id, await this._clockFor(ctx, ticket, {
           ownerId: onCall.id, moveCount: moveCount + 1, chain: uniq([...chain, ticket.assignedTechId]), idleReason: 'moved',
@@ -958,7 +991,7 @@ class UrgentResponseService {
     await waiting();
     const { person: contact, people: contacts } = await this._nobodyContacts(ctx, ticket);
     const sentence = sentenceFor('held', {
-      shadow: ctx.shadow, layer, priority: ticket.priority, from: from.name, contact: contacts.length ? contacts.map((p) => p.name) : null, nobodyTold: !contact,
+      shadow: ctx.shadow, layer, priority: ticket.priority, from: from.name, contact: contacts.length ? contacts.map((p) => p.name) : null, nobodyTold: !contact, ...short,
     });
     const row = await this._record(ctx, {
       ticket,
@@ -966,7 +999,7 @@ class UrgentResponseService {
       action: 'held',
       from,
       sentence,
-      details: { contactTechnicianId: contact?.id ?? null, ...(contacts.length > 1 ? { contactTechnicianIds: contacts.map((p) => p.id) } : {}) },
+      details: { contactTechnicianId: contact?.id ?? null, ...(contacts.length > 1 ? { contactTechnicianIds: contacts.map((p) => p.id) } : {}), ...shortDetails },
       dedupeKey: `clock:${ticket.id}:${iso}:held`,
     });
     if (row && row !== 'duplicate') {
@@ -1065,7 +1098,8 @@ class UrgentResponseService {
       return;
     }
 
-    const pick = await this.pickResponder(ctx.workspaceId, ticket, { exclude: [ownerId], now, ctx });
+    // QA 12-17: only somebody with enough shift left takes a ticket that just became urgent.
+    const pick = await this.pickResponder(ctx.workspaceId, ticket, { exclude: [ownerId], now, minShiftLeftMinutes: this._minShiftLeft(settings), ctx });
     const becameAt = minutesToTime(localParts(now, ctx.timezone).minutes);
     if (pick.chosen) {
       // Claim: a clock for the current owner, so a crash mid-move leaves layer 3 to finish the job.
@@ -1073,7 +1107,7 @@ class UrgentResponseService {
       await this._move(ctx, ticket, { layer: 'raise', owner, ownerState, pick, becameAt, out });
       return;
     }
-    await this._nobodyAtWork(ctx, ticket, { layer: 'raise', owner, out });
+    await this._nobodyAtWork(ctx, ticket, { layer: 'raise', owner, shortShift: pick.shortShift, out });
   }
 
   // ---- layer 3: the clock ----------------------------------------------------
@@ -1198,7 +1232,10 @@ class UrgentResponseService {
     };
     if (layer === 'raise' && ownerState.atWork) return restart();
 
-    const pick = await this.pickResponder(ctx.workspaceId, ticket, { exclude: [...chain, ticket.assignedTechId], now, ctx });
+    // A raise that waited for somebody: they still need enough shift left (QA 12-17). Clock moves are unchanged.
+    const pick = await this.pickResponder(ctx.workspaceId, ticket, {
+      exclude: [...chain, ticket.assignedTechId], now, minShiftLeftMinutes: layer === 'raise' ? this._minShiftLeft(settings) : 0, ctx,
+    });
     if (!pick.chosen) return layer === 'clock' && ownerState.atWork ? restart() : null;
     if (!(await this._claim(clock, { state: 'stopped', stoppedAt: now, stopReason: 'moved' }))) return null;
     return this._move(ctx, ticket, {
@@ -1305,15 +1342,21 @@ class UrgentResponseService {
       const mode = await settingsService.getMode(ws);
       if (mode === 'off') return keep;
       const settings = await settingsService.getSettings(ws, { suggest: false });
+      if (settings.unreadable) {
+        logger.warn('Urgent response: settings could not be read; the assignment goes ahead unchanged', { workspaceId: ws, ticketId: ticket.id });
+        return keep;
+      }
       const saved = await soft(() => prisma.ticket.findUnique({ where: { id: Number(ticket.id) }, select: TICKET_SELECT }), null);
       const row = { ...(saved || {}), ...Object.fromEntries(Object.entries(ticket).filter(([, v]) => v !== undefined && v !== null)), workspaceId: ws };
       // Layer 1 runs before the native priority is written: the run's assessed priority, then the saved one.
-      const priority = [Number(assessedPriorityId), Number(row.assessedPriorityId), Number(row.priority)].find((p) => [1, 2, 3, 4].includes(p)) ?? null;
+      const priority = assignPriorityOf(row, assessedPriorityId);
       if (!settings.assignEnabled || !settings.assignPriorities.includes(priority)) return keep;
 
       const ctx = await this._context(ws, now, { mode: dryRun ? 'observe' : mode, settings });
       const original = await this._person(ctx, originalId);
-      const state = this._state(ctx, original, now, settings.assignGraceMinutes);
+      // QA 12-17: the AI's pick must also have enough shift left (Shadow judges the same way).
+      const minShiftLeft = this._minShiftLeft(settings);
+      const state = this._state(ctx, original, now, settings.assignGraceMinutes, minShiftLeft);
       if (state.atWork) return keep;
 
       const shadow = ctx.shadow;
@@ -1321,7 +1364,15 @@ class UrgentResponseService {
       const reason = awayPhrase(from.name, state);
       const guarded = { ...row, priority };
       const key = runId ? `assign:${runId}` : null;
-      const pick = await this.pickResponder(ws, guarded, { exclude: [originalId], now, graceMinutes: settings.assignGraceMinutes, ctx });
+      const pick = await this.pickResponder(ws, guarded, {
+        exclude: [originalId], now, graceMinutes: settings.assignGraceMinutes, minShiftLeftMinutes: minShiftLeft, ctx,
+      });
+      // The AI's own pick counts among the people whose shift ends too soon (they lead the sentence).
+      const shortShift = [
+        ...(state.reason === 'shift_ending' ? [{ id: originalId, name: from.name, minutes: state.shiftLeftMinutes ?? 0 }] : []),
+        ...(pick.shortShift || []),
+      ];
+      const shortCtx = shortShift.length ? { shortShift, reason: state.reason === 'shift_ending' ? null : reason } : {};
 
       if (pick.chosen) {
         const to = who(pick.chosen.id, pick.chosen.name);
@@ -1347,13 +1398,19 @@ class UrgentResponseService {
         if (!shadow) {
           const notifier = await soft(() => this._notifier(), null);
           sms = notifier
-            ? await notifier.textOnCall(onCall, `Ticket Pulse: ${priorityWord(priority)} ticket ${this._subjectLine(guarded)} is yours as the on-call person. Nobody is at work.`)
+            ? await notifier.textOnCall(onCall, `Ticket Pulse: ${priorityWord(priority)} ticket ${this._subjectLine(guarded)} is yours as the on-call person. ${nobodyAtWorkLine(shortShift)}`)
             : { sent: false, reason: 'send_failed' };
         }
-        const sentence = sentenceFor('on_call_assigned', { shadow, priority, to: to.name, texted: sms?.sent === true });
+        const sentence = sentenceFor('on_call_assigned', {
+          shadow, priority, to: to.name, texted: sms?.sent === true, ...shortCtx,
+        });
         const logged = await this._record(ctx, {
           ticket: guarded, layer: 'assign', action: 'on_call_assigned', from: onCall.id === originalId ? null : from, to, sentence, priority, dedupeKey: key,
-          details: { runId, sms: sms ? { sent: sms.sent === true, reason: sms.reason || null } : null },
+          details: {
+            runId,
+            sms: sms ? { sent: sms.sent === true, reason: sms.reason || null } : null,
+            ...(shortShift.length ? { shortShift, minShiftLeftMinutes: minShiftLeft } : {}),
+          },
         });
         await this._tell(ctx, {
           technicianIds: [onCall.id],
@@ -1366,7 +1423,7 @@ class UrgentResponseService {
       }
 
       const { person: contact, people: contacts } = await this._nobodyContacts(ctx, guarded);
-      const sentence = sentenceFor('held', { shadow, layer: 'assign', priority, from: from.name });
+      const sentence = sentenceFor('held', { shadow, layer: 'assign', priority, from: from.name, ...shortCtx });
       const logged = await this._record(ctx, {
         ticket: guarded,
         layer: 'assign',
@@ -1375,7 +1432,13 @@ class UrgentResponseService {
         sentence,
         priority,
         dedupeKey: key,
-        details: { runId, reason, contactTechnicianId: contact?.id ?? null, ...(contacts.length > 1 ? { contactTechnicianIds: contacts.map((p) => p.id) } : {}) },
+        details: {
+          runId,
+          reason,
+          contactTechnicianId: contact?.id ?? null,
+          ...(contacts.length > 1 ? { contactTechnicianIds: contacts.map((p) => p.id) } : {}),
+          ...(shortShift.length ? { shortShift, minShiftLeftMinutes: minShiftLeft } : {}),
+        },
       });
       if (contact) {
         await this._tell(ctx, {
@@ -1390,6 +1453,40 @@ class UrgentResponseService {
     } catch (err) {
       logger.warn('Urgent response: the assignment guard failed, the assignment goes ahead', { ticketId: ticket?.id ?? null, workspaceId, error: err.message });
       return keep;
+    }
+  }
+
+  /**
+   * QA 12-17 review: would layer 1 accept this person for this run? Asked by
+   * the pipeline AFTER Level match, Time-zone fit and Spread moved a ticket,
+   * so a later rule cannot hand an Urgent or High ticket to someone who is
+   * not at work or whose shift is about to end. Reads only: no log row, no
+   * notice, no text. Any error or unreadable settings → not in scope.
+   * @returns {Promise<{ inScope: boolean, shadow?: boolean, available?: boolean, reason?: string, phrase?: string, techName?: string|null }>}
+   */
+  async isAvailableForAssign({ workspaceId, ticket, techId, assessedPriorityId = null, now = new Date(), dryRun = false } = {}) {
+    const out = { inScope: false };
+    try {
+      const ws = Number(workspaceId);
+      const id = Number(techId);
+      if (!isPositiveId(id) || !ticket?.id || SANDBOX_WORKSPACES.includes(ws)) return out;
+      const mode = await settingsService.getMode(ws);
+      if (mode === 'off') return out;
+      const settings = await settingsService.getSettings(ws, { suggest: false });
+      if (settings.unreadable) return out;
+      const saved = await soft(() => prisma.ticket.findUnique({ where: { id: Number(ticket.id) }, select: TICKET_SELECT }), null);
+      const priority = assignPriorityOf({ ...(saved || {}), ...ticket }, assessedPriorityId);
+      if (!settings.assignEnabled || !settings.assignPriorities.includes(priority)) return out;
+      const ctx = await this._context(ws, now, { mode: dryRun ? 'observe' : mode, settings });
+      const person = await this._person(ctx, id);
+      const state = this._state(ctx, person, now, settings.assignGraceMinutes, this._minShiftLeft(settings));
+      const name = nameOf(person, id);
+      return {
+        inScope: true, shadow: ctx.shadow, available: state.atWork === true, reason: state.reason, phrase: state.atWork ? null : awayPhrase(name, state), techName: name,
+      };
+    } catch (err) {
+      logger.warn('Urgent response: the final-pick check failed; the pick stands', { workspaceId, ticketId: ticket?.id ?? null, error: err.message });
+      return out;
     }
   }
 
@@ -1628,6 +1725,7 @@ class UrgentResponseService {
     const ws = Number(workspaceId);
     const span = Math.min(Math.max(Number(days) || 30, 1), 90);
     const saved = await settingsService.getSettings(ws, { suggest: false });
+    if (saved.unreadable) throw new Error('The urgent response settings could not be read just now. Try again in a moment.');
     const settings = normalizeSettings({ ...saved, ...(draft && typeof draft === 'object' ? draft : {}) });
     const errors = validateSettings(settings);
     if (errors.length) throw new ValidationError(errors[0], errors);
@@ -1652,9 +1750,11 @@ class UrgentResponseService {
 
     // Was anybody at work at an instant? Answered once per quarter of an hour.
     const somebody = new Map();
+    // The assign and raise layers only count people with enough shift left (QA 12-17).
+    const minShiftLeft = this._minShiftLeft(settings);
     const anyoneElseAtWork = (at, exceptId, grace = 0) => {
       const key = `${Math.floor(at.getTime() / (15 * MINUTE_MS))}:${exceptId}:${grace}`;
-      if (!somebody.has(key)) somebody.set(key, ctx.technicians.some((t) => t.id !== exceptId && this._state(ctx, t, at, grace).atWork));
+      if (!somebody.has(key)) somebody.set(key, ctx.technicians.some((t) => t.id !== exceptId && this._state(ctx, t, at, grace, minShiftLeft).atWork));
       return somebody.get(key);
     };
     const ticketsById = async (ids, select) => {
@@ -1688,7 +1788,7 @@ class UrgentResponseService {
           const tech = await this._person(ctx, run.assignedTechId);
           // Somebody who has left since says nothing about the rule.
           if (!tech || (!tech.isActive && !tech.assignableOnly)) continue;
-          if (this._state(ctx, tech, run.decidedAt, settings.assignGraceMinutes).atWork) continue;
+          if (this._state(ctx, tech, run.decidedAt, settings.assignGraceMinutes, minShiftLeft).atWork) continue;
           if (anyoneElseAtWork(run.decidedAt, run.assignedTechId, settings.assignGraceMinutes)) out.assign.redirected += 1;
           else out.assign.held += 1;
         }

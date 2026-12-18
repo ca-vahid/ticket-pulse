@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Building2, Loader2, X } from 'lucide-react';
+import { EMAIL_ADDRESS } from '../../utils/emailAddress';
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// QA 12-17 Q-B: the same check the server uses.
+const EMAIL_RE = EMAIL_ADDRESS;
 
 /**
  * Email addresses as removable chips (QA 08-18 #1 — extracted from CcChips so

@@ -183,6 +183,13 @@ function isDepartmentRejection(err) {
   return /department_id/i.test(String(err?.message || ''));
 }
 
+/** FS refused the ticket's requester address itself (field "email", not cc_emails / email_config_id). */
+export function isRequesterEmailRejection(err) {
+  const detail = err?.freshserviceDetail;
+  const fieldErrors = Array.isArray(detail?.errors) ? detail.errors : [];
+  return fieldErrors.some((fe) => String(fe.field || '').toLowerCase() === 'email');
+}
+
 function isCcEmailsRejection(err) {
   const detail = err?.freshserviceDetail;
   const fieldErrors = Array.isArray(detail?.errors) ? detail.errors : [];
@@ -1015,6 +1022,8 @@ class MirrorService {
     // Tell the ingest this copy is ours BEFORE FreshService can call back about it (utils/mirrorInFlight.js).
     markCreating(ticket.id, { workspaceId: ticket.workspaceId, subject: basePayload.subject, email: basePayload.email });
     let fsTicket;
+    // Review round 2: a Cc list FreshService refused is said on the ticket, not only in the log.
+    let ccNote = null;
     try {
       try {
         fsTicket = await client.createTicket({ ...basePayload });
@@ -1023,10 +1032,26 @@ class MirrorService {
         // error can refuse both the source and the support address.
         //  - a source it will not take: the copy is made as Portal;
         //  - a support address it refuses: the copy is made with its default.
+        // QA 12-17 Q-B (review round 1): Ticket Pulse now takes every RFC 5322
+        // address ("ap/invoices@…", "r&d@…"); FreshService may not. Its refusal
+        // of the requester address can never succeed on a retry: no copy, one
+        // clear note on the ticket, and the ticket itself carries on here.
+        if (isRequesterEmailRejection(err)) {
+          const skipped = new Error(`No FreshService copy: FreshService refused the requester address ${basePayload.email} (${err.message}). The ticket carries on in Ticket Pulse.`);
+          skipped.terminal = true;
+          throw skipped;
+        }
         const badSource = isSourceRejection(err) && basePayload.source !== FS_SOURCE.PORTAL;
         const badAddress = basePayload.email_config_id !== undefined && isEmailConfigRejection(err);
-        if (!badSource && !badAddress) throw err;
+        // An "Also for" address FreshService will not take: the copy is made without the Cc list.
+        const badCc = basePayload.cc_emails !== undefined && isCcEmailsRejection(err);
+        if (!badSource && !badAddress && !badCc) throw err;
         const retry = { ...basePayload };
+        if (badCc) {
+          logger.warn(`Mirror: FreshService refused cc_emails for ${ref} (${err.message}) — creating the copy without them`);
+          ccNote = `FreshService refused these addresses in the copy's Cc: ${basePayload.cc_emails.join(', ')}. They stay on the ticket here.`.slice(0, 2000);
+          retry.cc_emails = undefined;
+        }
         if (badSource) {
           logger.warn(`Mirror: FreshService refused source ${basePayload.source} for ${ref} (${err.message}) — creating the copy as Portal`);
           retry.source = FS_SOURCE.PORTAL;
@@ -1053,7 +1078,7 @@ class MirrorService {
         freshserviceTicketId: BigInt(fsTicket.id),
         mirrorState: 'mirrored',
         mirroredAt: new Date(),
-        mirrorError: null,
+        mirrorError: ccNote,
       },
     });
     settleCreating(ticket.id);
