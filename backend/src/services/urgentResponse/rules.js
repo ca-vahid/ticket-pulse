@@ -211,7 +211,7 @@ function stretchEnd(tech, at, away, leaveTimezone, shiftEndFallback) {
  * and not a full day of leave. A part-day leave takes them away inside its
  * window only. `graceMinutes` counts "starts within N minutes" as at work.
  *
- * `minShiftLeftMinutes` (QA 12-17, TP-16874): somebody whose shift ends in
+ * `minShiftLeftMinutes` (QA 12-17): somebody whose shift ends in
  * fewer minutes than this is NOT at work for the purpose (reason
  * 'shift_ending', `shiftLeftMinutes` says how many were left). The end is their
  * own end time, else the earlier of 17:00 and `shiftEndFallback(dateStr,
@@ -700,7 +700,7 @@ export function sentenceFor(action, ctx = {}) {
     return join(nobody, `Left with ${from}${contact ? `; ${contact} ${contacts.length > 1 ? 'were' : 'was'} told` : ''}`, untold ? 'Nobody was told: no contact is set' : '');
   }
   case 'on_call_assigned':
-    // QA 12-17 (TP-16874): "… Rowan had only 6 minutes of shift left; sent to the on-call person, Nora."
+    // QA 12-17: "… Rowan had only 6 minutes of shift left; sent to the on-call person, Nora."
     if (shortShiftPhrase(ctx.shortShift)) {
       const short = shortShiftPhrase(ctx.shortShift);
       if (shadow) return join(ctx.reason ? `Shadow: ${ctx.reason}` : '', `${ctx.reason ? '' : 'Shadow: '}${short}; would have sent to the on-call person, ${to}, and texted them`);
@@ -774,7 +774,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   assignPriorities: Object.freeze([4, 3]),
   assignGraceMinutes: 30,
   /**
-   * QA 12-17 (TP-16874): the assign and raise layers only pick somebody whose
+   * QA 12-17: the assign and raise layers only pick somebody whose
    * shift has at least this many minutes left (0 = off). An urgent ticket given
    * to someone 6 minutes before they go home waits all night.
    */

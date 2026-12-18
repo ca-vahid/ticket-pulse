@@ -42,7 +42,7 @@ const EXCLUDED_WORDS = {
 
 /**
  * QA 12-17: how the rule picks among the qualified — the lowest level first
- * (Vahid's call after TP-16874), and how close to the AI's top score a person
+ * (Vahid's call, 17 Dec 2026), and how close to the AI's top score a person
  * must be. Admins save; reviewers read.
  */
 function PickingRule({ settings, canManage, onSave }) {

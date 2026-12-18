@@ -1198,7 +1198,7 @@ describe('the sweep itself', () => {
   });
 });
 
-describe('QA 12-17 (TP-16874 shape): enough shift left for the assign and raise layers', () => {
+describe('QA 12-17 (a 17 Dec IT case): enough shift left for the assign and raise layers', () => {
   const { atWork } = rulesModule;
   // Thursday 17 Dec 2026. BC has been on permanent UTC-7 since 1 Nov 2026.
   const at1653 = new Date(at('2026-12-17', '16:53').getTime() + 30000); // 16:53:30, about 6½ minutes before 17:00
@@ -1249,7 +1249,7 @@ describe('QA 12-17 (TP-16874 shape): enough shift left for the assign and raise 
     expect(result.sentence).toBe('Assigned to Kai Lindqvist instead of Rowan Hale by the Urgent rule: Rowan has only 6 minutes of shift left.');
   });
 
-  test('0 turns it off: the TP-16874 Shadow answer (somebody with 6 minutes left) comes back', async () => {
+  test('0 turns it off: the 17 Dec Shadow answer (somebody with 6 minutes left) comes back', async () => {
     use({ nobodyMode: 'on_call', onCallOrder: [22], assignMinShiftLeftMinutes: 0 });
     expect((await call()).outcome).toBe('redirect');
   });

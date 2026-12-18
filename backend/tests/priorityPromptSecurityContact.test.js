@@ -1,7 +1,7 @@
 import { jest } from '@jest/globals';
 
 /**
- * QA 12-17 (TP-16874): "urgent need to talk to someone about virus / please
+ * QA 12-17: "virus — please call me
  * contact me immediately" was judged High. A security problem reported by a
  * PERSON who asks to be contacted right away is Urgent; urgency words alone,
  * and automated alerts, are judged by the usual tests. Review ruling: the

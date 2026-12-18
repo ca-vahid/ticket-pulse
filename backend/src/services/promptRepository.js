@@ -26,7 +26,7 @@ Always populate \`assessedPriority\`, \`priorityRationale\`, and \`priorityConfi
 // urgent. One person who cannot work at all is High.
 export const PRIORITY_CANNOT_WORK_RULE = `Rule (${PRIORITY_CANNOT_WORK_MARKER}): One person who can't work at all (can't sign in to Teams, Outlook or their PC, or is locked out) is High, even with no outage. Medium is for work that's slowed but still possible. Use the Urgent tests only to decide Urgent; their absence never rules out High.`;
 
-// QA 12-17 (TP-16874): "urgent need to talk to someone about virus / please
+// QA 12-17: "virus — please call me
 // contact me immediately" was judged High. A security problem reported by a
 // PERSON who asks to be contacted right away is Urgent; urgency words alone,
 // and automated alerts, are not (review ruling: narrowed and scoped).

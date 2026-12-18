@@ -1,4 +1,4 @@
--- Urgent response (QA 12-17, TP-16874): the "When assigning" and "When it
+-- Urgent response (QA 12-17): the "When assigning" and "When it
 -- becomes urgent" layers only pick somebody with at least this many minutes
 -- of shift left (0 = off). Additive: one column with a default, existing rows
 -- take 30. Safe to run twice.

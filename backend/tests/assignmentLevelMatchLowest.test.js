@@ -2,7 +2,7 @@ import { jest } from '@jest/globals';
 
 /**
  * QA 12-17 (Vahid approved): Level match settings `preferLowestLevel` and
- * `scoreWindow`. The case behind it (TP-16874 shape, invented names): the AI
+ * `scoreWindow`. The case behind it (a 17 Dec IT case, invented names): the AI
  * ranked an off-shift expert first (0.82), an advanced person on shift (0.78),
  * a person whose skill for the exact subcategory is only basic (0.68) and an
  * intermediate on shift (0.60). The request needs intermediate.
@@ -27,7 +27,7 @@ const person = (techId, techName, level, { score, today = 0, open = 0, rank = te
   onLeave: false, rejectedThisTicket: false, routingNote: null, assignableOnly: false, ...rest,
 });
 
-// TP-16874 shape. "Basic" here is the exact-subcategory skill (the parent category says expert).
+// a 17 Dec IT case. "Basic" here is the exact-subcategory skill (the parent category says expert).
 const EXPERT_PICK = person(7, 'Ari Novak', 'expert', { score: 0.82, today: 9, open: 15, rank: 1, onShift: false });
 const ADVANCED = person(38, 'Mo Reyes', 'advanced', { score: 0.78, today: 9, open: 18, rank: 2 });
 const BASIC_SUB = person(42, 'Sam Patel', 'basic', { score: 0.68, today: 4, open: 32, rank: 3 });
@@ -36,7 +36,7 @@ const CASE = [EXPERT_PICK, ADVANCED, BASIC_SUB, INTERMEDIATE];
 const TODAY_RULE = { requiredLevel: 'intermediate', aiPickId: 7, candidates: CASE };
 
 describe('decide: preferLowestLevel and the score window', () => {
-  test('today\'s behaviour (both settings off) keeps the expert, as on TP-16874', () => {
+  test('today\'s behaviour (both settings off) keeps the expert, as on the 17 Dec case', () => {
     const out = decide(TODAY_RULE);
     expect(out.outcome).toBe('kept');
     expect(out.techId).toBe(7);
@@ -48,7 +48,7 @@ describe('decide: preferLowestLevel and the score window', () => {
     ]);
   });
 
-  test('TP-16874 with both settings on: the intermediate gets it, and the sentence names the reason', () => {
+  test('The 17 Dec case with both settings on: the intermediate gets it, and the sentence names the reason', () => {
     const out = decide({ ...TODAY_RULE, preferLowestLevel: true, scoreMargin: 0.25 });
     expect(out).toMatchObject({ outcome: 'moved', techId: 56, techName: 'Lee Chen', moveReason: 'lowest_level' });
     expect(out.sentence).toBe('Needs intermediate: Lee Chen (intermediate, 6 today, 14 open) instead of Ari Novak (expert, 9 today, 15 open) — the lowest qualified level gets it; expert is kept for harder requests.');
