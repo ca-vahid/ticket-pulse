@@ -372,6 +372,33 @@ describe('mirrorService job processing', () => {
     }));
   });
 
+  // QA 12-17 Q-B (review round 1): TP takes "ap/invoices@…"; FreshService may refuse it.
+  test('FreshService refusing the requester address: no copy, one clear note, no 8 retries', async () => {
+    prismaMock.ticket.findUnique.mockResolvedValue({ ...baseTicket, requester: { ...baseTicket.requester, email: 'ap/invoices@example.com' } });
+    const refusal = Object.assign(new Error('Validation failed'), { freshserviceStatus: 400, freshserviceDetail: { errors: [{ field: 'email', message: "It should be in the 'valid email address' format" }] } });
+    clientMock.createTicket.mockReset();
+    clientMock.createTicket.mockRejectedValue(refusal);
+    const ok = await mirrorService._processJob({ id: 61, ticketId: 501, workspaceId: 1, kind: 'create_ticket', attempts: 0 });
+    expect(ok).toBe(false);
+    expect(clientMock.createTicket).toHaveBeenCalledTimes(1);
+    expect(prismaMock.mirrorJob.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'dead' }) }));
+    expect(prismaMock.ticket.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ mirrorError: expect.stringMatching(/No FreshService copy: FreshService refused the requester address ap\/invoices@example\.com/) }),
+    }));
+  });
+
+  test('FreshService refusing an "Also for" address on create: the copy is made without the Cc list', async () => {
+    prismaMock.ticket.findUnique.mockResolvedValue({ ...baseTicket, ccEmails: ['r&d@example.com'] });
+    const refusal = Object.assign(new Error('Validation failed'), { freshserviceDetail: { errors: [{ field: 'cc_emails', message: 'is invalid' }] } });
+    clientMock.createTicket.mockReset();
+    clientMock.createTicket.mockRejectedValueOnce(refusal).mockResolvedValueOnce({ id: 90007, requester_id: 555001 });
+    clientMock.updateTicket.mockResolvedValue({ id: 90007 });
+    const ok = await mirrorService._processJob({ id: 62, ticketId: 501, workspaceId: 1, kind: 'create_ticket', attempts: 0 });
+    expect(ok).toBe(true);
+    expect(clientMock.createTicket.mock.calls[0][0].cc_emails).toEqual(['r&d@example.com']);
+    expect(clientMock.createTicket.mock.calls[1][0].cc_emails).toBeUndefined();
+  });
+
   test('a job whose claim is lost (another drain took it) is skipped without executing', async () => {
     prismaMock.mirrorJob.updateMany.mockResolvedValue({ count: 0 }); // competing drain claimed first
     prismaMock.ticket.findUnique.mockResolvedValue({ ...baseTicket });

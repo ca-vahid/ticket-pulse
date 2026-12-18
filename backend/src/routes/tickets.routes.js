@@ -412,6 +412,8 @@ router.get('/me/time-zone', asyncHandler(async (req, res) => {
 }));
 
 router.get('/meta', asyncHandler(async (req, res) => {
+  // QA 12-17 #1: started first so its reads run beside the ones below (never rejects).
+  const viewerTimePending = viewerTimeFor(req);
   const meta = await ticketService.getMeta(req.workspaceId);
   // QA 09-18 #4: the composer's greeting settings ride along so agents (who
   // cannot read /settings) get them with the rest of the workspace vocabulary.
@@ -450,7 +452,7 @@ router.get('/meta', asyncHandler(async (req, res) => {
   // actor.timeZone (QA 12-14 #2): the viewer's technician time zone, null without one.
   // actor.viewerTime (QA 12-17 #1): the zone they read times in and why — their
   // own choice, an approved Vacation Pulse trip covering today, or the profile.
-  const viewerTime = await viewerTimeFor(req);
+  const viewerTime = await viewerTimePending;
   const actor = { ...req.ticketActor, timeZone: req.ticketViewerTimeZone || null, viewerTime };
   res.json({ success: true, data: { ...meta, ...(technicians ? { technicians } : {}), ...(statuses ? { statuses } : {}), resolvedRetired, freshserviceEnabled, freshserviceMode, pinnedNotesEnabled, actor, aiVisibility, ...(replyGreeting ? { replyGreeting } : {}) } });
 }));

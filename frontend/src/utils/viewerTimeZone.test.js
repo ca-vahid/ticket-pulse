@@ -23,6 +23,12 @@ describe('resolveViewerZone', () => {
       .toMatchObject({ zone: 'America/Edmonton', source: 'browser' });
   });
 
+  test('BC: a Los Angeles browser beside a Vancouver profile stays Vancouver (BC is UTC−7 all year)', () => {
+    expect(resolveViewerZone({ viewerTime: { source: 'profile', zone: 'America/Vancouver', profileZone: 'America/Vancouver' }, browser: 'America/Los_Angeles' }))
+      .toMatchObject({ zone: 'America/Vancouver', source: 'profile' });
+    expect(ticketZones({ profileZone: 'America/Vancouver', workspaceZone: 'America/Vancouver' }).viewerZone).not.toBe('America/Los_Angeles');
+  });
+
   test('nothing on the server → this computer; nothing at all → Pacific', () => {
     expect(resolveViewerZone({ viewerTime: { source: 'browser', zone: null, profileZone: null }, browser: 'Europe/London' }))
       .toMatchObject({ zone: 'Europe/London', source: 'browser' });
@@ -37,6 +43,29 @@ describe('resolveViewerZone', () => {
     expect(ticketZones({ profileZone: 'America/Halifax', workspaceZone: 'America/Vancouver' }).viewerZone).toBe('America/Halifax');
     // before meta: the workspace zone (no flash)
     expect(ticketZones({ viewerTime: { zone: 'America/Halifax', source: 'trip' }, workspaceZone: 'America/Vancouver', ready: false }).viewerZone).toBe('America/Vancouver');
+  });
+});
+
+describe('the shared answer expires after an hour', () => {
+  test('a published answer is used for an hour, then the page falls back to its own (and refreshes)', async () => {
+    const { publishViewerTime, useViewerTime, _resetViewerTimeForTests, VIEWER_TIME_TTL_MS } = await import('./viewerTimeZone');
+    const { renderHook } = await import('@testing-library/react');
+    _resetViewerTimeForTests();
+    const trip = { zone: 'America/Halifax', source: 'trip', place: 'Halifax' };
+    const fromMeta = { zone: 'America/Toronto', source: 'profile', profileZone: 'America/Toronto' };
+    publishViewerTime(trip);
+    expect(renderHook(() => useViewerTime(fromMeta)).result.current).toBe(trip);
+    publishViewerTime(trip, Date.now() - VIEWER_TIME_TTL_MS - 1);
+    expect(renderHook(() => useViewerTime(fromMeta)).result.current).toBe(fromMeta);
+    _resetViewerTimeForTests();
+  });
+});
+
+describe('ticketDates.viewerTimeZone keeps the BC rule too', () => {
+  test('Vancouver profile + Los Angeles browser → Vancouver; + Edmonton browser → Edmonton', async () => {
+    const { viewerTimeZone } = await import('./ticketDates');
+    expect(viewerTimeZone('America/Vancouver', 'America/Los_Angeles')).toBe('America/Vancouver');
+    expect(viewerTimeZone('America/Vancouver', 'America/Edmonton')).toBe('America/Edmonton');
   });
 });
 

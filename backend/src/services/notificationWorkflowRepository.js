@@ -611,10 +611,11 @@ export async function createWorkflowVariant(workspaceId, data = {}, actor = null
     routingPriority: defaultRoutingPriorityForVariant(source),
     routingRule: source?.routingRule || null,
   });
-  const draftDefinition = assertValidWorkflowDefinition(
+  // QA 12-17 Q-A: the same link-switch normalisation as saveDraft.
+  const { definition: draftDefinition } = normalizeSendLinkFlags(assertValidWorkflowDefinition(
     data.draftDefinition || data.definition || source?.draftDefinition || buildDefaultWorkflowDefinition(triggerType),
     { triggerType },
-  );
+  ));
   const key = await uniqueWorkflowKey(workspaceId, triggerType, name);
 
   return prisma.notificationWorkflow.create({
@@ -673,7 +674,8 @@ export async function changeWorkflowTrigger(workspaceId, id, newTriggerType, act
     triggerNode.data.frequency = triggerNode.data.frequency || 'daily';
     triggerNode.data.time = triggerNode.data.time || '08:30';
   }
-  const draftDefinition = assertValidWorkflowDefinition(definition, { triggerType });
+  // QA 12-17 Q-A: the same link-switch normalisation as saveDraft.
+  const { definition: draftDefinition } = normalizeSendLinkFlags(assertValidWorkflowDefinition(definition, { triggerType }));
 
   const wasLive = workflow.isEnabled && workflow.publishedVersion > 0;
   return prisma.notificationWorkflow.update({

@@ -9,7 +9,8 @@
  *   ! # $ % & ' * + - / = ? ^ _ ` { | } ~ with single dots between them (no
  *   leading, trailing or double dot), at most 64 characters — then "@", then a
  *   domain of letters/digits/hyphen labels (1–63 characters, no hyphen at
- *   either end) with at least one dot; at most 255 characters in all.
+ *   either end) with at least one dot, the last label two or more characters
+ *   with a letter in it; at most 255 characters in all.
  * Refused: spaces, quotes, angle brackets, commas, semicolons, CR/LF (header
  *   injection), a second "@", quoted local parts, IP-literal domains and
  *   non-ASCII (internationalised) addresses.
@@ -34,7 +35,11 @@ export function isValidEmailAddress(value) {
   if (local.length > EMAIL_LOCAL_MAX_LENGTH || !LOCAL_PART_RE.test(local)) return false;
   const labels = domain.split('.');
   if (labels.length < 2) return false;
-  return labels.every((label) => DOMAIN_LABEL_RE.test(label));
+  if (!labels.every((label) => DOMAIN_LABEL_RE.test(label))) return false;
+  // The top-level label has a letter and at least two characters: no IP
+  // literals (a@10.0.0.1) and no one-letter TLDs (a@b.c).
+  const tld = labels[labels.length - 1];
+  return tld.length >= 2 && /[A-Za-z]/.test(tld);
 }
 
 export default isValidEmailAddress;

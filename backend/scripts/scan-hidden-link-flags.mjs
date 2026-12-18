@@ -9,8 +9,10 @@
  * Prints, per workspace: workflow id, name, live/draft/archived, and which
  * links are hidden-on in the PUBLISHED definition and in the saved DRAFT.
  * Reads workflow definitions only — no ticket data, no e-mail addresses.
- * Writes nothing. Saving the workflow in the editor (4.4.83+) folds the
- * hidden copy into the Send step; publishing then makes it live.
+ * Writes nothing. Per hit it also prints whether a send reading the template
+ * has more than one parent, whether a propose_reply or a gated send reads the
+ * template, and whether a save in the editor (4.4.83+) would move the copy
+ * onto the send step ("fold", the same mail) or keep it ("keep").
  *
  * Usage (from backend/):
  *   node scripts/scan-hidden-link-flags.mjs          DATABASE_URL from the environment, else backend/.env
@@ -55,6 +57,8 @@ export async function scanHiddenLinkFlags({ prisma, log = console.log } = {}) {
       state: wf.archivedAt ? 'archived' : (wf.isEnabled ? 'live' : 'off'),
       publishedLinks: describeLinks(published),
       draftLinks: describeLinks(draft),
+      published,
+      draft,
     });
   }
 
@@ -70,8 +74,27 @@ export async function scanHiddenLinkFlags({ prisma, log = console.log } = {}) {
       row.draftLinks ? `draft: ${row.draftLinks}` : null,
     ].filter(Boolean).join(' · ');
     log(`  #${row.workflowId} ${row.name} [${row.state}] — hidden-on ${parts}`);
+    // Per hit, what a re-save would do and why (review round 1): nobody re-saves blindly.
+    for (const [which, hits] of [['published', row.published], ['draft', row.draft]]) {
+      for (const hit of hits) log(`      ${which}: ${describeHit(hit)}`);
+    }
   }
   return found;
+}
+
+/** One hit in words: the template, its sends, the risk flags, and what a save does. */
+export function describeHit(hit) {
+  const links = hit.keys.map((key) => LINK_FLAG_LABELS[key] || key).join(', ');
+  const multi = hit.multiParentSendIds.length
+    ? `send(s) with more than one parent: ${hit.multiParentSendIds.join(', ')}`
+    : 'every send has one parent';
+  const staged = hit.stagedReaderIds.length
+    ? `staged readers (propose_reply / gated send): ${hit.stagedReaderIds.join(', ')}`
+    : 'no staged readers';
+  const onSave = hit.onSave === 'fold'
+    ? 'a save moves it onto the send step (same mail)'
+    : 'a save keeps the template copy (not provably the same mail) — switch it off by hand if unwanted';
+  return `template "${hit.templateLabel}" → ${hit.sendNodeIds.join(', ')} · ${links} · ${multi} · ${staged} · ${onSave}`;
 }
 
 function readEnvValue(file, key) {

@@ -59,7 +59,10 @@ const GMAIL_MARKER_RE = /^\s*-{2,}\s*(forwarded message|weitergeleitete nachrich
 const APPLE_MARKER_RE = /^\s*(begin forwarded message|anfang der weitergeleiteten (?:nachricht|e-mail)|début du message réexpédié|debut du message reexpedie|inicio del mensaje reenviado)\s*:?\s*$/i;
 const OWA_RULE_RE = /^\s*_{10,}\s*$/;
 
-const EMAIL_RE = /[A-Z0-9._%+'-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
+// QA 12-17 Q-B (review round 1): the local part takes the same RFC 5322
+// characters as utils/emailAddress.js, so a forward from ap/invoices@… yields
+// the whole address, not "invoices@…".
+const EMAIL_RE = /[A-Z0-9!#$%&'*+/=?^_`{|}~.-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
 const HEAD_LINES = 40;
 const DATE_WINDOW = 6;
 

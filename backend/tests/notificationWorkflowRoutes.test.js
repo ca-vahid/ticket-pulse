@@ -687,6 +687,28 @@ describe('notification workflow routes', () => {
       expect(response.body.data.status).toBe('completed');
       expect(response.body.data.routingPreview).toEqual(expect.objectContaining({ ignoredRouting: true, wouldRunSelectedWorkflow: false }));
     });
+
+    // QA 12-17 Q-A (review round 1): Test of an unsaved draft runs what a save would store.
+    test('an unsaved draft is previewed with its link switches normalised like a save', async () => {
+      const definition = {
+        version: 1,
+        nodes: [
+          { id: 'trigger', type: 'trigger', data: {} },
+          { id: 'template', type: 'template_render', data: { appendFeedbackLink: true } },
+          { id: 'send', type: 'send_email', data: {} },
+        ],
+        edges: [{ id: 'a', source: 'trigger', target: 'template' }, { id: 'b', source: 'template', target: 'send' }],
+        metadata: {},
+      };
+      await request(buildApp())
+        .post('/api/notification-workflows/test')
+        .send({ workflowId: 2425, ticketId: 501, ignoreRouting: true, definition })
+        .expect(200);
+      const ran = engineMock.executePreview.mock.calls[0][0].definition;
+      expect(ran.nodes.find((n) => n.id === 'send').data.appendFeedbackLink).toBe(true);
+      expect(ran.nodes.find((n) => n.id === 'template').data.appendFeedbackLink).toBe(false);
+      expect(definition.nodes[1].data.appendFeedbackLink).toBe(true); // the request body is not mutated
+    });
   });
 
   test('health exposes duplicate mock delivery groups as a warning', async () => {

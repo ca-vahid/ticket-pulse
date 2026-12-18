@@ -1,40 +1,50 @@
 import { describe, expect, test } from 'vitest';
-import { applyLinkFlag, effectiveLinkFlag, LINK_FLAG_KEYS, sourceTemplatesForSend } from './workflowLinkFlags';
+import { applyLinkFlag, effectiveLinkFlag, LINK_FLAG_KEYS, linkFlagState, sourceTemplatesForSend } from './workflowLinkFlags';
 
 /**
  * QA 12-17 Q-A — the Send step's link switches show what the engine will send
- * (either copy on) and one switch owns the link (the template copy is cleared).
+ * (on / on for some paths / off); OFF clears every copy, ON sets the send only.
  */
-function flow({ template = {}, send = {}, extraSend = null } = {}) {
-  const nodes = [
-    { id: 'trigger', type: 'trigger', data: {} },
-    { id: 'template', type: 'template_render', data: { ...template } },
-    { id: 'send', type: 'send_email', data: { ...send } },
-  ];
-  const edges = [
-    { id: 'e1', source: 'trigger', target: 'template' },
-    { id: 'e2', source: 'template', target: 'send' },
-  ];
-  if (extraSend) {
-    nodes.push({ id: 'send-2', type: 'send_email', data: { ...extraSend } });
-    edges.push({ id: 'e3', source: 'template', target: 'send-2' });
-  }
-  return { version: 1, nodes, edges, metadata: {} };
+function graph(nodes, edges) {
+  return {
+    version: 1,
+    nodes: nodes.map(([id, type, data = {}]) => ({ id, type, data: { ...data } })),
+    edges: edges.map((e, i) => { const [source, target] = e.split('>'); return { id: `e${i}`, source, target }; }),
+    metadata: {},
+  };
 }
+const linear = ({ template = {}, send = {} } = {}) => graph(
+  [['trigger', 'trigger'], ['template', 'template_render', template], ['send', 'send_email', send]],
+  ['trigger>template', 'template>send'],
+);
+const merge = () => graph(
+  [['t', 'trigger'], ['b', 'branch'], ['A', 'template_render', { label: 'After-hours reply', appendAfterHoursSupportLink: true }], ['B', 'template_render'], ['s', 'send_email']],
+  ['t>b', 'b>A', 'b>B', 'A>s', 'B>s'],
+);
 const data = (definition, id) => definition.nodes.find((node) => node.id === id).data;
 
-describe('effectiveLinkFlag (what the switch shows)', () => {
-  test('on when only the hidden Template copy is on', () => {
-    expect(effectiveLinkFlag(flow({ template: { appendPublicStatusLink: true } }), 'send', 'appendPublicStatusLink')).toBe(true);
+describe('linkFlagState (what the switch shows)', () => {
+  test('on when only the hidden Template copy is on (linear)', () => {
+    expect(linkFlagState(linear({ template: { appendPublicStatusLink: true } }), 'send', 'appendPublicStatusLink')).toEqual({ state: 'on', templates: ['template'] });
   });
   test('on when only the Send step is on', () => {
-    expect(effectiveLinkFlag(flow({ send: { appendFeedbackLink: true } }), 'send', 'appendFeedbackLink')).toBe(true);
+    expect(effectiveLinkFlag(linear({ send: { appendFeedbackLink: true } }), 'send', 'appendFeedbackLink')).toBe(true);
   });
   test('off when both are off', () => {
-    for (const key of LINK_FLAG_KEYS) expect(effectiveLinkFlag(flow(), 'send', key)).toBe(false);
+    for (const key of LINK_FLAG_KEYS) expect(linkFlagState(linear(), 'send', key).state).toBe('off');
+  });
+  test('branch merge, A on / B off: "on for some paths", naming A', () => {
+    expect(linkFlagState(merge(), 's', 'appendAfterHoursSupportLink')).toEqual({ state: 'mixed', templates: ['After-hours reply'] });
+  });
+  test('sequential A (on) → B (off) → send: off — B renders the mail that is sent', () => {
+    const definition = graph(
+      [['t', 'trigger'], ['A', 'template_render', { appendPublicStatusLink: true }], ['B', 'template_render'], ['s', 'send_email']],
+      ['t>A', 'A>B', 'B>s'],
+    );
+    expect(linkFlagState(definition, 's', 'appendPublicStatusLink').state).toBe('off');
   });
   test('a Send step pinned to an AI step ignores the template copy', () => {
-    const definition = flow({ template: { appendPublicStatusLink: true }, send: { contentFrom: 'ai' } });
+    const definition = linear({ template: { appendPublicStatusLink: true }, send: { contentFrom: 'ai' } });
     definition.nodes.push({ id: 'ai', type: 'llm_generate', data: {} });
     expect(sourceTemplatesForSend(definition, 'send')).toEqual([]);
     expect(effectiveLinkFlag(definition, 'send', 'appendPublicStatusLink')).toBe(false);
@@ -43,32 +53,43 @@ describe('effectiveLinkFlag (what the switch shows)', () => {
 
 describe('applyLinkFlag (what flipping the switch writes)', () => {
   test('switching off clears both copies', () => {
-    const definition = flow({ template: { appendPublicStatusLink: true }, send: { appendPublicStatusLink: true } });
+    const definition = linear({ template: { appendPublicStatusLink: true }, send: { appendPublicStatusLink: true } });
     applyLinkFlag(definition, 'send', 'appendPublicStatusLink', false);
     expect(data(definition, 'send').appendPublicStatusLink).toBe(false);
     expect(data(definition, 'template').appendPublicStatusLink).toBe(false);
     expect(effectiveLinkFlag(definition, 'send', 'appendPublicStatusLink')).toBe(false);
   });
-  test('switching off a link that was on only on the Template step really turns it off', () => {
-    const definition = flow({ template: { appendRaiseUrgencyLink: true } });
-    applyLinkFlag(definition, 'send', 'appendRaiseUrgencyLink', false);
-    expect(effectiveLinkFlag(definition, 'send', 'appendRaiseUrgencyLink')).toBe(false);
+  test('switching off a mixed switch clears every copy (explicit admin action)', () => {
+    const definition = merge();
+    applyLinkFlag(definition, 's', 'appendAfterHoursSupportLink', false);
+    expect(data(definition, 'A').appendAfterHoursSupportLink).toBe(false);
+    expect(linkFlagState(definition, 's', 'appendAfterHoursSupportLink').state).toBe('off');
   });
-  test('switching on sets the Send step (one copy, never two)', () => {
-    const definition = flow();
+  test('switching a mixed switch on sets the send only (on for every path)', () => {
+    const definition = merge();
+    applyLinkFlag(definition, 's', 'appendAfterHoursSupportLink', true);
+    expect(data(definition, 's').appendAfterHoursSupportLink).toBe(true);
+    expect(data(definition, 'A').appendAfterHoursSupportLink).toBe(true);
+    expect(data(definition, 'B').appendAfterHoursSupportLink).toBeUndefined();
+    expect(linkFlagState(definition, 's', 'appendAfterHoursSupportLink').state).toBe('on');
+  });
+  test('switching on sets the Send step only (one copy, never two)', () => {
+    const definition = linear();
     applyLinkFlag(definition, 'send', 'appendFeedbackLink', true);
     expect(data(definition, 'send').appendFeedbackLink).toBe(true);
     expect(data(definition, 'template').appendFeedbackLink).not.toBe(true);
-    expect(effectiveLinkFlag(definition, 'send', 'appendFeedbackLink')).toBe(true);
   });
-  test('another Send step fed by the same template keeps its link', () => {
-    const definition = flow({ template: { appendPublicStatusLink: true }, extraSend: {} });
-    applyLinkFlag(definition, 'send', 'appendPublicStatusLink', false);
-    expect(effectiveLinkFlag(definition, 'send', 'appendPublicStatusLink')).toBe(false);
-    expect(effectiveLinkFlag(definition, 'send-2', 'appendPublicStatusLink')).toBe(true);
+  test('another Send step that gets exactly the same mail keeps its link', () => {
+    const definition = graph(
+      [['t', 'trigger'], ['T', 'template_render', { appendPublicStatusLink: true }], ['s1', 'send_email'], ['s2', 'send_email']],
+      ['t>T', 'T>s1', 'T>s2'],
+    );
+    applyLinkFlag(definition, 's1', 'appendPublicStatusLink', false);
+    expect(effectiveLinkFlag(definition, 's1', 'appendPublicStatusLink')).toBe(false);
+    expect(effectiveLinkFlag(definition, 's2', 'appendPublicStatusLink')).toBe(true);
   });
   test('other switches are untouched', () => {
-    const definition = flow({ template: { appendFeedbackLink: true }, send: { appendPublicStatusLink: true } });
+    const definition = linear({ template: { appendFeedbackLink: true }, send: { appendPublicStatusLink: true } });
     applyLinkFlag(definition, 'send', 'appendPublicStatusLink', false);
     expect(data(definition, 'template').appendFeedbackLink).toBe(true);
   });

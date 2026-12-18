@@ -6,10 +6,11 @@
  *   1. their own choice ("Time zone" in the account menu): a zone they picked
  *      — `ui.timeZone` in user_preferences, the newest row across workspaces,
  *      so it follows them from one workspace to another;
- *   2. Automatic (the default): an approved Vacation Pulse booking that covers
- *      today and names a place — the office of a site visit (its time zone),
- *      or a "where" text naming a known city — "your trip to Halifax";
- *      a booking with no usable place is skipped;
+ *   2. Automatic (the default): an approved, full-day Vacation Pulse booking
+ *      that covers today and names a place — the office of a site visit (its
+ *      time zone), or a "where" text naming a known city, its province / state
+ *      / country respected ("London, Ontario") — "your trip to Halifax";
+ *      a booking with no usable place, or for part of a day, is skipped;
  *   3. their technician profile zone. The browser decides the rest on the
  *      page (ticketDates.viewerTimeZone: the 'America/Vancouver' column
  *      default gives way to a browser that says otherwise; no profile → the
@@ -62,19 +63,70 @@ export function zoneOfBookingPlace(booking) {
   if (office && isValidTimeZone(office.timezone)) return { zone: office.timezone, place: String(office.name || '').trim() || null };
   const where = String(booking?.siteLocation || '').trim();
   if (!where) return null;
-  const hit = resolveRequesterTimezone({ entraCity: where, entraOfficeLocation: where });
-  if (!hit || !isValidTimeZone(hit.timezone) || hit.source === 'freshservice_default') return null;
-  return { zone: hit.timezone, place: where };
+  const zone = zoneOfPlaceText(where);
+  return zone ? { zone, place: where } : null;
+}
+
+const normText = (v) => String(v ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[.]/g, '').replace(/\s+/g, ' ').trim();
+const CA_PROVINCES = new Set([
+  'british columbia', 'bc', 'alberta', 'ab', 'saskatchewan', 'sk', 'manitoba', 'mb', 'ontario', 'on', 'quebec', 'qc',
+  'new brunswick', 'nb', 'nova scotia', 'ns', 'prince edward island', 'pe', 'pei', 'newfoundland and labrador', 'newfoundland', 'nl',
+  'yukon', 'yt', 'northwest territories', 'nt',
+]);
+/** Countries spanning several zones (the single-zone ones come from the requester table). */
+const MULTI_ZONE_COUNTRIES = new Map([
+  ['canada', 'canada'], ['usa', 'united states'], ['us', 'united states'], ['united states', 'united states'],
+  ['united states of america', 'united states'], ['america', 'united states'], ['australia', 'australia'], ['au', 'australia'],
+]);
+/** The zone family a country's zones live in, to catch a city name from elsewhere ("Perth, Ontario"). */
+const COUNTRY_ZONE_PREFIX = {
+  canada: 'America/', 'united states': 'America/', australia: 'Australia/', chile: 'America/',
+  'united kingdom': 'Europe/', uk: 'Europe/', england: 'Europe/', scotland: 'Europe/', ireland: 'Europe/',
+};
+
+/**
+ * The zone of a free "where" text, or null. A qualifier after a comma is
+ * respected: "London, Ontario" is Toronto, "Perth, Australia" is Perth,
+ * "Portland, Maine" is New York. Without one, a known city named anywhere in
+ * the text ("Client site, Calgary").
+ */
+export function zoneOfPlaceText(text) {
+  const where = String(text || '').trim();
+  if (!where) return null;
+  const [head, ...quals] = where.split(',').map((s) => s.trim()).filter(Boolean);
+  let state = null;
+  let country = null;
+  for (const q of quals) {
+    const n = normText(q);
+    if (!state && CA_PROVINCES.has(n)) { state = q; country = country || 'canada'; continue; }
+    if (!state && resolveRequesterTimezone({ entraState: q, entraCountry: 'united states' })?.source === 'entra_state') { state = q; country = country || 'united states'; continue; }
+    if (!country && (MULTI_ZONE_COUNTRIES.has(n) || resolveRequesterTimezone({ entraCountry: q })?.source === 'entra_country')) {
+      country = MULTI_ZONE_COUNTRIES.get(n) || q;
+    }
+  }
+  const valid = (hit) => (hit && isValidTimeZone(hit.timezone) && hit.source !== 'freshservice_default' ? hit.timezone : null);
+  if (state || country) {
+    const prefix = COUNTRY_ZONE_PREFIX[normText(country)] || null;
+    const city = valid(resolveRequesterTimezone({ entraCity: head, entraState: state, entraCountry: country }));
+    if (city && (!prefix || city.startsWith(prefix))) return city;
+    // The city is unknown, or a namesake from elsewhere: the province's / country's zone.
+    const area = resolveRequesterTimezone({ entraState: state, entraCountry: country });
+    return area && (area.source === 'entra_state' || area.source === 'entra_country') ? valid(area) : null;
+  }
+  return valid(resolveRequesterTimezone({ entraCity: where, entraOfficeLocation: where }));
 }
 
 /**
  * Pure: the first approved booking covering `todayKey` whose place has a known
  * zone. `bookings` newest first. Ended, future, unapproved and place-less
- * bookings are skipped.
+ * bookings are skipped, and so are part-day bookings (am / pm / hours): the
+ * simpler correct choice — a few hours at another office do not move the whole
+ * day's clock (review round 1).
  */
 export function pickTripZone(bookings, todayKey) {
   for (const b of Array.isArray(bookings) ? bookings : []) {
     if (String(b?.status || '').toLowerCase() !== 'approved') continue;
+    if (b.dayPart && String(b.dayPart).toLowerCase() !== 'full') continue;
     const start = dayOf(b.startDate);
     const end = dayOf(b.endDate) || start;
     if (!start || start > todayKey || end < todayKey) continue;
@@ -104,14 +156,16 @@ async function findTrip(prisma, { email, technicianId, todayKey }) {
   try {
     const bookings = await prisma.avRequest.findMany({
       where: {
-        email: { equals: String(email).toLowerCase(), mode: 'insensitive' },
+        // Vacation Pulse stores addresses lowercase: an equals uses the index.
+        email: String(email).toLowerCase(),
         status: 'approved',
         startDate: { lte: today },
         endDate: { gte: today },
+        dayPart: 'full',
         OR: [{ siteOfficeId: { not: null } }, { siteLocation: { not: null } }],
       },
       select: {
-        status: true, startDate: true, endDate: true, siteLocation: true,
+        status: true, startDate: true, endDate: true, dayPart: true, siteLocation: true,
         siteOffice: { select: { name: true, timezone: true } },
       },
       orderBy: { startDate: 'desc' },
@@ -125,7 +179,7 @@ async function findTrip(prisma, { email, technicianId, todayKey }) {
   if (!technicianId) return null;
   try {
     const row = await prisma.technicianLeave.findFirst({
-      where: { technicianId, leaveDate: today, status: 'APPROVED', siteTimezone: { not: null } },
+      where: { technicianId, leaveDate: today, status: 'APPROVED', isFullDay: true, siteTimezone: { not: null } },
       select: { siteLocation: true, siteTimezone: true },
     });
     if (row && isValidTimeZone(row.siteTimezone)) return { zone: row.siteTimezone, place: row.siteLocation || null };

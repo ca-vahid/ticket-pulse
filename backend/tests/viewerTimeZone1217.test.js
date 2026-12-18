@@ -11,6 +11,7 @@ const {
   resolveViewerTimeZone,
   pickTripZone,
   zoneOfBookingPlace,
+  zoneOfPlaceText,
   isValidTimeZonePreference,
   dayKeyIn,
 } = await import('../src/services/viewerTimeZoneService.js');
@@ -71,6 +72,20 @@ describe('resolveViewerTimeZone', () => {
     expect(out.source).toBe('profile');
   });
 
+  test('a part-day booking (am / pm / hours) is skipped — the profile stands', async () => {
+    for (const dayPart of ['am', 'pm', 'hours']) {
+      const partDay = { ...halifaxVisit, dayPart };
+      const out = await resolveViewerTimeZone({ prisma: prismaWith({ bookings: [partDay] }), email: 'sam.lee@example.com', technicianZone: 'America/Toronto', now: NOW });
+      expect(out.source).toBe('profile');
+    }
+  });
+
+  test('the booking query uses the lowercase address as is (index), full days only', async () => {
+    const prisma = prismaWith({ bookings: [] });
+    await resolveViewerTimeZone({ prisma, email: 'Sam.Lee@Example.com', technicianZone: 'America/Toronto', now: NOW });
+    expect(prisma.avRequest.findMany.mock.calls[0][0].where).toMatchObject({ email: 'sam.lee@example.com', dayPart: 'full' });
+  });
+
   test('a dashboard site-visit row with the office zone counts when no booking does', async () => {
     const prisma = prismaWith({ leaveRow: { siteLocation: 'Toronto', siteTimezone: 'America/Toronto' } });
     const out = await resolveViewerTimeZone({ prisma, email: 'sam.lee@example.com', technicianId: 42, technicianZone: 'America/Vancouver', now: NOW });
@@ -125,6 +140,22 @@ describe('helpers', () => {
   test('pickTripZone skips future bookings', () => {
     const future = { ...halifaxVisit, startDate: day('2026-12-20'), endDate: day('2026-12-22') };
     expect(pickTripZone([future], '2026-12-17')).toBeNull();
+  });
+
+  test.each([
+    ['London, Ontario', 'America/Toronto'],
+    ['London, ON', 'America/Toronto'],
+    ['London, UK', 'Europe/London'],
+    ['London', 'Europe/London'],
+    ['Perth, Ontario', 'America/Toronto'],
+    ['Perth, Australia', 'Australia/Perth'],
+    ['Portland, Maine', 'America/New_York'],
+    ['Golden, BC', 'America/Edmonton'],
+    ['Client site, Calgary', 'America/Edmonton'],
+    ['Smalltown, Nova Scotia', 'America/Halifax'],
+    ['somewhere warm', null],
+  ])('a "where" text respects its qualifier: %s → %s', (text, zone) => {
+    expect(zoneOfPlaceText(text)).toBe(zone);
   });
 
   test('zoneOfBookingPlace: office zone first', () => {

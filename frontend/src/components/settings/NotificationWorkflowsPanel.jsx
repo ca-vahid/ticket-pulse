@@ -95,7 +95,7 @@ import { compactTemplateHtml, formatTemplateHtml } from '../../utils/templateHtm
 import { rawOutsiderErrors } from '../../utils/workflowTemplateEscaping';
 import { groupWorkflowsByStage } from '../../utils/workflowStages';
 import { swapFsTicketId, usesFsTicketId } from './fsTicketIdLint';
-import { applyLinkFlag, effectiveLinkFlag } from './workflowLinkFlags';
+import { applyLinkFlag, linkFlagState } from './workflowLinkFlags';
 import { Switch, SwitchCue, SwitchRow } from '../ui/switch';
 import {
   DraftRestoreLine,
@@ -11581,7 +11581,8 @@ export default function NotificationWorkflowsPanel({
               switches, and the engine adds the link when either is on. Show
               what will be sent (either copy), and let this one switch own it. */}
           {linkOptions.map((option) => {
-            const enabled = effectiveLinkFlag(draft, selectedNode.id, option.key);
+            const flag = linkFlagState(draft, selectedNode.id, option.key);
+            const enabled = flag.state !== 'off';
             const sendNodeId = selectedNode.id;
             return (
               <SwitchRow
@@ -11593,6 +11594,11 @@ export default function NotificationWorkflowsPanel({
                 checked={enabled}
                 onCheckedChange={() => updateDraft((next) => applyLinkFlag(next, sendNodeId, option.key, !enabled))}
               >
+                {flag.state === 'mixed' && (
+                  <span className="mt-1 block text-xs font-semibold leading-5 text-amber-700 dark:text-amber-300" data-testid={`send-email-link-mixed-${option.key}`}>
+                    On for some paths (set on {flag.templates.join(', ')}). Switching it off removes it everywhere.
+                  </span>
+                )}
                 <span className="mt-1 block text-xs font-semibold leading-5 text-foreground/85">{option.liveRule}</span>
                 <span className="block text-xs leading-5 text-muted-foreground">Preview/test can force selected blocks so admins can inspect the full email.</span>
                 {enabled && (

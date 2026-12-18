@@ -5,7 +5,8 @@
  * Accepted: an RFC 5322 dot-atom local part — letters, digits and
  *   ! # $ % & ' * + - / = ? ^ _ ` { | } ~ with single dots between them, at
  *   most 64 characters — then "@", then a domain of letters/digits/hyphen
- *   labels with at least one dot; at most 255 characters in all.
+ *   labels with at least one dot, the last label two or more characters with
+ *   a letter in it; at most 255 characters in all.
  * Refused: spaces, quotes, angle brackets, commas, semicolons, line breaks,
  *   a second "@".
  */
@@ -24,7 +25,10 @@ export function isValidEmailAddress(value) {
   if (local.length > 64 || !LOCAL_PART_RE.test(local)) return false;
   const labels = domain.split('.');
   if (labels.length < 2) return false;
-  return labels.every((label) => DOMAIN_LABEL_RE.test(label));
+  if (!labels.every((label) => DOMAIN_LABEL_RE.test(label))) return false;
+  // The top-level label has a letter and at least two characters (no IP literals, no a@b.c).
+  const tld = labels[labels.length - 1];
+  return tld.length >= 2 && /[A-Za-z]/.test(tld);
 }
 
 /** Drop-in for the old `EMAIL_RE.test(…)` call sites. */

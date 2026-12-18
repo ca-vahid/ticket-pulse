@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { PACIFIC, browserTimeZone, isValidTimeZone, zoneCity } from './ticketDates';
+import { PACIFIC, browserTimeZone, isValidTimeZone, sameRegionAsPacific, zoneCity } from './ticketDates';
 
 /**
  * The time zone ticket times read in (QA 12-17 #1: "the time zone should follow
@@ -28,7 +28,8 @@ export function resolveViewerZone({ viewerTime = null, profileZone = null, brows
   const profile = viewerTime && 'profileZone' in viewerTime ? viewerTime.profileZone : profileZone;
   const fromBrowser = isValidTimeZone(browser) ? browser : null;
   if (isValidTimeZone(profile)) {
-    if (profile === PACIFIC && fromBrowser && fromBrowser !== PACIFIC) return { zone: fromBrowser, source: 'browser', place: null };
+    // A Los Angeles browser beside a Vancouver profile stays Vancouver (BC keeps UTC−7 all year).
+    if (profile === PACIFIC && fromBrowser && !sameRegionAsPacific(fromBrowser)) return { zone: fromBrowser, source: 'browser', place: null };
     return { zone: profile, source: 'profile', place: null };
   }
   if (fromBrowser) return { zone: fromBrowser, source: 'browser', place: null };
@@ -182,22 +183,44 @@ export function searchZones(query) {
 }
 
 // ── the latest server answer, shared by the account menu and the ticket pages ──
-let latest = null;
+// Kept for an hour at most (review round 1): a trip ends, so an open page asks
+// the server again every hour instead of holding the trip's zone forever.
+export const VIEWER_TIME_TTL_MS = 60 * 60 * 1000;
+let latest = null; // { value, at }
 
-/** The picker saved a choice: every ticket screen switches to it now. */
-export function publishViewerTime(viewerTime) {
-  latest = viewerTime || null;
-  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(CHANGED_EVENT, { detail: latest }));
+const freshLatest = (now = Date.now()) => (latest && now - latest.at < VIEWER_TIME_TTL_MS ? latest.value : null);
+
+/** A newer server answer (the picker saved, or the hourly refresh): every ticket screen switches to it now. */
+export function publishViewerTime(viewerTime, now = Date.now()) {
+  latest = viewerTime ? { value: viewerTime, at: now } : null;
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(CHANGED_EVENT, { detail: latest?.value || null }));
 }
 
-/** actor.viewerTime from /tickets/meta, replaced by a newer answer from the picker. */
+/** Ask the server again when the shared answer is over an hour old (one request for every screen). */
+async function refreshViewerTime() {
+  if (freshLatest()) return;
+  try {
+    const { ticketsAPI } = await import('../services/api');
+    const res = await ticketsAPI.myTimeZone();
+    if (res?.data) publishViewerTime(res.data);
+  } catch { /* keep what the page has */ }
+}
+
+/**
+ * actor.viewerTime from /tickets/meta, replaced by a newer answer (the picker,
+ * or the hourly refresh while the page stays open).
+ */
 export function useViewerTime(fromMeta = null) {
-  const [picked, setPicked] = useState(latest);
+  const [picked, setPicked] = useState(() => freshLatest());
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
     const onChange = (e) => setPicked(e.detail || null);
     window.addEventListener(CHANGED_EVENT, onChange);
-    return () => window.removeEventListener(CHANGED_EVENT, onChange);
+    const timer = window.setInterval(refreshViewerTime, VIEWER_TIME_TTL_MS);
+    return () => {
+      window.removeEventListener(CHANGED_EVENT, onChange);
+      window.clearInterval(timer);
+    };
   }, []);
   return picked || fromMeta || null;
 }

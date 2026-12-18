@@ -49,6 +49,11 @@ const REJECTED = [
   'a,b@example.com',
   'a;b@example.com',
   'name@localhost',
+  'a@10.0.0.1', // IP literal (review round 1)
+  'a@b.c', // one-letter top-level label
+  'a@example.123', // all-digit top-level label
+  'josé@example.com',
+  'a@example.com\n',
   'name@-example.com',
   'name@example..com',
   '@example.com',
@@ -69,6 +74,16 @@ describe('isValidEmailAddress', () => {
     expect(isValidEmailAddress(null)).toBe(false);
     expect(isValidEmailAddress(undefined)).toBe(false);
     expect(isValidEmailAddress(42)).toBe(false);
+  });
+});
+
+describe('forwarded-mail address extraction (review round 1)', () => {
+  test('a forward from ap/invoices@… yields the whole address', async () => {
+    const { parseAddress } = await import('../src/utils/forwardedMailParser.js');
+    expect(parseAddress('ap/invoices@vendor.example.com').email).toBe('ap/invoices@vendor.example.com');
+    expect(parseAddress('Accounts Payable <ap/invoices@vendor.example.com>').email).toBe('ap/invoices@vendor.example.com');
+    expect(parseAddress("Pat O'Brien <o'brien@example.com>")).toEqual({ name: "Pat O'Brien", email: "o'brien@example.com" });
+    expect(parseAddress('r&d@example.com (R and D)').email).toBe('r&d@example.com');
   });
 });
 

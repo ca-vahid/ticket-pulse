@@ -32,6 +32,17 @@ export function automaticZone(viewerTime) {
   return resolveViewerZone({ viewerTime: { profileZone: viewerTime?.profileZone ?? null, source: 'profile', zone: null } });
 }
 
+/** Touch screens: no autofocus on the search (it would pop the keyboard over the list). */
+function coarsePointer() {
+  try {
+    return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+  } catch {
+    return false;
+  }
+}
+
+const FOCUSABLE = 'input:not([disabled]), button:not([disabled]), [tabindex="0"]';
+
 /**
  * "Time zone" in the account menu (QA 12-17 #1). A row — "Automatic ·
  * Vancouver" with why underneath — that opens the picker: Automatic
@@ -43,6 +54,7 @@ export default function TimeZoneControl({ className = '', itemRole = 'menuitem' 
   const [viewerTimeFromServer, setViewerTimeFromServer] = useState(null);
   const viewerTime = useViewerTime(viewerTimeFromServer);
   const [open, setOpen] = useState(false);
+  const triggerRef = useRef(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -54,6 +66,13 @@ export default function TimeZoneControl({ className = '', itemRole = 'menuitem' 
     return () => { cancelled = true; };
   }, []);
 
+  // Focus goes back to the row that opened the picker (when it is still on screen).
+  const close = useCallback(() => {
+    setOpen(false);
+    const trigger = triggerRef.current;
+    if (trigger) setTimeout(() => { if (trigger.isConnected) trigger.focus(); }, 0);
+  }, []);
+
   const resolved = resolveViewerZone({ viewerTime });
   const isAuto = !viewerTime?.preference || viewerTime.preference === TIME_ZONE_AUTO;
   const value = isAuto ? `Automatic · ${zoneName(resolved.zone)}` : zoneName(resolved.zone);
@@ -62,9 +81,11 @@ export default function TimeZoneControl({ className = '', itemRole = 'menuitem' 
     <div className={cn('px-3 py-2', className)} data-testid="time-zone-control">
       <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Time zone</p>
       <button
+        ref={triggerRef}
         type="button"
         role={itemRole}
         aria-haspopup="dialog"
+        aria-expanded={open}
         onClick={() => setOpen(true)}
         className="tp-focus-ring flex w-full items-center gap-2 rounded-lg bg-muted px-2.5 py-2 text-left hover:bg-secondary"
       >
@@ -78,31 +99,49 @@ export default function TimeZoneControl({ className = '', itemRole = 'menuitem' 
       {open && (
         <TimeZoneDialog
           viewerTime={viewerTime}
-          onClose={() => setOpen(false)}
-          onSaved={(next) => { setViewerTimeFromServer(next); setOpen(false); }}
+          onClose={close}
+          onSaved={(next) => { setViewerTimeFromServer(next); close(); }}
         />
       )}
     </div>
   );
 }
 
+/**
+ * The picker: a modal dialog (focus kept inside, Escape closes) with a search
+ * box and ONE listbox — Automatic first, then the zones in region groups.
+ * Arrow keys / Home / End move between choices (roving tabindex); Enter or
+ * Space picks one, which saves straight away.
+ */
 export function TimeZoneDialog({ viewerTime, onClose, onSaved }) {
   const titleId = useId();
+  const listId = useId();
   const [query, setQuery] = useState('');
   const [saving, setSaving] = useState(null);
   const [error, setError] = useState(null);
+  const dialogRef = useRef(null);
   const searchRef = useRef(null);
+  const optionRefs = useRef(new Map());
   const now = useMemo(() => new Date(), []);
-
-  useEffect(() => { searchRef.current?.focus(); }, []);
 
   const current = viewerTime?.preference && viewerTime.preference !== TIME_ZONE_AUTO ? viewerTime.preference : TIME_ZONE_AUTO;
   // What Automatic means right now: the server's `automatic` answer (a trip or
   // the profile), with the browser rule on top — never the person's own choice.
   const automatic = automaticZone(viewerTime);
   const groups = useMemo(() => searchZones(query), [query]);
+  const order = useMemo(() => [TIME_ZONE_AUTO, ...groups.flatMap((g) => g.zones.map((z) => z.zone))], [groups]);
+  const [active, setActive] = useState(current);
+  const activeValue = order.includes(active) ? active : (order.includes(current) ? current : order[0]);
+
+  useEffect(() => {
+    if (coarsePointer()) optionRefs.current.get(activeValue)?.focus();
+    else searchRef.current?.focus();
+    // Mount only: the first focus.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const choose = useCallback(async (value) => {
+    if (saving) return;
     setSaving(value);
     setError(null);
     try {
@@ -116,47 +155,81 @@ export function TimeZoneDialog({ viewerTime, onClose, onSaved }) {
       setError(err?.response?.data?.message || err?.message || 'Could not save the time zone');
       setSaving(null);
     }
-  }, [viewerTime, onSaved]);
+  }, [saving, viewerTime, onSaved]);
+
+  const moveTo = (value) => {
+    if (!value) return;
+    setActive(value);
+    optionRefs.current.get(value)?.focus();
+    optionRefs.current.get(value)?.scrollIntoView?.({ block: 'nearest' });
+  };
+
+  const onOptionKeyDown = (e, value) => {
+    const i = order.indexOf(value);
+    if (e.key === 'ArrowDown') { e.preventDefault(); moveTo(order[Math.min(order.length - 1, i + 1)]); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); if (i === 0) searchRef.current?.focus(); else moveTo(order[i - 1]); }
+    else if (e.key === 'Home') { e.preventDefault(); moveTo(order[0]); }
+    else if (e.key === 'End') { e.preventDefault(); moveTo(order[order.length - 1]); }
+    else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(value); }
+  };
+
+  // Keep Tab inside the dialog; Escape closes it.
+  const onDialogKeyDown = (e) => {
+    if (e.key === 'Escape') { e.stopPropagation(); onClose?.(); return; }
+    if (e.key !== 'Tab') return;
+    const items = [...(dialogRef.current?.querySelectorAll(FOCUSABLE) || [])];
+    if (items.length === 0) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  };
 
   const option = (value, label, detail, testId) => {
-    const checked = current === value;
+    const selected = current === value;
     return (
-      <button
+      <div
         key={value}
-        type="button"
-        role="radio"
-        aria-checked={checked}
-        disabled={Boolean(saving)}
+        ref={(el) => { if (el) optionRefs.current.set(value, el); else optionRefs.current.delete(value); }}
+        role="option"
+        id={`${listId}-${value}`}
+        aria-selected={selected}
+        aria-disabled={Boolean(saving) || undefined}
+        tabIndex={activeValue === value ? 0 : -1}
         onClick={() => choose(value)}
+        onKeyDown={(e) => onOptionKeyDown(e, value)}
+        onFocus={() => setActive(value)}
         data-testid={testId}
         className={cn(
-          'tp-focus-ring flex w-full items-center gap-3 rounded-md px-3 py-2 text-left text-sm transition-colors disabled:opacity-70',
-          checked ? 'bg-primary/10 text-foreground dark:bg-primary/20' : 'text-foreground hover:bg-muted',
+          'tp-focus-ring flex w-full cursor-pointer items-center gap-3 rounded-md px-3 py-2 text-left text-sm transition-colors motion-off:transition-none',
+          selected ? 'bg-primary/10 text-foreground dark:bg-primary/20' : 'text-foreground hover:bg-muted',
+          saving && 'opacity-70',
         )}
       >
         <span className="min-w-0 flex-1">
           <span className="block truncate font-semibold">{label}</span>
-          {detail && <span className="block truncate text-xs text-muted-foreground">{detail}</span>}
+          {detail && <span className="block text-xs text-muted-foreground">{detail}</span>}
         </span>
         {saving === value
-          ? <Loader2 className="h-4 w-4 flex-none animate-spin text-muted-foreground" aria-hidden="true" />
-          : checked && <Check className="h-4 w-4 flex-none text-primary" aria-hidden="true" />}
-      </button>
+          ? <Loader2 className="h-4 w-4 flex-none animate-spin text-muted-foreground motion-off:animate-none" aria-hidden="true" />
+          : selected && <Check className="h-4 w-4 flex-none text-primary" aria-hidden="true" />}
+      </div>
     );
   };
 
   return createPortal(
     <div
       data-tp-header-popup
-      className="fixed inset-0 z-[80] flex items-end justify-center bg-foreground/30 p-0 animate-fadeIn sm:items-center sm:p-4"
+      className="fixed inset-0 z-[80] flex items-end justify-center bg-slate-900/40 p-0 animate-fadeIn motion-off:animate-none dark:bg-black/60 sm:items-center sm:p-4"
       onMouseDown={(e) => { if (e.target === e.currentTarget) onClose?.(); }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose?.(); } }}
-        className="flex max-h-[90dvh] w-full max-w-md flex-col rounded-t-xl border border-border bg-card shadow-soft animate-scaleIn sm:rounded-xl"
+        onKeyDown={onDialogKeyDown}
+        className="flex max-h-[90dvh] w-full max-w-md flex-col rounded-t-xl border border-border bg-card shadow-soft animate-scaleIn motion-off:animate-none sm:rounded-xl"
       >
         <div className="flex items-start gap-3 border-b border-border px-4 py-3">
           <div className="min-w-0 flex-1">
@@ -170,15 +243,6 @@ export function TimeZoneDialog({ viewerTime, onClose, onSaved }) {
           </button>
         </div>
 
-        <div className="px-3 pt-3" role="radiogroup" aria-label="Time zone choice">
-          {option(
-            TIME_ZONE_AUTO,
-            'Automatic (recommended)',
-            `Now ${zoneName(automatic.zone)}, ${sourceWords(automatic)}. Follows an approved Vacation Pulse trip, then your profile, then this computer.`,
-            'time-zone-auto',
-          )}
-        </div>
-
         <div className="px-4 pb-2 pt-3">
           <label className="relative block">
             <span className="sr-only">Search a city or zone</span>
@@ -188,31 +252,48 @@ export function TimeZoneDialog({ viewerTime, onClose, onSaved }) {
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'ArrowDown') { e.preventDefault(); moveTo(activeValue); } }}
               placeholder="Search a city or zone"
+              aria-controls={listId}
               className="h-9 w-full rounded-md border border-input bg-card pl-8 pr-3 text-sm text-foreground placeholder:text-muted-foreground/75 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
             />
           </label>
         </div>
 
-        <div className="settings-scrollbar min-h-0 flex-1 overflow-y-auto px-3 pb-3" role="radiogroup" aria-label="Time zones">
+        <div
+          id={listId}
+          role="listbox"
+          aria-label="Time zone"
+          aria-busy={Boolean(saving) || undefined}
+          className="settings-scrollbar min-h-0 flex-1 overflow-y-auto px-3 pb-3"
+        >
+          {option(
+            TIME_ZONE_AUTO,
+            'Automatic (recommended)',
+            `Now ${zoneName(automatic.zone)}, ${sourceWords(automatic)}. Follows an approved Vacation Pulse trip, then your profile, then this computer.`,
+            'time-zone-auto',
+          )}
           {groups.length === 0 && (
             <p className="px-3 py-6 text-center text-sm text-muted-foreground">No zone matches &ldquo;{query}&rdquo;.</p>
           )}
-          {groups.map((group) => (
-            <div key={group.region} className="mt-2 first:mt-0">
-              <p className="px-3 pb-1 pt-2 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">{group.region}</p>
-              {group.zones.map(({ zone, cities }) => option(
-                zone,
-                cities,
-                `${zoneOffsetLabel(zone, now)} · ${zoneClock(zone, now)} now`,
-                `time-zone-option-${zone}`,
-              ))}
-            </div>
-          ))}
+          {groups.map((group) => {
+            const headingId = `${listId}-${group.region.replace(/\W+/g, '-')}`;
+            return (
+              <div key={group.region} role="group" aria-labelledby={headingId} className="mt-2">
+                <p id={headingId} className="px-3 pb-1 pt-2 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">{group.region}</p>
+                {group.zones.map(({ zone, cities }) => option(
+                  zone,
+                  cities,
+                  `${zoneOffsetLabel(zone, now)} · ${zoneClock(zone, now)} now`,
+                  `time-zone-option-${zone}`,
+                ))}
+              </div>
+            );
+          })}
         </div>
 
         {error && (
-          <p role="alert" className="border-t border-border px-4 py-2 text-xs text-red-600 dark:text-red-400">{error}</p>
+          <p role="alert" className="border-t border-border px-4 py-2 text-xs text-destructive">{error}</p>
         )}
       </div>
     </div>,
