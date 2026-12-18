@@ -11593,7 +11593,7 @@ export default function NotificationWorkflowsPanel({
               what will be sent (either copy), and let this one switch own it. */}
           {linkOptions.map((option) => (
             <SendLinkSwitchRow
-              key={option.key}
+              key={`${selectedNode.id}:${option.key}`}
               definition={draft}
               sendNodeId={selectedNode.id}
               option={option}

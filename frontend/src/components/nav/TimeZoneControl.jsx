@@ -48,6 +48,13 @@ export function zoneSourceName(resolved) {
   }
 }
 
+/** The avatar section's "why": "automatic", "your choice" or "from your trip to Halifax". */
+export function lineWhy(resolved) {
+  if (resolved?.source === 'preference') return 'your choice';
+  if (resolved?.source === 'trip') return `from your trip to ${resolved.place || zoneCity(resolved.zone)}`;
+  return 'automatic';
+}
+
 /** { zone, source, place } that Automatic gives right now, from the server's answer. */
 export function automaticZone(viewerTime) {
   const auto = viewerTime?.automatic
@@ -109,22 +116,30 @@ export default function TimeZoneControl({ className = '', itemRole = 'menuitem',
     />
   );
 
-  // The avatar menu: one quiet line. The row below stays for the phone sheet.
+  // The avatar menu: a fourth section beside Theme / Page width / Motion.
+  // The row below stays for the phone sheet.
   if (variant === 'line') {
     return (
-      <div className={cn('px-2 py-1', className)} data-testid="time-zone-control">
-        <button
-          ref={triggerRef}
-          type="button"
-          role={itemRole}
-          aria-haspopup="dialog"
-          aria-expanded={open}
-          onClick={() => setOpen(true)}
-          title="Change the time zone ticket times show in"
-          className="tp-focus-ring rounded-md px-1 py-0.5 text-left text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
-        >
-          Times: <span data-testid="time-zone-value">{zoneShortLabel(resolved.zone)}</span>
-        </button>
+      <div className={cn('px-3 py-2', className)} data-testid="time-zone-control">
+        <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Time zone</p>
+        <div className="flex items-center justify-between gap-2">
+          <p className="min-w-0 truncate text-xs text-foreground" data-testid="time-zone-line">
+            <span data-testid="time-zone-value">{zoneLongLabel(resolved.zone)}</span>
+            <span className="text-muted-foreground"> · {lineWhy(resolved)}</span>
+          </p>
+          <button
+            ref={triggerRef}
+            type="button"
+            role={itemRole}
+            aria-label="Change time zone"
+            aria-haspopup="dialog"
+            aria-expanded={open}
+            onClick={() => setOpen(true)}
+            className="tp-focus-ring flex-none rounded-md px-1.5 py-0.5 text-xs font-semibold text-primary hover:bg-muted"
+          >
+            Change
+          </button>
+        </div>
         {dialog}
       </div>
     );

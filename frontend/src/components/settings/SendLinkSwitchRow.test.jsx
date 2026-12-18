@@ -42,6 +42,30 @@ function Harness() {
   );
 }
 
+// The panel keys each row by node, so an Undo never carries over to another Send step.
+function TwoNodes() {
+  const [nodeId, setNodeId] = useState('s');
+  const [definition, setDefinition] = useState(() => {
+    const d = mixedDefinition();
+    d.nodes.push({ id: 's2', type: 'send_email', data: {} });
+    d.edges.push({ id: 'e9', source: 'B', target: 's2' });
+    return d;
+  });
+  return (
+    <>
+      <button type="button" onClick={() => setNodeId('s2')}>select second send</button>
+      <SendLinkSwitchRow
+        key={`${nodeId}:${OPTION.key}`}
+        definition={definition}
+        sendNodeId={nodeId}
+        option={OPTION}
+        onEdit={(mutator) => setDefinition((cur) => { const next = clone(cur); mutator(next); return next; })}
+        onRestore={(previous) => setDefinition(clone(previous))}
+      />
+    </>
+  );
+}
+
 afterEach(() => { cleanup(); vi.useRealTimers(); latest = null; });
 
 describe('mixed link switch', () => {
@@ -83,6 +107,21 @@ describe('mixed link switch', () => {
     fireEvent.click(screen.getByRole('switch'));
     expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'other edit' }));
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+  });
+
+  test('switching to another Send step while Undo shows hides it', () => {
+    render(<TwoNodes />);
+    fireEvent.click(screen.getByRole('switch'));
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'select second send' }));
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+  });
+
+  test('after Undo, no second Undo is offered', () => {
+    render(<Harness />);
+    fireEvent.click(screen.getByRole('switch'));
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
   });
 

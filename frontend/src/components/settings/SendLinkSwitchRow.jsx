@@ -25,6 +25,9 @@ export default function SendLinkSwitchRow({ definition, sendNodeId, option, onEd
   const enabled = flag.state !== 'off';
   const [undo, setUndo] = useState(null); // { before, after }
   const pending = useRef(null);
+  // Visible only while the definition is exactly what our edit made it: any
+  // other change (or another node's definition) hides it at once, in render.
+  const undoShown = undo && fingerprint(definition) === undo.after;
 
   // Learn what the definition looks like right after our edit; any other
   // change to it afterwards is "the next edit" and retires the Undo.
@@ -49,7 +52,9 @@ export default function SendLinkSwitchRow({ definition, sendNodeId, option, onEd
   const change = (nextOn) => {
     // Only the mixed → on step is undoable here; off → on and on → off already
     // have the editor's own undo.
-    pending.current = mixed ? definition : null;
+    // (and only when the edit really changes something).
+    const probe = applyLinkFlag(JSON.parse(fingerprint(definition)), sendNodeId, option.key, nextOn);
+    pending.current = mixed && fingerprint(probe) !== fingerprint(definition) ? definition : null;
     setUndo(null);
     onEdit((next) => applyLinkFlag(next, sendNodeId, option.key, nextOn));
   };
@@ -68,7 +73,7 @@ export default function SendLinkSwitchRow({ definition, sendNodeId, option, onEd
           On for some paths{flag.templates.length ? ` (set on ${flag.templates.join(', ')})` : ''}. Switch it on to add it to every path.
         </span>
       )}
-      {undo && (
+      {undoShown && (
         <span className="mt-1 flex items-center gap-2 text-xs leading-5 text-muted-foreground" role="status">
           Now on for every path.
           <button
