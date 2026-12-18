@@ -235,6 +235,20 @@ describe('PUT /api/tickets/preferences/:key', () => {
     expect(prismaMock.userPreference.upsert).toHaveBeenCalledTimes(4);
   });
 
+  // QA 12-17 #1: the time zone ticket times read in.
+  test('ui.timeZone takes auto or a real IANA zone only', async () => {
+    for (const value of ['auto', 'America/Halifax', 'America/St_Johns', 'Australia/Sydney']) {
+      prismaMock.userPreference.upsert.mockResolvedValueOnce({ value });
+      const res = await request(buildApp()).put('/api/tickets/preferences/ui.timeZone').send({ value }).expect(200);
+      expect(res.body.data).toEqual({ key: 'ui.timeZone', value });
+    }
+    prismaMock.userPreference.upsert.mockClear();
+    for (const value of ['Mars/Olympus', '', 'AUTO', { zone: 'UTC' }, 5]) {
+      await request(buildApp()).put('/api/tickets/preferences/ui.timeZone').send({ value }).expect(400);
+    }
+    expect(prismaMock.userPreference.upsert).not.toHaveBeenCalled();
+  });
+
   test('the validator is per key — queue.columns still takes arbitrary JSON', async () => {
     await request(buildApp()).put('/api/tickets/preferences/queue.columns').send({ value: 'sepia' }).expect(200);
     expect(prismaMock.userPreference.upsert).toHaveBeenCalledTimes(1);
@@ -252,5 +266,21 @@ describe('PUT /api/tickets/preferences/:key', () => {
     const call = prismaMock.userPreference.upsert.mock.calls[0][0];
     expect(call.create.ownerEmail).toBe('marcus@bgc.ca');
     expect(call.create.workspaceId).toBe(7);
+  });
+});
+
+describe('GET /api/tickets/me/time-zone (QA 12-17 #1)', () => {
+  test('a saved zone comes back as "set by you"; read user-wide under the actor email', async () => {
+    prismaMock.userPreference.findFirst = jest.fn().mockResolvedValue({ value: 'America/Halifax' });
+    const res = await request(buildApp()).get('/api/tickets/me/time-zone').expect(200);
+    expect(res.body.data).toMatchObject({ zone: 'America/Halifax', source: 'preference', preference: 'America/Halifax' });
+    expect(prismaMock.userPreference.findFirst.mock.calls[0][0].where).toEqual({ ownerEmail: 'ada@x.io', key: 'ui.timeZone' });
+  });
+
+  test('Automatic with no trip and no profile → the browser decides', async () => {
+    prismaMock.userPreference.findFirst = jest.fn().mockResolvedValue(null);
+    prismaMock.avRequest = { findMany: jest.fn().mockResolvedValue([]) };
+    const res = await request(buildApp()).get('/api/tickets/me/time-zone').expect(200);
+    expect(res.body.data).toMatchObject({ zone: null, source: 'browser', preference: 'auto' });
   });
 });

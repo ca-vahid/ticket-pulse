@@ -18,6 +18,7 @@ import { TICKET_SOURCE_LABELS, isRetiredInAppSource } from '../utils/ticketOrigi
 import logger from '../utils/logger.js';
 import { csvCell } from '../utils/csv.js';
 import { scopeMentions } from '../utils/mentionScope.js';
+import { isValidTimeZonePreference, resolveViewerTimeZone } from '../services/viewerTimeZoneService.js';
 import {
   aiVisibilityFor, hideAiSuggestionsFor, scrubRunForLevel, ticketWithAiLevel, withoutAwaitingApproval, AI_VISIBILITY,
 } from '../services/aiSuggestionVisibility.js';
@@ -390,6 +391,26 @@ router.get('/meta/photos', asyncHandler(async (req, res) => {
   res.json({ success: true, data: { technicians } });
 }));
 
+/** The viewer's resolved time zone (QA 12-17 #1); null on any failure (the page then uses today's rule). */
+function viewerTimeFor(req, { includeAutomatic = false } = {}) {
+  return Promise.resolve()
+    .then(() => resolveViewerTimeZone({
+      prisma,
+      email: req.ticketActor?.email,
+      technicianId: req.ticketActor?.technicianId || null,
+      technicianZone: req.ticketViewerTimeZone || null,
+      includeAutomatic,
+    }))
+    .catch(() => null);
+}
+
+// QA 12-17 #1: the account menu's "Time zone" row — the person's choice and
+// what Automatic resolves to right now (`automatic`). The choice itself is
+// written through PUT /preferences/ui.timeZone ('auto' or an IANA zone).
+router.get('/me/time-zone', asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await viewerTimeFor(req, { includeAutomatic: true }) });
+}));
+
 router.get('/meta', asyncHandler(async (req, res) => {
   const meta = await ticketService.getMeta(req.workspaceId);
   // QA 09-18 #4: the composer's greeting settings ride along so agents (who
@@ -427,7 +448,10 @@ router.get('/meta', asyncHandler(async (req, res) => {
   // QA 12-08 #5: how much of AI assignment this viewer may see ({ level, full }).
   const aiVisibility = await aiVisibilityFor(req.workspaceId, req.ticketActor);
   // actor.timeZone (QA 12-14 #2): the viewer's technician time zone, null without one.
-  const actor = { ...req.ticketActor, timeZone: req.ticketViewerTimeZone || null };
+  // actor.viewerTime (QA 12-17 #1): the zone they read times in and why — their
+  // own choice, an approved Vacation Pulse trip covering today, or the profile.
+  const viewerTime = await viewerTimeFor(req);
+  const actor = { ...req.ticketActor, timeZone: req.ticketViewerTimeZone || null, viewerTime };
   res.json({ success: true, data: { ...meta, ...(technicians ? { technicians } : {}), ...(statuses ? { statuses } : {}), resolvedRetired, freshserviceEnabled, freshserviceMode, pinnedNotesEnabled, actor, aiVisibility, ...(replyGreeting ? { replyGreeting } : {}) } });
 }));
 
@@ -560,7 +584,10 @@ const PREFERENCE_KEYS = new Set(['queue.columns', 'queue.columnWidths', 'queue.c
   // forgotten on reload.
   'composer.singleKeys', 'composer.sendStatus', 'composer.undoSend', 'composer.editor', 'composer.completion', 'composer.ai',
   // QA 11-12 #1: the morning held e-mail digest, per person per workspace ('off' = leave me out).
-  'mail.heldDigest']);
+  'mail.heldDigest',
+  // QA 12-17 #1: the time zone ticket times read in — 'auto' or an IANA zone.
+  // Read user-wide (the newest row across workspaces) by viewerTimeZoneService.
+  'ui.timeZone']);
 // Closed-vocabulary keys get a value validator (Phase DM-A: 'ui.theme' is one
 // of three strings — the cross-device seed for the theme choice).
 const PREFERENCE_VALIDATORS = {
@@ -577,6 +604,7 @@ const PREFERENCE_VALIDATORS = {
   'composer.completion': (v) => ['on', 'off'].includes(v),
   'composer.ai': (v) => ['on', 'off'].includes(v),
   'mail.heldDigest': (v) => ['on', 'off'].includes(v),
+  'ui.timeZone': (v) => isValidTimeZonePreference(v),
   'ui.ticketDensity': (v) => ['compact', 'roomy', 'dense'].includes(v),
   // Column map over the wide Tickets list (2 Oct 2026): on / off.
   'queue.columnMap': (v) => typeof v === 'boolean',

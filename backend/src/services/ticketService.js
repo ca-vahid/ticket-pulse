@@ -1,5 +1,6 @@
 import { requesterTitle } from '../utils/requesterTitle.js';
 import { z } from 'zod';
+import { isValidEmailAddress } from '../utils/emailAddress.js';
 import { Prisma } from '@prisma/client';
 import sanitizeHtml from 'sanitize-html';
 import prisma from './prisma.js';
@@ -302,7 +303,8 @@ const emailListSchema = z.preprocess(
       .map((s) => String(s).trim().toLowerCase())
       .filter(Boolean),
   )],
-  z.array(z.string().email({ message: 'Cc contains an invalid email address' })).max(10, { message: 'At most 10 addresses' }),
+  // QA 12-17 Q-B: the shared RFC 5322 check (zod's .email() refused "/", "&", "=" …).
+  z.array(z.string().refine(isValidEmailAddress, { message: 'Cc contains an invalid email address' })).max(10, { message: 'At most 10 addresses' }),
 );
 
 /**
@@ -373,7 +375,7 @@ const createTicketSchema = z.object({
   // be born terminal, same rule the old z.enum(['Open','Pending']) enforced.
   status: z.string().trim().min(1).max(50).default('Open'),
   requesterId: z.number().int().positive().optional().nullable(),
-  requesterEmail: z.string().trim().email().optional().nullable(),
+  requesterEmail: z.string().trim().refine(isValidEmailAddress, { message: 'Invalid email' }).optional().nullable(),
   requesterName: z.string().trim().min(1).max(255).optional().nullable(),
   internalCategoryId: z.number().int().positive().optional().nullable(),
   internalSubcategoryId: z.number().int().positive().optional().nullable(),
@@ -449,7 +451,7 @@ const updateTicketSchema = z.object({
   // create path uses — Entra-enriched when new). requesterName only matters
   // alongside a new email (directory picks carry the display name).
   requesterId: z.number().int().positive().optional(),
-  requesterEmail: z.string().trim().email().max(255).optional(),
+  requesterEmail: z.string().trim().max(255).refine(isValidEmailAddress, { message: 'Invalid email' }).optional(),
   requesterName: z.string().trim().max(255).optional(),
 }).strict();
 

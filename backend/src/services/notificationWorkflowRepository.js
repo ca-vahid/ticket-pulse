@@ -13,6 +13,7 @@ import {
   normalizeRoutingPriority,
   normalizeRoutingRule,
 } from './notificationWorkflowRoutingService.js';
+import { normalizeSendLinkFlags } from './workflowLinkFlags.js';
 import { NotFoundError, ValidationError } from '../utils/errors.js';
 
 function actorEmail(actor = null) {
@@ -424,9 +425,13 @@ export async function getWorkflow(workspaceId, id) {
 export async function saveDraft(workspaceId, id, data = {}, actor = null) {
   const workflow = await getWorkflowOrThrow(workspaceId, id);
   if (workflow.archivedAt) throw new ValidationError('Restore the workflow variant before editing its draft');
-  const draftDefinition = assertValidWorkflowDefinition(data.definition || data.draftDefinition, {
-    triggerType: workflow.triggerType,
-  });
+  // QA 12-17 Q-A: a Template step's link switches follow its Send step (the
+  // editor shows them only there). Published definitions are not rewritten.
+  const { definition: draftDefinition } = normalizeSendLinkFlags(
+    assertValidWorkflowDefinition(data.definition || data.draftDefinition, {
+      triggerType: workflow.triggerType,
+    }),
+  );
 
   return prisma.notificationWorkflow.update({
     where: { id: workflow.id },

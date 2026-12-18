@@ -36,6 +36,7 @@ import { buildHistoryItems, countMachine } from '../../utils/ticketHistory';
 import { cityOf, departmentOf, ticketRequesterPlace, useDepartmentMap } from '../../utils/requesterDepartment';
 
 import { TicketTimeProvider, makeTicketTime, ticketZones } from './TicketTime';
+import { useViewerTime } from '../../utils/viewerTimeZone';
 import { useWorkspaceOptional } from '../../contexts/WorkspaceContext';
 // Known-tag detector (QA 08-06 #5): plain text carrying angle-bracket tokens
 // like <Processed> renders via the plain-text branch with the tokens intact.
@@ -58,7 +59,8 @@ const TABS = [
 export default function TicketPreview({ ticketId, meta, metaPending = false, pulse = 0, onClose, onChanged, onStep, stepInfo }) {
   // The ticket page's one time-zone rule, in the peek too (review round 1).
   const { currentWorkspace } = useWorkspaceOptional() || {};
-  const zones = ticketZones({ profileZone: meta?.actor?.timeZone, workspaceZone: currentWorkspace?.defaultTimezone, ready: Boolean(meta) });
+  const viewerTime = useViewerTime(meta?.actor?.viewerTime || null);
+  const zones = ticketZones({ profileZone: meta?.actor?.timeZone, viewerTime, workspaceZone: currentWorkspace?.defaultTimezone, ready: Boolean(meta) });
   const tt = makeTicketTime(zones);
   const listZone = zones.viewerZone; // the same text where its clock matches the workspace's
   const navigate = useNavigate();

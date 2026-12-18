@@ -1,5 +1,5 @@
-import { z } from 'zod';
 import prisma from './prisma.js';
+import { isValidEmailAddress } from '../utils/emailAddress.js';
 import { fsOnlyAssigneeEmail } from '../utils/fsOnlyAssignee.js';
 import { isHelpdeskMailbox } from '../utils/mailboxProfile.js';
 import { freshserviceTicketNumbers } from '../utils/freshserviceRefs.js';
@@ -474,7 +474,9 @@ export function plusAddressFsTicketNumbers(email, mailboxAddress = null) {
 // Mirrors ticketService's emailListSchema (`.max(10)`) — the "Also for" cap
 // the manual Cc editor enforces; inbound merges never exceed it.
 export const MAX_CC_EMAILS = 10;
-const EMAIL_SHAPE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+// QA 12-17 Q-B: the same check ticketService's schemas use, so an address
+// accepted here is never refused by the ticket write that follows.
+const EMAIL_SHAPE = { test: (address) => isValidEmailAddress(address) };
 
 /** The mailbox's own address, then its also-known-as addresses (connection.aliases), lowercase. */
 export function ownAddresses(connection) {
@@ -2512,7 +2514,7 @@ class MailboxIngestService {
     // requester and failed as an invalid address): From stays the requester. So
     // does any Sender that is not a usable address. The workspace's own company
     // domains count as one organisation.
-    if (!z.string().email().safeParse(sender).success) return email;
+    if (!isValidEmailAddress(sender)) return email;
     const domainOf = (a) => a.slice(a.lastIndexOf('@') + 1);
     if (domainOf(from) !== domainOf(sender)) {
       const internal = await Promise.resolve()

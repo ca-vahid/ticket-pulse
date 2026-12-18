@@ -1,0 +1,63 @@
+/** @vitest-environment jsdom */
+import { describe, expect, test } from 'vitest';
+import { resolveViewerZone, searchZones, sourceWords, zoneOffsetLabel } from './viewerTimeZone';
+import { ticketZones } from '../components/tickets/TicketTime';
+
+// QA 12-17 #1 — the zone ticket times read in follows the person.
+describe('resolveViewerZone', () => {
+  test('their own choice wins (even Vancouver over a different browser)', () => {
+    expect(resolveViewerZone({ viewerTime: { zone: 'America/Vancouver', source: 'preference' }, browser: 'America/Toronto' }))
+      .toEqual({ zone: 'America/Vancouver', source: 'preference', place: null });
+  });
+
+  test('a Vacation Pulse trip wins over the profile and the browser', () => {
+    const out = resolveViewerZone({ viewerTime: { zone: 'America/Halifax', source: 'trip', place: 'Halifax', profileZone: 'America/Toronto' }, browser: 'America/Edmonton' });
+    expect(out).toEqual({ zone: 'America/Halifax', source: 'trip', place: 'Halifax' });
+    expect(sourceWords(out)).toBe('from your Vacation Pulse trip to Halifax');
+  });
+
+  test('profile: used as is unless it is the Vancouver default and the browser differs', () => {
+    expect(resolveViewerZone({ viewerTime: { source: 'profile', zone: 'America/Toronto', profileZone: 'America/Toronto' }, browser: 'America/Edmonton' }))
+      .toMatchObject({ zone: 'America/Toronto', source: 'profile' });
+    expect(resolveViewerZone({ viewerTime: { source: 'profile', zone: 'America/Vancouver', profileZone: 'America/Vancouver' }, browser: 'America/Edmonton' }))
+      .toMatchObject({ zone: 'America/Edmonton', source: 'browser' });
+  });
+
+  test('nothing on the server → this computer; nothing at all → Pacific', () => {
+    expect(resolveViewerZone({ viewerTime: { source: 'browser', zone: null, profileZone: null }, browser: 'Europe/London' }))
+      .toMatchObject({ zone: 'Europe/London', source: 'browser' });
+    expect(sourceWords({ source: 'browser' })).toBe('this computer');
+    expect(resolveViewerZone({ viewerTime: null, profileZone: null, browser: null })).toMatchObject({ zone: 'America/Vancouver', source: 'default' });
+  });
+
+  test('ticketZones feeds the existing helper; the workspace zone stays for the tooltip', () => {
+    const zones = ticketZones({ profileZone: 'America/Vancouver', viewerTime: { zone: 'America/Halifax', source: 'trip', place: 'Halifax' }, workspaceZone: 'America/Vancouver' });
+    expect(zones).toEqual({ viewerZone: 'America/Halifax', workspaceZone: 'America/Vancouver' });
+    // without the server's answer: today's rule
+    expect(ticketZones({ profileZone: 'America/Halifax', workspaceZone: 'America/Vancouver' }).viewerZone).toBe('America/Halifax');
+    // before meta: the workspace zone (no flash)
+    expect(ticketZones({ viewerTime: { zone: 'America/Halifax', source: 'trip' }, workspaceZone: 'America/Vancouver', ready: false }).viewerZone).toBe('America/Vancouver');
+  });
+});
+
+describe('picker list', () => {
+  test('the common cities are there, grouped by region', () => {
+    const all = searchZones('').flatMap((g) => g.zones.map((z) => z.zone));
+    for (const zone of ['America/Vancouver', 'America/Edmonton', 'America/Toronto', 'America/Halifax', 'America/St_Johns', 'America/Santiago', 'Australia/Sydney', 'Europe/London']) {
+      expect(all).toContain(zone);
+    }
+  });
+
+  test('search finds a city by name, accents and case aside', () => {
+    expect(searchZones('calgary').flatMap((g) => g.zones.map((z) => z.zone))).toEqual(['America/Edmonton']);
+    expect(searchZones("st. john's").flatMap((g) => g.zones.map((z) => z.zone))).toContain('America/St_Johns');
+    expect(searchZones('montreal').flatMap((g) => g.zones.map((z) => z.zone))).toContain('America/Toronto');
+  });
+
+  test('offset labels read like UTC−8 / UTC+5:30', () => {
+    const at = new Date('2026-12-17T12:00:00Z');
+    expect(zoneOffsetLabel('America/Vancouver', at)).toBe('UTC−8');
+    expect(zoneOffsetLabel('Asia/Kolkata', at)).toBe('UTC+5:30');
+    expect(zoneOffsetLabel('UTC', at)).toBe('UTC');
+  });
+});

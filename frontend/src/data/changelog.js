@@ -1,6 +1,15 @@
-export const APP_VERSION = '4.4.82-preview';
+export const APP_VERSION = '4.4.83-preview';
 
 export const changelog = [
+  {
+    version: '4.4.83-preview',
+    date: 'December 17, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>Ticket times follow you when you travel</strong> &mdash; pick a time zone under your photo (top right), or leave it on Automatic: during an approved Vacation Pulse trip to one of our offices or a named city, times show in that place&rsquo;s zone, then your profile&rsquo;s, then this computer&rsquo;s. The tooltip still gives the workspace&rsquo;s time.' },
+      { type: 'fixed', html: '<strong>Mail workflow link switches work in one place</strong> &mdash; &ldquo;Check status&rdquo;, &ldquo;Raise urgency&rdquo;, after-hours and feedback links are switched on and off on the Send email step only; a hidden copy on the Template step no longer keeps a link in the e-mail after you switch it off.' },
+      { type: 'fixed', html: '<strong>E-mail addresses with / or &rsquo; are accepted</strong> &mdash; mail from addresses like <code>name/team@&hellip;</code>, <code>o&rsquo;brien@&hellip;</code> or with &amp; or = is no longer held as &ldquo;Invalid email&rdquo;, and those addresses can be requesters and Cc&rsquo;d. The API takes them too.' },
+    ],
+  },
   {
     version: '4.4.82-preview',
     date: 'December 17, 2026',

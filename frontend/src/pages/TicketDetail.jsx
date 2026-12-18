@@ -134,6 +134,7 @@ import { readTicketList } from '../utils/lastTicketList';
 import { cityOf, departmentOf, ticketRequesterPlace, useDepartmentMap } from '../utils/requesterDepartment';
 import { agoWords, viewerWhen, viewerWhenOnce } from '../utils/ticketDates';
 import { TicketTimeProvider, makeTicketTime, ticketZones, useTicketTime } from '../components/tickets/TicketTime';
+import { useViewerTime } from '../utils/viewerTimeZone';
 
 // Canonical 4 — FS-born tickets keep this vocabulary (FreshService owns their
 // fields; custom labels can't write back until 8c). TP-born tickets use the
@@ -2412,7 +2413,10 @@ export default function TicketDetail() {
   // burst-folded list — see utils/ticketHistory.js.
   // Dates written into a row read in the page's zone (review round 1; the list says "Times in MT" once).
   // Always the viewer's zone (the same text where its clock matches the workspace's).
-  const historyZone = ticketZones({ profileZone: meta?.actor?.timeZone, workspaceZone: currentWorkspace?.defaultTimezone, ready: Boolean(meta) }).viewerZone;
+  // QA 12-17 #1: the zone follows the person (their choice, a Vacation Pulse
+  // trip); a choice made in the account menu applies here at once.
+  const viewerTime = useViewerTime(meta?.actor?.viewerTime || null);
+  const historyZone = ticketZones({ profileZone: meta?.actor?.timeZone, viewerTime, workspaceZone: currentWorkspace?.defaultTimezone, ready: Boolean(meta) }).viewerZone;
   const historyItems = useMemo(() => buildHistoryItems({
     activities: ticket?.activities || [],
     assignmentEpisodes: ticket?.assignmentEpisodes || [],
@@ -3537,7 +3541,7 @@ export default function TicketDetail() {
   // not the workspace's, the workspace time and city in the tooltip. Until the
   // page's meta (who is looking) has loaded, the workspace zone: no flash of the
   // browser's zone first.
-  const headerZones = ticketZones({ profileZone: meta?.actor?.timeZone, workspaceZone: currentWorkspace?.defaultTimezone, ready: Boolean(meta) });
+  const headerZones = ticketZones({ profileZone: meta?.actor?.timeZone, viewerTime, workspaceZone: currentWorkspace?.defaultTimezone, ready: Boolean(meta) });
   // The same rule for the page's own times (the provider below covers its children).
   const pageTime = makeTicketTime(headerZones);
   const withPageTime = (node) => <TicketTimeProvider zones={headerZones}>{node}</TicketTimeProvider>;

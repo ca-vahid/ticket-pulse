@@ -28,10 +28,13 @@ import { looksLikeLoopMail } from '../utils/loopMail.js';
 import { looksLikeHelpdeskAck } from '../utils/helpdeskAck.js';
 import { machineSenderMatch } from './machineSenderService.js';
 import { parsePartnerHandoff } from '../utils/partnerHandoffParser.js';
+import { isValidEmailAddress } from '../utils/emailAddress.js';
 
 // Mirrors mailboxIngestService.LOOP_SENDERS (kept local to avoid a module cycle).
 const LOOP_SENDERS = /(mailer-daemon|postmaster|no-?reply|donotreply|do-not-reply)@/i;
-const EMAIL_SHAPE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+// QA 12-17 Q-B: the shared requester/recipient address check (the requester
+// picked here goes on to ticketService's schema, which uses the same one).
+const EMAIL_SHAPE = { test: (address) => isValidEmailAddress(address) };
 export const REPLY_SUBJECT_RE = /^\s*(?:\[[^\]]{1,40}\]\s*)?(re|aw|sv|antw|fw|fwd|wg|tr)\s*:/i;
 const BODY_HEAD_BYTES = 2048;
 

@@ -1016,6 +1016,9 @@ export const ticketsAPI = {
     return mergeMetaPhotos(res, photos);
   },
 
+  // QA 12-17 #1: the zone ticket times read in, and why ({ zone, source, place, preference, profileZone }).
+  myTimeZone: async () => await api.get('/tickets/me/time-zone', { _speculative: true }),
+
   // FreshService switch: "Adopt to edit" an imported FreshService ticket.
   adopt: async (id) => await api.post(`/tickets/${id}/adopt`),
 

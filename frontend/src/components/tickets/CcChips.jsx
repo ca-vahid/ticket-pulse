@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { Building2, Loader2, X } from 'lucide-react';
 import { ticketsAPI } from '../../services/api';
 import { initials } from './ticketUi';
+import { EMAIL_ADDRESS } from '../../utils/emailAddress';
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// QA 12-17 Q-B: the same check the server uses.
+const EMAIL_RE = EMAIL_ADDRESS;
 
 /**
  * Cc recipients as removable chips with a GAL/Entra typeahead. Type a name or
