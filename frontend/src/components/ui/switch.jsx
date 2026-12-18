@@ -18,26 +18,38 @@ import { cn } from '../../lib/utils';
  * Meaning that used to ride on a switch colour (risky, live, writes to
  * FreshService) goes in words next to the label instead: see <SwitchCue>.
  */
-const Switch = React.forwardRef(({ className, ...props }, ref) => (
-  <SwitchPrimitives.Root
-    className={cn(
-      'tp-focus-ring peer relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full',
-      'data-[state=checked]:bg-primary data-[state=unchecked]:bg-muted-foreground dark:data-[state=unchecked]:bg-muted-foreground/70',
-      'disabled:cursor-not-allowed disabled:opacity-50',
-      className,
-    )}
-    {...props}
-    ref={ref}
-  >
-    <SwitchPrimitives.Thumb
+const Switch = React.forwardRef(({ className, checked, ...props }, ref) => {
+  // checked="mixed": "on for some" (e.g. a link on some paths of a workflow).
+  // Same neutral off track, the thumb parked mid-way with a small dash, and
+  // aria-checked="mixed". A click turns it fully on (Radix sees it as off).
+  const mixed = checked === 'mixed';
+  return (
+    <SwitchPrimitives.Root
+      checked={mixed ? false : checked}
+      data-mixed={mixed ? '' : undefined}
       className={cn(
-        'pointer-events-none block h-4 w-4 rounded-full bg-card shadow-sm ring-0',
-        'transition-transform duration-200 ease-out motion-off:transition-none',
-        'data-[state=checked]:translate-x-[18px] data-[state=unchecked]:translate-x-0.5',
+        'tp-focus-ring peer relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full',
+        'data-[state=checked]:bg-primary data-[state=unchecked]:bg-muted-foreground dark:data-[state=unchecked]:bg-muted-foreground/70',
+        'disabled:cursor-not-allowed disabled:opacity-50',
+        className,
       )}
-    />
-  </SwitchPrimitives.Root>
-));
+      {...props}
+      {...(mixed ? { 'aria-checked': 'mixed' } : {})}
+      ref={ref}
+    >
+      <SwitchPrimitives.Thumb
+        className={cn(
+          'pointer-events-none block h-4 w-4 rounded-full bg-card shadow-sm ring-0',
+          'transition-transform duration-200 ease-out motion-off:transition-none',
+          'data-[state=checked]:translate-x-[18px] data-[state=unchecked]:translate-x-0.5',
+          mixed && 'flex items-center justify-center data-[state=unchecked]:translate-x-[10px]',
+        )}
+      >
+        {mixed && <span className="block h-0.5 w-2 rounded-full bg-muted-foreground" aria-hidden="true" />}
+      </SwitchPrimitives.Thumb>
+    </SwitchPrimitives.Root>
+  );
+});
 Switch.displayName = SwitchPrimitives.Root.displayName;
 
 /**
@@ -78,7 +90,7 @@ function SwitchRow({
       </div>
       <Switch
         id={id}
-        checked={checked === true}
+        checked={checked === 'mixed' ? 'mixed' : checked === true}
         onCheckedChange={onCheckedChange}
         disabled={disabled}
         aria-describedby={hintId}

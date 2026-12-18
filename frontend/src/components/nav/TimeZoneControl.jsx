@@ -24,6 +24,37 @@ export function zoneName(zone) {
   return CURATED_NAMES.get(zone) || zoneCity(zone) || zone || '';
 }
 
+// BC keeps UTC−7 all year, and people there say "Pacific": never "Mountain".
+const BC_ZONE = 'America/Vancouver';
+
+/** The short label the avatar menu uses: "Pacific", "Halifax", "St. John's". */
+export function zoneShortLabel(zone) {
+  return zone === BC_ZONE ? 'Pacific' : zoneName(zone);
+}
+
+/** The longer label for the picker: "Pacific (UTC−7)" for BC, else the zone's city. */
+export function zoneLongLabel(zone) {
+  return zone === BC_ZONE ? 'Pacific (UTC−7)' : zoneName(zone);
+}
+
+/** Where a zone came from, as it reads after "from": "your profile", "this computer". */
+export function zoneSourceName(resolved) {
+  switch (resolved?.source) {
+  case 'trip': return `your Vacation Pulse trip to ${resolved.place || zoneCity(resolved.zone)}`;
+  case 'profile': return 'your profile';
+  case 'browser': return 'this computer';
+  case 'preference': return 'your choice';
+  default: return 'the default';
+  }
+}
+
+/** The avatar section's "why": "automatic", "your choice" or "from your trip to Halifax". */
+export function lineWhy(resolved) {
+  if (resolved?.source === 'preference') return 'your choice';
+  if (resolved?.source === 'trip') return `from your trip to ${resolved.place || zoneCity(resolved.zone)}`;
+  return 'automatic';
+}
+
 /** { zone, source, place } that Automatic gives right now, from the server's answer. */
 export function automaticZone(viewerTime) {
   const auto = viewerTime?.automatic
@@ -50,7 +81,7 @@ const FOCUSABLE = 'input:not([disabled]), button:not([disabled]), [tabindex="0"]
  * computer) or a zone from a searchable list grouped by region. The choice is
  * the person's `ui.timeZone` preference; ticket pages switch to it at once.
  */
-export default function TimeZoneControl({ className = '', itemRole = 'menuitem' }) {
+export default function TimeZoneControl({ className = '', itemRole = 'menuitem', variant = 'line' }) {
   const [viewerTimeFromServer, setViewerTimeFromServer] = useState(null);
   const viewerTime = useViewerTime(viewerTimeFromServer);
   const [open, setOpen] = useState(false);
@@ -75,7 +106,44 @@ export default function TimeZoneControl({ className = '', itemRole = 'menuitem' 
 
   const resolved = resolveViewerZone({ viewerTime });
   const isAuto = !viewerTime?.preference || viewerTime.preference === TIME_ZONE_AUTO;
-  const value = isAuto ? `Automatic · ${zoneName(resolved.zone)}` : zoneName(resolved.zone);
+  const value = isAuto ? `Automatic · ${zoneShortLabel(resolved.zone)}` : zoneShortLabel(resolved.zone);
+
+  const dialog = open && (
+    <TimeZoneDialog
+      viewerTime={viewerTime}
+      onClose={close}
+      onSaved={(next) => { setViewerTimeFromServer(next); close(); }}
+    />
+  );
+
+  // The avatar menu: a fourth section beside Theme / Page width / Motion.
+  // The row below stays for the phone sheet.
+  if (variant === 'line') {
+    return (
+      <div className={cn('px-3 py-2', className)} data-testid="time-zone-control">
+        <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Time zone</p>
+        <div className="flex items-center justify-between gap-2">
+          <p className="min-w-0 truncate text-xs text-foreground" data-testid="time-zone-line">
+            <span data-testid="time-zone-value">{zoneLongLabel(resolved.zone)}</span>
+            <span className="text-muted-foreground"> · {lineWhy(resolved)}</span>
+          </p>
+          <button
+            ref={triggerRef}
+            type="button"
+            role={itemRole}
+            aria-label="Change time zone"
+            aria-haspopup="dialog"
+            aria-expanded={open}
+            onClick={() => setOpen(true)}
+            className="tp-focus-ring flex-none rounded-md px-1.5 py-0.5 text-xs font-semibold text-primary hover:bg-muted"
+          >
+            Change
+          </button>
+        </div>
+        {dialog}
+      </div>
+    );
+  }
 
   return (
     <div className={cn('px-3 py-2', className)} data-testid="time-zone-control">
@@ -96,13 +164,7 @@ export default function TimeZoneControl({ className = '', itemRole = 'menuitem' 
         </span>
         <ChevronRight className="h-4 w-4 flex-none text-muted-foreground" aria-hidden="true" />
       </button>
-      {open && (
-        <TimeZoneDialog
-          viewerTime={viewerTime}
-          onClose={close}
-          onSaved={(next) => { setViewerTimeFromServer(next); close(); }}
-        />
-      )}
+      {dialog}
     </div>
   );
 }
@@ -269,8 +331,8 @@ export function TimeZoneDialog({ viewerTime, onClose, onSaved }) {
         >
           {option(
             TIME_ZONE_AUTO,
-            'Automatic (recommended)',
-            `Now ${zoneName(automatic.zone)}, ${sourceWords(automatic)}. Follows an approved Vacation Pulse trip, then your profile, then this computer.`,
+            `Automatic — ${zoneLongLabel(automatic.zone)} (from ${zoneSourceName(automatic)})`,
+            'Recommended. Follows an approved Vacation Pulse trip, then your profile, then this computer.',
             'time-zone-auto',
           )}
           {groups.length === 0 && (
@@ -284,7 +346,7 @@ export function TimeZoneDialog({ viewerTime, onClose, onSaved }) {
                 {group.zones.map(({ zone, cities }) => option(
                   zone,
                   cities,
-                  `${zoneOffsetLabel(zone, now)} · ${zoneClock(zone, now)} now`,
+                  `${zone === BC_ZONE ? zoneLongLabel(zone) : zoneOffsetLabel(zone, now)} · ${zoneClock(zone, now)} now`,
                   `time-zone-option-${zone}`,
                 ))}
               </div>
