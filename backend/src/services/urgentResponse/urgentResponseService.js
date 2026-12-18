@@ -10,7 +10,7 @@ import groupCoordinatorService from '../groupCoordinatorService.js';
 import workspaceCoordinatorService from '../workspaceCoordinatorService.js';
 import {
   LAYERS, PRIORITY_LABELS, UNDOABLE_ACTIONS,
-  atWork, awayPhrase, localParts, minutesToTime, normalizeSettings, rankResponders, responderPhrase, sentenceFor, validateSettings,
+  atWork, awayPhrase, localParts, minutesToTime, nobodyAtWorkLine, normalizeSettings, rankResponders, responderPhrase, sentenceFor, validateSettings,
 } from './rules.js';
 
 /**
@@ -98,6 +98,9 @@ const lc = (v) => String(v ?? '').trim().toLowerCase();
 const uniq = (list) => [...new Set(list)];
 const who = (id, name) => (id === null || id === undefined ? null : { id, name: name || `Technician ${id}` });
 const nameOf = (tech, id = null) => tech?.name || (id ? `Technician ${id}` : 'the owner');
+/** The priority layer 1 judges: the run's assessed priority, then the ticket's assessed, then its own. */
+const assignPriorityOf = (row, assessedPriorityId) => [Number(assessedPriorityId), Number(row?.assessedPriorityId), Number(row?.priority)]
+  .find((p) => [1, 2, 3, 4].includes(p)) ?? null;
 const priorityWord = (p) => PRIORITY_LABELS[Number(p)] || 'Urgent';
 const isPositiveId = (n) => Number.isInteger(n) && n > 0;
 const away = (reason) => ({ atWork: false, reason, startsInMinutes: null, nextStartAt: null, nextStartLocal: null });
@@ -205,7 +208,13 @@ class UrgentResponseService {
   async _sweepWorkspace(row, now, out) {
     const ws = row.workspaceId;
     await this._coverCheck(ws, now);
-    const ctx = await this._context(ws, now, { mode: row.mode });
+    // QA 12-17 review: settings that could not be read are never swept with row.mode on the defaults.
+    const saved = await settingsService.getSettings(ws, { suggest: false });
+    if (saved.unreadable) {
+      logger.warn(`Urgent response: settings of workspace ${ws} could not be read; this sweep leaves it alone`);
+      return;
+    }
+    const ctx = await this._context(ws, now, { mode: row.mode, settings: saved });
     ctx.openStatuses = await this._openStatuses(ws);
     if (!row.baselinedAt) out.baselined += await this._baseline(ctx);
     await this._forgetLeft(ctx);
@@ -957,7 +966,7 @@ class UrgentResponseService {
       if (moved) {
         const notifier = await soft(() => this._notifier(), null);
         const sms = notifier
-          ? await notifier.textOnCall(onCall, `Ticket Pulse: ${priorityWord(ticket.priority)} ticket ${this._subjectLine(ticket)} is yours as the on-call person. Nobody is at work.`)
+          ? await notifier.textOnCall(onCall, `Ticket Pulse: ${priorityWord(ticket.priority)} ticket ${this._subjectLine(ticket)} is yours as the on-call person. ${nobodyAtWorkLine(shortShift)}`)
           : { sent: false, reason: 'send_failed' };
         const sentence = sentenceFor('on_call_assigned', { to: to.name, priority: ticket.priority, texted: sms?.sent === true, ...short });
         const row = await this._record(ctx, {
@@ -1333,10 +1342,14 @@ class UrgentResponseService {
       const mode = await settingsService.getMode(ws);
       if (mode === 'off') return keep;
       const settings = await settingsService.getSettings(ws, { suggest: false });
+      if (settings.unreadable) {
+        logger.warn('Urgent response: settings could not be read; the assignment goes ahead unchanged', { workspaceId: ws, ticketId: ticket.id });
+        return keep;
+      }
       const saved = await soft(() => prisma.ticket.findUnique({ where: { id: Number(ticket.id) }, select: TICKET_SELECT }), null);
       const row = { ...(saved || {}), ...Object.fromEntries(Object.entries(ticket).filter(([, v]) => v !== undefined && v !== null)), workspaceId: ws };
       // Layer 1 runs before the native priority is written: the run's assessed priority, then the saved one.
-      const priority = [Number(assessedPriorityId), Number(row.assessedPriorityId), Number(row.priority)].find((p) => [1, 2, 3, 4].includes(p)) ?? null;
+      const priority = assignPriorityOf(row, assessedPriorityId);
       if (!settings.assignEnabled || !settings.assignPriorities.includes(priority)) return keep;
 
       const ctx = await this._context(ws, now, { mode: dryRun ? 'observe' : mode, settings });
@@ -1385,7 +1398,7 @@ class UrgentResponseService {
         if (!shadow) {
           const notifier = await soft(() => this._notifier(), null);
           sms = notifier
-            ? await notifier.textOnCall(onCall, `Ticket Pulse: ${priorityWord(priority)} ticket ${this._subjectLine(guarded)} is yours as the on-call person. Nobody is at work.`)
+            ? await notifier.textOnCall(onCall, `Ticket Pulse: ${priorityWord(priority)} ticket ${this._subjectLine(guarded)} is yours as the on-call person. ${nobodyAtWorkLine(shortShift)}`)
             : { sent: false, reason: 'send_failed' };
         }
         const sentence = sentenceFor('on_call_assigned', {
@@ -1440,6 +1453,40 @@ class UrgentResponseService {
     } catch (err) {
       logger.warn('Urgent response: the assignment guard failed, the assignment goes ahead', { ticketId: ticket?.id ?? null, workspaceId, error: err.message });
       return keep;
+    }
+  }
+
+  /**
+   * QA 12-17 review: would layer 1 accept this person for this run? Asked by
+   * the pipeline AFTER Level match, Time-zone fit and Spread moved a ticket,
+   * so a later rule cannot hand an Urgent or High ticket to someone who is
+   * not at work or whose shift is about to end. Reads only: no log row, no
+   * notice, no text. Any error or unreadable settings → not in scope.
+   * @returns {Promise<{ inScope: boolean, shadow?: boolean, available?: boolean, reason?: string, phrase?: string, techName?: string|null }>}
+   */
+  async isAvailableForAssign({ workspaceId, ticket, techId, assessedPriorityId = null, now = new Date(), dryRun = false } = {}) {
+    const out = { inScope: false };
+    try {
+      const ws = Number(workspaceId);
+      const id = Number(techId);
+      if (!isPositiveId(id) || !ticket?.id || SANDBOX_WORKSPACES.includes(ws)) return out;
+      const mode = await settingsService.getMode(ws);
+      if (mode === 'off') return out;
+      const settings = await settingsService.getSettings(ws, { suggest: false });
+      if (settings.unreadable) return out;
+      const saved = await soft(() => prisma.ticket.findUnique({ where: { id: Number(ticket.id) }, select: TICKET_SELECT }), null);
+      const priority = assignPriorityOf({ ...(saved || {}), ...ticket }, assessedPriorityId);
+      if (!settings.assignEnabled || !settings.assignPriorities.includes(priority)) return out;
+      const ctx = await this._context(ws, now, { mode: dryRun ? 'observe' : mode, settings });
+      const person = await this._person(ctx, id);
+      const state = this._state(ctx, person, now, settings.assignGraceMinutes, this._minShiftLeft(settings));
+      const name = nameOf(person, id);
+      return {
+        inScope: true, shadow: ctx.shadow, available: state.atWork === true, reason: state.reason, phrase: state.atWork ? null : awayPhrase(name, state), techName: name,
+      };
+    } catch (err) {
+      logger.warn('Urgent response: the final-pick check failed; the pick stands', { workspaceId, ticketId: ticket?.id ?? null, error: err.message });
+      return out;
     }
   }
 
@@ -1678,6 +1725,7 @@ class UrgentResponseService {
     const ws = Number(workspaceId);
     const span = Math.min(Math.max(Number(days) || 30, 1), 90);
     const saved = await settingsService.getSettings(ws, { suggest: false });
+    if (saved.unreadable) throw new Error('The urgent response settings could not be read just now. Try again in a moment.');
     const settings = normalizeSettings({ ...saved, ...(draft && typeof draft === 'object' ? draft : {}) });
     const errors = validateSettings(settings);
     if (errors.length) throw new ValidationError(errors[0], errors);

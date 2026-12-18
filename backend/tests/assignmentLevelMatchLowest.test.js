@@ -28,11 +28,11 @@ const person = (techId, techName, level, { score, today = 0, open = 0, rank = te
 });
 
 // TP-16874 shape. "Basic" here is the exact-subcategory skill (the parent category says expert).
-const ANTON = person(7, 'Ari Novak', 'expert', { score: 0.82, today: 9, open: 15, rank: 1, onShift: false });
-const MEHDI = person(38, 'Mo Reyes', 'advanced', { score: 0.78, today: 9, open: 18, rank: 2 });
-const MUHAMMAD = person(42, 'Sam Patel', 'basic', { score: 0.68, today: 4, open: 32, rank: 3 });
-const SOHEIL = person(56, 'Lee Chen', 'intermediate', { score: 0.6, today: 6, open: 14, rank: 4 });
-const CASE = [ANTON, MEHDI, MUHAMMAD, SOHEIL];
+const EXPERT_PICK = person(7, 'Ari Novak', 'expert', { score: 0.82, today: 9, open: 15, rank: 1, onShift: false });
+const ADVANCED = person(38, 'Mo Reyes', 'advanced', { score: 0.78, today: 9, open: 18, rank: 2 });
+const BASIC_SUB = person(42, 'Sam Patel', 'basic', { score: 0.68, today: 4, open: 32, rank: 3 });
+const INTERMEDIATE = person(56, 'Lee Chen', 'intermediate', { score: 0.6, today: 6, open: 14, rank: 4 });
+const CASE = [EXPERT_PICK, ADVANCED, BASIC_SUB, INTERMEDIATE];
 const TODAY_RULE = { requiredLevel: 'intermediate', aiPickId: 7, candidates: CASE };
 
 describe('decide: preferLowestLevel and the score window', () => {
@@ -60,7 +60,7 @@ describe('decide: preferLowestLevel and the score window', () => {
     const out = decide({ ...TODAY_RULE, scoreMargin: 0.25 });
     expect(out).toMatchObject({ outcome: 'moved', techId: 56, moveReason: 'less_skill_needed' });
     // ...and with a lighter day elsewhere, the lighter day wins over the lower level.
-    const busy = [ANTON, { ...MEHDI, today: 2 }, MUHAMMAD, SOHEIL];
+    const busy = [EXPERT_PICK, { ...ADVANCED, today: 2 }, BASIC_SUB, INTERMEDIATE];
     expect(decide({ ...TODAY_RULE, candidates: busy, scoreMargin: 0.25 }).techId).toBe(38);
     expect(decide({ ...TODAY_RULE, candidates: busy, scoreMargin: 0.25, preferLowestLevel: true }).techId).toBe(56);
   });
@@ -68,9 +68,9 @@ describe('decide: preferLowestLevel and the score window', () => {
   test('window boundary: 0.60 is outside 0.15 of 0.82 and inside 0.25 (0.57 is the edge)', () => {
     expect(decide({ ...TODAY_RULE, preferLowestLevel: true, scoreMargin: 0.15 }).techId).toBe(38); // advanced is the lowest inside 0.15
     expect(decide({ ...TODAY_RULE, preferLowestLevel: true, scoreMargin: 0.25 }).techId).toBe(56);
-    const atEdge = [ANTON, MEHDI, { ...SOHEIL, score: 0.57 }];
+    const atEdge = [EXPERT_PICK, ADVANCED, { ...INTERMEDIATE, score: 0.57 }];
     expect(decide({ ...TODAY_RULE, candidates: atEdge, preferLowestLevel: true, scoreMargin: 0.25 }).techId).toBe(56);
-    const pastEdge = [ANTON, MEHDI, { ...SOHEIL, score: 0.56 }];
+    const pastEdge = [EXPERT_PICK, ADVANCED, { ...INTERMEDIATE, score: 0.56 }];
     const out = decide({ ...TODAY_RULE, candidates: pastEdge, preferLowestLevel: true, scoreMargin: 0.25 });
     expect(out.techId).toBe(38);
     expect(out.excluded).toEqual([expect.objectContaining({ techId: 56, reason: 'outside_score_window' })]);
@@ -106,19 +106,34 @@ describe('decide: preferLowestLevel and the score window', () => {
   });
 
   test('nobody qualified: the AI pick stays (no_skill)', () => {
-    const out = decide({ requiredLevel: 'advanced', aiPickId: 42, candidates: [MUHAMMAD, SOHEIL], preferLowestLevel: true, scoreMargin: 0.5 });
+    const out = decide({ requiredLevel: 'advanced', aiPickId: 42, candidates: [BASIC_SUB, INTERMEDIATE], preferLowestLevel: true, scoreMargin: 0.5 });
     expect(out).toMatchObject({ outcome: 'no_skill', techId: 42, sentence: null });
   });
 
   test('when the pick is already the lowest qualified level, the kept sentence says so', () => {
-    const out = decide({ requiredLevel: 'intermediate', aiPickId: 56, candidates: [{ ...SOHEIL, rank: 1 }, MEHDI], preferLowestLevel: true, scoreMargin: 0.25 });
+    const out = decide({ requiredLevel: 'intermediate', aiPickId: 56, candidates: [{ ...INTERMEDIATE, rank: 1 }, ADVANCED], preferLowestLevel: true, scoreMargin: 0.25 });
     expect(out.outcome).toBe('kept');
     expect(out.sentence).toBe('Needs intermediate; Lee Chen has the lowest qualified level here (intermediate) and the lightest day at that level (6 today, 14 open).');
   });
 
+  test('review: a lower-level person with 3+ more tickets today than the pick is passed over, and the record says why', () => {
+    const busier = { ...INTERMEDIATE, today: 12, open: 10 }; // 3 more today than the pick (9), fewer open
+    const out = decide({ ...TODAY_RULE, candidates: [EXPERT_PICK, ADVANCED, BASIC_SUB, busier], preferLowestLevel: true, scoreMargin: 0.25 });
+    expect(out.techId).toBe(38); // next level up, 0 more today
+    expect(out.skipped[0]).toMatchObject({ techId: 56, todayMore: 3, reason: 'kept: Lee Chen is at a lower level but already has 3 more tickets today' });
+    // 2 more today is still fine.
+    expect(decide({ ...TODAY_RULE, candidates: [EXPERT_PICK, ADVANCED, BASIC_SUB, { ...busier, today: 11 }], preferLowestLevel: true, scoreMargin: 0.25 }).techId).toBe(56);
+    // Every lower person held back: the pick stays, with the reason.
+    const alone = decide({ ...TODAY_RULE, candidates: [EXPERT_PICK, busier], preferLowestLevel: true, scoreMargin: 0.25 });
+    expect(alone).toMatchObject({ outcome: 'kept', techId: 7 });
+    expect(alone.sentence).toBe('Needs intermediate; kept with Ari Novak: Lee Chen is at a lower level but already has 3 more tickets today.');
+    // Without "lowest level" the today guard is not used (lightest day already decides).
+    expect(decide({ ...TODAY_RULE, candidates: [EXPERT_PICK, busier], scoreMargin: 0.25 }).skipped).toEqual([]);
+  });
+
   test('a much heavier queue still blocks a lower-level move (QA 11-23 guard unchanged)', () => {
-    const heavy = { ...SOHEIL, open: 25, today: 8 }; // 10 more open than the pick, only 1 fewer today
-    const out = decide({ ...TODAY_RULE, candidates: [ANTON, MEHDI, heavy], preferLowestLevel: true, scoreMargin: 0.25 });
+    const heavy = { ...INTERMEDIATE, open: 25, today: 8 }; // 10 more open than the pick, only 1 fewer today
+    const out = decide({ ...TODAY_RULE, candidates: [EXPERT_PICK, ADVANCED, heavy], preferLowestLevel: true, scoreMargin: 0.25 });
     expect(out.techId).toBe(38);
     expect(out.skipped[0]).toMatchObject({ techId: 56 });
   });

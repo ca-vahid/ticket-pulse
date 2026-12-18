@@ -82,11 +82,13 @@ function PickingRule({ settings, canManage, onSave }) {
         />
         <span>
           Prefer the lowest qualified level
-          <span className="block text-xs text-muted-foreground">An expert only gets it when nobody at a lower level qualifies. Within a level, the lightest day wins.</span>
+          <span className="block text-xs text-muted-foreground" data-testid="level-match-lowest-help">
+            A higher level gets it when nobody lower qualifies, or when the lower-level people are much busier than the AI&rsquo;s pick (5 or more extra open tickets, or 3 or more extra tickets today). Within a level, the lightest day wins.
+          </span>
         </span>
       </label>
       <p className="flex flex-wrap items-center gap-x-1 gap-y-1">
-        Only people the AI scored within
+        Only people scored within
         <input
           type="number"
           inputMode="decimal"
@@ -99,7 +101,7 @@ function PickingRule({ settings, canManage, onSave }) {
           onChange={(e) => { setWindowText(e.target.value); setMessage(null); }}
           className="tp-focus-ring mx-0.5 h-7 w-16 rounded-md border border-input bg-card px-1.5 text-center text-sm font-medium text-foreground shadow-subtle disabled:opacity-50"
         />
-        of its top choice.
+        of the AI&rsquo;s top score.
       </p>
       {!windowOk ? <p className="text-xs text-destructive" role="alert">The score window needs a number from {WINDOW_MIN} to {WINDOW_MAX}.</p> : null}
       {canManage ? (

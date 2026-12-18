@@ -1204,26 +1204,26 @@ describe('QA 12-17 (TP-16874 shape): enough shift left for the assign and raise 
   const at1653 = new Date(at('2026-12-17', '16:53').getTime() + 30000); // 16:53:30, about 6½ minutes before 17:00
   const at1530 = at('2026-12-17', '15:30');
   const call = (extra = {}) => engine.guardAutoAssignment({ workspaceId: 1, ticket: { id: 1 }, techId: 33, assessedPriorityId: 4, runId: 800, now: at1653, ...extra });
-  const onCallMaria = () => onCallMock.current.mockResolvedValue({ configured: true, technician: { id: 22, name: 'Maria Lee' }, onLeaveNoCover: false });
+  const onCallTess = () => onCallMock.current.mockResolvedValue({ configured: true, technician: { id: 22, name: 'Tess Moreau' }, onLeaveNoCover: false });
   beforeEach(() => {
-    // The Vancouver team works 09:00–17:00; the AI's pick (David) is in Toronto, off shift after 17:00 ET.
-    db.technicians = [tech(11, 'Andrew Fong'), tech(22, 'Maria Lee'), tech(33, 'David Zapata', { timezone: 'America/Toronto' }), tech(44, 'Susan Xu')];
+    // The Vancouver team works 09:00–17:00; the AI's pick (Kai) is in Toronto, off shift after 17:00 ET.
+    db.technicians = [tech(11, 'Rowan Hale'), tech(22, 'Tess Moreau'), tech(33, 'Kai Lindqvist', { timezone: 'America/Toronto' }), tech(44, 'Nora Quill')];
     db.tickets = [ticketRow(1, { assignedTechId: null, priority: 2 })];
     use({ nobodyMode: 'on_call', onCallOrder: [22] });
-    onCallMaria();
+    onCallTess();
   });
 
   test('permanent UTC-7: 16:53 in Vancouver on 17 Dec 2026 is 23:53 UTC, and the shift-left count uses it', () => {
     expect(at('2026-12-17', '16:53').toISOString()).toBe('2026-12-17T23:53:00.000Z');
-    const state = atWork(tech(11, 'Andrew Fong'), at1653, { minShiftLeftMinutes: 30 });
+    const state = atWork(tech(11, 'Rowan Hale'), at1653, { minShiftLeftMinutes: 30 });
     expect(state).toMatchObject({ atWork: false, reason: 'shift_ending', shiftLeftMinutes: 6 });
-    expect(atWork(tech(11, 'Andrew Fong'), at1653)).toMatchObject({ atWork: true, reason: 'at_work' });
+    expect(atWork(tech(11, 'Rowan Hale'), at1653)).toMatchObject({ atWork: true, reason: 'at_work' });
   });
 
   test('4:53 PM: nobody has 30 minutes left, so the on-call person gets it, and the log says why', async () => {
     const result = await call();
-    expect(result).toMatchObject({ outcome: 'on_call', techId: 22, techName: 'Maria Lee', shadow: false });
-    expect(result.sentence).toBe('David starts at 09:00. Andrew, Maria and Susan had only 6 minutes of shift left; sent to the on-call person, Maria Lee, who was texted.');
+    expect(result).toMatchObject({ outcome: 'on_call', techId: 22, techName: 'Tess Moreau', shadow: false });
+    expect(result.sentence).toBe('Kai starts at 09:00. Rowan, Tess and Nora had only 6 minutes of shift left; sent to the on-call person, Tess Moreau, who was texted.');
     expect(db.actions[0]).toMatchObject({ layer: 'assign', action: 'on_call_assigned', fromTechnicianId: 33, toTechnicianId: 22 });
     expect(db.actions[0].details).toMatchObject({ minShiftLeftMinutes: 30, shortShift: [{ id: 11, minutes: 6 }, { id: 22, minutes: 6 }, { id: 44, minutes: 6 }] });
     expect(textOnCall).toHaveBeenCalledTimes(1);
@@ -1233,20 +1233,20 @@ describe('QA 12-17 (TP-16874 shape): enough shift left for the assign and raise 
     use({ nobodyContactTechnicianId: 44 });
     const result = await call();
     expect(result).toMatchObject({ outcome: 'hold', techId: null });
-    expect(result.sentence).toBe('David starts at 09:00. Andrew, Maria and Susan had only 6 minutes of shift left; nobody else is at work. Left for review instead of assigning it to David Zapata.');
+    expect(result.sentence).toBe('Kai starts at 09:00. Rowan, Tess and Nora had only 6 minutes of shift left; nobody else is at work. Left for review instead of assigning it to Kai Lindqvist.');
   });
 
   test('3:30 PM: a Vancouver agent with 90 minutes left gets it', async () => {
     const result = await call({ now: at1530 });
-    expect(result).toMatchObject({ outcome: 'redirect', techId: 11, techName: 'Andrew Fong' });
-    expect(result.sentence).toBe('Assigned to Andrew Fong instead of David Zapata by the Urgent rule: David starts at 09:00.');
+    expect(result).toMatchObject({ outcome: 'redirect', techId: 11, techName: 'Rowan Hale' });
+    expect(result.sentence).toBe('Assigned to Rowan Hale instead of Kai Lindqvist by the Urgent rule: Kai starts at 09:00.');
   });
 
   test('the AI\'s own pick with 6 minutes left is redirected to somebody with time', async () => {
-    db.technicians = [tech(11, 'Andrew Fong'), tech(33, 'David Zapata', { workStartTime: '13:00', workEndTime: '21:00' })];
+    db.technicians = [tech(11, 'Rowan Hale'), tech(33, 'Kai Lindqvist', { workStartTime: '13:00', workEndTime: '21:00' })];
     const result = await call({ techId: 11 });
     expect(result).toMatchObject({ outcome: 'redirect', techId: 33 });
-    expect(result.sentence).toBe('Assigned to David Zapata instead of Andrew Fong by the Urgent rule: Andrew has only 6 minutes of shift left.');
+    expect(result.sentence).toBe('Assigned to Kai Lindqvist instead of Rowan Hale by the Urgent rule: Rowan has only 6 minutes of shift left.');
   });
 
   test('0 turns it off: the TP-16874 Shadow answer (somebody with 6 minutes left) comes back', async () => {
@@ -1255,13 +1255,13 @@ describe('QA 12-17 (TP-16874 shape): enough shift left for the assign and raise 
   });
 
   test('graceMinutes is unchanged: starting within the grace still counts, with a full shift ahead', async () => {
-    db.technicians = [tech(11, 'Andrew Fong'), tech(33, 'David Zapata', { workStartTime: '13:00', workEndTime: '21:00' })];
+    db.technicians = [tech(11, 'Rowan Hale'), tech(33, 'Kai Lindqvist', { workStartTime: '13:00', workEndTime: '21:00' })];
     expect((await call({ now: at('2026-12-17', '12:40') })).outcome).toBe('keep');
     expect((await call({ now: at('2026-12-17', '12:20'), runId: 801 })).outcome).toBe('redirect');
-    expect(atWork(tech(33, 'David Zapata', { workStartTime: '13:00', workEndTime: '21:00' }), at('2026-12-17', '12:40'), { graceMinutes: 30, minShiftLeftMinutes: 30 }))
+    expect(atWork(tech(33, 'Kai Lindqvist', { workStartTime: '13:00', workEndTime: '21:00' }), at('2026-12-17', '12:40'), { graceMinutes: 30, minShiftLeftMinutes: 30 }))
       .toMatchObject({ atWork: true, reason: 'starts_soon' });
     // A "shift" that ends 10 minutes after it starts is not long enough, even inside the grace.
-    expect(atWork(tech(33, 'David Zapata', { workStartTime: '13:00', workEndTime: '13:10' }), at('2026-12-17', '12:40'), { graceMinutes: 30, minShiftLeftMinutes: 60 }).atWork).toBe(false);
+    expect(atWork(tech(33, 'Kai Lindqvist', { workStartTime: '13:00', workEndTime: '13:10' }), at('2026-12-17', '12:40'), { graceMinutes: 30, minShiftLeftMinutes: 60 }).atWork).toBe(false);
   });
 
   test('a part-day leave that starts soon ends the shift early', async () => {
@@ -1277,7 +1277,7 @@ describe('QA 12-17 (TP-16874 shape): enough shift left for the assign and raise 
   });
 
   test('a workspace without own hours ends with its business hours (in the person\'s own zone)', () => {
-    const noHours = tech(11, 'Andrew Fong', { workStartTime: null, workEndTime: null });
+    const noHours = tech(11, 'Rowan Hale', { workStartTime: null, workEndTime: null });
     const fallback = () => '16:30';
     // 16:20: at work (the default shift says 09:00–17:00) but the workspace day ends at 16:30.
     expect(atWork(noHours, at('2026-12-17', '16:20'), { minShiftLeftMinutes: 30, shiftEndFallback: fallback })).toMatchObject({ atWork: false, shiftLeftMinutes: 10 });
@@ -1288,7 +1288,7 @@ describe('QA 12-17 (TP-16874 shape): enough shift left for the assign and raise 
     use({ mode: 'observe', nobodyMode: 'on_call', onCallOrder: [22] });
     const result = await call();
     expect(result).toMatchObject({ outcome: 'on_call', techId: 22, shadow: true });
-    expect(result.sentence).toBe('Shadow: David starts at 09:00. Andrew, Maria and Susan had only 6 minutes of shift left; would have sent to the on-call person, Maria Lee, and texted them.');
+    expect(result.sentence).toBe('Shadow: Kai starts at 09:00. Rowan, Tess and Nora had only 6 minutes of shift left; would have sent to the on-call person, Tess Moreau, and texted them.');
     expect(db.actions[0]).toMatchObject({ shadow: true, action: 'on_call_assigned' });
     expect(textOnCall).not.toHaveBeenCalled();
     expect(assignTicket).not.toHaveBeenCalled();
@@ -1299,7 +1299,7 @@ describe('QA 12-17 (TP-16874 shape): enough shift left for the assign and raise 
     await engine.sweep({ now: at1653 });
     const [row] = actionsOf('on_call_assigned');
     expect(row).toMatchObject({ layer: 'raise', fromTechnicianId: 33, toTechnicianId: 22 });
-    expect(row.sentence).toBe('Andrew, Maria and Susan had only 6 minutes of shift left; sent to the on-call person, Maria Lee, who was texted.');
+    expect(row.sentence).toBe('Rowan, Tess and Nora had only 6 minutes of shift left; sent to the on-call person, Tess Moreau, who was texted.');
     expect(actionsOf('moved')).toHaveLength(0);
   });
 
@@ -1317,5 +1317,86 @@ describe('QA 12-17 (TP-16874 shape): enough shift left for the assign and raise 
     expect(validateSettings(normalizeSettings({ assignMinShiftLeftMinutes: 0 }))).toEqual([]);
     // A row read before the column existed takes the default.
     expect(rowToSettings({ mode: 'live' }).assignMinShiftLeftMinutes).toBe(30);
+  });
+});
+
+describe('QA 12-17 review: unreadable settings, the final-pick check, wording and the business-hours fallback', () => {
+  const at1653 = new Date(at('2026-12-17', '16:53').getTime() + 30000);
+  const team = () => [tech(11, 'Rowan Hale'), tech(22, 'Tess Moreau'), tech(33, 'Kai Lindqvist', { timezone: 'America/Toronto' }), tech(44, 'Nora Quill')];
+  beforeEach(() => {
+    db.technicians = team();
+    db.tickets = [ticketRow(1, { assignedTechId: null, priority: 2 })];
+    use({ nobodyMode: 'on_call', onCallOrder: [22] });
+    onCallMock.current.mockResolvedValue({ configured: true, technician: { id: 22, name: 'Tess Moreau' }, onLeaveNoCover: false });
+  });
+
+  test('settings that cannot be read: the guard keeps the pick and the sweep leaves the workspace alone', async () => {
+    settingsMock.getSettings.mockImplementation(async () => ({ workspaceId: 1, ...normalizeSettings({}), mode: 'off', unreadable: true }));
+    expect(await engine.guardAutoAssignment({ workspaceId: 1, ticket: { id: 1 }, techId: 33, assessedPriorityId: 4, runId: 900, now: at1653 }))
+      .toEqual({ outcome: 'keep', techId: 33, sentence: null, shadow: false });
+    db.tickets = [ticketRow(1, { assignedTechId: 33 })];
+    await engine.sweep({ now: at1653 });
+    expect(db.actions).toHaveLength(0);
+    expect(db.clocks).toHaveLength(0);
+    expect(assignTicket).not.toHaveBeenCalled();
+    expect(textOnCall).not.toHaveBeenCalled();
+    expect(loggerMock.warn).toHaveBeenCalledWith(expect.stringContaining('could not be read'));
+  });
+
+  test('the on-call text says the team is leaving, not that nobody is at work', async () => {
+    await engine.guardAutoAssignment({ workspaceId: 1, ticket: { id: 1 }, techId: 33, assessedPriorityId: 4, runId: 901, now: at1653 });
+    expect(textOnCall.mock.calls[0][1]).toMatch(/is yours as the on-call person\. Everyone at work finishes within 6 minutes\.$/);
+    // Truly nobody at work: the old line.
+    textOnCall.mockClear();
+    await engine.guardAutoAssignment({ workspaceId: 1, ticket: { id: 1 }, techId: 33, assessedPriorityId: 4, runId: 902, now: at('2026-12-17', '22:00') });
+    expect(textOnCall.mock.calls[0][1]).toMatch(/Nobody is at work\.$/);
+  });
+
+  test('0 minutes left reads "finished for the day", never "only 0 minutes"', () => {
+    const { awayPhrase, shortShiftPhrase, nobodyAtWorkLine } = rulesModule;
+    expect(awayPhrase('Rowan Hale', { atWork: false, reason: 'shift_ending', shiftLeftMinutes: 0 })).toBe('Rowan has finished for the day');
+    expect(shortShiftPhrase([{ name: 'Rowan Hale', minutes: 0 }, { name: 'Tess Moreau', minutes: 0 }])).toBe('Rowan and Tess had finished for the day');
+    expect(shortShiftPhrase([{ name: 'Rowan Hale', minutes: 0 }, { name: 'Tess Moreau', minutes: 12 }])).toBe('Rowan and Tess had at most 12 minutes of shift left');
+    expect(nobodyAtWorkLine([{ minutes: 0 }])).toBe('Everyone at work has finished for the day.');
+    expect(nobodyAtWorkLine([])).toBe('Nobody is at work.');
+  });
+
+  test('a Medium ticket is not touched by the rule at 4:53 PM', async () => {
+    expect((await engine.guardAutoAssignment({ workspaceId: 1, ticket: { id: 1 }, techId: 11, assessedPriorityId: 2, runId: 903, now: at1653 })).outcome).toBe('keep');
+    expect(await engine.isAvailableForAssign({ workspaceId: 1, ticket: { id: 1 }, techId: 11, assessedPriorityId: 2, now: at1653 })).toEqual({ inScope: false });
+    expect(db.actions).toHaveLength(0);
+  });
+
+  test('16:35 PT final-pick check: the AI pick works till 18:00 (accepted); a lower-level person on 09–17 with 25 minutes left is not', async () => {
+    db.technicians = [tech(11, 'Rowan Hale', { workEndTime: '18:00' }), tech(22, 'Tess Moreau')];
+    const now = at('2026-12-17', '16:35');
+    const ask = (techId) => engine.isAvailableForAssign({ workspaceId: 1, ticket: { id: 1 }, techId, assessedPriorityId: 4, now });
+    expect(await ask(11)).toMatchObject({ inScope: true, shadow: false, available: true });
+    expect(await ask(22)).toEqual({
+      inScope: true, shadow: false, available: false, reason: 'shift_ending', phrase: 'Tess has only 25 minutes of shift left', techName: 'Tess Moreau',
+    });
+    // Reads only: no row, no notice, no text.
+    expect(db.actions).toHaveLength(0);
+    expect(tellPeople).not.toHaveBeenCalled();
+    expect(textOnCall).not.toHaveBeenCalled();
+    // Shadow and dry runs answer as Shadow.
+    expect((await engine.isAvailableForAssign({ workspaceId: 1, ticket: { id: 1 }, techId: 22, assessedPriorityId: 4, now, dryRun: true })).shadow).toBe(true);
+  });
+
+  test('_state wiring: someone without their own hours ends with the workspace business hours (the earlier of 17:00 and the workspace end)', async () => {
+    const hours = (endTime) => ({ timezone: TZ, byDay: new Map([1, 2, 3, 4, 5].map((d) => [d, { dayOfWeek: d, startTime: '08:00', endTime }])), isHolidayDate: () => false });
+    db.technicians = [tech(11, 'Rowan Hale', { workStartTime: null, workEndTime: null }), tech(22, 'Tess Moreau', { workStartTime: '08:00', workEndTime: '16:25' }), tech(33, 'Kai Lindqvist', { timezone: 'America/Toronto' })];
+    const call = (runId) => engine.guardAutoAssignment({ workspaceId: 1, ticket: { id: 1 }, techId: 33, assessedPriorityId: 4, runId, now: at('2026-12-17', '16:20') });
+    calendarMock.loadCalendar.mockResolvedValue(hours('16:30'));
+    const early = await call(904);
+    expect(early).toMatchObject({ outcome: 'on_call', techId: 22 });
+    expect(early.sentence).toContain('Rowan and Tess had at most 10 minutes of shift left');
+    // A workspace day that ends after 17:00 does not stretch the default end.
+    calendarMock.loadCalendar.mockResolvedValue(hours('18:00'));
+    use({ nobodyMode: 'on_call', onCallOrder: [22], assignMinShiftLeftMinutes: 60 });
+    const late2 = await call(906);
+    // 40 minutes left with 17:00 (not 100 with 18:00), so under 60.
+    expect(late2).toMatchObject({ outcome: 'on_call' });
+    expect(late2.sentence).toContain('Rowan and Tess had at most 40 minutes of shift left');
   });
 });

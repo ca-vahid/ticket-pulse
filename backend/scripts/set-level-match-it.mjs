@@ -6,13 +6,18 @@
 //   Dry run (default — prints what would change, writes nothing):
 //     DATABASE_URL=... node scripts/set-level-match-it.mjs
 //   Apply (writes the undo file first, then saves):
-//     DATABASE_URL=... node scripts/set-level-match-it.mjs --apply --undo ../../qa/level-match-it-undo-1217.json
+//     DATABASE_URL=... node scripts/set-level-match-it.mjs --apply --undo scripts/.undo/level-match-it-1217.json
 //   Undo (puts back the values the undo file recorded):
-//     DATABASE_URL=... node scripts/set-level-match-it.mjs --restore ../../qa/level-match-it-undo-1217.json [--apply]
+//     DATABASE_URL=... node scripts/set-level-match-it.mjs --restore scripts/.undo/level-match-it-1217.json [--apply]
+//
+// Keep undo files in backend/scripts/.undo/ (git-ignored; the folder is created
+// when missing) or in your session scratchpad — never in a tracked folder.
 //
 // Options: --ws (default 1), --window (default 0.25), --lowest true|false (default true), --by "name".
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import {
+  existsSync, mkdirSync, readFileSync, writeFileSync,
+} from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import prisma from '../src/services/prisma.js';
 import levelMatchService from '../src/services/assignmentLevelMatch/levelMatchService.js';
 import { normalizeScoreWindow } from '../src/services/assignmentLevelMatch/rules.js';
@@ -62,6 +67,7 @@ if (!RESTORE) {
   if (!UNDO) throw new Error('--apply needs --undo <file> so the change can be put back');
   const undoPath = resolve(UNDO);
   if (existsSync(undoPath)) throw new Error(`undo file already exists, pick a new name: ${undoPath}`);
+  mkdirSync(dirname(undoPath), { recursive: true });
   writeFileSync(undoPath, JSON.stringify({
     kind: 'level_match_settings',
     workspaceId: WS,

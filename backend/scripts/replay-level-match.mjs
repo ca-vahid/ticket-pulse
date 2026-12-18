@@ -46,6 +46,17 @@ const levelsBefore = {};
 const levelsAfter = {};
 const reasonsAfter = {};
 const bump = (m, k) => { m[k] = (m[k] || 0) + 1; };
+// Load spread (QA 12-17 review): picks per person (ids only, never printed) and the
+// today-count gap between the person a move picked and the AI's pick, at that moment.
+const picksBefore = new Map();
+const picksAfter = new Map();
+const gaps = { before: [], after: [] };
+const count = (m, id) => m.set(id, (m.get(id) || 0) + 1);
+const gapOf = (result, candidates, aiPickId) => {
+  const to = candidates.find((c) => c.techId === result.techId);
+  const from = candidates.find((c) => c.techId === aiPickId);
+  return to && from ? to.today - from.today : null;
+};
 
 for (const run of runs) {
   const rec = run.recommendation || {};
@@ -68,8 +79,19 @@ for (const run of runs) {
     tally.judged += 1;
     const recordedId = Number(record.to?.techId || record.from?.techId) || aiPickId;
     const levelOf = (id) => candidates.find((c) => c.techId === id)?.skill?.level || 'unrated';
-    if (before.outcome === 'moved') tally.movedBefore += 1;
-    if (after.outcome === 'moved') { tally.movedAfter += 1; bump(reasonsAfter, after.moveReason || 'moved'); }
+    if (before.outcome === 'moved') {
+      tally.movedBefore += 1;
+      const g = gapOf(before, candidates, aiPickId);
+      if (g !== null) gaps.before.push(g);
+    }
+    if (after.outcome === 'moved') {
+      tally.movedAfter += 1;
+      bump(reasonsAfter, after.moveReason || 'moved');
+      const g = gapOf(after, candidates, aiPickId);
+      if (g !== null) gaps.after.push(g);
+    }
+    count(picksBefore, before.techId);
+    count(picksAfter, after.techId);
     if (after.techId !== before.techId) tally.changedVsBefore += 1;
     if (after.techId !== recordedId) tally.changedVsRecorded += 1;
     bump(levelsBefore, levelOf(before.techId));
@@ -90,6 +112,18 @@ console.log('runs     :', tally);
 console.log('level of the person picked, before:', ordered(levelsBefore), `(average ${avg(levelsBefore)}, basic=1 … expert=4)`);
 console.log('level of the person picked, after :', ordered(levelsAfter), `(average ${avg(levelsAfter)})`);
 console.log('why the new rule moved:', reasonsAfter);
+const busiest = (m) => {
+  const total = [...m.values()].reduce((s, n) => s + n, 0);
+  const top = Math.max(0, ...m.values());
+  return total ? `${top} of ${total} picks (${((100 * top) / total).toFixed(1)}%) for the busiest person; ${m.size} people picked` : '-';
+};
+const gapLine = (list) => (list.length
+  ? `largest ${Math.max(...list)}, average ${(list.reduce((s, n) => s + n, 0) / list.length).toFixed(2)}, moves to someone with 3+ more today: ${list.filter((g) => g >= 3).length} of ${list.length}`
+  : 'no moves');
+console.log('busiest person, before:', busiest(picksBefore));
+console.log('busiest person, after :', busiest(picksAfter));
+console.log('today gap at each move (moved-to minus AI pick), before:', gapLine(gaps.before));
+console.log('today gap at each move (moved-to minus AI pick), after :', gapLine(gaps.after));
 console.log('\nchangedVsBefore = the same data decided with the old and the new settings (the effect of the change).');
 console.log('changedVsRecorded = the new pick differs from what the run recorded (includes data that changed since).');
 console.log('Caveats: skills and working hours are today\'s; open counts outside the recorded "considered" are today\'s; counts only, no names.');

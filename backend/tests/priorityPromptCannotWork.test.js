@@ -113,8 +113,10 @@ describe('auto-upgrade brings the rule to existing prompts (Live)', () => {
     const custom = 'You are the Accounting assignment assistant. AFTER_HOURS_PRIORITY_QUEUE_V2 PRIORITY_OUTPUT_V1\n\n## Step 1: Read the Ticket\nKeep this.';
     const upgraded = upgradeLegacyPrompt(custom);
     expect(upgraded.startsWith(custom)).toBe(true);
-    // QA 12-17: the security-contact rule follows it.
-    expect(upgraded.endsWith(`${PRIORITY_CANNOT_WORK_RULE}\n\n${PRIORITY_SECURITY_CONTACT_RULE}`)).toBe(true);
+    expect(upgraded.endsWith(PRIORITY_CANNOT_WORK_RULE)).toBe(true);
+    // QA 12-17: the security-contact rule only in the workspaces it is scoped to (IT).
+    expect(upgraded).not.toContain(PRIORITY_SECURITY_CONTACT_RULE);
+    expect(upgradeLegacyPrompt(custom, { workspaceId: 1 }).endsWith(`${PRIORITY_CANNOT_WORK_RULE}\n\n${PRIORITY_SECURITY_CONTACT_RULE}`)).toBe(true);
   });
 
   test('idempotent', () => {
@@ -137,7 +139,8 @@ describe('auto-upgrade brings the rule to existing prompts (Live)', () => {
 
     const { data } = promptVersionMock.create.mock.calls[0][0];
     expect(data.systemPrompt).toBe(DEFAULT_SYSTEM_PROMPT);
-    expect(data.notes).toBe("auto-upgrade: Added the rule: one person who can't work at all is High. Added the rule: a security problem with an ask for immediate contact is Urgent. (from v12, system-applied, previous version preserved)");
+    // Workspace 4 is not in SECURITY_CONTACT_RULE_WORKSPACES: only the cannot-work rule.
+    expect(data.notes).toBe("auto-upgrade: Added the rule: one person who can't work at all is High. (from v12, system-applied, previous version preserved)");
     expect(data.createdBy).toBe('system');
   });
 

@@ -5105,7 +5105,7 @@ model UrgentResponseSettings {
   assignGraceMinutes        Int       @default(30) @map("assign_grace_minutes")
   /// QA 12-17: assign and raise layers only pick people with at least this many minutes of shift left (0 = off).
   assignMinShiftLeftMinutes Int       @default(30) @map("assign_min_shift_left_minutes")
-  raiseEnabled             Boolean   @default(true) @map("raise_enabled")
+  raiseEnabled              Boolean   @default(true) @map("raise_enabled")
   raisePriorities           Int[]     @default([4]) @map("raise_priorities")
   raiseManualAction         String    @default("notify") @map("raise_manual_action") @db.VarChar(10) // notify | move
   clockEnabled              Boolean   @default(true) @map("clock_enabled")

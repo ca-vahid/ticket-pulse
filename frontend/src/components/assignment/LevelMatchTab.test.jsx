@@ -111,6 +111,8 @@ describe('LevelMatchTab', () => {
     const win = within(box).getByRole('spinbutton', { name: 'Score window' });
     expect(lowest).not.toBeChecked();
     expect(win).toHaveValue(0.15);
+    expect(box).toHaveTextContent(/Only people scored within\s*of the AI’s top score\./);
+    expect(within(box).getByTestId('level-match-lowest-help')).toHaveTextContent('or when the lower-level people are much busier than the AI’s pick (5 or more extra open tickets, or 3 or more extra tickets today)');
     const save = within(box).getByRole('button', { name: 'Save' });
     expect(save).toBeDisabled();
     fireEvent.change(win, { target: { value: '0.6' } });

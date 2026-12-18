@@ -27,11 +27,22 @@ Always populate \`assessedPriority\`, \`priorityRationale\`, and \`priorityConfi
 export const PRIORITY_CANNOT_WORK_RULE = `Rule (${PRIORITY_CANNOT_WORK_MARKER}): One person who can't work at all (can't sign in to Teams, Outlook or their PC, or is locked out) is High, even with no outage. Medium is for work that's slowed but still possible. Use the Urgent tests only to decide Urgent; their absence never rules out High.`;
 
 // QA 12-17 (TP-16874): "urgent need to talk to someone about virus / please
-// contact me immediately" was judged High. A security problem with an
-// explicit ask for immediate contact is Urgent; urgency words alone are not.
-export const PRIORITY_SECURITY_CONTACT_RULE = `Rule (${PRIORITY_SECURITY_CONTACT_MARKER}): A security problem (virus or malware, a phishing link clicked or details entered, an account that may be compromised, a suspicious sign-in, ransomware, data leaking out) together with an explicit ask for immediate contact ("urgent", "immediately", "ASAP", "right now", "call me") is Urgent, even for one person. Example: "I think my laptop has a virus, please call me immediately" is Urgent. The same words about anything else (an "urgent" printer jam) do not make it Urgent: judge those by the usual tests.`;
+// contact me immediately" was judged High. A security problem reported by a
+// PERSON who asks to be contacted right away is Urgent; urgency words alone,
+// and automated alerts, are not (review ruling: narrowed and scoped).
+export const PRIORITY_SECURITY_CONTACT_RULE = `Rule (${PRIORITY_SECURITY_CONTACT_MARKER}): A security problem (virus or malware, a phishing link clicked or details entered, an account that may be compromised, a suspicious sign-in, ransomware, data leaking out) reported by a person who asks to be contacted right away ("call me", "contact me", "please reach out immediately", "need to talk to someone now") is Urgent, even for one person. Example: "I think my laptop has a virus, please call me immediately" is Urgent. Automated alerts and notification mails (MFA prompts, Defender/Darktrace/Sentinel alerts, phishing-simulation mails) are judged by the usual tests, and so is the same ask about anything else (an "urgent" printer jam).`;
 
-const LEGACY_INFLATE_SENTENCE ='do not inflate priority just because the requester used vague urgency language.';
+/**
+ * The workspaces whose prompts get PRIORITY_SECURITY_CONTACT_RULE (QA 12-17
+ * review: IT only for now). The default prompt does not carry it; the
+ * auto-upgrade adds it to these workspaces' published prompts (a customised
+ * prompt gets it appended to its priority section, as a new version) and
+ * leaves every other workspace's prompt untouched. Add a workspace id here to
+ * roll it out further.
+ */
+export const SECURITY_CONTACT_RULE_WORKSPACES = Object.freeze([1]);
+
+const LEGACY_INFLATE_SENTENCE = 'do not inflate priority just because the requester used vague urgency language.';
 const SOFTENED_INFLATE_SENTENCE = 'do not inflate priority just because the requester used vague urgency language ("ASAP", "urgent" with nothing behind it). That caution is about vague words only: a requester who says they cannot work at all is stating impact, so judge it by the cannot-work rule, not as vague urgency.';
 
 const PRIORITY_DEFINITIONS_SECTION = `
@@ -46,13 +57,7 @@ Use exactly one normalized value:
 
 ${PRIORITY_CANNOT_WORK_RULE}
 
-${PRIORITY_SECURITY_CONTACT_RULE}
-
 Always populate \`assessedPriority\`, \`priorityRationale\`, and \`priorityConfidence\` when calling \`submit_recommendation\`. Add concise \`prioritySignals\` when useful. If evidence is thin, choose the best supported value and set confidence to \`low\` or \`medium\`; ${SOFTENED_INFLATE_SENTENCE}`;
-
-// The section as it shipped from QA 11-23 until QA 12-17 (no security-contact
-// rule). An unedited copy is swapped whole for the current one.
-const PREVIOUS_PRIORITY_DEFINITIONS_SECTION = PRIORITY_DEFINITIONS_SECTION.replace(`\n\n${PRIORITY_SECURITY_CONTACT_RULE}`, '');
 
 // ── Decision-notes step scaffolding (NT-6) ────────────────────────────────
 // v2: search_decision_notes now returns two labeled buckets — adminDecisions
@@ -254,18 +259,31 @@ function replaceDecisionNotesStep(prompt) {
  * prompts that carry the priority scaffolding (PRIORITY_OUTPUT_V1) are asked;
  * a prompt without it gets the whole current section from the older upgrade.
  */
-function needsPriorityRulesUpgrade(systemPrompt = '') {
+function needsPriorityRulesUpgrade(systemPrompt = '', opts = {}) {
   return Boolean(systemPrompt)
     && systemPrompt.includes(PRIORITY_OUTPUT_MARKER)
-    && missingPriorityRules(systemPrompt).length > 0;
+    && missingPriorityRules(systemPrompt, opts).length > 0;
 }
 
-/** The additive priority rules a prompt does not carry yet, in their order (QA 11-23, QA 12-17). */
-function missingPriorityRules(systemPrompt = '') {
+/** Does this workspace get the security-contact rule (SECURITY_CONTACT_RULE_WORKSPACES)? */
+const securityContactRuleFor = ({ workspaceId = null } = {}) => SECURITY_CONTACT_RULE_WORKSPACES.includes(Number(workspaceId));
+
+/**
+ * The additive priority rules a prompt does not carry yet, in their order: the
+ * cannot-work rule everywhere (QA 11-23), the security-contact rule only in the
+ * workspaces listed in SECURITY_CONTACT_RULE_WORKSPACES (QA 12-17).
+ * @param {{ workspaceId?: number|null }} [opts]
+ */
+function missingPriorityRules(systemPrompt = '', opts = {}) {
   return [
     systemPrompt.includes(PRIORITY_CANNOT_WORK_MARKER) ? null : PRIORITY_CANNOT_WORK_RULE,
-    systemPrompt.includes(PRIORITY_SECURITY_CONTACT_MARKER) ? null : PRIORITY_SECURITY_CONTACT_RULE,
+    !securityContactRuleFor(opts) || systemPrompt.includes(PRIORITY_SECURITY_CONTACT_MARKER) ? null : PRIORITY_SECURITY_CONTACT_RULE,
   ].filter(Boolean);
+}
+
+/** The stock prompt for a workspace: the default, plus the rules only some workspaces carry. */
+function defaultPromptFor(opts = {}) {
+  return patchPriorityRules(DEFAULT_SYSTEM_PROMPT, opts);
 }
 
 /** The "## Priority Definitions (PRIORITY_OUTPUT_V1)" section, up to the next "## " header. */
@@ -286,26 +304,24 @@ function extractPrioritySection(prompt = '') {
  *    "do not inflate" sentence (when still verbatim) is softened;
  *  - a prompt that mentions the marker without the section gets the rule at the end.
  */
-function patchPriorityRules(prompt) {
-  if (!needsPriorityRulesUpgrade(prompt)) return prompt;
-  const rules = missingPriorityRules(prompt).join('\n\n');
+function patchPriorityRules(prompt, opts = {}) {
+  if (!needsPriorityRulesUpgrade(prompt, opts)) return prompt;
   const section = extractPrioritySection(prompt);
-  if (!section) return `${prompt.trimEnd()}\n\n${rules}`;
+  if (!section) return `${prompt.trimEnd()}\n\n${missingPriorityRules(prompt, opts).join('\n\n')}`;
   const before = prompt.slice(0, section.startIdx);
   const tail = prompt.slice(section.endIdx);
-  const unedited = [LEGACY_PRIORITY_DEFINITIONS_SECTION, PREVIOUS_PRIORITY_DEFINITIONS_SECTION]
-    .some((known) => normalizePromptWhitespace(section.text) === normalizePromptWhitespace(known));
-  if (unedited) {
-    return `${before}${PRIORITY_DEFINITIONS_SECTION.trim()}\n${tail}`;
+  if (normalizePromptWhitespace(section.text) === normalizePromptWhitespace(LEGACY_PRIORITY_DEFINITIONS_SECTION)) {
+    // Swapped whole; a rule the current section does not carry (security contact) is then appended.
+    return patchPriorityRules(`${before}${PRIORITY_DEFINITIONS_SECTION.trim()}\n${tail}`, opts);
   }
   const softened = section.text.includes(LEGACY_INFLATE_SENTENCE)
     ? section.text.replace(LEGACY_INFLATE_SENTENCE, SOFTENED_INFLATE_SENTENCE)
     : section.text;
-  return `${before}${softened.trimEnd()}\n\n${rules}\n${tail}`;
+  return `${before}${softened.trimEnd()}\n\n${missingPriorityRules(prompt, opts).join('\n\n')}\n${tail}`;
 }
 
-function needsPromptUpgrade(systemPrompt = '') {
-  return needsScaffoldUpgrade(systemPrompt) || needsPriorityRulesUpgrade(systemPrompt);
+function needsPromptUpgrade(systemPrompt = '', opts = {}) {
+  return needsScaffoldUpgrade(systemPrompt) || needsPriorityRulesUpgrade(systemPrompt, opts);
 }
 
 function needsScaffoldUpgrade(systemPrompt = '') {
@@ -530,6 +546,8 @@ function getKnownDefaultLineSet() {
     knownDefaultLineSet = new Set(
       [
         ...DEFAULT_SYSTEM_PROMPT.split('\n'),
+        // Stock text, even though only some workspaces carry it (QA 12-17).
+        PRIORITY_SECURITY_CONTACT_RULE,
         ...LEGACY_PRIORITY_DEFINITIONS_SECTION.split('\n'),
         ...LEGACY_DECISION_NOTES_STEP.split('\n'),
         ...AGENT_BRIEFING_STEP.split('\n'),
@@ -587,7 +605,17 @@ function finishPromptUpgrade(prompt) {
   return prompt;
 }
 
-function upgradeLegacyPrompt(systemPrompt = '') {
+/**
+ * The upgraded prompt for a workspace: the scaffolding / cannot-work upgrade
+ * below, then the rules only some workspaces carry (QA 12-17: the
+ * security-contact rule, SECURITY_CONTACT_RULE_WORKSPACES). Additive and idempotent.
+ * @param {{ workspaceId?: number|null }} [opts]
+ */
+function upgradeLegacyPrompt(systemPrompt = '', opts = {}) {
+  return patchPriorityRules(upgradeLegacyPromptBase(systemPrompt), opts);
+}
+
+function upgradeLegacyPromptBase(systemPrompt = '') {
   if (!needsScaffoldUpgrade(systemPrompt)) {
     // Only the cannot-work rule is missing (or nothing is): the targeted patch.
     return patchPriorityRules(systemPrompt);
@@ -736,19 +764,19 @@ class PromptRepository {
 
       if (!published) {
         published = await this.createVersion(workspaceId, {
-          systemPrompt: DEFAULT_SYSTEM_PROMPT,
+          systemPrompt: defaultPromptFor({ workspaceId }),
           notes: 'Auto-generated default prompt',
           status: 'published',
           publishedAt: new Date(),
         });
-      } else if (needsPromptUpgrade(published.systemPrompt)) {
-        const upgradedPrompt = upgradeLegacyPrompt(published.systemPrompt);
+      } else if (needsPromptUpgrade(published.systemPrompt, { workspaceId })) {
+        const upgradedPrompt = upgradeLegacyPrompt(published.systemPrompt, { workspaceId });
         const customized = isCustomizedPrompt(published.systemPrompt);
         if (
           upgradedPrompt === published.systemPrompt
           // Belt-and-braces (NT-9): even if a future upgrade path regresses,
           // a customized prompt must never be swapped for the stock default.
-          || (customized && upgradedPrompt === DEFAULT_SYSTEM_PROMPT)
+          || (customized && (upgradedPrompt === DEFAULT_SYSTEM_PROMPT || upgradedPrompt === defaultPromptFor({ workspaceId })))
         ) {
           const skipKey = `${workspaceId}:v${published.version}`;
           if (!upgradeSkipWarnedFor.has(skipKey)) {
@@ -871,5 +899,7 @@ class PromptRepository {
 }
 
 export { DEFAULT_SYSTEM_PROMPT };
-export { needsPromptUpgrade, upgradeLegacyPrompt, isCustomizedPrompt, patchPriorityRules, needsPriorityRulesUpgrade };
+export {
+  needsPromptUpgrade, upgradeLegacyPrompt, isCustomizedPrompt, patchPriorityRules, needsPriorityRulesUpgrade, defaultPromptFor,
+};
 export default new PromptRepository();

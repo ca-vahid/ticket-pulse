@@ -237,14 +237,16 @@ export const anyRoutingNoteBlocks = (note) => Boolean(String(note ?? '').trim())
  * @param {(note:string|null) => boolean} [input.noteBlocks]  which routing notes block a promotion
  *   (default isRestrictiveRoutingNote; the replay passes anyRoutingNoteBlocks for the old rule)
  * @param {boolean} [input.preferLowestLevel]  QA 12-17: among the qualified, the LOWEST level wins
- *   (lightest day breaks ties within it); a higher level only when nobody lower qualifies
+ *   (lightest day breaks ties within it); a higher level only when nobody lower qualifies or every lower
+ *   person is held back by a load guard (the open-load gap, or LOWER_LEVEL_TODAY_GAP more tickets today)
+ * @param {number} [input.lowerLevelTodayGap]  see LOWER_LEVEL_TODAY_GAP
  * @returns {{ outcome, techId, techName, from, requiredLevel, considered, sentence,
  *   moveReason?, skipped?, skipReason?, excluded? }}
  *   `excluded`: the people the AI listed who were not considered, each with the reason (QA 12-17).
  */
 export function decide({
   requiredLevel, aiPickId, candidates = [], scoreMargin = SCORE_MARGIN, openGap = OPEN_LOAD_GAP, todayOverride = TODAY_GAP_OVERRIDE,
-  noteBlocks = isRestrictiveRoutingNote, preferLowestLevel = false,
+  noteBlocks = isRestrictiveRoutingNote, preferLowestLevel = false, lowerLevelTodayGap = LOWER_LEVEL_TODAY_GAP,
 }) {
   const need = normalizeLevel(requiredLevel);
   const pick = candidates.find((c) => c.techId === aiPickId) || null;
@@ -305,7 +307,9 @@ export function decide({
   const skipped = [];
   let chosen = null;
   for (const c of ordered) {
-    const skip = pickInPool && c.techId !== aiPickId ? loadSkip(c, pickInPool, { openGap, todayOverride }) : null;
+    const skip = pickInPool && c.techId !== aiPickId
+      ? (loadSkip(c, pickInPool, { openGap, todayOverride }) || (preferLowestLevel ? busierDaySkip(c, pickInPool, { todayGap: lowerLevelTodayGap }) : null))
+      : null;
     if (!skip) { chosen = c; break; }
     skipped.push(skip);
   }
@@ -350,6 +354,26 @@ export const OPEN_LOAD_GAP = 5;
 export const TODAY_GAP_OVERRIDE = 2;
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * QA 12-17 review: with "lowest qualified level" on, a lower-level person who
+ * already has this many MORE tickets today than the AI's pick is passed over —
+ * the lowest level must not become the busiest person's whole day.
+ */
+export const LOWER_LEVEL_TODAY_GAP = 3;
+
+/** Why a lower-level `c` may not take the ticket from the qualified pick on a busier day, or null. */
+function busierDaySkip(c, pick, { todayGap = LOWER_LEVEL_TODAY_GAP } = {}) {
+  if (!(c.skill?.num < (pick.skill?.num || 0))) return null;
+  const todayMore = c.today - pick.today;
+  if (todayMore < todayGap) return null;
+  const sentenceTail = `${c.techName || 'the other person'} is at a lower level but already has ${plural(todayMore, 'more ticket', 'more tickets')} today`;
+  return {
+    techId: c.techId, techName: c.techName, open: c.open, today: c.today, todayMore,
+    reason: `kept: ${sentenceTail}`,
+    sentenceTail,
+  };
+}
 
 /** Why `c` may not take the ticket from the qualified pick, or null. */
 function loadSkip(c, pick, { openGap = OPEN_LOAD_GAP, todayOverride = TODAY_GAP_OVERRIDE } = {}) {
