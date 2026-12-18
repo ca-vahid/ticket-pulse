@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.4.85-preview';
+export const APP_VERSION = '4.4.86-preview';
 
 export const changelog = [
+  {
+    version: '4.4.86-preview',
+    date: 'December 18, 2026',
+    entries: [
+      { type: 'fixed', html: '<strong>A ticket whose requester FreshService refuses keeps its explanation</strong> &mdash; when FreshService won&rsquo;t take a requester address (for example one with a /), no FreshService copy is made; later updates now stop at once instead of waiting forever, and the ticket keeps saying why there is no copy.' },
+    ],
+  },
   {
     version: '4.4.85-preview',
     date: 'December 17, 2026',

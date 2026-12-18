@@ -387,6 +387,34 @@ describe('mirrorService job processing', () => {
     }));
   });
 
+  // Watch 18 Dec 2026: jobs queued after a refused create waited forever and
+  // overwrote the ticket's "No FreshService copy" note with "Awaiting …".
+  test.each(['update_fields', 'attachment'])('a %s job after a refused create stops at once and keeps the clear note', async (kind) => {
+    prismaMock.ticket.findUnique.mockResolvedValue({ ...baseTicket, freshserviceTicketId: null });
+    const note = 'No FreshService copy: FreshService refused the requester address ap/invoices@example.com (Validation failed). The ticket carries on in Ticket Pulse.';
+    prismaMock.mirrorJob.findFirst.mockResolvedValueOnce({ lastError: note });
+    prismaMock.mirrorJob.update.mockClear();
+    prismaMock.ticket.update.mockClear();
+    const ok = await mirrorService._processJob({ id: 63, ticketId: 501, workspaceId: 1, kind, attempts: 0, payload: {} });
+    expect(ok).toBe(false);
+    expect(prismaMock.mirrorJob.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ ticketId: 501, kind: 'create_ticket', status: 'dead' }),
+    }));
+    expect(prismaMock.mirrorJob.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'dead', attempts: 1 }) }));
+    expect(prismaMock.ticket.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ mirrorState: 'error', mirrorError: note }) }));
+  });
+
+  test('a field sync before the create has run still waits and retries (no refused create)', async () => {
+    prismaMock.ticket.findUnique.mockResolvedValue({ ...baseTicket, freshserviceTicketId: null });
+    prismaMock.mirrorJob.findFirst.mockResolvedValueOnce(null);
+    prismaMock.mirrorJob.update.mockClear();
+    const ok = await mirrorService._processJob({ id: 64, ticketId: 501, workspaceId: 1, kind: 'update_fields', attempts: 0, payload: {} });
+    expect(ok).toBe(false);
+    expect(prismaMock.mirrorJob.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: 'failed', lastError: 'Awaiting FreshService copy (create_ticket has not completed)' }),
+    }));
+  });
+
   test('FreshService refusing an "Also for" address on create: the copy is made without the Cc list', async () => {
     prismaMock.ticket.findUnique.mockResolvedValue({ ...baseTicket, ccEmails: ['r&d@example.com'] });
     const refusal = Object.assign(new Error('Validation failed'), { freshserviceDetail: { errors: [{ field: 'cc_emails', message: 'is invalid' }] } });
