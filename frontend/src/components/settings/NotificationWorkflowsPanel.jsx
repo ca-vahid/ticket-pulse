@@ -11596,7 +11596,12 @@ export default function NotificationWorkflowsPanel({
               >
                 {flag.state === 'mixed' && (
                   <span className="mt-1 block text-xs font-semibold leading-5 text-amber-700 dark:text-amber-300" data-testid={`send-email-link-mixed-${option.key}`}>
-                    On for some paths (set on {flag.templates.join(', ')}). Switching it off removes it everywhere.
+                    On for some paths{flag.templates.length ? ` (set on ${flag.templates.join(', ')})` : ''}. Switching it off removes it everywhere.
+                  </span>
+                )}
+                {flag.suppressed && (
+                  <span className="mt-1 block text-xs font-semibold leading-5 text-amber-700 dark:text-amber-300" data-testid={`send-email-link-suppressed-${option.key}`}>
+                    On some paths an earlier step already marked this link as added, so this step does not add it again and the mail may go without it.
                   </span>
                 )}
                 <span className="mt-1 block text-xs font-semibold leading-5 text-foreground/85">{option.liveRule}</span>

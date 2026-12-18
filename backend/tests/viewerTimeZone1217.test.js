@@ -154,6 +154,12 @@ describe('helpers', () => {
     ['Client site, Calgary', 'America/Edmonton'],
     ['Smalltown, Nova Scotia', 'America/Halifax'],
     ['somewhere warm', null],
+    ['Vancouver, WA', 'America/Los_Angeles'],
+    ['Vancouver, BC', 'America/Vancouver'],
+    ['Victoria, Texas', 'America/Chicago'],
+    ['Victoria, TX', null], // an abbreviation the state table does not know: skipped, not guessed
+    ['Springfield, Narnia', null],
+    ['Calgary, Alberta, Canada', 'America/Edmonton'],
   ])('a "where" text respects its qualifier: %s → %s', (text, zone) => {
     expect(zoneOfPlaceText(text)).toBe(zone);
   });

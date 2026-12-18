@@ -397,6 +397,10 @@ describe('mirrorService job processing', () => {
     expect(ok).toBe(true);
     expect(clientMock.createTicket.mock.calls[0][0].cc_emails).toEqual(['r&d@example.com']);
     expect(clientMock.createTicket.mock.calls[1][0].cc_emails).toBeUndefined();
+    // ...and the ticket says so, not only the log (review round 2)
+    expect(prismaMock.ticket.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ mirrorState: 'mirrored', mirrorError: expect.stringContaining("FreshService refused these addresses in the copy's Cc: r&d@example.com") }),
+    }));
   });
 
   test('a job whose claim is lost (another drain took it) is skipped without executing', async () => {

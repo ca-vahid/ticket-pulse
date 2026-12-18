@@ -93,28 +93,58 @@ const COUNTRY_ZONE_PREFIX = {
 export function zoneOfPlaceText(text) {
   const where = String(text || '').trim();
   if (!where) return null;
-  const [head, ...quals] = where.split(',').map((s) => s.trim()).filter(Boolean);
+  const valid = (hit) => (hit && isValidTimeZone(hit.timezone) && hit.source !== 'freshservice_default' ? hit.timezone : null);
+  const parts = where.split(',').map((s) => s.trim()).filter(Boolean);
+  const isCity = (part) => resolveRequesterTimezone({ entraCity: part })?.source === 'entra_city';
+  const cityAt = parts.findIndex(isCity);
+  // Qualifiers: the parts after the city (or after the first part when no city is named).
+  const quals = parts.slice(cityAt >= 0 ? cityAt + 1 : 1);
   let state = null;
   let country = null;
   for (const q of quals) {
     const n = normText(q);
     if (!state && CA_PROVINCES.has(n)) { state = q; country = country || 'canada'; continue; }
     if (!state && resolveRequesterTimezone({ entraState: q, entraCountry: 'united states' })?.source === 'entra_state') { state = q; country = country || 'united states'; continue; }
-    if (!country && (MULTI_ZONE_COUNTRIES.has(n) || resolveRequesterTimezone({ entraCountry: q })?.source === 'entra_country')) {
-      country = MULTI_ZONE_COUNTRIES.get(n) || q;
+    if (MULTI_ZONE_COUNTRIES.has(n) || resolveRequesterTimezone({ entraCountry: q })?.source === 'entra_country') {
+      if (!country) country = MULTI_ZONE_COUNTRIES.get(n) || q;
+      continue;
     }
+    // A qualifier we cannot read ("Springfield, Narnia"): skip the trip rather than guess.
+    return null;
   }
-  const valid = (hit) => (hit && isValidTimeZone(hit.timezone) && hit.source !== 'freshservice_default' ? hit.timezone : null);
-  if (state || country) {
-    const prefix = COUNTRY_ZONE_PREFIX[normText(country)] || null;
-    const city = valid(resolveRequesterTimezone({ entraCity: head, entraState: state, entraCountry: country }));
-    if (city && (!prefix || city.startsWith(prefix))) return city;
-    // The city is unknown, or a namesake from elsewhere: the province's / country's zone.
-    const area = resolveRequesterTimezone({ entraState: state, entraCountry: country });
-    return area && (area.source === 'entra_state' || area.source === 'entra_country') ? valid(area) : null;
+  if (cityAt < 0 && !(state || country)) {
+    // No city part and no qualifier: a known city named anywhere ("Client site Calgary").
+    return valid(resolveRequesterTimezone({ entraCity: where, entraOfficeLocation: where }));
   }
-  return valid(resolveRequesterTimezone({ entraCity: where, entraOfficeLocation: where }));
+  if (!(state || country)) return valid(resolveRequesterTimezone({ entraCity: parts[cityAt] }));
+  const countryKey = normText(country);
+  const fits = (zone) => {
+    if (!zone) return false;
+    // Canadian city zones only for a Canadian qualifier, US ones only for a US one
+    // ("Vancouver, WA" is Pacific US time, "Victoria, TX" Central).
+    if (countryKey === 'canada') return CANADA_ZONES.has(zone);
+    if (countryKey === 'united states') return US_ZONES.has(zone);
+    if (CANADA_ZONES.has(zone)) return false;
+    const prefix = COUNTRY_ZONE_PREFIX[countryKey] || null;
+    return !prefix || zone.startsWith(prefix);
+  };
+  if (cityAt >= 0) {
+    const city = valid(resolveRequesterTimezone({ entraCity: parts[cityAt], entraState: state, entraCountry: country }));
+    if (fits(city)) return city;
+  }
+  // The city is unknown, or a namesake from elsewhere: the province's / state's / country's zone.
+  const area = resolveRequesterTimezone({ entraState: state, entraCountry: country });
+  return area && (area.source === 'entra_state' || area.source === 'entra_country') ? valid(area) : null;
 }
+
+const CANADA_ZONES = new Set([
+  'America/Vancouver', 'America/Edmonton', 'America/Regina', 'America/Winnipeg', 'America/Toronto',
+  'America/Halifax', 'America/Moncton', 'America/St_Johns', 'America/Whitehorse', 'America/Yellowknife',
+]);
+const US_ZONES = new Set([
+  'America/Los_Angeles', 'America/Denver', 'America/Phoenix', 'America/Chicago', 'America/New_York',
+  'America/Anchorage', 'Pacific/Honolulu',
+]);
 
 /**
  * Pure: the first approved booking covering `todayKey` whose place has a known

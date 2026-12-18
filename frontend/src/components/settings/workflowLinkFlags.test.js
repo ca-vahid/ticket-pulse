@@ -43,6 +43,36 @@ describe('linkFlagState (what the switch shows)', () => {
     );
     expect(linkFlagState(definition, 's', 'appendPublicStatusLink').state).toBe('off');
   });
+  // Review round 2: worked out per path, the way the engine builds the mail.
+  test('every branch\'s template has the link → "On", not "On for some paths"', () => {
+    const definition = graph(
+      [['t', 'trigger'], ['c', 'condition'], ['A', 'template_render', { appendPublicStatusLink: true }], ['B', 'template_render', { appendPublicStatusLink: true }], ['s', 'send_email']],
+      ['t>c', 'c>A', 'c>B', 'A>s', 'B>s'],
+    );
+    expect(linkFlagState(definition, 's', 'appendPublicStatusLink').state).toBe('on');
+  });
+  test('an earlier send with the link on carries it to a later send', () => {
+    const definition = graph(
+      [['t', 'trigger'], ['T', 'template_render'], ['s0', 'send_email', { appendPublicStatusLink: true }], ['s1', 'send_email']],
+      ['t>T', 'T>s0', 's0>s1'],
+    );
+    expect(linkFlagState(definition, 's1', 'appendPublicStatusLink').state).toBe('on');
+  });
+  test('template (on) → AI step → send: off (the AI step replaces the mail)', () => {
+    const definition = graph(
+      [['t', 'trigger'], ['T', 'template_render', { appendPublicStatusLink: true }], ['L', 'llm_generate'], ['s', 'send_email']],
+      ['t>T', 'T>L', 'L>s'],
+    );
+    expect(linkFlagState(definition, 's', 'appendPublicStatusLink').state).toBe('off');
+  });
+  test('the send\'s own switch on, but an earlier mark stops it: on, flagged as suppressed', () => {
+    const definition = graph(
+      [['t', 'trigger'], ['T1', 'template_render'], ['s1', 'send_email', { appendPublicStatusLink: true }], ['T2', 'template_render'], ['s2', 'send_email', { appendPublicStatusLink: true }]],
+      ['t>T1', 'T1>s1', 's1>T2', 'T2>s2'],
+    );
+    expect(linkFlagState(definition, 's2', 'appendPublicStatusLink')).toMatchObject({ state: 'on', suppressed: true });
+    expect(linkFlagState(definition, 's1', 'appendPublicStatusLink').suppressed).toBeUndefined();
+  });
   test('a Send step pinned to an AI step ignores the template copy', () => {
     const definition = linear({ template: { appendPublicStatusLink: true }, send: { contentFrom: 'ai' } });
     definition.nodes.push({ id: 'ai', type: 'llm_generate', data: {} });

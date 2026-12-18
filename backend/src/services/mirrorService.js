@@ -1022,6 +1022,8 @@ class MirrorService {
     // Tell the ingest this copy is ours BEFORE FreshService can call back about it (utils/mirrorInFlight.js).
     markCreating(ticket.id, { workspaceId: ticket.workspaceId, subject: basePayload.subject, email: basePayload.email });
     let fsTicket;
+    // Review round 2: a Cc list FreshService refused is said on the ticket, not only in the log.
+    let ccNote = null;
     try {
       try {
         fsTicket = await client.createTicket({ ...basePayload });
@@ -1047,6 +1049,7 @@ class MirrorService {
         const retry = { ...basePayload };
         if (badCc) {
           logger.warn(`Mirror: FreshService refused cc_emails for ${ref} (${err.message}) — creating the copy without them`);
+          ccNote = `FreshService refused these addresses in the copy's Cc: ${basePayload.cc_emails.join(', ')}. They stay on the ticket here.`.slice(0, 2000);
           retry.cc_emails = undefined;
         }
         if (badSource) {
@@ -1075,7 +1078,7 @@ class MirrorService {
         freshserviceTicketId: BigInt(fsTicket.id),
         mirrorState: 'mirrored',
         mirroredAt: new Date(),
-        mirrorError: null,
+        mirrorError: ccNote,
       },
     });
     settleCreating(ticket.id);

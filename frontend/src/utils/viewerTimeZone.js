@@ -196,19 +196,45 @@ export function publishViewerTime(viewerTime, now = Date.now()) {
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(CHANGED_EVENT, { detail: latest?.value || null }));
 }
 
-/** Ask the server again when the shared answer is over an hour old (one request for every screen). */
-async function refreshViewerTime() {
-  if (freshLatest()) return;
-  try {
-    const { ticketsAPI } = await import('../services/api');
-    const res = await ticketsAPI.myTimeZone();
-    if (res?.data) publishViewerTime(res.data);
-  } catch { /* keep what the page has */ }
+// One shared hourly refresh for every mounted screen (review round 2): a single
+// module-level timer while anything listens, and one request in flight at most.
+let refreshTimer = null;
+let listeners = 0;
+let inFlight = null;
+
+/** Ask the server again when the shared answer is over an hour old. */
+export function refreshViewerTime() {
+  if (freshLatest() || inFlight) return inFlight || Promise.resolve();
+  inFlight = (async () => {
+    try {
+      const { ticketsAPI } = await import('../services/api');
+      const res = await ticketsAPI.myTimeZone();
+      if (res?.data) publishViewerTime(res.data);
+    } catch { /* keep what the pages have */ } finally {
+      inFlight = null;
+    }
+  })();
+  return inFlight;
+}
+
+function startSharedRefresh() {
+  listeners += 1;
+  if (refreshTimer === null && typeof window !== 'undefined') {
+    refreshTimer = window.setInterval(refreshViewerTime, VIEWER_TIME_TTL_MS);
+  }
+}
+
+function stopSharedRefresh() {
+  listeners = Math.max(0, listeners - 1);
+  if (listeners === 0 && refreshTimer !== null) {
+    window.clearInterval(refreshTimer);
+    refreshTimer = null;
+  }
 }
 
 /**
  * actor.viewerTime from /tickets/meta, replaced by a newer answer (the picker,
- * or the hourly refresh while the page stays open).
+ * or the shared hourly refresh while a page stays open).
  */
 export function useViewerTime(fromMeta = null) {
   const [picked, setPicked] = useState(() => freshLatest());
@@ -216,14 +242,16 @@ export function useViewerTime(fromMeta = null) {
     if (typeof window === 'undefined') return undefined;
     const onChange = (e) => setPicked(e.detail || null);
     window.addEventListener(CHANGED_EVENT, onChange);
-    const timer = window.setInterval(refreshViewerTime, VIEWER_TIME_TTL_MS);
+    startSharedRefresh();
     return () => {
       window.removeEventListener(CHANGED_EVENT, onChange);
-      window.clearInterval(timer);
+      stopSharedRefresh();
     };
   }, []);
   return picked || fromMeta || null;
 }
 
 /** Tests only. */
-export function _resetViewerTimeForTests() { latest = null; }
+export function _resetViewerTimeForTests() { latest = null; inFlight = null; }
+/** Tests only: how many shared timers / listeners exist. */
+export function _sharedRefreshStateForTests() { return { timer: refreshTimer !== null, listeners }; }

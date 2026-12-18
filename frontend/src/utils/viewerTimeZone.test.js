@@ -1,5 +1,8 @@
 /** @vitest-environment jsdom */
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
+
+// The shared refresh asks the server through the API module.
+vi.mock('../services/api', () => ({ ticketsAPI: { myTimeZone: vi.fn(async () => ({ success: true, data: null })) } }));
 import { resolveViewerZone, searchZones, sourceWords, zoneOffsetLabel } from './viewerTimeZone';
 import { ticketZones } from '../components/tickets/TicketTime';
 
@@ -58,6 +61,32 @@ describe('the shared answer expires after an hour', () => {
     publishViewerTime(trip, Date.now() - VIEWER_TIME_TTL_MS - 1);
     expect(renderHook(() => useViewerTime(fromMeta)).result.current).toBe(fromMeta);
     _resetViewerTimeForTests();
+  });
+});
+
+describe('one shared hourly refresh (review round 2)', () => {
+  test('one timer however many screens listen; gone when the last one leaves', async () => {
+    const { useViewerTime, _sharedRefreshStateForTests } = await import('./viewerTimeZone');
+    const { renderHook, cleanup } = await import('@testing-library/react');
+    cleanup(); // hooks left mounted by earlier tests
+    const setSpy = vi.spyOn(window, 'setInterval');
+    const a = renderHook(() => useViewerTime(null));
+    const b = renderHook(() => useViewerTime(null));
+    const c = renderHook(() => useViewerTime(null));
+    expect(_sharedRefreshStateForTests()).toEqual({ timer: true, listeners: 3 });
+    expect(setSpy.mock.calls.filter(([, ms]) => ms === 60 * 60 * 1000)).toHaveLength(1);
+    a.unmount(); b.unmount(); c.unmount();
+    expect(_sharedRefreshStateForTests()).toEqual({ timer: false, listeners: 0 });
+    setSpy.mockRestore();
+  });
+
+  test('a refresh already in flight is shared, not repeated', async () => {
+    const { refreshViewerTime, _resetViewerTimeForTests } = await import('./viewerTimeZone');
+    _resetViewerTimeForTests();
+    const first = refreshViewerTime();
+    const second = refreshViewerTime();
+    expect(second).toBe(first);
+    await first;
   });
 });
 

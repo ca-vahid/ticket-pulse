@@ -171,6 +171,81 @@ describe('normalizeSendLinkFlags — folds only where the mail is the same', () 
     expect(normalizeSendLinkFlags(definition).changed).toBe(false);
   });
 
+  // Review round 2: only pass-through steps between the template and the send.
+  test('template → AI step (promotes, keeps the mark) → send: left as it is (the send would gain the link)', () => {
+    const definition = graph(
+      [['t', 'trigger'], ['T', 'template_render', { appendPublicStatusLink: true }], ['L', 'llm_generate', { outputMode: 'draft_email' }], ['s', 'send_email']],
+      ['t>T', 'T>L', 'L>s'],
+    );
+    expect(normalizeSendLinkFlags(definition).changed).toBe(false);
+    expect(hiddenLinkFlags(definition)[0].onSave).toBe('keep');
+  });
+
+  test('fan-out from the trigger (T1 → s1, T2 → s2): left as it is (s1 can read T2\'s mail with T1\'s mark)', () => {
+    const definition = graph(
+      [['t', 'trigger'], ['T1', 'template_render', { appendPublicStatusLink: true }], ['T2', 'template_render'], ['s1', 'send_email'], ['s2', 'send_email']],
+      ['t>T1', 't>T2', 'T1>s1', 'T2>s2'],
+    );
+    expect(normalizeSendLinkFlags(definition).changed).toBe(false);
+  });
+
+  test('a send that merges into an Auto-help answer: left as it is', () => {
+    const definition = graph(
+      [['t', 'trigger'], ['T', 'template_render', { appendPublicStatusLink: true }], ['s', 'send_email', { autoHelpMerge: { enabled: true } }]],
+      ['t>T', 'T>s'],
+    );
+    expect(normalizeSendLinkFlags(definition).changed).toBe(false);
+  });
+
+  test('pass-through steps between (condition, recipients, delay, note) still fold', () => {
+    const definition = graph(
+      [['t', 'trigger'], ['T', 'template_render', { appendPublicStatusLink: true }], ['c', 'condition'], ['r', 'recipient_resolver'], ['d', 'delay'], ['n', 'add_note'], ['s', 'send_email']],
+      ['t>T', 'T>c', 'c>r', 'r>d', 'd>n', 'n>s'],
+    );
+    const { definition: next } = normalizeSendLinkFlags(definition);
+    expect(flagsOf(next, 's').appendPublicStatusLink).toBe(true);
+    expect(flagsOf(next, 'T').appendPublicStatusLink).toBe(false);
+  });
+
+  test('an unknown step type between them means keep', () => {
+    const definition = graph(
+      [['t', 'trigger'], ['T', 'template_render', { appendPublicStatusLink: true }], ['x', 'run_workflow'], ['s', 'send_email']],
+      ['t>T', 'T>x', 'x>s'],
+    );
+    expect(normalizeSendLinkFlags(definition).changed).toBe(false);
+  });
+
+  test('clearing the template\'s mark would wake a later step with the link on: left as it is', () => {
+    // T (on) → T2 → s pinned to T; T2 → s2 (on). Today T's mark keeps s2 from adding the link.
+    const definition = graph(
+      [['t', 'trigger'], ['T', 'template_render', { appendPublicStatusLink: true }], ['T2', 'template_render'],
+        ['s', 'send_email', { contentFrom: 'T' }], ['s2', 'send_email', { appendPublicStatusLink: true }]],
+      ['t>T', 'T>T2', 'T2>s', 'T2>s2'],
+    );
+    expect(normalizeSendLinkFlags(definition).changed).toBe(false);
+  });
+
+  test('a pinned duplicate stays when dropping its mark would wake a later step', () => {
+    const definition = graph(
+      [['t', 'trigger'], ['T', 'template_render', { appendFeedbackLink: true }], ['s', 'send_email', { contentFrom: 'T', appendFeedbackLink: true }],
+        ['p', 'propose_reply', { contentFrom: 'T' }], ['T3', 'template_render', { appendFeedbackLink: true }], ['s3', 'send_email']],
+      ['t>T', 'T>s', 'T>p', 's>T3', 'T3>s3'],
+    );
+    const { definition: next } = normalizeSendLinkFlags(definition);
+    expect(flagsOf(next, 's').appendFeedbackLink).toBe(true);
+  });
+
+  test('condition → two sends after one template: both get the link (they read the same mail)', () => {
+    const definition = graph(
+      [['t', 'trigger'], ['T', 'template_render', { appendPublicStatusLink: true }], ['c', 'condition'], ['s1', 'send_email'], ['s2', 'send_email']],
+      ['t>T', 'T>c', 'c>s1', 'c>s2'],
+    );
+    const { definition: next } = normalizeSendLinkFlags(definition);
+    expect(flagsOf(next, 's1').appendPublicStatusLink).toBe(true);
+    expect(flagsOf(next, 's2').appendPublicStatusLink).toBe(true);
+    expect(flagsOf(next, 'T').appendPublicStatusLink).toBe(false);
+  });
+
   test('two plain sends after one dominating template both get the link', () => {
     const definition = graph(
       [['t', 'trigger'], ['T', 'template_render', { appendPublicStatusLink: true }], ['s1', 'send_email'], ['s2', 'send_email']],

@@ -11,10 +11,14 @@
  * Rule one (review round 1): saving must never change what a requester gets.
  * So a template's "on" is folded into a send step — and the template copy
  * cleared — only where that is provably the same mail:
- *   - every reader of the template's output is an ungated send_email, and
+ *   - every reader of the template's output is an ungated send_email that
+ *     does not merge into an Auto-help answer, and
  *   - for each of them the send pins the template (contentFrom), or the
- *     template is the send's only nearest template AND lies on every path
- *     from the trigger to the send (it dominates the send).
+ *     template is the send's only nearest template, lies on every path from
+ *     the trigger to the send (it dominates the send), every step between
+ *     them is a known pass-through, and no other e-mail-writing step can run
+ *     in between (review round 2: an AI step promotes its own html but keeps
+ *     the marker; a parallel branch's template overwrites the shared slot).
  * A template that a propose_reply reads, or a confidence-gated / always-human
  * send (which stages the un-finalized mail), keeps its copy; only a duplicate
  * on a send PINNED to it is removed (a pinned send gets the template's html
@@ -45,6 +49,18 @@ export const LINK_FLAG_LABELS = Object.freeze({
 });
 
 const READER_TYPES = new Set(['send_email', 'propose_reply']);
+/** Steps that write the shared e-mail slot (state.email) in the engine. */
+const EMAIL_WRITER_TYPES = new Set(['template_render', 'llm_generate', 'send_email']);
+/**
+ * Steps the engine runs without touching the shared e-mail (or its "link
+ * added" markers): an explicit allow-list from notificationWorkflowEngine. Any
+ * other step between a template and a send (llm_generate, another
+ * template_render, a send, run_workflow, a type added later) means "keep".
+ */
+const PASS_THROUGH_TYPES = new Set([
+  'condition', 'branch', 'recipient_resolver', 'delay', 'update_ticket', 'add_note', 'park_ticket',
+  'call_webhook', 'send_teams_message', 'create_child_ticket', 'create_ticket_from_reply', 'request_approval', 'propose_reply',
+]);
 
 /** Graph helpers over one definition (built once per call). */
 export function linkGraph(definition) {
@@ -108,22 +124,100 @@ export function linkGraph(definition) {
     || (Array.isArray(node.data?.alwaysHumanRecipients) && node.data.alwaysHumanRecipients.some((v) => String(v || '').trim()))
   );
 
-  /** Moving the template's flag onto this send gives the requester the same mail. */
+  const isAutoHelpMergeSend = (node) => node?.type === 'send_email'
+    && node.data?.autoHelpMerge && typeof node.data.autoHelpMerge === 'object' && node.data.autoHelpMerge.enabled === true;
+
+  const reachableFrom = (startId) => {
+    const seen = new Set();
+    const stack = [...(outgoing.get(startId) || [])];
+    while (stack.length > 0) {
+      const id = stack.pop();
+      if (seen.has(id)) continue;
+      seen.add(id);
+      for (const next of outgoing.get(id) || []) stack.push(next);
+    }
+    return seen;
+  };
+  const reachingTo = (endId) => {
+    const seen = new Set();
+    const stack = [...(incoming.get(endId) || [])];
+    while (stack.length > 0) {
+      const id = stack.pop();
+      if (seen.has(id)) continue;
+      seen.add(id);
+      for (const prev of incoming.get(id) || []) stack.push(prev);
+    }
+    return seen;
+  };
+
+  /**
+   * Moving the template's flag onto this send gives the requester the same mail
+   * (review round 2). A pinned send reads the template's own output. Otherwise:
+   * the template is the send's only nearest template and lies on every path to
+   * it; every step between them is a known pass-through (nothing that writes the
+   * shared e-mail — an AI step, another template, another send, a merge); and no
+   * other e-mail-writing step can run in between (it runs before the template on
+   * every path, or only after the send). Sends that read the same template are
+   * folded together, so they do not count as "other".
+   */
   const foldIsSame = (templateId, send) => {
     if (pinnedOf(send) === templateId) return true;
     if (pinnedOf(send)) return false;
     const nearest = nearestTemplateIds(send.id);
-    return nearest.size === 1 && nearest.has(templateId) && dominates(templateId, send.id);
+    if (!(nearest.size === 1 && nearest.has(templateId) && dominates(templateId, send.id))) return false;
+    const after = reachableFrom(templateId);
+    const before = reachingTo(send.id);
+    for (const id of after) {
+      if (id === send.id || !before.has(id)) continue;
+      if (!PASS_THROUGH_TYPES.has(byId.get(id)?.type)) return false;
+    }
+    const foldedTogether = new Set(readersOf(templateId).map((r) => r.id));
+    for (const node of nodes) {
+      if (!EMAIL_WRITER_TYPES.has(node.type) || node.id === templateId || node.id === send.id || foldedTogether.has(node.id)) continue;
+      if (!dominates(node.id, templateId) && !dominates(send.id, node.id)) return false;
+    }
+    return true;
   };
 
-  /** Every reader is an ungated send for which the fold gives the same mail. */
-  const canClearTemplate = (templateId) => {
+  /**
+   * Every reader is an ungated, non-merging send for which the fold gives the
+   * same mail — and (per link) clearing the template's "link added" mark wakes
+   * no other step: no later template or send with that link on can be reached
+   * from the template without passing one of the folded sends (those set the
+   * mark again themselves).
+   */
+  const canClearTemplate = (templateId, key = null) => {
     const readers = readersOf(templateId);
     const sends = readers.filter((r) => r.type === 'send_email');
-    return sends.length > 0 && readers.every((r) => r.type === 'send_email' && !isGatedSend(r) && foldIsSame(templateId, r));
+    if (!(sends.length > 0 && readers.every((r) => r.type === 'send_email'
+      && !isGatedSend(r) && !isAutoHelpMergeSend(r) && foldIsSame(templateId, r)))) return false;
+    if (!key) return true;
+    if (markWakesLater(templateId, key, new Set(sends.map((s) => s.id)))) return false;
+    // A pinned send that gains the link also gains the mark for what follows it.
+    return !sends.some((s) => pinnedOf(s) === templateId && s.data?.[key] !== true && markWakesLater(s.id, key));
   };
 
-  return { nodes, byId, incoming, pinnedOf, nearestTemplateIds, dominates, sourceTemplates, readersOf, isGatedSend, foldIsSame, canClearTemplate };
+  /**
+   * True when a later template or (unpinned) send with this link on can be
+   * reached from `startId` without passing a step in `stopAt`: removing the
+   * "link added" mark at `startId` would let that step add the link.
+   */
+  const markWakesLater = (startId, key, stopAt = new Set()) => {
+    const seen = new Set();
+    const stack = [...(outgoing.get(startId) || [])];
+    while (stack.length > 0) {
+      const id = stack.pop();
+      if (seen.has(id) || stopAt.has(id)) continue;
+      seen.add(id);
+      const node = byId.get(id);
+      const marksShared = node?.type === 'template_render' || (node?.type === 'send_email' && !pinnedOf(node));
+      if (marksShared && node.data?.[key] === true) return true;
+      for (const next of outgoing.get(id) || []) stack.push(next);
+    }
+    return false;
+  };
+
+  return { nodes, byId, incoming, outgoing, roots, pinnedOf, nearestTemplateIds, dominates, sourceTemplates, readersOf, isGatedSend, isAutoHelpMergeSend, foldIsSame, canClearTemplate, markWakesLater };
 }
 
 /** Back-compat: the templates a send step sends (pinned, else nearest). */
@@ -153,7 +247,7 @@ export function hiddenLinkFlags(definition) {
       keys,
       multiParentSendIds: sends.filter((send) => (g.incoming.get(send.id) || []).length > 1).map((send) => send.id),
       stagedReaderIds: readers.filter((r) => r.type === 'propose_reply' || g.isGatedSend(r)).map((r) => r.id),
-      onSave: g.canClearTemplate(template.id) ? 'fold' : 'keep',
+      onSave: keys.every((key) => g.canClearTemplate(template.id, key)) ? 'fold' : 'keep',
     });
   }
   return out;
@@ -186,13 +280,15 @@ export function normalizeSendLinkFlags(definition) {
     if (onKeys.length === 0) continue;
     const sends = g.readersOf(template.id).filter((r) => r.type === 'send_email');
     if (sends.length === 0) continue;
-    const clear = g.canClearTemplate(template.id);
     for (const key of onKeys) {
-      if (clear) {
+      if (g.canClearTemplate(template.id, key)) {
         for (const send of sends) patch(send, key, true);
         patch(template, key, false);
       } else {
-        for (const send of sends) if (g.pinnedOf(send) === template.id && send.data?.[key] === true) patch(send, key, false);
+        // The duplicate goes only where dropping the send's "link added" mark wakes nothing later.
+        for (const send of sends) {
+          if (g.pinnedOf(send) === template.id && send.data?.[key] === true && !g.markWakesLater(send.id, key)) patch(send, key, false);
+        }
       }
     }
   }
