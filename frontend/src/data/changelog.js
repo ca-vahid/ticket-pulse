@@ -1,6 +1,14 @@
-export const APP_VERSION = '4.4.86-preview';
+export const APP_VERSION = '4.4.87-preview';
 
 export const changelog = [
+  {
+    version: '4.4.87-preview',
+    date: 'December 18, 2026',
+    entries: [
+      { type: 'fixed', html: '<strong>A new e-mail from the same sender is a new request</strong> &mdash; in Accounting, Health &amp; Safety and Field Equipment, an e-mail with no ticket number used to join whatever ticket its sender had open. A system like Coreshack sent every new HASP and every overdue reminder into one ticket. It now joins only when it looks like a reply (RE:/FW:, reply headers, a ticket mention) or has that ticket&rsquo;s own subject; anything else becomes its own ticket.' },
+      { type: 'fixed', html: '<strong>The nightly mailbox check starts where a mailbox was connected</strong> &mdash; it no longer brings in mail that arrived before the mailbox was added to Ticket Pulse.' },
+    ],
+  },
   {
     version: '4.4.86-preview',
     date: 'December 18, 2026',

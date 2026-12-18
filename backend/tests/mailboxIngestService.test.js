@@ -340,14 +340,31 @@ describe('matching ladder', () => {
     spy.mockRestore();
   });
 
-  test('4: sender + recency matches an open TP-born ticket', async () => {
+  test('4: sender + recency matches an open TP-born ticket when the mail looks like a reply', async () => {
     // No TP/FS refs in the subject → the only ticket.findFirst call is sender+recency.
     prismaMock.ticket.findFirst.mockResolvedValueOnce({
-      id: 503, workspaceId: 1, origin: 'ticketpulse', nativeNumber: 1050, status: 'Open',
+      id: 503, workspaceId: 1, origin: 'ticketpulse', nativeNumber: 1050, status: 'Open', subject: 'Printer on 3rd floor jammed',
     });
 
-    const outcome = await mailboxIngestService.processEmail(connection, { ...baseEmail, subject: 'more info' });
+    const outcome = await mailboxIngestService.processEmail(connection, { ...baseEmail, subject: 'RE: more info' });
     expect(outcome).toBe('reply');
+  });
+
+  test('4: the same subject as the open ticket also counts as a reply', async () => {
+    prismaMock.ticket.findFirst.mockResolvedValueOnce({
+      id: 503, workspaceId: 1, origin: 'ticketpulse', nativeNumber: 1050, status: 'Open', subject: 'Printer on 3rd floor jammed',
+    });
+    expect(await mailboxIngestService.processEmail(connection, { ...baseEmail, internetMessageId: '<same-subj@example.com>' })).toBe('reply');
+  });
+
+  test('4: a new subject from the same sender is a new request (TP-16857, Coreshack notifications)', async () => {
+    prismaMock.ticket.findFirst.mockResolvedValueOnce({
+      id: 503, workspaceId: 1, origin: 'ticketpulse', nativeNumber: 1050, status: 'Open', subject: 'HASP ready for H&S Review - Shackan',
+    });
+    const outcome = await mailboxIngestService.processEmail(connection, {
+      ...baseEmail, internetMessageId: '<coreshack-2@example.com>', from: 'coreshack@example.com', subject: 'Corrective Action is Over Due',
+    });
+    expect(outcome).toBe('created');
   });
 
   test('no match → creates a TP-born ticket with the sender as requester', async () => {
