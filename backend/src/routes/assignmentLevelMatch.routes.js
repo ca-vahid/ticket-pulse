@@ -8,7 +8,7 @@ import { ValidationError } from '../utils/errors.js';
  * requireAuth + requireWorkspace.
  *
  *   GET  /            reviewers — the mode and what the rule did (7 / 14 / 30 days)
- *   PUT  /settings    admins    — { mode: 'off' | 'shadow' | 'live' }
+ *   PUT  /settings    admins    — { mode: 'off' | 'shadow' | 'live', preferLowestLevel?: boolean, scoreWindow?: 0.05–0.5 }
  *   GET/PUT /timezone-fit        — Time-zone fit, the same shape (below)
  *   GET/PUT /followup-routing    — same-day follow-ups (QA 11-23), the same shape
  */
@@ -37,11 +37,13 @@ router.get('/', requireReviewer, asyncHandler(async (req, res) => {
 }));
 
 router.put('/settings', requireAdmin, asyncHandler(async (req, res) => {
-  const mode = req.body?.mode;
-  if (mode === undefined) throw new ValidationError('Nothing to change.');
+  // QA 12-17: also { preferLowestLevel: boolean, scoreWindow: 0.05–0.5 }; any subset.
+  const patch = {};
+  for (const key of ['mode', 'preferLowestLevel', 'scoreWindow']) if (req.body?.[key] !== undefined) patch[key] = req.body[key];
+  if (!Object.keys(patch).length) throw new ValidationError('Nothing to change.');
   const user = sessionUser(req) || {};
   const levelMatch = await service();
-  const out = await levelMatch.saveSettings(req.workspaceId, { mode }, { by: user.name || user.email || null });
+  const out = await levelMatch.saveSettings(req.workspaceId, patch, { by: user.name || user.email || null });
   if (out.errors.length) throw new ValidationError(out.errors.join('. '));
   res.json({ success: true, data: { settings: out.settings, changes: out.changes } });
 }));

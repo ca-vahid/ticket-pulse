@@ -93,6 +93,7 @@ Note (AFTER_HOURS_PRIORITY_QUEUE_V2): Full assignment finalization only runs dur
 
 ## Priority Definitions (PRIORITY_OUTPUT_V1)
 Rule (PRIORITY_CANNOT_WORK_V1): one person who cannot work at all is High (QA 11-23).
+Rule (PRIORITY_SECURITY_CONTACT_V1): a security problem with an ask for immediate contact is Urgent (QA 12-17).
 Always populate assessedPriority, priorityRationale, and priorityConfidence.`;
 
     // This passes ONLY because we explicitly added the marker — proves the

@@ -37,6 +37,9 @@ export const HISTORY_LIMIT = 30;
  * back-up is never handed a seat request just for having a light day.
  */
 export const SCORE_MARGIN = 0.15;
+/** The score window an admin may set (QA 12-17): 0.05 – 0.5, default SCORE_MARGIN. */
+export const SCORE_WINDOW_MIN = 0.05;
+export const SCORE_WINDOW_MAX = 0.5;
 
 export const OUTCOMES = Object.freeze({
   KEPT: 'kept',          // the AI's pick is already the right person
@@ -56,7 +59,20 @@ export function normalizeLevel(value) {
 }
 
 export function defaultSettings(workspaceId = null) {
-  return { mode: DEFAULT_SHADOW_WORKSPACES.includes(Number(workspaceId)) ? 'shadow' : 'off' };
+  return {
+    mode: DEFAULT_SHADOW_WORKSPACES.includes(Number(workspaceId)) ? 'shadow' : 'off',
+    preferLowestLevel: false,
+    scoreWindow: SCORE_MARGIN,
+  };
+}
+
+/** A score window as stored: two decimals, inside the allowed range, else null. */
+export function normalizeScoreWindow(value) {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return null;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  const rounded = Math.round(n * 100) / 100;
+  return rounded >= SCORE_WINDOW_MIN - 1e-9 && rounded <= SCORE_WINDOW_MAX + 1e-9 ? rounded : null;
 }
 
 /** Whatever was stored (JSON string, object, nothing) → a complete settings object. */
@@ -69,6 +85,9 @@ export function normalizeSettings(raw, workspaceId = null) {
   if (!stored || typeof stored !== 'object' || Array.isArray(stored)) stored = {};
   return {
     mode: MODES.includes(stored.mode) ? stored.mode : base.mode,
+    // QA 12-17: the lowest qualified level wins; how close to the AI's top score a person must be.
+    preferLowestLevel: stored.preferLowestLevel === true,
+    scoreWindow: normalizeScoreWindow(stored.scoreWindow) ?? base.scoreWindow,
     persisted: Object.keys(stored).length > 0,
     updatedAt: typeof stored.updatedAt === 'string' ? stored.updatedAt : null,
     updatedBy: typeof stored.updatedBy === 'string' ? stored.updatedBy : null,
@@ -76,17 +95,38 @@ export function normalizeSettings(raw, workspaceId = null) {
   };
 }
 
-/** @returns {{ next, changes, errors }} */
+/**
+ * A partial change: any of { mode, preferLowestLevel, scoreWindow }.
+ * @returns {{ next, changes, errors }}
+ */
 export function applyPatch(current, patch = {}, { by = null, now = new Date() } = {}) {
-  if (patch.mode === undefined) return { next: current, changes: [], errors: ['Nothing to change.'] };
-  if (!MODES.includes(patch.mode)) return { next: current, changes: [], errors: [`mode must be one of ${MODES.join(', ')}`] };
-  if (patch.mode === current.mode) return { next: current, changes: [], errors: [] };
+  const asked = ['mode', 'preferLowestLevel', 'scoreWindow'].filter((k) => patch?.[k] !== undefined);
+  if (!asked.length) return { next: current, changes: [], errors: ['Nothing to change.'] };
+  const errors = [];
+  const wanted = {};
+  if (patch.mode !== undefined) {
+    if (MODES.includes(patch.mode)) wanted.mode = patch.mode;
+    else errors.push(`mode must be one of ${MODES.join(', ')}`);
+  }
+  if (patch.preferLowestLevel !== undefined) {
+    if (typeof patch.preferLowestLevel === 'boolean') wanted.preferLowestLevel = patch.preferLowestLevel;
+    else errors.push('preferLowestLevel must be true or false');
+  }
+  if (patch.scoreWindow !== undefined) {
+    const w = normalizeScoreWindow(patch.scoreWindow);
+    if (w === null) errors.push(`The score window must be a number from ${SCORE_WINDOW_MIN} to ${SCORE_WINDOW_MAX}`);
+    else wanted.scoreWindow = w;
+  }
+  if (errors.length) return { next: current, changes: [], errors };
+  const changes = Object.entries(wanted)
+    .filter(([field, to]) => current[field] !== to)
+    .map(([field, to]) => ({ field, from: current[field], to }));
+  if (!changes.length) return { next: current, changes: [], errors: [] };
   const at = now.toISOString();
-  const changes = [{ field: 'mode', from: current.mode, to: patch.mode }];
   return {
     next: {
       ...current,
-      mode: patch.mode,
+      ...wanted,
       persisted: true,
       updatedAt: at,
       updatedBy: by || null,
@@ -98,7 +138,14 @@ export function applyPatch(current, patch = {}, { by = null, now = new Date() } 
 }
 
 export function toStored(settings) {
-  return { mode: settings.mode, updatedAt: settings.updatedAt, updatedBy: settings.updatedBy, history: settings.history || [] };
+  return {
+    mode: settings.mode,
+    preferLowestLevel: settings.preferLowestLevel === true,
+    scoreWindow: normalizeScoreWindow(settings.scoreWindow) ?? SCORE_MARGIN,
+    updatedAt: settings.updatedAt,
+    updatedBy: settings.updatedBy,
+    history: settings.history || [],
+  };
 }
 
 /** HH:MM in a time zone at `now`, as minutes since midnight. */
@@ -189,12 +236,15 @@ export const anyRoutingNoteBlocks = (note) => Boolean(String(note ?? '').trim())
  * @param {number} [input.todayOverride]     see TODAY_GAP_OVERRIDE
  * @param {(note:string|null) => boolean} [input.noteBlocks]  which routing notes block a promotion
  *   (default isRestrictiveRoutingNote; the replay passes anyRoutingNoteBlocks for the old rule)
+ * @param {boolean} [input.preferLowestLevel]  QA 12-17: among the qualified, the LOWEST level wins
+ *   (lightest day breaks ties within it); a higher level only when nobody lower qualifies
  * @returns {{ outcome, techId, techName, from, requiredLevel, considered, sentence,
- *   moveReason?, skipped?, skipReason? }}
+ *   moveReason?, skipped?, skipReason?, excluded? }}
+ *   `excluded`: the people the AI listed who were not considered, each with the reason (QA 12-17).
  */
 export function decide({
   requiredLevel, aiPickId, candidates = [], scoreMargin = SCORE_MARGIN, openGap = OPEN_LOAD_GAP, todayOverride = TODAY_GAP_OVERRIDE,
-  noteBlocks = isRestrictiveRoutingNote,
+  noteBlocks = isRestrictiveRoutingNote, preferLowestLevel = false,
 }) {
   const need = normalizeLevel(requiredLevel);
   const pick = candidates.find((c) => c.techId === aiPickId) || null;
@@ -205,24 +255,46 @@ export function decide({
   if (!need) return { ...base, outcome: OUTCOMES.NO_LEVEL, sentence: null };
 
   const needNum = levelNum(need);
+  const margin = Number.isFinite(Number(scoreMargin)) ? Number(scoreMargin) : SCORE_MARGIN;
   const scores = candidates.map((c) => Number(c.score)).filter(Number.isFinite);
   const topScore = scores.length ? Math.max(...scores) : null;
-  const closeEnough = (c) => topScore === null || !Number.isFinite(Number(c.score)) || Number(c.score) >= topScore - scoreMargin - 1e-9;
-  const promotable = (c) => c.techId === aiPickId
-    || (!c.onLeave && !c.rejectedThisTicket && !c.assignableOnly && !noteBlocks(c.routingNote) && !c.skill?.broad && closeEnough(c));
-  let pool = candidates.filter((c) => c.skill && c.skill.num >= needNum && promotable(c));
-  if (!pool.length) return { ...base, outcome: OUTCOMES.NO_SKILL, sentence: null };
+  const closeEnough = (c) => topScore === null || !Number.isFinite(Number(c.score)) || Number(c.score) >= topScore - margin - 1e-9;
+  // Why someone the AI listed is not considered (QA 12-17: the run record says so).
+  const excludedFor = new Map();
+  const out = (c, reason) => { if (!excludedFor.has(c.techId)) excludedFor.set(c.techId, reason); return false; };
+  const promotable = (c) => {
+    if (c.techId === aiPickId) return true;
+    if (c.onLeave) return out(c, 'on_leave');
+    if (c.rejectedThisTicket) return out(c, 'rejected_this_ticket');
+    if (c.assignableOnly) return out(c, 'assignable_only');
+    if (noteBlocks(c.routingNote)) return out(c, 'routing_note');
+    if (c.skill?.broad) return out(c, 'category_skill_only');
+    if (!closeEnough(c)) return out(c, 'outside_score_window');
+    return true;
+  };
+  const qualifies = (c) => {
+    if (!c.skill) return out(c, 'no_skill');
+    if (c.skill.num < needNum) return out(c, 'below_level');
+    return true;
+  };
+  let pool = candidates.filter((c) => qualifies(c) && promotable(c));
+  const excludedList = () => candidates
+    .filter((c) => excludedFor.has(c.techId))
+    .map((c) => ({ techId: c.techId, techName: c.techName, level: c.skill?.level || null, score: Number.isFinite(Number(c.score)) ? Number(c.score) : null, reason: excludedFor.get(c.techId) }));
+  if (!pool.length) return { ...base, outcome: OUTCOMES.NO_SKILL, sentence: null, excluded: excludedList() };
 
   // Exact-subcategory skill first; parent-category skill only when nobody exact qualifies.
   // An AI pick who meets the level stays in the running whatever the tier: the
   // rule moves a qualified pick only to someone with a lighter day (27 Oct,
   // #65257 left Seifeddine at 1 today for Anton at 3 and came straight back).
   const bestPriority = Math.max(...pool.map((c) => c.skill.priority));
-  pool = pool.filter((c) => c.skill.priority === bestPriority || c.techId === aiPickId);
+  pool = pool.filter((c) => c.skill.priority === bestPriority || c.techId === aiPickId || out(c, 'category_skill_only'));
   // Off-shift people only when nobody qualified is at work (the AI's pick may always stay).
-  if (pool.some((c) => c.onShift)) pool = pool.filter((c) => c.onShift || c.techId === aiPickId);
+  if (pool.some((c) => c.onShift)) pool = pool.filter((c) => c.onShift || c.techId === aiPickId || out(c, 'off_shift'));
 
-  const ordered = [...pool].sort((a, b) => (a.today - b.today) || (a.open - b.open) || (a.rank - b.rank));
+  const byLoad = (a, b) => (a.today - b.today) || (a.open - b.open) || (a.rank - b.rank);
+  // QA 12-17 (Vahid): the lowest qualified level first, lightest day within it.
+  const ordered = [...pool].sort(preferLowestLevel ? (a, b) => (a.skill.num - b.skill.num) || byLoad(a, b) : byLoad);
   const pickInPool = pool.find((c) => c.techId === aiPickId);
 
   // Open load counts too (QA 11-23 item 1, TP-1042): one ticket fewer today
@@ -238,21 +310,27 @@ export function decide({
     skipped.push(skip);
   }
   chosen = chosen || pickInPool || ordered[0];
-  // A tie with the AI's own pick keeps the AI's pick.
-  if (pickInPool && pickInPool.today === chosen.today && pickInPool.open === chosen.open) chosen = pickInPool;
+  // A tie with the AI's own pick keeps the AI's pick (at the same level, when the lowest level wins).
+  if (pickInPool && pickInPool.today === chosen.today && pickInPool.open === chosen.open
+    && (!preferLowestLevel || pickInPool.skill.num === chosen.skill.num)) chosen = pickInPool;
 
   const considered = ordered.map((c) => ({ techId: c.techId, techName: c.techName, level: c.skill.level, today: c.today, open: c.open }));
   const skipFields = skipped.length ? { skipped, skipReason: skipped[0].reason } : { skipped: [], skipReason: null };
+  const excluded = excludedList();
   if (chosen.techId === aiPickId) {
     const who = chosen.techName || 'the AI’s pick';
+    const lowest = preferLowestLevel && ordered.every((c) => c.skill.num >= chosen.skill.num);
+    let sentence;
+    if (skipped.length) sentence = `Needs ${need}; kept with ${who}: ${skipped[0].sentenceTail}.`;
+    else if (preferLowestLevel && lowest) sentence = `Needs ${need}; ${who} has the lowest qualified level here (${chosen.skill.level}) and the lightest day at that level (${chosen.today} today, ${chosen.open} open).`;
+    else sentence = `Needs ${need}; ${who} qualifies and has the lightest load today (${chosen.today} today, ${chosen.open} open).`;
     return {
-      ...base, outcome: OUTCOMES.KEPT, considered, moveReason: null, ...skipFields,
-      sentence: skipped.length
-        ? `Needs ${need}; kept with ${who}: ${skipped[0].sentenceTail}.`
-        : `Needs ${need}; ${who} qualifies and has the lightest load today (${chosen.today} today, ${chosen.open} open).`,
+      ...base, outcome: OUTCOMES.KEPT, considered, moveReason: null, ...skipFields, excluded, sentence,
     };
   }
-  const { moveReason, sentence } = moveSentence({ need, chosen, pick: pickInPool ? pick : null, pickAny: pick });
+  const { moveReason, sentence } = moveSentence({
+    need, chosen, pick: pickInPool ? pick : null, pickAny: pick, preferLowestLevel,
+  });
   return {
     ...base,
     outcome: OUTCOMES.MOVED,
@@ -261,6 +339,7 @@ export function decide({
     considered,
     moveReason,
     ...skipFields,
+    excluded,
     sentence,
   };
 }
@@ -300,9 +379,11 @@ function levelsPhrase(chosen, pick) {
 /**
  * The move sentence gives the REAL reason (QA 11-23 item 2). "Extra skill is
  * not needed" only when the new person's level really is lower than the pick's.
- * @returns {{ moveReason: 'pick_below_level'|'less_skill_needed'|'lighter_day'|'fewer_open', sentence }}
+ * @returns {{ moveReason: 'pick_below_level'|'lowest_level'|'less_skill_needed'|'lighter_day'|'fewer_open', sentence }}
  */
-function moveSentence({ need, chosen, pick, pickAny }) {
+function moveSentence({
+  need, chosen, pick, pickAny, preferLowestLevel = false,
+}) {
   const to = chosen.techName;
   if (!pick) {
     const was = pickAny
@@ -311,6 +392,13 @@ function moveSentence({ need, chosen, pick, pickAny }) {
     return {
       moveReason: 'pick_below_level',
       sentence: `Needs ${need}: ${to} (${chosen.skill.level}, ${chosen.today} today, ${chosen.open} open) instead of ${was}, who does not hold this skill at that level.`,
+    };
+  }
+  if (preferLowestLevel && chosen.skill.num < (pick.skill?.num || 0)) {
+    // QA 12-17: the lowest qualified level gets it — the reason is the level, not the load.
+    return {
+      moveReason: 'lowest_level',
+      sentence: `Needs ${need}: ${to} (${chosen.skill.level}, ${chosen.today} today, ${chosen.open} open) instead of ${pick.techName} (${pick.skill.level}, ${pick.today} today, ${pick.open} open) — the lowest qualified level gets it; ${pick.skill.level} is kept for harder requests.`,
     };
   }
   if (chosen.skill.num < (pick.skill?.num || 0)) {

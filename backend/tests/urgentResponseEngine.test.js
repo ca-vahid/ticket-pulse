@@ -183,7 +183,8 @@ jest.unstable_mockModule('../src/services/ticketThreadRepository.js', () => ({
 }));
 
 const { default: engine, threadEntryIsTouch } = await import('../src/services/urgentResponse/urgentResponseService.js');
-const { handoverInstant, normalizeSettings } = await import('../src/services/urgentResponse/rules.js');
+const rulesModule = await import('../src/services/urgentResponse/rules.js');
+const { handoverInstant, normalizeSettings } = rulesModule;
 
 const at = (dateStr, time) => handoverInstant(dateStr, time, TZ);
 const WED_10 = at('2026-10-14', '10:00');
@@ -1194,5 +1195,127 @@ describe('the sweep itself', () => {
     db.tickets = [ticketRow(1)];
     await engine.sweep({ now: WED_10 });
     for (const [args] of prismaMock.technician.findMany.mock.calls) expect(args.select.photoUrl).toBeUndefined();
+  });
+});
+
+describe('QA 12-17 (TP-16874 shape): enough shift left for the assign and raise layers', () => {
+  const { atWork } = rulesModule;
+  // Thursday 17 Dec 2026. BC has been on permanent UTC-7 since 1 Nov 2026.
+  const at1653 = new Date(at('2026-12-17', '16:53').getTime() + 30000); // 16:53:30, about 6½ minutes before 17:00
+  const at1530 = at('2026-12-17', '15:30');
+  const call = (extra = {}) => engine.guardAutoAssignment({ workspaceId: 1, ticket: { id: 1 }, techId: 33, assessedPriorityId: 4, runId: 800, now: at1653, ...extra });
+  const onCallMaria = () => onCallMock.current.mockResolvedValue({ configured: true, technician: { id: 22, name: 'Maria Lee' }, onLeaveNoCover: false });
+  beforeEach(() => {
+    // The Vancouver team works 09:00–17:00; the AI's pick (David) is in Toronto, off shift after 17:00 ET.
+    db.technicians = [tech(11, 'Andrew Fong'), tech(22, 'Maria Lee'), tech(33, 'David Zapata', { timezone: 'America/Toronto' }), tech(44, 'Susan Xu')];
+    db.tickets = [ticketRow(1, { assignedTechId: null, priority: 2 })];
+    use({ nobodyMode: 'on_call', onCallOrder: [22] });
+    onCallMaria();
+  });
+
+  test('permanent UTC-7: 16:53 in Vancouver on 17 Dec 2026 is 23:53 UTC, and the shift-left count uses it', () => {
+    expect(at('2026-12-17', '16:53').toISOString()).toBe('2026-12-17T23:53:00.000Z');
+    const state = atWork(tech(11, 'Andrew Fong'), at1653, { minShiftLeftMinutes: 30 });
+    expect(state).toMatchObject({ atWork: false, reason: 'shift_ending', shiftLeftMinutes: 6 });
+    expect(atWork(tech(11, 'Andrew Fong'), at1653)).toMatchObject({ atWork: true, reason: 'at_work' });
+  });
+
+  test('4:53 PM: nobody has 30 minutes left, so the on-call person gets it, and the log says why', async () => {
+    const result = await call();
+    expect(result).toMatchObject({ outcome: 'on_call', techId: 22, techName: 'Maria Lee', shadow: false });
+    expect(result.sentence).toBe('David starts at 09:00. Andrew, Maria and Susan had only 6 minutes of shift left; sent to the on-call person, Maria Lee, who was texted.');
+    expect(db.actions[0]).toMatchObject({ layer: 'assign', action: 'on_call_assigned', fromTechnicianId: 33, toTechnicianId: 22 });
+    expect(db.actions[0].details).toMatchObject({ minShiftLeftMinutes: 30, shortShift: [{ id: 11, minutes: 6 }, { id: 22, minutes: 6 }, { id: 44, minutes: 6 }] });
+    expect(textOnCall).toHaveBeenCalledTimes(1);
+  });
+
+  test('4:53 PM with "hold": left for review, and the sentence names the short shifts', async () => {
+    use({ nobodyContactTechnicianId: 44 });
+    const result = await call();
+    expect(result).toMatchObject({ outcome: 'hold', techId: null });
+    expect(result.sentence).toBe('David starts at 09:00. Andrew, Maria and Susan had only 6 minutes of shift left; nobody else is at work. Left for review instead of assigning it to David Zapata.');
+  });
+
+  test('3:30 PM: a Vancouver agent with 90 minutes left gets it', async () => {
+    const result = await call({ now: at1530 });
+    expect(result).toMatchObject({ outcome: 'redirect', techId: 11, techName: 'Andrew Fong' });
+    expect(result.sentence).toBe('Assigned to Andrew Fong instead of David Zapata by the Urgent rule: David starts at 09:00.');
+  });
+
+  test('the AI\'s own pick with 6 minutes left is redirected to somebody with time', async () => {
+    db.technicians = [tech(11, 'Andrew Fong'), tech(33, 'David Zapata', { workStartTime: '13:00', workEndTime: '21:00' })];
+    const result = await call({ techId: 11 });
+    expect(result).toMatchObject({ outcome: 'redirect', techId: 33 });
+    expect(result.sentence).toBe('Assigned to David Zapata instead of Andrew Fong by the Urgent rule: Andrew has only 6 minutes of shift left.');
+  });
+
+  test('0 turns it off: the TP-16874 Shadow answer (somebody with 6 minutes left) comes back', async () => {
+    use({ nobodyMode: 'on_call', onCallOrder: [22], assignMinShiftLeftMinutes: 0 });
+    expect((await call()).outcome).toBe('redirect');
+  });
+
+  test('graceMinutes is unchanged: starting within the grace still counts, with a full shift ahead', async () => {
+    db.technicians = [tech(11, 'Andrew Fong'), tech(33, 'David Zapata', { workStartTime: '13:00', workEndTime: '21:00' })];
+    expect((await call({ now: at('2026-12-17', '12:40') })).outcome).toBe('keep');
+    expect((await call({ now: at('2026-12-17', '12:20'), runId: 801 })).outcome).toBe('redirect');
+    expect(atWork(tech(33, 'David Zapata', { workStartTime: '13:00', workEndTime: '21:00' }), at('2026-12-17', '12:40'), { graceMinutes: 30, minShiftLeftMinutes: 30 }))
+      .toMatchObject({ atWork: true, reason: 'starts_soon' });
+    // A "shift" that ends 10 minutes after it starts is not long enough, even inside the grace.
+    expect(atWork(tech(33, 'David Zapata', { workStartTime: '13:00', workEndTime: '13:10' }), at('2026-12-17', '12:40'), { graceMinutes: 30, minShiftLeftMinutes: 60 }).atWork).toBe(false);
+  });
+
+  test('a part-day leave that starts soon ends the shift early', async () => {
+    db.leaves = [
+      { technicianId: 11, leaveDate: new Date('2026-12-17T00:00:00Z'), category: 'OFF', status: 'APPROVED', isFullDay: true },
+      { technicianId: 22, leaveDate: new Date('2026-12-17T00:00:00Z'), category: 'OFF', status: 'APPROVED', isFullDay: false, halfDayPart: 'PM', startMinute: 960, endMinute: 1020 },
+    ];
+    const now = at('2026-12-17', '15:40');
+    const result = await call({ now });
+    expect(result).toMatchObject({ outcome: 'redirect', techId: 44 });
+    const why = db.actions[0].details.considered.find((p) => p.id === 22).why;
+    expect(why).toBe('only 20 minutes of shift left');
+  });
+
+  test('a workspace without own hours ends with its business hours (in the person\'s own zone)', () => {
+    const noHours = tech(11, 'Andrew Fong', { workStartTime: null, workEndTime: null });
+    const fallback = () => '16:30';
+    // 16:20: at work (the default shift says 09:00–17:00) but the workspace day ends at 16:30.
+    expect(atWork(noHours, at('2026-12-17', '16:20'), { minShiftLeftMinutes: 30, shiftEndFallback: fallback })).toMatchObject({ atWork: false, shiftLeftMinutes: 10 });
+    expect(atWork(noHours, at('2026-12-17', '15:50'), { minShiftLeftMinutes: 30, shiftEndFallback: fallback })).toMatchObject({ atWork: true, shiftLeftMinutes: 40 });
+  });
+
+  test('Shadow records use the same rule', async () => {
+    use({ mode: 'observe', nobodyMode: 'on_call', onCallOrder: [22] });
+    const result = await call();
+    expect(result).toMatchObject({ outcome: 'on_call', techId: 22, shadow: true });
+    expect(result.sentence).toBe('Shadow: David starts at 09:00. Andrew, Maria and Susan had only 6 minutes of shift left; would have sent to the on-call person, Maria Lee, and texted them.');
+    expect(db.actions[0]).toMatchObject({ shadow: true, action: 'on_call_assigned' });
+    expect(textOnCall).not.toHaveBeenCalled();
+    expect(assignTicket).not.toHaveBeenCalled();
+  });
+
+  test('raise layer: an urgent ticket whose owner is away goes to the on-call person when every shift is ending', async () => {
+    db.tickets = [ticketRow(1, { assignedTechId: 33 })];
+    await engine.sweep({ now: at1653 });
+    const [row] = actionsOf('on_call_assigned');
+    expect(row).toMatchObject({ layer: 'raise', fromTechnicianId: 33, toTechnicianId: 22 });
+    expect(row.sentence).toBe('Andrew, Maria and Susan had only 6 minutes of shift left; sent to the on-call person, Maria Lee, who was texted.');
+    expect(actionsOf('moved')).toHaveLength(0);
+  });
+
+  test('raise layer at 3:30 PM: moved to a Vancouver agent as before', async () => {
+    db.tickets = [ticketRow(1, { assignedTechId: 33 })];
+    await engine.sweep({ now: at1530 });
+    expect(actionsOf('moved')[0]).toMatchObject({ layer: 'raise', toTechnicianId: 11 });
+  });
+
+  test('settings: default 30, 0 to 240, saved as its own field', () => {
+    const { DEFAULT_SETTINGS, validateSettings, rowToSettings } = rulesModule;
+    expect(DEFAULT_SETTINGS.assignMinShiftLeftMinutes).toBe(30);
+    expect(validateSettings(normalizeSettings({ assignMinShiftLeftMinutes: 241 }))).toContain('"Minutes of shift left" must be a whole number between 0 and 240');
+    expect(validateSettings(normalizeSettings({ assignMinShiftLeftMinutes: 2.5 }))).toHaveLength(1);
+    expect(validateSettings(normalizeSettings({ assignMinShiftLeftMinutes: 0 }))).toEqual([]);
+    // A row read before the column existed takes the default.
+    expect(rowToSettings({ mode: 'live' }).assignMinShiftLeftMinutes).toBe(30);
   });
 });

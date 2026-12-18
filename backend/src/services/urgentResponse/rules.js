@@ -35,6 +35,8 @@ const FALLBACK_TIMEZONE = 'America/Vancouver';
 const MINUTE_MS = 60 * 1000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
 const MAX_MINUTES = 480;
+/** The most "minutes of shift left" the assign/raise layers can ask for (QA 12-17). */
+export const MAX_SHIFT_LEFT_MINUTES = 240;
 const MAX_MOVES = 10;
 const MAX_PEOPLE = 50;
 /** How far ahead atWork() looks for "starts at …". */
@@ -169,6 +171,36 @@ function workingAt(tech, at, away, isBusinessDay, leaveTimezone) {
 }
 
 /**
+ * When does the working stretch that contains `at` end? The end of the shift
+ * (their own end time; with none, `shiftEndFallback(shiftDateStr, dayOfWeek)`
+ * — the workspace business hours of that day — else 17:00), or earlier when a
+ * part-day leave starts before then. `at` must be a working instant.
+ */
+function stretchEnd(tech, at, away, leaveTimezone, shiftEndFallback) {
+  const tz = safeZone(tech?.timezone);
+  const { dateStr, minutes } = localParts(at, tz);
+  const { start, end, overnight } = shiftOf(tech);
+  let endAt;
+  if (overnight) {
+    endAt = minutes >= start ? zonedMinutes(addDaysStr(dateStr, 1), end, tz) : zonedMinutes(dateStr, end, tz);
+  } else {
+    let endMinutes = end;
+    if (timeToMinutes(tech?.workEndTime) === null && typeof shiftEndFallback === 'function') {
+      const fallback = timeToMinutes(shiftEndFallback(dateStr, dayOfWeekOf(dateStr)));
+      if (fallback !== null && fallback > start) endMinutes = fallback;
+    }
+    endAt = zonedMinutes(dateStr, endMinutes, tz);
+  }
+  // A part-day leave that starts inside the stretch ends it there.
+  for (const l of away) {
+    if (l.isFullDay !== false) continue;
+    const from = zonedMinutes(l.dateStr, halfDayWindow(l).start, leaveTimezone || tz);
+    if (from.getTime() > at.getTime() && from.getTime() < endAt.getTime()) endAt = from;
+  }
+  return endAt;
+}
+
+/**
  * Is this technician at work at `at`?
  *
  * Shift = workStartTime–workEndTime (default 09:00–17:00) in the technician's
@@ -177,21 +209,37 @@ function workingAt(tech, at, away, isBusinessDay, leaveTimezone) {
  * and not a full day of leave. A part-day leave takes them away inside its
  * window only. `graceMinutes` counts "starts within N minutes" as at work.
  *
+ * `minShiftLeftMinutes` (QA 12-17, TP-16874): somebody whose shift ends in
+ * fewer minutes than this is NOT at work for the purpose (reason
+ * 'shift_ending', `shiftLeftMinutes` says how many were left). The end is their
+ * own end time, else `shiftEndFallback(dateStr, dayOfWeek)` → 'HH:mm' (the
+ * workspace business hours), else 17:00 — in their own zone — and a part-day
+ * leave that starts sooner ends it sooner. 0 = off.
+ *
  * `leaves`: rows of technician_leaves for this person (`leaveDate` or `date`,
  * category, leaveTypeName, isFullDay, startMinute, endMinute, halfDayPart). WFH,
  * IGNORED and site visits are not leave. Part-day windows are minutes in `leaveTimezone` (the
  * workspace zone they were recorded in; default the technician's own).
  *
- * @returns {{ atWork: boolean, reason: string, startsInMinutes: number|null, nextStartAt: Date|null, nextStartLocal: string|null }}
- *   reason: at_work | starts_soon | on_leave | half_day_leave | not_business_day | before_shift | after_shift.
+ * @returns {{ atWork: boolean, reason: string, startsInMinutes: number|null, nextStartAt: Date|null, nextStartLocal: string|null, shiftLeftMinutes?: number }}
+ *   reason: at_work | starts_soon | shift_ending | on_leave | half_day_leave | not_business_day | before_shift | after_shift.
  *   startsInMinutes / nextStartAt / nextStartLocal ('HH:mm' in their zone): when
  *   they are next at work (null when at work now, or nothing in the next 14 days).
  */
-export function atWork(tech, at, { leaves = [], isBusinessDay = defaultIsBusinessDay, graceMinutes = 0, leaveTimezone = null } = {}) {
+export function atWork(tech, at, {
+  leaves = [], isBusinessDay = defaultIsBusinessDay, graceMinutes = 0, leaveTimezone = null, minShiftLeftMinutes = 0, shiftEndFallback = null,
+} = {}) {
   const tz = safeZone(tech?.timezone);
   const away = awayLeaves(leaves);
   const now = workingAt(tech, at, away, isBusinessDay, leaveTimezone);
-  if (now.working) return { atWork: true, reason: 'at_work', startsInMinutes: null, nextStartAt: null, nextStartLocal: null };
+  const minLeft = Math.max(0, Number(minShiftLeftMinutes) || 0);
+  const leftFrom = (start) => Math.floor((stretchEnd(tech, start, away, leaveTimezone, shiftEndFallback).getTime() - at.getTime()) / MINUTE_MS);
+  if (now.working) {
+    const here = { atWork: true, reason: 'at_work', startsInMinutes: null, nextStartAt: null, nextStartLocal: null };
+    if (!minLeft) return here;
+    const shiftLeftMinutes = Math.max(0, leftFrom(at));
+    return shiftLeftMinutes >= minLeft ? { ...here, shiftLeftMinutes } : { ...here, atWork: false, reason: 'shift_ending', shiftLeftMinutes };
+  }
 
   // The next moment they are at work: a shift start, or the end of a part-day leave.
   const { start } = shiftOf(tech);
@@ -214,13 +262,20 @@ export function atWork(tech, at, { leaves = [], isBusinessDay = defaultIsBusines
     nextStartLocal: next ? formatInTimeZone(next, tz, 'HH:mm') : null,
   };
   const grace = Math.max(0, Number(graceMinutes) || 0);
-  if (grace > 0 && startsInMinutes !== null && startsInMinutes <= grace) return { ...out, atWork: true, reason: 'starts_soon' };
+  if (grace > 0 && startsInMinutes !== null && startsInMinutes <= grace) {
+    // Starting soon counts as at work — as long as the shift they start is long enough.
+    if (minLeft && leftFrom(next) < minLeft) return out;
+    return { ...out, atWork: true, reason: 'starts_soon' };
+  }
   return out;
 }
+
+const minutesWord = (n) => `${n} minute${Number(n) === 1 ? '' : 's'}`;
 
 /** "David starts at 09:00" / "David is on leave" — the half-sentence about why the owner is away. */
 export function awayPhrase(name, state) {
   const who = firstName(name);
+  if (state?.reason === 'shift_ending') return `${who} has only ${minutesWord(state.shiftLeftMinutes ?? 0)} of shift left`;
   if (!state || state.atWork) return `${who} is at work`;
   if (state.reason === 'on_leave') return `${who} is on leave`;
   if (state.reason === 'half_day_leave') return state.nextStartLocal ? `${who} is on leave until ${state.nextStartLocal}` : `${who} is on leave`;
@@ -262,6 +317,7 @@ export function rankResponders(candidates) {
   const sorted = [...(Array.isArray(candidates) ? candidates : [])].sort(compareResponders);
   const working = sorted.filter((c) => c.atWork);
   return sorted.map((c, i) => {
+    if (!c.atWork && c.awayReason === 'shift_ending') return { ...c, rank: i + 1, why: `only ${minutesText(c.shiftLeftMinutes ?? 0)} of shift left` };
     if (!c.atWork) return { ...c, rank: i + 1, why: `not at work${c.awayReason ? ` (${c.awayReason})` : ''}` };
     const parts = ['at work'];
     if (c.skill === 'exact') parts.push('has the skill');
@@ -525,6 +581,25 @@ function listWords(items) {
 }
 
 /**
+ * The people passed over only because their shift was about to end (QA 12-17):
+ * "Mehdi had only 6 minutes of shift left", "Mehdi and Soheil had only 6
+ * minutes of shift left", "Mehdi, Soheil, Dana and 2 others had at most 12
+ * minutes of shift left". '' when there is nobody.
+ * @param {Array<{ name: string, minutes: number }>} people  best first
+ */
+export function shortShiftPhrase(people) {
+  const list = (Array.isArray(people) ? people : []).filter((p) => p && String(p.name || '').trim());
+  if (!list.length) return '';
+  const shown = list.slice(0, 3).map((p) => firstName(p.name));
+  const more = list.length - shown.length;
+  const who = listWords(more > 0 ? [...shown, `${more} other${more === 1 ? '' : 's'}`] : shown);
+  const minutes = list.map((p) => Math.max(0, Number(p.minutes) || 0));
+  const most = Math.max(...minutes);
+  const same = minutes.every((m) => m === most);
+  return `${who} had ${same ? 'only' : 'at most'} ${minutesText(most)} of shift left`;
+}
+
+/**
  * The one plain-English sentence for the ticket activity, the log row and the
  * notices. `ctx` (every field optional):
  *   shadow        true → "Shadow: would have …"
@@ -582,7 +657,15 @@ export function sentenceFor(action, ctx = {}) {
       : join(stays, 'The people at work were told');
   }
   case 'held': {
+    // QA 12-17: somebody was at work but too close to the end of their shift.
+    const short = shortShiftPhrase(ctx.shortShift);
+    const nobody = short ? `${short}; nobody else is at work` : 'Nobody is at work';
     if (ctx.layer === 'assign') {
+      if (short) {
+        return shadow
+          ? join(`Shadow: would have left it for review instead of assigning it to ${from}`, ctx.reason, nobody)
+          : join(ctx.reason, nobody, `Left for review instead of assigning it to ${from}`);
+      }
       return shadow
         ? join(`Shadow: would have left it for review instead of assigning it to ${from}`, 'Nobody is at work')
         : join('Nobody is at work', `Left for review instead of assigning it to ${from}`);
@@ -592,10 +675,16 @@ export function sentenceFor(action, ctx = {}) {
     const contacts = (Array.isArray(ctx.contact) ? ctx.contact : [ctx.contact]).filter(Boolean);
     const contact = listWords(contacts);
     const untold = !contacts.length && ctx.nobodyTold === true;
-    if (shadow) return join(`Shadow: would have left it with ${from}${contact ? ` and told ${contact}` : ''}`, 'Nobody is at work', untold ? 'Nobody would have been told: no contact is set' : '');
-    return join('Nobody is at work', `Left with ${from}${contact ? `; ${contact} ${contacts.length > 1 ? 'were' : 'was'} told` : ''}`, untold ? 'Nobody was told: no contact is set' : '');
+    if (shadow) return join(`Shadow: would have left it with ${from}${contact ? ` and told ${contact}` : ''}`, nobody, untold ? 'Nobody would have been told: no contact is set' : '');
+    return join(nobody, `Left with ${from}${contact ? `; ${contact} ${contacts.length > 1 ? 'were' : 'was'} told` : ''}`, untold ? 'Nobody was told: no contact is set' : '');
   }
   case 'on_call_assigned':
+    // QA 12-17 (TP-16874): "… Mehdi had only 6 minutes of shift left; sent to the on-call person, Priya."
+    if (shortShiftPhrase(ctx.shortShift)) {
+      const short = shortShiftPhrase(ctx.shortShift);
+      if (shadow) return join(ctx.reason ? `Shadow: ${ctx.reason}` : '', `${ctx.reason ? '' : 'Shadow: '}${short}; would have sent to the on-call person, ${to}, and texted them`);
+      return join(ctx.reason, `${short}; sent to the on-call person, ${to}, ${ctx.texted === false ? 'who has no verified phone to text' : 'who was texted'}`);
+    }
     if (shadow) return join(`Shadow: would have assigned to the on-call person, ${to}, and texted them`, 'Nobody is at work');
     return join('Nobody is at work', `Assigned to the on-call person, ${to}, ${ctx.texted === false ? 'who has no verified phone to text' : 'who was texted'}`);
   case 'coordinator': {
@@ -663,6 +752,12 @@ export const DEFAULT_SETTINGS = Object.freeze({
   assignEnabled: true,
   assignPriorities: Object.freeze([4, 3]),
   assignGraceMinutes: 30,
+  /**
+   * QA 12-17 (TP-16874): the assign and raise layers only pick somebody whose
+   * shift has at least this many minutes left (0 = off). An urgent ticket given
+   * to someone 6 minutes before they go home waits all night.
+   */
+  assignMinShiftLeftMinutes: 30,
   raiseEnabled: true,
   raisePriorities: Object.freeze([4]),
   raiseManualAction: 'notify',
@@ -712,6 +807,7 @@ export function normalizeSettings(input = {}) {
     assignEnabled: pick('assignEnabled', toBool),
     assignPriorities: pick('assignPriorities', priorityList),
     assignGraceMinutes: pick('assignGraceMinutes', toNumber),
+    assignMinShiftLeftMinutes: pick('assignMinShiftLeftMinutes', toNumber),
     raiseEnabled: pick('raiseEnabled', toBool),
     raisePriorities: pick('raisePriorities', priorityList),
     raiseManualAction: pick('raiseManualAction', text),
@@ -752,6 +848,9 @@ export function validateSettings(s) {
   layer('When it becomes urgent', s.raiseEnabled, s.raisePriorities);
   layer('If nobody touches it', s.clockEnabled, s.clockPriorities);
   if (!whole(s.assignGraceMinutes, 0, MAX_MINUTES)) errors.push(`Grace must be a whole number of minutes between 0 and ${MAX_MINUTES}`);
+  if (!whole(s.assignMinShiftLeftMinutes, 0, MAX_SHIFT_LEFT_MINUTES)) {
+    errors.push(`"Minutes of shift left" must be a whole number between 0 and ${MAX_SHIFT_LEFT_MINUTES}`);
+  }
   if (!RAISE_MANUAL_ACTIONS.includes(s.raiseManualAction)) errors.push('Hand-assigned tickets: choose "tell only" or "move"');
   const notifyOk = whole(s.clockNotifyMinutes, 1, MAX_MINUTES);
   const moveOk = whole(s.clockMoveMinutes, 1, MAX_MINUTES);
