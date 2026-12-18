@@ -145,6 +145,9 @@ export function terminalMirrorError(message) {
   return err;
 }
 
+/** The start of the note a create job leaves when FreshService refuses the requester address. */
+export const REQUESTER_REFUSED_PREFIX = 'No FreshService copy: FreshService refused the requester address';
+
 /**
  * The ticket's "Also for" list as the FS `cc_emails` payload value (Phase
  * MR5): lowercased, deduped, the requester excluded (FS rejects a requester
@@ -1037,9 +1040,7 @@ class MirrorService {
         // of the requester address can never succeed on a retry: no copy, one
         // clear note on the ticket, and the ticket itself carries on here.
         if (isRequesterEmailRejection(err)) {
-          const skipped = new Error(`No FreshService copy: FreshService refused the requester address ${basePayload.email} (${err.message}). The ticket carries on in Ticket Pulse.`);
-          skipped.terminal = true;
-          throw skipped;
+          throw terminalMirrorError(`${REQUESTER_REFUSED_PREFIX} ${basePayload.email} (${err.message}). The ticket carries on in Ticket Pulse.`);
         }
         const badSource = isSourceRejection(err) && basePayload.source !== FS_SOURCE.PORTAL;
         const badAddress = basePayload.email_config_id !== undefined && isEmailConfigRejection(err);
@@ -1115,11 +1116,27 @@ class MirrorService {
     logger.info(`Mirrored ${ref} → FreshService #${fsTicket.id}`);
   }
 
+  /**
+   * A job that needs the FreshService copy, on a ticket that has none yet.
+   * Normally the create job is still to run: fail softly and retry later. But
+   * when FreshService refused the requester address, no copy will ever exist:
+   * stop at once with the create job's own note, so the ticket keeps its clear
+   * "No FreshService copy" explanation instead of "Awaiting …" (watch, 18 Dec 2026).
+   */
+  async _noCopyYet(ticket) {
+    const refused = await Promise.resolve().then(() => prisma.mirrorJob.findFirst({
+      where: { ticketId: ticket.id, kind: 'create_ticket', status: 'dead', lastError: { startsWith: REQUESTER_REFUSED_PREFIX } },
+      select: { lastError: true },
+    })).catch(() => null);
+    if (refused?.lastError) return terminalMirrorError(refused.lastError);
+    return new Error('Awaiting FreshService copy (create_ticket has not completed)');
+  }
+
   async _mirrorFields(job, client) {
     const ticket = await this._loadTicket(job.ticketId);
     if (!ticket.freshserviceTicketId) {
       // The create job either hasn't run or failed — keep ordering, retry later.
-      throw new Error('Awaiting FreshService copy (create_ticket has not completed)');
+      throw await this._noCopyYet(ticket);
     }
 
     const customFields = await this._skillCustomFields(client, ticket);
@@ -1305,7 +1322,7 @@ class MirrorService {
   async _mirrorThreadEntry(job, client) {
     const ticket = await this._loadTicket(job.ticketId);
     if (!ticket.freshserviceTicketId) {
-      throw new Error('Awaiting FreshService copy (create_ticket has not completed)');
+      throw await this._noCopyYet(ticket);
     }
     const entry = await prisma.ticketThreadEntry.findUnique({ where: { id: job.threadEntryId } });
     if (!entry) return; // deleted — nothing to mirror
@@ -1370,7 +1387,7 @@ class MirrorService {
     const FS_ATTACHMENT_CAP_BYTES = 15 * 1024 * 1024; // FreshService per-request cap
     const ticket = await this._loadTicket(job.ticketId);
     if (!ticket.freshserviceTicketId) {
-      throw new Error('Awaiting FreshService copy (create_ticket has not completed)');
+      throw await this._noCopyYet(ticket);
     }
     if (Array.isArray(job.payload?.attachmentIds)) {
       await this._mirrorMailFiles(job, client, ticket, FS_ATTACHMENT_CAP_BYTES);
