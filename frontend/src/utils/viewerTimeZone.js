@@ -53,7 +53,8 @@ export function zoneOffsetLabel(zone, at = new Date()) {
     const part = new Intl.DateTimeFormat('en-US', { timeZone: zone, timeZoneName: 'longOffset' })
       .formatToParts(at).find((p) => p.type === 'timeZoneName')?.value || '';
     const m = part.match(/([+-])(\d{1,2})(?::(\d{2}))?/);
-    if (!m) return 'UTC';
+    // Some ICU builds say "GMT", others "GMT+00:00": a zero offset always reads "UTC".
+    if (!m || (Number(m[2]) === 0 && (!m[3] || m[3] === '00'))) return 'UTC';
     const minutes = m[3] && m[3] !== '00' ? `:${m[3]}` : '';
     return `UTC${m[1] === '-' ? '−' : '+'}${Number(m[2])}${minutes}`;
   } catch {
