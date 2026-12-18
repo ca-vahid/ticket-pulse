@@ -38,6 +38,18 @@ import {
   ticketCustomers, ticketsInConversation, ticketsOfFiledParents,
 } from './mailConversationService.js';
 import { isDistinctiveSubject, normalizeThreadSubject } from '../utils/threadSubject.js';
+
+/**
+ * Same-sender rule (rung 4) guard, 18 Dec 2026: the mail looks like a reply (reply headers, a
+ * RE:/FW: subject, a ticket mention near the top), or its subject is the ticket's own. Exported
+ * for tests.
+ */
+export function looksLikeSameConversation(email, ticket) {
+  const reply = agentIntake.looksLikeReply(email);
+  if (reply.isReply) return true;
+  const mine = normalizeThreadSubject(email?.subject || '');
+  return Boolean(mine) && mine === normalizeThreadSubject(ticket?.subject || '');
+}
 import { displaySizeOf, vmlShapeSizes } from './inlinePictureSize.js';
 
 /**
@@ -2179,6 +2191,14 @@ class MailboxIngestService {
       },
       orderBy: { updatedAt: 'desc' },
     });
+    // 18 Dec 2026 (Vahid, TP-16857): a system sender (coreshack@) filed every new HASP and every
+    // overdue reminder onto whichever of its tickets was open. Mail with no reference counts as a
+    // reply here only when it looks like one (RE:/FW:, reply headers, a ticket mention in its head)
+    // or carries this ticket's own subject; a new subject from the same sender is a new request.
+    if (recent && !looksLikeSameConversation(email, recent)) {
+      logger.info(`Mailbox ingest: "${email.subject}" from ${sender} has an open ticket ${ticketDisplayRef(recent)} but a new subject and no reply signs — not filed there`);
+      return null;
+    }
     if (recent) return { ticket: recent, via: 'sender_recency' };
 
     // 5. FreshService-born, last resort (23 Sep 2026): the sender is the

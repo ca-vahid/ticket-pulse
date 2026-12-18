@@ -43,8 +43,13 @@ export async function runMailboxSafetyNet({ now = new Date(), ingest = null } = 
   const svc = ingest || (await import('./mailboxIngestService.js')).default;
   for (const connection of connections) {
     const row = { mailbox: connection.address, workspaceId: connection.workspaceId };
+    // 18 Dec 2026 (TP-16857): never mail from before the mailbox was connected. A new
+    // mailbox's older mail is not "missed" (safety@ pulled in five old Coreshack mails).
+    const connectedAt = connection.createdAt ? new Date(connection.createdAt) : null;
+    const from = connectedAt && connectedAt > since ? connectedAt : since;
+    if (from >= until) { row.skipped = 'connected_recently'; summary.push(row); continue; }
     try {
-      const inbox = await svc.recheckInbox(connection, { since, until, dryRun: false });
+      const inbox = await svc.recheckInbox(connection, { since: from, until, dryRun: false });
       row.inbox = inbox.counts;
       row.truncated = inbox.truncated || false;
       row.filed = (inbox.results || [])
@@ -54,7 +59,7 @@ export async function runMailboxSafetyNet({ now = new Date(), ingest = null } = 
       row.inboxError = err.message;
     }
     try {
-      const junk = await svc.recheckInbox(connection, { since, until, folder: 'junkemail', dryRun: false });
+      const junk = await svc.recheckInbox(connection, { since: from, until, folder: 'junkemail', dryRun: false });
       row.junk = junk.counts;
     } catch (err) {
       row.junkError = err.message;

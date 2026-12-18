@@ -40,6 +40,24 @@ describe('mailbox safety net', () => {
     expect(out.summary[1]).toMatchObject({ mailbox: 'artickets@example.com', inboxError: 'Graph timeout', junk: { held: 1 } });
   });
 
+  test('never reads mail from before the mailbox was connected (TP-16857)', async () => {
+    const now = new Date('2026-12-18T09:40:00Z');
+    const connectedAt = new Date('2026-12-17T21:29:00Z');
+    prismaMock.mailboxConnection.findMany.mockResolvedValue([{ id: 8, workspaceId: 3, address: 'safety@example.com', isEnabled: true, mode: 'ingest', createdAt: connectedAt }]);
+    const recheckInbox = jest.fn(async () => ({ counts: {}, results: [] }));
+    await runMailboxSafetyNet({ now, ingest: { recheckInbox } });
+    for (const [, opts] of recheckInbox.mock.calls) expect(opts.since.getTime()).toBe(connectedAt.getTime());
+  });
+
+  test('a mailbox connected within the last few minutes is left to the live lanes', async () => {
+    const now = new Date('2026-12-18T09:40:00Z');
+    prismaMock.mailboxConnection.findMany.mockResolvedValue([{ id: 9, workspaceId: 3, address: 'new@example.com', isEnabled: true, mode: 'ingest', createdAt: new Date('2026-12-18T09:35:00Z') }]);
+    const recheckInbox = jest.fn();
+    const out = await runMailboxSafetyNet({ now, ingest: { recheckInbox } });
+    expect(recheckInbox).not.toHaveBeenCalled();
+    expect(out.summary[0]).toMatchObject({ skipped: 'connected_recently' });
+  });
+
   test('only enabled ingest mailboxes are read', async () => {
     prismaMock.mailboxConnection.findMany.mockResolvedValue([]);
     await runMailboxSafetyNet({ ingest: { recheckInbox: jest.fn() } });
