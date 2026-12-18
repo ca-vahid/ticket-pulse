@@ -114,4 +114,14 @@ describe('AppHeader account menu — theme control', () => {
     fireEvent.click(within(menu).getByRole('menuitem', { name: /my skills/i }));
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
   });
+
+  test('Escape from inside the menu closes it and returns focus to the avatar button', () => {
+    setup();
+    const menu = openMenu();
+    const dark = within(menu).getByRole('menuitemradio', { name: 'Dark' });
+    dark.focus();
+    fireEvent.keyDown(dark, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(screen.getByTitle('Pat')).toHaveFocus();
+  });
 });

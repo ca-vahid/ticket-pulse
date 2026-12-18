@@ -226,6 +226,8 @@ export default function AppHeader({
     }
   };
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  // Escape from inside the avatar menu hands focus back to the avatar button.
+  const userMenuButtonRef = useRef(null);
   const [viewAsOpen, setViewAsOpen] = useState(false);
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const [statusOpen, setStatusOpen] = useState(false);
@@ -280,7 +282,11 @@ export default function AppHeader({
       if (!event.target.closest('[data-tp-header-popup]')) closeAll();
     };
     const handleKeyDown = (event) => {
-      if (event.key === 'Escape') closeAll();
+      if (event.key !== 'Escape') return;
+      const userMenuRoot = userMenuButtonRef.current?.closest('[data-tp-header-popup]');
+      const focusInUserMenu = Boolean(userMenuRoot && userMenuRoot.contains(document.activeElement));
+      closeAll();
+      if (focusInUserMenu) userMenuButtonRef.current?.focus();
     };
 
     document.addEventListener('pointerdown', handlePointerDown);
@@ -703,6 +709,7 @@ export default function AppHeader({
     return (
       <div className="relative flex-shrink-0" data-tp-header-popup>
         <button
+          ref={userMenuButtonRef}
           type="button"
           onClick={() => { setUserMenuOpen((open) => !open); setWorkspaceMenuOpen(false); setStatusOpen(false); }}
           aria-haspopup="menu"
