@@ -1846,13 +1846,15 @@ class AssignmentPipelineService {
       // above. Shadow mode and a dry-run pipeline only write the log row.
       let assignTechId = topRec?.techId ?? null;
       let urgentGuard = null;
+      // Also used by the final-pick check after Level match / Time-zone fit / Spread (QA 12-17 review).
+      const urgentAssessedLabel = String(recommendation?.assessedPriority || '').trim().toLowerCase();
+      const urgentAssessedPriorityId = priorityAssessmentEnabled
+        ? ({ low: 1, medium: 2, high: 3, urgent: 4 }[urgentAssessedLabel] ?? (Number(recommendation?.assessedPriorityId) || null))
+        : null;
       if (decision === 'auto_assigned' && topRec?.techId) {
         try {
           const { default: urgentResponseService } = await import('./urgentResponse/urgentResponseService.js');
-          const assessedLabel = String(recommendation?.assessedPriority || '').trim().toLowerCase();
-          const assessedPriorityId = priorityAssessmentEnabled
-            ? ({ low: 1, medium: 2, high: 3, urgent: 4 }[assessedLabel] ?? (Number(recommendation?.assessedPriorityId) || null))
-            : null;
+          const assessedPriorityId = urgentAssessedPriorityId;
           urgentGuard = await urgentResponseService.guardAutoAssignment({
             workspaceId,
             // The run has not saved its category yet: the guard matches skills against the AI's.
@@ -2101,6 +2103,8 @@ class AssignmentPipelineService {
       // only. Never after the urgent, escalation or share rule chose.
       let levelMatch = null;
       const levelPickId = assignTechId || topRec?.techId || null;
+      // Who had the ticket before Level match, Time-zone fit and Spread (the final-pick check below).
+      const assigneeBeforeLoadRules = assignTechId;
       if (recommendation && !isNoise && !groupObserved && !urgentGuardHeld && levelPickId
         && ['auto_assigned', 'pending_review'].includes(decision)) {
         try {
@@ -2191,15 +2195,69 @@ class AssignmentPipelineService {
           logger.warn('Pipeline: assignment spread failed - assignment unchanged', { runId, ticketId, error: spreadError.message });
         }
       }
+
+      // QA 12-17 review: the urgent rule's test applies to the FINAL pick. When
+      // Level match, Time-zone fit or Spread moved an Urgent / High ticket to
+      // someone the urgent rule would not accept (not at work, or their shift
+      // ends too soon), Live puts it back with the person it had before them;
+      // Shadow (or a dry run) only records that it would have.
+      let urgentRecheck = null;
+      if (decision === 'auto_assigned' && assignTechId && assigneeBeforeLoadRules && assignTechId !== assigneeBeforeLoadRules) {
+        try {
+          const { default: urgentResponseService } = await import('./urgentResponse/urgentResponseService.js');
+          const check = await urgentResponseService.isAvailableForAssign({
+            workspaceId,
+            ticket: { id: ticketId, internalCategoryId: Number(recommendation?.internalCategoryId) || null, internalSubcategoryId: Number(recommendation?.internalSubcategoryId) || null },
+            techId: assignTechId,
+            assessedPriorityId: urgentAssessedPriorityId,
+            now: new Date(),
+            dryRun: assignmentConfig?.dryRunMode ?? true,
+          });
+          if (check?.inScope && check.available === false) {
+            const movedBy = spreadGuard?.moved ? 'Spread' : timezoneFit?.applied ? 'Time-zone fit' : 'Level match';
+            const keptName = assigneeBeforeLoadRules === topRec?.techId ? (topRec?.techName || null)
+              : assigneeBeforeLoadRules === urgentGuard?.techId ? (urgentGuard?.techName || null) : null;
+            const keptWho = keptName || `technician #${assigneeBeforeLoadRules}`;
+            const sentence = check.shadow
+              ? `Shadow: the urgent rule would have kept it with ${keptWho} instead of ${check.techName} (chosen by ${movedBy}): ${check.phrase}.`
+              : `Kept with ${keptWho} by the urgent rule instead of ${check.techName} (chosen by ${movedBy}): ${check.phrase}.`;
+            urgentRecheck = {
+              shadow: check.shadow === true, reverted: check.shadow !== true, movedBy, reason: check.reason || null,
+              from: { techId: assignTechId, techName: check.techName || null }, to: { techId: assigneeBeforeLoadRules, techName: keptName }, sentence,
+            };
+            recommendation.urgentRecheck = urgentRecheck;
+            if (urgentRecheck.reverted) {
+              assignTechId = assigneeBeforeLoadRules;
+              stepCounter++;
+              await assignmentRepository.createPipelineStep({
+                pipelineRunId: runId, stepNumber: stepCounter, stepName: 'urgent_response_recheck', status: 'completed', durationMs: 0,
+                output: { kind: 'urgent_response_recheck', ...urgentRecheck },
+              }).catch((stepError) => {
+                logger.warn('Pipeline: failed to record urgent_response_recheck step', { runId, error: stepError.message });
+              });
+              emit({ type: 'urgent_response_recheck', message: sentence });
+              logger.info('Pipeline: the urgent rule put the ticket back after a later rule moved it', {
+                runId, ticketId, workspaceId, movedBy, fromTechId: urgentRecheck.from.techId, toTechId: assigneeBeforeLoadRules,
+              });
+            }
+          }
+        } catch (recheckError) {
+          urgentRecheck = null;
+          logger.warn('Pipeline: urgent final-pick check failed - assignment unchanged', { runId, ticketId, error: recheckError.message });
+        }
+      }
+      const recheckReverted = urgentRecheck?.reverted === true;
       const assignmentDecisionNote = [
         escalationGuard && ['swapped', 'kept', 'best_available'].includes(escalationGuard.outcome) ? escalationGuard.sentence : null,
         urgentGuardRedirected ? urgentGuard.sentence : null,
         shareRuleAssigned ? shareRule.sentence : null,
         followUpAssigned ? followUp.sentence : null,
         crossTrainingAssigned ? crossTraining.sentence : null,
-        levelMatch?.applied ? levelMatch.sentence : null,
-        timezoneFit?.applied ? timezoneFit.sentence : null,
-        spreadGuard?.sentence || null,
+        // A move the urgent rule put back is not described as made.
+        levelMatch?.applied && !recheckReverted ? levelMatch.sentence : null,
+        timezoneFit?.applied && !recheckReverted ? timezoneFit.sentence : null,
+        recheckReverted ? null : (spreadGuard?.sentence || null),
+        recheckReverted ? urgentRecheck.sentence : null,
       ].filter(Boolean).join(' ');
 
       const finalStatus = recommendation ? 'completed' : 'failed_schema_validation';

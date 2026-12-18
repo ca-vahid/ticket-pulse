@@ -192,7 +192,10 @@ class LevelMatchService {
       // A level asked only for cross-training's sake is not Level match's (QA 12-15 #2).
       const requiredLevel = recommendation?.requiredLevelSource === 'cross_training' ? null : normalizeLevel(recommendation?.requiredLevel);
       const candidates = requiredLevel ? await this.loadCandidates({ workspaceId: ws, ticketId, recommendation, now }) : [];
-      const result = decide({ requiredLevel, aiPickId: pickId, candidates });
+      // QA 12-17: the lowest qualified level can win, and the score window is a setting.
+      const result = decide({
+        requiredLevel, aiPickId: pickId, candidates, preferLowestLevel: settings.preferLowestLevel === true, scoreMargin: settings.scoreWindow,
+      });
       const live = settings.mode === 'live' && !dryRun;
       const applied = live && !locked && decision === 'auto_assigned' && result.outcome === OUTCOMES.MOVED;
 
@@ -211,6 +214,10 @@ class LevelMatchService {
         moveReason: result.moveReason || null,
         skipped: result.skipped || [],
         skipReason: result.skipReason || null,
+        // QA 12-17: the rule's settings on this run, and who the AI listed but the rule did not consider (and why).
+        preferLowestLevel: settings.preferLowestLevel === true,
+        scoreWindow: settings.scoreWindow,
+        excluded: (result.excluded || []).slice(0, 10),
         at: now.toISOString(),
       };
       const wouldMove = result.outcome === OUTCOMES.MOVED;

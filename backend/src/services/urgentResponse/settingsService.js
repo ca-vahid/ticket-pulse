@@ -30,6 +30,18 @@ export const soft = (fn, fallback = null) => Promise.resolve().then(fn).catch((e
 
 const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
+/**
+ * The columns of urgent_response_settings before QA 12-17 (no
+ * assign_min_shift_left_minutes). Used only when the full read says a column
+ * is missing; rowToSettings fills what is not here with its default.
+ */
+const LEGACY_ROW_SELECT = Object.freeze(Object.fromEntries([
+  'workspaceId', 'mode', 'assignEnabled', 'assignPriorities', 'assignGraceMinutes', 'raiseEnabled', 'raisePriorities', 'raiseManualAction',
+  'clockEnabled', 'clockPriorities', 'clockNotifyMinutes', 'clockMoveMinutes', 'notifyAudience', 'notifyTechnicianIds', 'notifyChannels',
+  'nobodyMode', 'nobodyContactTechnicianId', 'coordinatorTechnicianId', 'maxMoves', 'onCallOrder', 'onCallHandoverDay', 'onCallHandoverTime',
+  'onCallAnchorDate', 'baselinedAt', 'updatedBy', 'createdAt', 'updatedAt',
+].map((k) => [k, true])));
+
 class UrgentResponseSettingsService {
   /** The workspace's own time zone (the on-call week and the notices are told in it). */
   async timezone(workspaceId) {
@@ -46,9 +58,47 @@ class UrgentResponseSettingsService {
    * they already had. It is not in force until they save. Callers that act on
    * the order (the on-call service, the engine) pass `{ suggest: false }`.
    */
+  /**
+   * The stored row, telling "no row" from "could not read" (QA 12-17 review).
+   * A column the database does not have yet (P2022: code deployed before its
+   * migration) is read again with only the columns that existed before it, and
+   * the missing setting takes its default. Anything else that fails = unreadable.
+   * @returns {Promise<{ row: object|null, unreadable: boolean }>}
+   */
+  async _readRow(ws) {
+    try {
+      return { row: await prisma.urgentResponseSettings.findUnique({ where: { workspaceId: ws } }), unreadable: false };
+    } catch (err) {
+      const missingColumn = err?.code === 'P2022' || /column .* does not exist/i.test(String(err?.message || ''));
+      if (missingColumn) {
+        try {
+          const row = await prisma.urgentResponseSettings.findUnique({ where: { workspaceId: ws }, select: LEGACY_ROW_SELECT });
+          logger.warn(`Urgent response settings ws ${ws}: read without the newer columns (${err.message}); they take their defaults`);
+          return { row, unreadable: false };
+        } catch (retryErr) {
+          logger.warn(`Urgent response settings ws ${ws} could not be read: ${retryErr.message}`);
+          return { row: null, unreadable: true };
+        }
+      }
+      // A missing table (the hand-applied migration not there yet) is "nothing saved"; it has no mode to run on.
+      if (err?.code === 'P2021' || /relation .* does not exist/i.test(String(err?.message || ''))) {
+        logger.debug?.(`Urgent response settings table missing: ${err.message}`);
+        return { row: null, unreadable: false };
+      }
+      logger.warn(`Urgent response settings ws ${ws} could not be read: ${err.message}`);
+      return { row: null, unreadable: true };
+    }
+  }
+
   async getSettings(workspaceId, { suggest = true } = {}) {
     const ws = Number(workspaceId);
-    const row = await soft(() => prisma.urgentResponseSettings.findUnique({ where: { workspaceId: ws } }));
+    const { row, unreadable } = await this._readRow(ws);
+    if (unreadable) {
+      // Never "Live with the defaults": the callers that act (sweep, guard) stop on `unreadable`.
+      return {
+        workspaceId: ws, ...rowToSettings(null), mode: 'off', unreadable: true, onCallOrderSuggested: false, persisted: false, baselinedAt: null, updatedBy: null, updatedAt: null,
+      };
+    }
     const settings = rowToSettings(row);
     let onCallOrderSuggested = false;
     if (suggest && !settings.onCallOrder.length) {
@@ -195,6 +245,8 @@ class UrgentResponseSettingsService {
     const body = input && typeof input === 'object' ? input : {};
     // The saved values only: a suggested order is not in force until it is sent back.
     const current = await this.getSettings(ws, { suggest: false });
+    // Saving over settings that could not be read would replace them with the defaults.
+    if (current.unreadable) throw new Error('The urgent response settings could not be read just now, so nothing was saved. Try again in a moment.');
     const patch = {};
     for (const field of SETTINGS_FIELDS) if (body[field] !== undefined) patch[field] = body[field];
     const before = normalizeSettings(current);

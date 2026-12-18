@@ -98,6 +98,43 @@ describe('LevelMatchTab', () => {
     mount();
     expect(await screen.findByText('Only an admin can change this.')).toBeInTheDocument();
     expect(within(levelSwitch()).getByRole('button', { name: 'Live' })).toBeDisabled();
+    const box = screen.getByTestId('level-match-picking');
+    expect(within(box).getByRole('checkbox', { name: /Prefer the lowest qualified level/ })).toBeDisabled();
+    expect(within(box).queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+  });
+
+  test('QA 12-17: an admin turns on "lowest qualified level" and widens the score window', async () => {
+    saveSpy.mockResolvedValue({ data: { settings: { ...DATA.settings, preferLowestLevel: true, scoreWindow: 0.25 } } });
+    mount();
+    const box = await screen.findByTestId('level-match-picking');
+    const lowest = within(box).getByRole('checkbox', { name: /Prefer the lowest qualified level/ });
+    const win = within(box).getByRole('spinbutton', { name: 'Score window' });
+    expect(lowest).not.toBeChecked();
+    expect(win).toHaveValue(0.15);
+    expect(box).toHaveTextContent(/Only people scored within\s*of the AI’s top score\./);
+    expect(within(box).getByTestId('level-match-lowest-help')).toHaveTextContent('or when the lower-level people are much busier than the AI’s pick (5 or more extra open tickets, or 3 or more extra tickets today)');
+    const save = within(box).getByRole('button', { name: 'Save' });
+    expect(save).toBeDisabled();
+    fireEvent.change(win, { target: { value: '0.6' } });
+    expect(within(box).getByRole('alert')).toHaveTextContent('The score window needs a number from 0.05 to 0.5.');
+    expect(save).toBeDisabled();
+    fireEvent.change(win, { target: { value: '0.25' } });
+    fireEvent.click(lowest);
+    fireEvent.click(save);
+    await waitFor(() => expect(saveSpy).toHaveBeenCalledWith({ preferLowestLevel: true, scoreWindow: 0.25 }));
+    expect(await within(box).findByText('Saved.')).toBeInTheDocument();
+  });
+
+  test('QA 12-17: a run says who the AI listed but the rule did not consider, and why', async () => {
+    getSpy.mockResolvedValue({
+      data: {
+        ...DATA,
+        runs: [{ ...RUNS[0], excluded: [{ techId: 9, techName: 'Rui Costa', reason: 'below_level' }, { techId: 10, techName: 'Ana Ito', reason: 'outside_score_window' }] }],
+      },
+    });
+    mount();
+    expect(await screen.findByTestId('level-match-excluded'))
+      .toHaveTextContent('Not considered: Rui Costa (below the needed level), Ana Ito (outside the score window)');
   });
 
   test('both switches look the same: the shared Off / Shadow / Live control, the same status line and (shadow) marker', async () => {

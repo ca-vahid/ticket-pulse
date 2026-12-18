@@ -333,6 +333,12 @@ export default function RulesTab({
             <InlineNumber value={draft.assignGraceMinutes} onChange={(v) => set({ assignGraceMinutes: v })} label="Minutes before a shift starts that still count as at work" />
             min.
             <p className="text-xs leading-normal text-muted-foreground">If the AI’s pick is away, the best person at work gets the ticket instead. 0 means at work right now.</p>
+            <p className="mt-1.5" data-testid="urgent-min-shift-left">
+              Only pick someone with at least
+              <InlineNumber value={draft.assignMinShiftLeftMinutes} onChange={(v) => set({ assignMinShiftLeftMinutes: v })} max={240} label="Minutes of their shift that must be left" />
+              minutes of their shift left.
+            </p>
+            <p className="text-xs leading-normal text-muted-foreground">Also used when a ticket becomes urgent. If nobody has that long, “Nobody at work” below decides. 0 turns it off.</p>
           </Step>
           <Connector />
           <Step
