@@ -871,6 +871,7 @@ export function ThreadEntry({ entry, attachments = [], ticketId = null, onPrevie
           to={entry.eventType === 'forward' ? meta.to_emails : null}
           cc={meta.cc_emails}
           compact
+          ticketId={ticketId}
           className="-mt-1 mb-2.5"
         />
         {editing ? (
@@ -4787,7 +4788,7 @@ export default function TicketDetail() {
                           )}
                         </div>
                         {/* Who else received the original email (QA 08-05 #3) */}
-                        <RecipientsLine to={ticket.toEmails} cc={ticket.ccEmails} className="-mt-0.5 mb-2" />
+                        <RecipientsLine to={ticket.toEmails} cc={ticket.ccEmails} ticketId={ticketId} className="-mt-0.5 mb-2" />
                         <CollapsibleBody html={ticket.description} text={ticket.descriptionText} ticketId={ticketId} inlineImages={descriptionImages} onImageRef={previewImageRef} />
                         <DescriptionImageStrip ticketId={ticketId} images={descriptionStripImages} onPreview={previewImage} />
                         {descriptionFiles.length > 0 && (

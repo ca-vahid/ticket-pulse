@@ -41,6 +41,7 @@ import teamRoutingSettingsRoutes from './teamRoutingSettings.routes.js';
 import workspaceContactsRoutes from './workspaceContacts.routes.js';
 import hrLifecycleRoutes from './hrLifecycle.routes.js';
 import urgentResponseRoutes from './urgentResponse.routes.js';
+import peopleRoutes from './people.routes.js';
 import ticketGroupingRoutes from './ticketGrouping.routes.js';
 import assignmentSpreadRoutes from './assignmentSpread.routes.js';
 import assignmentLevelMatchRoutes from './assignmentLevelMatch.routes.js';
@@ -153,6 +154,9 @@ router.use('/sse', requireWorkspace, requireWorkspaceMemberOrAgent, sseRoutes);
 // as /sse — agents read the on-call schedule and answer the cover requests
 // sent to them. Rules, log, covers and settings are requireAdmin inside the router.
 router.use('/urgent-response', requireWorkspace, requireWorkspaceMemberOrAgent, urgentResponseRoutes);
+// QA 12-18 Q1: names for the To / Cc people on the ticket page — the same
+// agent-allowed tier (agents work tickets with no workspace_access row).
+router.use('/people', requireWorkspace, requireWorkspaceMemberOrAgent, peopleRoutes);
 router.use('/ticket-grouping', requireWorkspace, ticketGroupingRoutes);
 router.use('/assignment-spread', requireWorkspace, assignmentSpreadRoutes);
 router.use('/assignment-level-match', requireWorkspace, assignmentLevelMatchRoutes);

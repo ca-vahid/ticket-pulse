@@ -690,7 +690,7 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
               <div>
                 <span className="block text-[10px] font-semibold uppercase tracking-wide text-muted-foreground/75 mb-1">Description</span>
                 {/* Who else received the original email (QA 08-05 #3) */}
-                <RecipientsLine to={ticket.toEmails} cc={ticket.ccEmails} compact className="mb-1" />
+                <RecipientsLine to={ticket.toEmails} cc={ticket.ccEmails} ticketId={ticket.id} compact className="mb-1" />
                 <div className="rounded-lg border border-border/60 bg-card p-2.5 max-h-64 overflow-y-auto settings-scrollbar">
                   {looksLikeHtml(ticket.description) ? (
                     <TicketHtml html={ticket.description} ticketId={ticketId} className="!text-xs" />

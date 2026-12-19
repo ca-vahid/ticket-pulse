@@ -58,7 +58,7 @@ describe('Urgent response panel', () => {
     setup();
     expect(screen.getAllByRole('tab').map((t) => t.getAttribute('aria-label'))).toEqual(['Rules', 'On-call', 'Log', 'Requester escalation']);
     expect(tab('Rules')).toHaveAttribute('aria-selected', 'true');
-    expect(await screen.findByRole('region', { name: 'The path of an urgent ticket' })).toBeInTheDocument();
+    expect(await screen.findByRole('region', { name: 'Who can be given an urgent ticket?' })).toBeInTheDocument();
     expect(api.getActions).not.toHaveBeenCalled();
     expect(settingsApi.getUrgentEscalationPolicy).not.toHaveBeenCalled();
 
@@ -73,11 +73,11 @@ describe('Urgent response panel', () => {
 
   test('an unsaved Rules draft survives a look at another tab', async () => {
     setup();
-    const notify = await screen.findByRole('spinbutton', { name: 'Minutes before the people at work are told' });
+    const notify = await screen.findByRole('spinbutton', { name: 'Tell the people at work after' });
     fireEvent.change(notify, { target: { value: '12' } });
     fireEvent.click(tab('Log'));
     fireEvent.click(tab('Rules'));
-    expect(screen.getByRole('spinbutton', { name: 'Minutes before the people at work are told' })).toHaveValue(12);
+    expect(screen.getByRole('spinbutton', { name: 'Tell the people at work after' })).toHaveValue(12);
   });
 
   test('the old #urgent-escalation link opens the Requester escalation tab', async () => {
@@ -133,7 +133,7 @@ describe('Urgent response panel', () => {
     await waitFor(() => expect(navStatus.set).toHaveBeenLastCalledWith(1, { mode: 'observe', onCall: true }));
 
     fireEvent.click(tab('Rules'));
-    fireEvent.change(screen.getByRole('spinbutton', { name: 'Minutes before the ticket moves' }), { target: { value: '45' } });
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Move it to someone at work after' }), { target: { value: '45' } });
     fireEvent.click(within(screen.getByRole('tabpanel', { name: 'Rules' })).getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(api.updateSettings).toHaveBeenLastCalledWith({ clockMoveMinutes: 45 }));
     await waitFor(() => expect(navStatus.set).toHaveBeenCalledTimes(3));
@@ -160,7 +160,7 @@ describe('Urgent response panel', () => {
     setup();
     expect(await screen.findByText(/Admin access required/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
-    expect(await screen.findByRole('region', { name: 'The path of an urgent ticket' })).toBeInTheDocument();
+    expect(await screen.findByRole('region', { name: 'Who can be given an urgent ticket?' })).toBeInTheDocument();
   });
 });
 

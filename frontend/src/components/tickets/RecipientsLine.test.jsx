@@ -1,13 +1,26 @@
 /** @vitest-environment jsdom */
 import '@testing-library/jest-dom/vitest';
-import { afterEach, describe, expect, test } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import RecipientsLine, { normalizeRecipients, seedReplyCc, ccSourceForReply } from './RecipientsLine';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+
+const api = vi.hoisted(() => ({ resolve: vi.fn(), photo: vi.fn() }));
+vi.mock('../../services/api', () => ({
+  peopleAPI: { resolve: (...a) => api.resolve(...a) },
+  ticketsAPI: { requesterPhoto: (...a) => api.photo(...a) },
+}));
+
+const { default: RecipientsLine, normalizeRecipients, seedReplyCc, ccSourceForReply } = await import('./RecipientsLine');
+const { _resetPeopleCache } = await import('../../hooks/usePeopleResolve');
+const { default: CcChips } = await import('./CcChips');
 
 // QA 08-05 #3 — Cc visibility: the quiet To/Cc line shared by the ticket
 // description card, thread-entry headers and the peek preview.
 
-afterEach(() => cleanup());
+beforeEach(() => {
+  api.resolve.mockImplementation(async (emails) => ({ data: { people: emails.map((email) => ({ email, name: null, kind: 'unknown' })) } }));
+  api.photo.mockResolvedValue({ data: { photo: null } });
+});
+afterEach(() => { cleanup(); _resetPeopleCache(); vi.clearAllMocks(); });
 
 describe('normalizeRecipients', () => {
   test('drops non-addresses and dedupes case-insensitively, keeping first spelling', () => {
@@ -92,6 +105,137 @@ describe('RecipientsLine', () => {
   test('no expand control when everything already fits', () => {
     render(<RecipientsLine cc={['a@x.com', 'b@y.com']} />);
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+});
+
+// QA 12-18 Q1: names for the To / Cc people (invented people throughout).
+describe('RecipientsLine: names and the person card', () => {
+  const PEOPLE = {
+    'it@example.com': { email: 'it@example.com', name: 'IT Helpdesk', kind: 'mailbox', source: 'mailbox' },
+    'ana@example.com': { email: 'ana@example.com', name: 'Ana Agent', jobTitle: 'IT Analyst', department: 'IT', office: 'Calgary', kind: 'agent', source: 'technician' },
+    'jean@example.com': { email: 'jean@example.com', name: 'Jean Example', jobTitle: 'Senior Engineer', department: 'Geotech', office: 'Vancouver', kind: 'requester', source: 'requester' },
+    "o'brien@example.com": { email: "o'brien@example.com", name: "Liam O'Brien", kind: 'requester', source: 'requester' },
+  };
+  beforeEach(() => {
+    api.resolve.mockImplementation(async (emails) => ({
+      data: { people: emails.map((email) => PEOPLE[email] || { email, name: null, kind: 'unknown', source: null }) },
+    }));
+  });
+
+  test('known requester, agent and mailbox read as names; an unknown address stays an address', async () => {
+    render(<RecipientsLine to={['IT@example.com']} cc={['jean@example.com', 'ana@example.com', 'stranger@elsewhere.example']} visibleCount={5} ticketId={42} />);
+    expect(await screen.findByText('IT Helpdesk')).toHaveAttribute('title', 'IT@example.com');
+    expect(screen.getByText('Jean Example')).toHaveAttribute('title', 'jean@example.com');
+    expect(screen.getByText('Ana Agent')).toBeInTheDocument();
+    expect(screen.getByText(/stranger@elsewhere\.example/)).toBeInTheDocument();
+    expect(screen.getAllByTestId('recipient-name')).toHaveLength(3);
+    // One call for the whole line, with the ticket for the e-mail-name fallback.
+    expect(api.resolve).toHaveBeenCalledTimes(1);
+    expect(api.resolve).toHaveBeenCalledWith(['it@example.com', 'jean@example.com', 'ana@example.com', 'stranger@elsewhere.example'], 42);
+  });
+
+  test('focus opens the card: name, job title, department · office, e-mail and Agent / Mailbox; Escape closes it', async () => {
+    render(<RecipientsLine to={['it@example.com']} cc={['ana@example.com']} />);
+    const ana = await screen.findByText('Ana Agent');
+    act(() => { ana.focus(); });
+    const card = await screen.findByRole('tooltip');
+    // Described from the first focus, without waiting for the card.
+    expect(ana).toHaveAccessibleDescription('IT Analyst, Agent');
+    expect(card).toHaveTextContent('Ana Agent');
+    expect(card).toHaveTextContent('Agent');
+    expect(card).toHaveTextContent('IT Analyst');
+    expect(card).toHaveTextContent('IT · Calgary');
+    expect(card).toHaveTextContent('ana@example.com');
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    act(() => { screen.getByText('IT Helpdesk').focus(); });
+    expect(within(await screen.findByRole('tooltip')).getByText('Mailbox')).toBeInTheDocument();
+  });
+
+  test('two lines on one page share one request; 60 addresses go out as 50 + 10', async () => {
+    const many = Array.from({ length: 60 }, (_, i) => `p${i}@elsewhere.example`);
+    render(<><RecipientsLine cc={many} /><RecipientsLine to={['jean@example.com']} /></>);
+    await waitFor(() => expect(api.resolve).toHaveBeenCalledTimes(2));
+    expect(api.resolve.mock.calls.map(([emails]) => emails.length).sort((a, b) => a - b)).toEqual([11, 50]);
+    expect(await screen.findByText('Jean Example')).toBeInTheDocument();
+  });
+
+  test("addresses with ' or / render as text, safely", async () => {
+    render(<RecipientsLine cc={["o'brien@example.com", 'a/b<i>x</i>@example.com', 'team/ops@example.com']} visibleCount={5} />);
+    expect(await screen.findByText("Liam O'Brien")).toHaveAttribute('title', "o'brien@example.com");
+    expect(screen.getByText(/team\/ops@example\.com/)).toBeInTheDocument();
+    expect(document.querySelector('i')).toBeNull();
+  });
+
+  test('review 1: an address already on its way for the same ticket is not asked for again', async () => {
+    const { rerender } = render(<RecipientsLine cc={['jean@example.com']} ticketId={42} />);
+    rerender(<><RecipientsLine cc={['jean@example.com']} ticketId={42} /><RecipientsLine to={['jean@example.com']} ticketId={42} compact /></>);
+    expect(await screen.findAllByText('Jean Example')).toHaveLength(2);
+    expect(api.resolve).toHaveBeenCalledTimes(1);
+    // A ticket-free answer that names the person serves a ticket too, without a new call.
+    render(<RecipientsLine cc={['ana@example.com']} />);
+    expect(await screen.findByText('Ana Agent')).toBeInTheDocument();
+    const calls = api.resolve.mock.calls.length;
+    render(<RecipientsLine cc={['ana@example.com']} ticketId={42} />);
+    expect(await screen.findAllByText('Ana Agent')).toHaveLength(2);
+    expect(api.resolve).toHaveBeenCalledTimes(calls);
+  });
+
+  test('review 2: Cc chips without a ticket never hide the ticket\'s e-mail name, and ticket A\'s e-mail name never shows on ticket B', async () => {
+    // The e-mail-name fallback only exists for ticket 42.
+    api.resolve.mockImplementation(async (emails, ticketId) => ({
+      data: {
+        people: emails.map((email) => (email === 'pat@vendor.example' && ticketId === 42
+          ? { email, name: 'Pat Partner', kind: 'unknown', source: 'email' }
+          : PEOPLE[email] || { email, name: null, kind: 'unknown', source: null })),
+      },
+    }));
+    render(<CcChips value={['pat@vendor.example']} onChange={() => {}} />);
+    await waitFor(() => expect(api.resolve).toHaveBeenCalledWith(['pat@vendor.example'], null));
+    expect(screen.getByTitle('pat@vendor.example')).toHaveTextContent('pat@vendor.example');
+    render(<RecipientsLine cc={['pat@vendor.example']} ticketId={42} />);
+    expect(await screen.findByText('Pat Partner')).toBeInTheDocument();
+    expect(api.resolve).toHaveBeenCalledWith(['pat@vendor.example'], 42);
+    cleanup();
+    render(<RecipientsLine cc={['pat@vendor.example']} ticketId={43} />);
+    await waitFor(() => expect(api.resolve).toHaveBeenCalledWith(['pat@vendor.example'], 43));
+    expect(screen.queryByText('Pat Partner')).toBeNull();
+    expect(screen.getByText(/pat@vendor\.example/)).toBeInTheDocument();
+  });
+
+  test('review 1: a failure is not remembered; the next view asks again', async () => {
+    api.resolve.mockRejectedValueOnce(new Error('offline'));
+    const first = render(<RecipientsLine cc={['jean@example.com']} />);
+    await waitFor(() => expect(api.resolve).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('recipient-name')).toBeNull();
+    first.unmount();
+    render(<RecipientsLine cc={['jean@example.com']} />);
+    expect(await screen.findByText('Jean Example')).toBeInTheDocument();
+    expect(api.resolve).toHaveBeenCalledTimes(2);
+  });
+
+  test('review 1: a name taken only from their own e-mail is quieter, and the card says so', async () => {
+    PEOPLE['pat@vendor.example'] = { email: 'pat@vendor.example', name: 'Pat Partner', kind: 'unknown', source: 'email' };
+    try {
+      render(<RecipientsLine cc={['pat@vendor.example', 'jean@example.com']} ticketId={42} />);
+      const pat = await screen.findByText('Pat Partner');
+      expect(pat).toHaveClass('text-muted-foreground');
+      expect(screen.getByText('Jean Example')).not.toHaveClass('text-muted-foreground');
+      // Screen readers hear only job title and kind; this person has neither, so nothing extra.
+      expect(pat).not.toHaveAttribute('aria-describedby');
+      act(() => { pat.focus(); });
+      expect(await screen.findByRole('tooltip')).toHaveTextContent('Name from their e-mail');
+    } finally {
+      delete PEOPLE['pat@vendor.example'];
+    }
+  });
+
+  test('a failed lookup leaves the addresses as they are', async () => {
+    api.resolve.mockRejectedValue(new Error('offline'));
+    render(<RecipientsLine cc={['jean@example.com', 'b@y.com']} />);
+    await waitFor(() => expect(api.resolve).toHaveBeenCalled());
+    expect(screen.getByText(/jean@example\.com, b@y\.com/)).toBeInTheDocument();
+    expect(screen.queryByTestId('recipient-name')).toBeNull();
   });
 });
 

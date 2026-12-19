@@ -127,6 +127,165 @@ export function diffPatch(draft, saved) {
 
 const whole = (v, min, max) => Number.isInteger(v) && v >= min && v <= max;
 
+/** The three switchable steps, in the order a ticket meets them (the names the Log and the change list use). */
+export const RULE_STEPS = [
+  { key: 'assign', label: LAYER_LABEL.assign },
+  { key: 'raise', label: LAYER_LABEL.raise },
+  { key: 'clock', label: LAYER_LABEL.clock },
+];
+
+/** Limits of the number fields (the server checks the same ones). */
+export const NUMBER_LIMITS = {
+  assignGraceMinutes: { min: 0, max: 480 },
+  assignMinShiftLeftMinutes: { min: 0, max: 240 },
+  clockNotifyMinutes: { min: 1, max: 480 },
+  clockMoveMinutes: { min: 1, max: 480 },
+  maxMoves: { min: 0, max: 10 },
+};
+
+/**
+ * The priorities shared by all three steps: { 4: true|false|'mixed', 3: … }.
+ * 'mixed' = some steps act on it and some do not.
+ */
+export function sharedPriorities(d) {
+  const out = {};
+  [4, 3].forEach((p) => {
+    const on = RULE_STEPS.filter(({ key }) => (d[`${key}Priorities`] || []).includes(p)).length;
+    out[p] = on === RULE_STEPS.length ? true : on === 0 ? false : 'mixed';
+  });
+  return out;
+}
+
+/** Tick or untick a priority for every step at once. */
+export function setPriorityEverywhere(d, priority, on) {
+  const patch = {};
+  RULE_STEPS.forEach(({ key }) => { patch[`${key}Priorities`] = togglePriority(d[`${key}Priorities`] || [], priority, on); });
+  return patch;
+}
+
+export const stepsDiffer = (d) => new Set(RULE_STEPS.map(({ key }) => JSON.stringify(d[`${key}Priorities`] || []))).size > 1;
+
+// ---------------------------------------------------------------- "In plain words"
+
+const andList = (items, word = 'and') => (items.length <= 1 ? items[0] || '' : `${items.slice(0, -1).join(', ')} ${word} ${items[items.length - 1]}`);
+const priorityWords = (list, word = 'and') => andList(sortedPriorities(list).map((p) => PRIORITY_LABEL[p]), word);
+const capital = (text) => (text ? text[0].toUpperCase() + text.slice(1) : text);
+/** A number from the form, or "…" while the field is half typed. */
+const shown = (v) => (Number.isInteger(v) ? String(v) : '…');
+
+/** Who gets the notices, and the verb that goes with them ("the people at work are told"). */
+export function audienceWords(d, techById = new Map()) {
+  if (d.notifyAudience === 'group') return { who: 'the ticket’s group', verb: 'is' };
+  if (d.notifyAudience === 'named') {
+    const names = (d.notifyTechnicianIds || []).map((id) => techById.get(Number(id))?.name).filter(Boolean);
+    if (!names.length) return { who: 'the named people', verb: 'are' };
+    if (names.length > 3) return { who: `${names.length} named people`, verb: 'are' };
+    return { who: andList(names), verb: names.length === 1 ? 'is' : 'are' };
+  }
+  return { who: 'the people at work', verb: 'are' };
+}
+
+/**
+ * The Rules form read back as short sentences, one per question, from the
+ * draft (so it always uses the numbers on screen). Pure: the "In plain words"
+ * panel and each section's "What this means" line both come from here.
+ */
+export function rulesInPlainWords(d, { techById = new Map(), teamsEnabled = true } = {}) {
+  const aud = audienceWords(d, techById);
+  const out = {};
+
+  // Which tickets
+  const lists = RULE_STEPS.map(({ key }) => sortedPriorities(d[`${key}Priorities`]));
+  if (lists.every((l) => !l.length)) out.priorities = 'No ticket counts as urgent yet: tick Urgent or High.';
+  else if (!stepsDiffer(d)) out.priorities = `Every step acts on ${priorityWords(lists[0])} tickets${lists[0].length === 1 ? ' only' : ''}.`;
+  else {
+    out.priorities = [4, 3].map((p) => {
+      const steps = RULE_STEPS.filter((_, i) => lists[i].includes(p)).map(({ label }) => label.toLowerCase());
+      const where = steps.length === RULE_STEPS.length ? 'every step' : steps.length ? `${andList(steps)} only` : 'no step';
+      return `${PRIORITY_LABEL[p]} tickets: ${where}.`;
+    }).join(' ');
+  }
+
+  // Which steps can act at all (on, and with a priority ticked).
+  const assignOn = d.assignEnabled && d.assignPriorities.length > 0;
+  const raiseOn = d.raiseEnabled && d.raisePriorities.length > 0;
+  const clockOn = d.clockEnabled && d.clockPriorities.length > 0;
+  const anyOn = assignOn || raiseOn || clockOn;
+
+  // How people are told: nothing that can be sent means every "is told" is only "would be told".
+  const channels = (d.notifyChannels || []).filter((c) => c === 'email' || (c === 'teams' && teamsEnabled));
+  const canTell = channels.length > 0;
+  const told = (who, verb) => (canTell ? `${who} ${verb} told` : `${who} would be told, but no way to tell them is ticked`);
+
+  // Who counts as at work (all three steps), and the shift left a new owner needs (assigning and raising).
+  const grace = d.assignGraceMinutes;
+  const left = d.assignMinShiftLeftMinutes;
+  const atWorkWords = grace === 0 ? 'at work right now' : `at work now or starting within ${shown(grace)} min`;
+  const leftWords = left === 0 ? '' : `, with at least ${shown(left)} minutes of shift left`;
+  if (!anyOn) out.atWork = 'No step is on, so this is not used.';
+  else {
+    const usesLeft = assignOn || raiseOn;
+    out.atWork = `Someone counts as at work when they are ${atWorkWords}.${usesLeft
+      ? (left === 0 ? ' A new owner needs no minimum of shift left.' : ` A new owner also needs at least ${shown(left)} minutes of their shift left.`)
+      : ''}`;
+  }
+
+  // Who can be given one
+  out.assign = assignOn
+    ? `${priorityWords(d.assignPriorities)} tickets only go to someone ${atWorkWords}${leftWords}.`
+    : 'Urgent tickets are assigned as usual, even to someone who is away.';
+
+  // Nobody at work: only used by a step that is on.
+  const lead = assignOn ? 'if nobody is, ' : 'if nobody is at work, ';
+  const contact = d.nobodyContactTechnicianId ? (techById.get(Number(d.nobodyContactTechnicianId))?.name || 'the person chosen') : null;
+  if (!anyOn) out.nobody = 'No step is on, so nobody is told or moved.';
+  else if (d.nobodyMode === 'on_call') {
+    out.nobody = capital(`${lead}the on-call person gets it and is texted.`)
+      + (contact ? ` If they are on leave with no cover, ${told(contact, 'is')}.` : '');
+  } else if (contact) out.nobody = capital(`${lead}it stays with its owner and ${told(contact, 'is')}.`);
+  else out.nobody = capital(`${lead}it stays with its owner until someone is at work. Nobody is told.`);
+
+  // Owner away when it becomes urgent
+  if (raiseOn) {
+    const tail = d.raiseManualAction === 'move'
+      ? ', even if a person picked that owner.'
+      : `, unless a person picked that owner: then ${told(aud.who, aud.verb)} instead.`;
+    out.raise = `When a ticket becomes ${priorityWords(d.raisePriorities, 'or')} and its owner is not ${atWorkWords}, it moves at once to someone who is${leftWords}${tail}`;
+  } else {
+    out.raise = 'A ticket that becomes urgent stays with its owner, even if they are away.';
+  }
+
+  // Nobody touches it
+  if (clockOn) {
+    const words = priorityWords(d.clockPriorities, 'or');
+    out.clock = `If ${/^[AEIOU]/.test(words) ? 'an' : 'a'} ${words} ticket sits untouched ${shown(d.clockNotifyMinutes)} business minutes, ${told(aud.who, aud.verb)}; after ${shown(d.clockMoveMinutes)} business minutes it moves.`;
+    out.moves = d.maxMoves === 0
+      ? 'Its first move goes straight to the coordinator.'
+      : `After ${shown(d.maxMoves)} ${d.maxMoves === 1 ? 'move' : 'moves'}, it goes to the coordinator, and the clock stops.`;
+  } else {
+    out.clock = 'Nobody is chased about an untouched urgent ticket.';
+    out.moves = 'Tickets only keep moving when “What if nobody touches it?” is on.';
+  }
+
+  out.told = canTell
+    ? `Notices go by ${andList(channels.map((c) => (c === 'teams' ? 'Teams' : 'e-mail')))}. The requester is never told a ticket moved.`
+    : 'Nothing is ticked that can be sent, so nobody is told.';
+
+  out.sentences = [out.assign, out.nobody, out.raise, out.clock, clockOn ? out.moves : null, anyOn ? out.told : null].filter(Boolean);
+  return out;
+}
+
+/**
+ * Review round 2: the number fields that block Save, in page order, so a
+ * section that is folded can open and the first one can take focus.
+ */
+export function invalidFields(d) {
+  const bad = Object.entries(NUMBER_LIMITS).filter(([key, { min, max }]) => !whole(d[key], min, max)).map(([key]) => key);
+  if (!bad.includes('clockNotifyMinutes') && !bad.includes('clockMoveMinutes') && d.clockMoveMinutes < d.clockNotifyMinutes) bad.push('clockMoveMinutes');
+  const order = ['assignGraceMinutes', 'assignMinShiftLeftMinutes', 'clockNotifyMinutes', 'clockMoveMinutes', 'maxMoves'];
+  return order.filter((key) => bad.includes(key));
+}
+
 /** Plain-word problems that block Save. Empty = good to save. */
 export function validateRules(d) {
   const problems = [];
@@ -139,8 +298,8 @@ export function validateRules(d) {
   if (notifyOk && moveOk && d.clockMoveMinutes < d.clockNotifyMinutes) {
     problems.push('The ticket cannot move before people are told: make the move minutes the same as or more than the tell minutes.');
   }
-  [['assign', 'When assigning'], ['raise', 'When it becomes urgent'], ['clock', 'If nobody touches it']].forEach(([key, label]) => {
-    if (d[`${key}Enabled`] && !d[`${key}Priorities`].length) problems.push(`“${label}” is on but applies to nothing: tick Urgent or High, or switch it off.`);
+  RULE_STEPS.forEach(({ key, label }) => {
+    if (d[`${key}Enabled`] && !d[`${key}Priorities`].length) problems.push(`“${label}” is on but applies to nothing: tick Urgent or High for it, or switch it off.`);
   });
   if (d.notifyAudience === 'named' && !d.notifyTechnicianIds.length) problems.push('“Named people” needs at least one person.');
   if (!whole(d.maxMoves, 0, 10)) problems.push('The number of moves needs a whole number from 0 to 10.');

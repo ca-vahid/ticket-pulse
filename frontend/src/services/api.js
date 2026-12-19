@@ -1880,6 +1880,8 @@ export const knowledgeAPI = {
  */
 export const knowledgeGrowthAPI = {
   gaps: (params = {}) => api.get('/knowledge/gaps', { params }),
+  // QA 12-18 #1: the workspace's own categories/subcategories, tickets vs published articles (90 days).
+  categoryCoverage: (params = {}) => api.get('/knowledge/gaps/categories', { params }),
   draftFromTickets: (data) => apiLongTimeout.post('/knowledge/drafts', data, { timeout: 120000 }),
   draftFromTicket: (ticketId) => apiLongTimeout.post(`/knowledge/drafts/from-ticket/${ticketId}`, {}, { timeout: 120000 }),
   getSettings: () => api.get('/knowledge/growth-settings'),
@@ -2733,6 +2735,11 @@ export const ticketGroupingAPI = {
   dismiss: (id) => api.post(`/ticket-grouping/events/${id}/dismiss`),
   saveSettings: (body) => api.put('/ticket-grouping/settings', body),
   updateSender: (id, body) => api.patch(`/ticket-grouping/senders/${id}`, body),
+};
+
+// QA 12-18 Q1: names for the To / Cc addresses on the ticket page (at most 50 per call).
+export const peopleAPI = {
+  resolve: (emails, ticketId = null) => api.post('/people/resolve', { emails, ...(ticketId ? { ticketId } : {}) }),
 };
 
 export const urgentResponseAPI = {
