@@ -25,6 +25,7 @@ describe('Closed quick filter card', () => {
       { name: 'Resolved', baseStatus: 'Resolved' }, { name: 'Closed', baseStatus: 'Closed' },
     ];
     const scopes = boardColumnScopes({ statusDefs, segment: 'closed' });
-    expect(scopes.map((s) => [s.key, s.inScope])).toEqual([['open', false], ['pending', false], ['closed', true]]);
+    // 4.4.88 (QA 12-18): Parked is its own column, after Pending.
+    expect(scopes.map((s) => [s.key, s.inScope])).toEqual([['open', false], ['pending', false], ['parked', false], ['closed', true]]);
   });
 });
