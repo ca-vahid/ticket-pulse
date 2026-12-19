@@ -66,7 +66,7 @@ export function InlineNumber({ value, onChange, label, min = 0, max = 480, disab
  * validation says what is wrong; − and + clamp to min/max. The buttons stay
  * out of the Tab order: the arrow keys do the same in the field.
  */
-export function NumberStepper({ id = undefined, value, onChange, label, describedBy = undefined, unit = 'min', min = 0, max = 480, step = 5 }) {
+export function NumberStepper({ id = undefined, value, onChange, label, describedBy = undefined, unit = 'min', min = 0, max = 480, step = 5, field = undefined, invalid = false }) {
   const n = Number.isInteger(value) ? value : null;
   const nudge = (dir) => {
     if (n === null) { onChange(min); return; }
@@ -96,6 +96,8 @@ export function NumberStepper({ id = undefined, value, onChange, label, describe
           /* With an id, a visible <label htmlFor> names the field; without one, `label` does. */
           aria-label={id ? undefined : label}
           aria-describedby={described}
+          aria-invalid={invalid || undefined}
+          data-field={field}
           onChange={(e) => onChange(e.target.value === '' ? '' : Number(e.target.value))}
           className="tp-focus-ring w-14 bg-transparent px-1 text-center text-sm font-semibold tabular-nums text-foreground [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
         />

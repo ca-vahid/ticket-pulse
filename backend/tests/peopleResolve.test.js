@@ -21,7 +21,7 @@ const directory = { getDirectoryCard: jest.fn() };
 jest.unstable_mockModule('../src/services/azureAdService.js', () => ({ default: directory }));
 
 const { resolvePeople, cleanEmails, _clearDirectoryCache } = await import('../src/services/peopleResolveService.js');
-const { default: peopleRoutes, _resetResolveRateLimit } = await import('../src/routes/people.routes.js');
+const { default: peopleRoutes, _resetResolveRateLimit, RESOLVE_RATE } = await import('../src/routes/people.routes.js');
 const { errorHandler } = await import('../src/middleware/errorHandler.js');
 
 const WS = 4;
@@ -193,9 +193,10 @@ describe('POST /people/resolve', () => {
     expect(tooMany.status).toBe(400);
   });
 
-  test('review 1: 60 look-ups a minute per person, then 429 with Retry-After', async () => {
+  test('review 2: 120 look-ups a minute per person, then 429 with Retry-After', async () => {
     _resetResolveRateLimit();
-    for (let i = 0; i < 60; i += 1) {
+    expect(RESOLVE_RATE.max).toBe(120);
+    for (let i = 0; i < RESOLVE_RATE.max; i += 1) {
       // eslint-disable-next-line no-await-in-loop
       const res = await request(app).post('/people/resolve').send({ emails: [] });
       expect(res.status).toBe(200);

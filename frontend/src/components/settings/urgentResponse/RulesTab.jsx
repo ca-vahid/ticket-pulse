@@ -9,7 +9,7 @@ import { StatusDot } from '../../onboarding/onboardingUi';
 import { CARD_CLASS, NumberStepper, PeopleChecklist, TechPerson, TextButton, techOptions } from './urgentResponseUi';
 import {
   MAX_COORDINATORS, NUMBER_LIMITS, PICK_STEPS, PRIORITY_LABEL, RULE_STEPS, audienceWords, changeFieldLabel, changeValueLabel, coordinatorsDirty, diffPatch,
-  fmtWhen, listOf, pickCoordinators, pickRules, previewSentence, rulesInPlainWords, setPriorityEverywhere, sharedPriorities, stepsDiffer, togglePriority,
+  fmtWhen, invalidFields, listOf, pickCoordinators, pickRules, previewSentence, rulesInPlainWords, setPriorityEverywhere, sharedPriorities, stepsDiffer, togglePriority,
   validateRules,
 } from './urgentResponseFormat';
 
@@ -36,9 +36,11 @@ function Radio({ name, value, current, onChange, children }) {
  * One question. `toggle` = { checked, onChange, label } puts the step's switch
  * in the header, with its state in words; off folds the body to `offLine`.
  */
-function Question({ n, title, help = null, toggle = null, collapsed = false, offLine = null, meaning = null, testId = undefined, children = null }) {
+function Question({ n, title, help = null, toggle = null, collapsed = false, holdOpen = false, offLine = null, meaning = null, testId = undefined, children = null }) {
   const titleId = useId();
-  const off = (toggle && !toggle.checked) || collapsed;
+  const folded = (toggle && !toggle.checked) || collapsed;
+  // Review round 2: a folded section that holds a number Save refuses stays open, so the number can be fixed.
+  const off = folded && !holdOpen;
   return (
     <section aria-labelledby={titleId} data-testid={testId} className="px-4 py-5 sm:px-6">
       <div className="flex gap-3">
@@ -58,8 +60,13 @@ function Question({ n, title, help = null, toggle = null, collapsed = false, off
             <p className="mt-2 text-sm text-muted-foreground" data-testid={testId ? `${testId}-off` : undefined}>{offLine}</p>
           ) : (
             <>
+              {folded && (
+                <p className="mt-2 text-sm text-amber-700 dark:text-amber-300" data-testid={testId ? `${testId}-held-open` : undefined}>
+                  {offLine} A number here still needs fixing before you can save.
+                </p>
+              )}
               {children && <div className="mt-4 space-y-4">{children}</div>}
-              {meaning && (
+              {!folded && meaning && (
                 <p className="mt-3 border-l-2 border-primary/40 pl-3 text-sm text-foreground/85">
                   <span className="sr-only">What this means: </span>{meaning}
                 </p>
@@ -73,7 +80,7 @@ function Question({ n, title, help = null, toggle = null, collapsed = false, off
 }
 
 /** A number in words on the left, the − / + field and its unit on the right. */
-function NumberRow({ label, hint = null, testId = undefined, ...stepper }) {
+function NumberRow({ label, hint = null, testId = undefined, bad = [], ...stepper }) {
   const id = useId();
   const hintId = hint ? `${id}-hint` : undefined;
   return (
@@ -82,7 +89,7 @@ function NumberRow({ label, hint = null, testId = undefined, ...stepper }) {
         <label htmlFor={id} className="text-sm font-medium text-foreground">{label}</label>
         {hint && <p id={hintId} className="text-xs text-muted-foreground">{hint}</p>}
       </div>
-      <NumberStepper id={id} label={label} describedBy={hintId} {...stepper} />
+      <NumberStepper id={id} label={label} describedBy={hintId} invalid={bad.includes(stepper.field)} {...stepper} />
     </div>
   );
 }
@@ -331,6 +338,7 @@ export default function RulesTab({
   const [preview, setPreview] = useState({ state: 'idle', data: null });
   const [changes, setChanges] = useState(null);
   const previewRun = useRef(0);
+  const rootRef = useRef(null);
 
   const set = (patch) => { setDraft((d) => ({ ...d, ...patch })); setStatus(null); };
   const setCoordinators = (next) => { setCoordDraft(next); setStatus(null); };
@@ -443,10 +451,19 @@ export default function RulesTab({
 
   const onCallNow = onCall?.current?.technician || null;
   const clockOn = draft.clockEnabled && draft.clockPriorities.length > 0;
+  const badFields = useMemo(() => invalidFields(draft), [draft]);
+  // Review round 2: Save is refused: take the person to the first thing to fix (its section is held open).
+  const showWhatToFix = () => {
+    const root = rootRef.current;
+    const target = (badFields[0] && root?.querySelector(`[data-field="${badFields[0]}"]`)) || root?.querySelector('[data-testid="urgent-rule-problems"]');
+    if (!target) return;
+    target.scrollIntoView?.({ block: 'center' });
+    target.focus?.();
+  };
   const anyStepOn = RULE_STEPS.some(({ key }) => draft[`${key}Enabled`] && draft[`${key}Priorities`].length > 0);
 
   return (
-    <div className="max-w-[76rem] space-y-5">
+    <div ref={rootRef} className="max-w-[76rem] space-y-5">
       <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_18rem] xl:grid-cols-[minmax(0,1fr)_22rem]">
         {/* First in the page order (top block on narrow screens); the right-hand column on wide ones. */}
         <aside aria-labelledby="urgent-plain-words-title" className="lg:sticky lg:top-4 lg:order-2">
@@ -465,6 +482,7 @@ export default function RulesTab({
             title="Who counts as at work?"
             help="Used by every step below: who is away, who can take a ticket over."
             collapsed={!anyStepOn}
+            holdOpen={badFields.some((k) => k === 'assignGraceMinutes' || k === 'assignMinShiftLeftMinutes')}
             offLine="Not used: every step is off."
             meaning={words.atWork}
             testId="urgent-q-at-work"
@@ -474,6 +492,8 @@ export default function RulesTab({
               hint="0 means at work right now."
               value={draft.assignGraceMinutes}
               onChange={(v) => set({ assignGraceMinutes: v })}
+              field="assignGraceMinutes"
+              bad={badFields}
               {...NUMBER_LIMITS.assignGraceMinutes}
             />
             <NumberRow
@@ -481,6 +501,8 @@ export default function RulesTab({
               hint="Needed by a new owner, when assigning and when a ticket becomes urgent. 0 turns this check off."
               value={draft.assignMinShiftLeftMinutes}
               onChange={(v) => set({ assignMinShiftLeftMinutes: v })}
+              field="assignMinShiftLeftMinutes"
+              bad={badFields}
               testId="urgent-min-shift-left"
               {...NUMBER_LIMITS.assignMinShiftLeftMinutes}
             />
@@ -554,11 +576,14 @@ export default function RulesTab({
             offLine="Off: nobody is chased about an untouched urgent ticket, and it never moves on its own."
             meaning={words.clock}
             testId="urgent-q-clock"
+            holdOpen={badFields.some((k) => k === 'clockNotifyMinutes' || k === 'clockMoveMinutes')}
           >
             <NumberRow
               label={`Tell ${audience.who} after`}
               value={draft.clockNotifyMinutes}
               onChange={(v) => set({ clockNotifyMinutes: v })}
+              field="clockNotifyMinutes"
+              bad={badFields}
               {...NUMBER_LIMITS.clockNotifyMinutes}
             />
             <NumberRow
@@ -566,6 +591,8 @@ export default function RulesTab({
               hint="The same as the tell minutes or more."
               value={draft.clockMoveMinutes}
               onChange={(v) => set({ clockMoveMinutes: v })}
+              field="clockMoveMinutes"
+              bad={badFields}
               {...NUMBER_LIMITS.clockMoveMinutes}
             />
           </Question>
@@ -582,6 +609,8 @@ export default function RulesTab({
               hint="The coordinator is the ticket’s group coordinator if that group has one at work, else one of the coordinators below."
               value={draft.maxMoves}
               onChange={(v) => set({ maxMoves: v })}
+              field="maxMoves"
+              bad={badFields}
               unit={draft.maxMoves === 1 ? 'move' : 'moves'}
               step={1}
               {...NUMBER_LIMITS.maxMoves}
@@ -649,7 +678,7 @@ export default function RulesTab({
       </div>
 
       {problems.length > 0 && (
-        <ul role="alert" className="space-y-1 text-sm text-red-700 dark:text-red-300" data-testid="urgent-rule-problems">
+        <ul role="alert" tabIndex={-1} className="space-y-1 rounded text-sm text-red-700 outline-none dark:text-red-300" data-testid="urgent-rule-problems">
           {problems.map((text) => <li key={text}>{text}</li>)}
         </ul>
       )}
@@ -658,7 +687,13 @@ export default function RulesTab({
         {status && (
           <span role="status" className={`mr-auto text-sm ${status.ok ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-700 dark:text-red-300'}`}>{status.text}</span>
         )}
-        {!status && dirty && <span className="mr-auto text-sm text-muted-foreground">Unsaved changes</span>}
+        {!status && dirty && problems.length === 0 && <span className="mr-auto text-sm text-muted-foreground">Unsaved changes</span>}
+        {!status && problems.length > 0 && (
+          <span className="mr-auto flex flex-wrap items-center gap-x-1 text-sm text-red-700 dark:text-red-300" data-testid="urgent-save-blocked">
+            Can&rsquo;t save yet: {problems.length === 1 ? 'one thing' : `${problems.length} things`} to fix.
+            <TextButton onClick={showWhatToFix}>Show what to fix</TextButton>
+          </span>
+        )}
         <button type="button" disabled={!dirty || saving} onClick={() => { setDraft(saved); setCoordDraft(coordSaved); setStatus(null); }} className="tp-focus-ring rounded-md px-3 py-1.5 text-sm text-muted-foreground hover:bg-muted disabled:opacity-40">Discard</button>
         <button type="button" disabled={!dirty || saving || problems.length > 0} onClick={save} className="tp-focus-ring rounded-md bg-primary px-3.5 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-40">
           {saving ? 'Saving…' : 'Save'}

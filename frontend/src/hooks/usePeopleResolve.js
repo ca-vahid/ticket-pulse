@@ -5,30 +5,47 @@ import { peopleAPI } from '../services/api';
  * Names for e-mail addresses (QA 12-18 Q1), through POST /people/resolve.
  *
  * Every RecipientsLine / CcChips on a page asks for its own addresses. One
- * address is asked for once (review round 1): an address already queued or
- * in flight joins that request, whoever asked first, so the description, the
- * thread and the Cc chips share it. Asks made in the same moment go out as
+ * address is asked for once per ticket (review rounds 1-2): an address already
+ * queued or in flight for the same ticket joins that request, so the
+ * description and the thread share it. Asks made in the same moment go out as
  * ONE request (split at 50). Answers are kept for the session (10 minutes);
  * a failed request is not kept, so the next view simply asks again.
  */
 const MAX_BATCH = 50;
 const TTL_MS = 10 * 60 * 1000;
-const cache = new Map(); // email -> { at, person }
+// Review round 2: everything is keyed by ticket AND address ("42|a@x", or "-|a@x"
+// with no ticket). A name taken from the sender's own e-mail on ticket A must
+// never show on ticket B, and a ticket-less ask (Cc chips) must never answer a
+// ticket-scoped one with "unknown". Answers that do not depend on the ticket
+// (mailbox, agent, requester, directory) are also kept under the shared "-|".
+const cache = new Map(); // key -> { at, person }
 const pending = new Map(); // ticketKey -> Set(email), not yet sent
-const inflight = new Set(); // emails queued or sent, not yet answered
-const waiters = new Map(); // email -> [resolve]
+const inflight = new Set(); // keys queued or sent, not yet answered
+const waiters = new Map(); // key -> [resolve]
 let timer = null;
 
-function cached(email) {
-  const hit = cache.get(email);
-  return hit && Date.now() - hit.at < TTL_MS ? hit : null;
+const ticketKeyOf = (ticketId) => (ticketId ? String(ticketId) : '-');
+const keyOf = (email, ticketId) => `${ticketKeyOf(ticketId)}|${email}`;
+const fresh = (hit) => (hit && Date.now() - hit.at < TTL_MS ? hit : null);
+const sharedAnswer = (person) => Boolean(person?.name) && person.source !== 'email';
+
+function cached(email, ticketId) {
+  const own = fresh(cache.get(keyOf(email, ticketId)));
+  if (own) return own;
+  // A ticket-free answer that names the person serves every ticket too.
+  const shared = ticketId ? fresh(cache.get(keyOf(email, null))) : null;
+  return shared && sharedAnswer(shared.person) ? shared : null;
 }
 
-function settle(email, person, { keep }) {
-  if (keep) cache.set(email, { at: Date.now(), person });
-  inflight.delete(email);
-  for (const done of waiters.get(email) || []) done(person);
-  waiters.delete(email);
+function settle(email, ticketId, person, { keep }) {
+  const key = keyOf(email, ticketId);
+  if (keep) {
+    cache.set(key, { at: Date.now(), person });
+    if (ticketId && sharedAnswer(person)) cache.set(keyOf(email, null), { at: Date.now(), person });
+  }
+  inflight.delete(key);
+  for (const done of waiters.get(key) || []) done(person);
+  waiters.delete(key);
 }
 
 async function flush() {
@@ -36,7 +53,7 @@ async function flush() {
   const jobs = [...pending.entries()];
   pending.clear();
   await Promise.all(jobs.map(async ([ticketKey, set]) => {
-    const ticketId = Number(ticketKey) || null;
+    const ticketId = ticketKey === '-' ? null : (Number(ticketKey) || null);
     const all = [...set];
     for (let i = 0; i < all.length; i += MAX_BATCH) {
       const chunk = all.slice(i, i + MAX_BATCH);
@@ -47,7 +64,7 @@ async function flush() {
         people = Array.isArray(res?.data?.people) ? res.data.people : [];
       } catch { people = null; }
       const byEmail = new Map((people || []).map((p) => [String(p?.email || '').toLowerCase(), p]));
-      for (const email of chunk) settle(email, byEmail.get(email) || null, { keep: people !== null });
+      for (const email of chunk) settle(email, ticketId, byEmail.get(email) || null, { keep: people !== null });
     }
   }));
 }
@@ -56,13 +73,14 @@ async function flush() {
 export function resolvePerson(email, ticketId = null) {
   const e = String(email || '').trim().toLowerCase();
   if (!e.includes('@')) return Promise.resolve(null);
-  const hit = cached(e);
+  const hit = cached(e, ticketId);
   if (hit) return Promise.resolve(hit.person);
+  const key = keyOf(e, ticketId);
   return new Promise((resolve) => {
-    waiters.set(e, [...(waiters.get(e) || []), resolve]);
-    if (inflight.has(e)) return;
-    inflight.add(e);
-    const tk = String(ticketId || 0);
+    waiters.set(key, [...(waiters.get(key) || []), resolve]);
+    if (inflight.has(key)) return;
+    inflight.add(key);
+    const tk = ticketKeyOf(ticketId);
     if (!pending.has(tk)) pending.set(tk, new Set());
     pending.get(tk).add(e);
     if (!timer) timer = setTimeout(flush, 0);
@@ -79,7 +97,7 @@ export function usePeopleResolve(emails, { ticketId = null, enabled = true } = {
   const listKey = list.join(',');
   const [people, setPeople] = useState(() => {
     const out = {};
-    for (const e of list) { const hit = cached(e); if (hit?.person) out[e] = hit.person; }
+    for (const e of list) { const hit = cached(e, ticketId); if (hit?.person) out[e] = hit.person; }
     return out;
   });
   useEffect(() => {

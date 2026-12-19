@@ -51,10 +51,8 @@ export default function PersonHoverName({ email, person, className = '' }) {
   const descId = useId();
   // Review round 1: a name taken only from the sender's own e-mail is a little quieter.
   const fromEmail = person?.source === 'email';
-  const description = [
-    person?.jobTitle, [person?.department, person?.office].filter(Boolean).join(', '), email,
-    KIND_LABEL[person?.kind], fromEmail ? 'Name from their e-mail' : null,
-  ].filter(Boolean).join('. ');
+  // Review round 2: screen readers hear only "job title, kind"; the full card is on hover / focus.
+  const description = [person?.jobTitle, KIND_LABEL[person?.kind]].filter(Boolean).join(', ');
 
   const clear = () => { clearTimeout(timers.current.open); clearTimeout(timers.current.close); };
   const show = useCallback((delay = 0) => {
@@ -94,7 +92,7 @@ export default function PersonHoverName({ email, person, className = '' }) {
         // Focusable so the card is reachable from the keyboard; it is not a button (nothing happens on Enter).
         tabIndex={0}
         // Review round 1: described from the first focus (the card itself mounts a moment later).
-        aria-describedby={descId}
+        aria-describedby={description ? descId : undefined}
         title={open ? undefined : email}
         data-testid="recipient-name"
         onMouseEnter={() => show(OPEN_DELAY_MS)}
@@ -106,7 +104,7 @@ export default function PersonHoverName({ email, person, className = '' }) {
       >
         {person?.name || email}
       </span>
-      <span id={descId} className="sr-only">{description}</span>
+      {description && <span id={descId} className="sr-only">{description}</span>}
       {open && pos && createPortal(
         <div
           id={cardId}

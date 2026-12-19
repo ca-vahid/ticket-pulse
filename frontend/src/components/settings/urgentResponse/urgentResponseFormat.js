@@ -275,6 +275,17 @@ export function rulesInPlainWords(d, { techById = new Map(), teamsEnabled = true
   return out;
 }
 
+/**
+ * Review round 2: the number fields that block Save, in page order, so a
+ * section that is folded can open and the first one can take focus.
+ */
+export function invalidFields(d) {
+  const bad = Object.entries(NUMBER_LIMITS).filter(([key, { min, max }]) => !whole(d[key], min, max)).map(([key]) => key);
+  if (!bad.includes('clockNotifyMinutes') && !bad.includes('clockMoveMinutes') && d.clockMoveMinutes < d.clockNotifyMinutes) bad.push('clockMoveMinutes');
+  const order = ['assignGraceMinutes', 'assignMinShiftLeftMinutes', 'clockNotifyMinutes', 'clockMoveMinutes', 'maxMoves'];
+  return order.filter((key) => bad.includes(key));
+}
+
 /** Plain-word problems that block Save. Empty = good to save. */
 export function validateRules(d) {
   const problems = [];

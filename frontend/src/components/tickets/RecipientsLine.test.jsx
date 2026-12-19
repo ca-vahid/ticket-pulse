@@ -11,6 +11,7 @@ vi.mock('../../services/api', () => ({
 
 const { default: RecipientsLine, normalizeRecipients, seedReplyCc, ccSourceForReply } = await import('./RecipientsLine');
 const { _resetPeopleCache } = await import('../../hooks/usePeopleResolve');
+const { default: CcChips } = await import('./CcChips');
 
 // QA 08-05 #3 — Cc visibility: the quiet To/Cc line shared by the ticket
 // description card, thread-entry headers and the peek preview.
@@ -139,7 +140,7 @@ describe('RecipientsLine: names and the person card', () => {
     act(() => { ana.focus(); });
     const card = await screen.findByRole('tooltip');
     // Described from the first focus, without waiting for the card.
-    expect(ana).toHaveAccessibleDescription('IT Analyst. IT, Calgary. ana@example.com. Agent');
+    expect(ana).toHaveAccessibleDescription('IT Analyst, Agent');
     expect(card).toHaveTextContent('Ana Agent');
     expect(card).toHaveTextContent('Agent');
     expect(card).toHaveTextContent('IT Analyst');
@@ -166,11 +167,40 @@ describe('RecipientsLine: names and the person card', () => {
     expect(document.querySelector('i')).toBeNull();
   });
 
-  test('review 1: an address already on its way is not asked for again, even from another ticket line', async () => {
+  test('review 1: an address already on its way for the same ticket is not asked for again', async () => {
     const { rerender } = render(<RecipientsLine cc={['jean@example.com']} ticketId={42} />);
-    rerender(<><RecipientsLine cc={['jean@example.com']} ticketId={42} /><RecipientsLine cc={['jean@example.com']} /></>);
+    rerender(<><RecipientsLine cc={['jean@example.com']} ticketId={42} /><RecipientsLine to={['jean@example.com']} ticketId={42} compact /></>);
     expect(await screen.findAllByText('Jean Example')).toHaveLength(2);
     expect(api.resolve).toHaveBeenCalledTimes(1);
+    // A ticket-free answer that names the person serves a ticket too, without a new call.
+    render(<RecipientsLine cc={['ana@example.com']} />);
+    expect(await screen.findByText('Ana Agent')).toBeInTheDocument();
+    const calls = api.resolve.mock.calls.length;
+    render(<RecipientsLine cc={['ana@example.com']} ticketId={42} />);
+    expect(await screen.findAllByText('Ana Agent')).toHaveLength(2);
+    expect(api.resolve).toHaveBeenCalledTimes(calls);
+  });
+
+  test('review 2: Cc chips without a ticket never hide the ticket\'s e-mail name, and ticket A\'s e-mail name never shows on ticket B', async () => {
+    // The e-mail-name fallback only exists for ticket 42.
+    api.resolve.mockImplementation(async (emails, ticketId) => ({
+      data: {
+        people: emails.map((email) => (email === 'pat@vendor.example' && ticketId === 42
+          ? { email, name: 'Pat Partner', kind: 'unknown', source: 'email' }
+          : PEOPLE[email] || { email, name: null, kind: 'unknown', source: null })),
+      },
+    }));
+    render(<CcChips value={['pat@vendor.example']} onChange={() => {}} />);
+    await waitFor(() => expect(api.resolve).toHaveBeenCalledWith(['pat@vendor.example'], null));
+    expect(screen.getByTitle('pat@vendor.example')).toHaveTextContent('pat@vendor.example');
+    render(<RecipientsLine cc={['pat@vendor.example']} ticketId={42} />);
+    expect(await screen.findByText('Pat Partner')).toBeInTheDocument();
+    expect(api.resolve).toHaveBeenCalledWith(['pat@vendor.example'], 42);
+    cleanup();
+    render(<RecipientsLine cc={['pat@vendor.example']} ticketId={43} />);
+    await waitFor(() => expect(api.resolve).toHaveBeenCalledWith(['pat@vendor.example'], 43));
+    expect(screen.queryByText('Pat Partner')).toBeNull();
+    expect(screen.getByText(/pat@vendor\.example/)).toBeInTheDocument();
   });
 
   test('review 1: a failure is not remembered; the next view asks again', async () => {
@@ -191,7 +221,8 @@ describe('RecipientsLine: names and the person card', () => {
       const pat = await screen.findByText('Pat Partner');
       expect(pat).toHaveClass('text-muted-foreground');
       expect(screen.getByText('Jean Example')).not.toHaveClass('text-muted-foreground');
-      expect(pat).toHaveAccessibleDescription('pat@vendor.example. Name from their e-mail');
+      // Screen readers hear only job title and kind; this person has neither, so nothing extra.
+      expect(pat).not.toHaveAttribute('aria-describedby');
       act(() => { pat.focus(); });
       expect(await screen.findByRole('tooltip')).toHaveTextContent('Name from their e-mail');
     } finally {

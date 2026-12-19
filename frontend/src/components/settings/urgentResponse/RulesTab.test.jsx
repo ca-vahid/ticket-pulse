@@ -144,6 +144,26 @@ describe('Urgent response: Rules', () => {
     expect(box).not.toHaveTextContent('Notices go by');
   });
 
+  test('review 2: a step switched off while its number is wrong stays open, and "Show what to fix" focuses that number', () => {
+    setup();
+    fireEvent.change(num(MOVE), { target: { value: '5' } });
+    const clock = () => screen.getByRole('region', { name: 'What if nobody touches it?' });
+    fireEvent.click(within(clock()).getByRole('switch', { name: 'If nobody touches it: on or off' }));
+    // Off, but held open with the field to fix, marked invalid.
+    expect(within(clock()).getByText('Off')).toBeInTheDocument();
+    expect(screen.getByTestId('urgent-q-clock-held-open')).toHaveTextContent('A number here still needs fixing before you can save.');
+    expect(num(MOVE)).toHaveAttribute('aria-invalid', 'true');
+    expect(saveButton()).toBeDisabled();
+    expect(screen.getByTestId('urgent-save-blocked')).toHaveTextContent('Can’t save yet: one thing to fix.');
+    fireEvent.click(screen.getByRole('button', { name: 'Show what to fix' }));
+    expect(num(MOVE)).toHaveFocus();
+    // Fixed: the step folds again and Save is back.
+    fireEvent.change(num(MOVE), { target: { value: '30' } });
+    expect(within(clock()).queryByRole('spinbutton')).toBeNull();
+    expect(screen.getByTestId('urgent-q-clock-off')).toBeInTheDocument();
+    expect(saveButton()).toBeEnabled();
+  });
+
   test('QA 12-18: the default priorities set every step at once', async () => {
     setup();
     fireEvent.click(screen.getByRole('checkbox', { name: /^High/ }));

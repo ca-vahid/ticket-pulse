@@ -11,10 +11,10 @@ import { MAX_RESOLVE, resolvePeople } from '../services/peopleResolveService.js'
  */
 const router = express.Router();
 
-// Review round 1: a light per-person limit (one ticket view is one call, so 60
-// a minute is far above real use). The same fixed-window pattern as
+// Review round 1: a light per-person limit (one ticket view is one call, so 120
+// a minute (review round 2) is far above real use). The same fixed-window pattern as
 // publicApprovalRateLimit in tickets.routes.js; no shared limiter module exists.
-export const RESOLVE_RATE = Object.freeze({ max: 60, windowMs: 60 * 1000 });
+export const RESOLVE_RATE = Object.freeze({ max: 120, windowMs: 60 * 1000 });
 const hits = new Map(); // person -> { count, resetAt }
 export function _resetResolveRateLimit() { hits.clear(); }
 
