@@ -11,6 +11,7 @@ import { useCurrentIdentity } from '../../utils/currentIdentity';
 import { asksChangeReason, isSignedInAs, splitTeams } from '../../utils/handBack';
 import { offersHandOver, visibleOtherTeams } from '../../utils/handOver';
 import HandedOverAssignee from './HandedOverAssignee';
+import { familyConfirmText, needsFamilyConfirm, useFamilyParentConfirm } from './FamilyParentConfirm';
 
 /**
  * Rich assignee dropdown shared by the queue rows, peek drawer, and detail
@@ -70,8 +71,13 @@ function AssigneePickerControl({
   // (handOverHidesOtherTeams(meta)); null = whenever this picker shows a
   // hand-over row.
   hideOtherTeams = null,
+  // QA 12-18 #4: { kind, personName, ownerTechId, ownerName } when this ticket
+  // is a family parent — moving it away from the owner asks first.
+  familyParent = null,
 }) {
   const [open, setOpen] = useState(false);
+  const family = useFamilyParentConfirm();
+  const familyOkRef = useRef(false);
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
   const [aiState, setAiState] = useState(null); // 'queued' | null
@@ -201,16 +207,36 @@ function AssigneePickerControl({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeKey]);
 
-  const write = (techId, extra) => {
+  const rawWrite = (techId, extra) => {
     if (assignFn) return extra ? assignFn(techId, extra) : assignFn(techId);
     return extra ? ticketsAPI.assign(ticketId, techId, extra) : ticketsAPI.assign(ticketId, techId);
+  };
+  // A confirmed family-parent move says so; a refusal the picker did not see
+  // coming (no familyParent on the row) asks then and retries once.
+  const write = (techId, extra) => {
+    const base = familyOkRef.current ? { ...(extra || {}), confirmFamilyParent: true } : extra;
+    return family.guard((x) => rawWrite(techId, x), base);
+  };
+  // QA 12-18 #4: a family parent moving away from its owner asks first. True =
+  // asked (the pick continues from `then` when confirmed); false = go on now.
+  const askFamilyFirst = (target, then) => {
+    familyOkRef.current = false;
+    if (ticketId == null || !needsFamilyConfirm(familyParent, value, target)) return false;
+    setOpen(false);
+    family.confirm(familyConfirmText(familyParent)).then((ok) => {
+      if (!ok) return;
+      familyOkRef.current = true;
+      then();
+    });
+    return true;
   };
 
   // "Unassigned" with someone on the ticket → ask why first.
   // No real ticket yet (the split form passes ticketId null) or the caller
   // opted out → nothing to hand back, just clear the pick.
-  const pickUnassigned = () => {
-    if (value == null || ticketId == null || !askHandBack) { assign(null); return; }
+  const pickUnassigned = (familyAsked = false) => {
+    if (!familyAsked && askFamilyFirst(null, () => pickUnassigned(true))) return;
+    if (value == null || ticketId == null || !askHandBack) { assign(null, { familyAsked: true }); return; }
     setOpen(false);
     setHandBack({ mode: 'unassign', error: null });
   };
@@ -245,8 +271,9 @@ function AssigneePickerControl({
     setHandBackBusy(false);
   };
 
-  const assign = (techId) => {
+  const assign = (techId, { familyAsked = false } = {}) => {
     if (busy) return;
+    if (!familyAsked && askFamilyFirst(techId, () => assign(techId, { familyAsked: true }))) return;
     const toTech = technicians.find((t) => t.id === techId) || null;
     if (toTech?.away && techId !== value) {
       setOpen(false);
@@ -586,7 +613,7 @@ function AssigneePickerControl({
                 role="option"
                 tabIndex={-1}
                 aria-selected={activeKey === 'unassigned'}
-                onClick={pickUnassigned}
+                onClick={() => pickUnassigned()}
                 onMouseMove={() => { if (activeKey !== 'unassigned') setActiveIndex(0); }}
                 className={`tp-focus-ring w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-muted/50 text-left ${activeKey === 'unassigned' ? activeRowClass : ''}`}
               >
@@ -711,6 +738,9 @@ function AssigneePickerControl({
         onConfirm={() => { const id = awayAsk?.techId; setAwayAsk(null); assignNow(id); }}
         onCancel={() => { setAwayAsk(null); setOpen(true); }}
       />
+
+      {/* QA 12-18 #4: "This is the … family ticket for … Assign anyway?" */}
+      {family.dialog}
 
       <OverridePromptToast
         prompt={overridePrompt.prompt}

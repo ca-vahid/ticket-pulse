@@ -1184,7 +1184,7 @@ class TicketService {
     };
   }
 
-  async _applyFsEditNatively(ticket, workspaceId, input = {}, actor, { allowAssignableOnly = false, assignableOnlyFact = false, notifyLifecycle = true, suppressRequesterMail = false, handBackAlertTo = null, onlyIfUnassigned = false } = {}) {
+  async _applyFsEditNatively(ticket, workspaceId, input = {}, actor, { allowAssignableOnly = false, assignableOnlyFact = false, notifyLifecycle = true, suppressRequesterMail = false, handBackAlertTo = null, onlyIfUnassigned = false, familyParentOverride = null } = {}) {
     const numOrNull = (v) => (v === null || v === '' ? null : Number(v));
     const fields = {};
     if (input.priority !== undefined) fields.priority = Number(input.priority);
@@ -1233,6 +1233,7 @@ class TicketService {
         ...(suppressRequesterMail ? { suppressRequesterMail: true } : {}),
         ...(handBackAlertTo ? { handBackAlertTo } : {}),
         ...(onlyIfUnassigned ? { onlyIfUnassigned: true } : {}),
+        ...(familyParentOverride ? { familyParentOverride } : {}),
       }));
     }
     if (input.status !== undefined) {
@@ -2629,7 +2630,7 @@ class TicketService {
     // Perf Phase 1: facets run alongside the per-row lookups, not after them.
     const facetsPromise = this._listFacets(workspaceId, query);
 
-    const [incomingByTicket, aiByTicket, bypassByTicket, proposedTicketIds, approvalByTicket, combinedByTicket, mentionsByTicket, facets] = await Promise.all([
+    const [incomingByTicket, aiByTicket, bypassByTicket, proposedTicketIds, approvalByTicket, combinedByTicket, mentionsByTicket, facets, familyParents] = await Promise.all([
       this._lastPublicEntryIncoming(items.map((t) => t.id)),
       // Nothing to look up for a viewer who never gets the `ai` block.
       hideAi ? new Map() : this._aiRunStateByTicket(items.map((t) => t.id)),
@@ -2641,6 +2642,8 @@ class TicketService {
       this._mentionsOfMeByTicket(items.map((t) => t.id), workspaceId, actor?.technicianId,
         query.mentioned === 'me' ? mentionSinceDate(query.mentionedSince) : mentionSinceDate(null)),
       facetsPromise,
+      // QA 12-18 #4: rows that are a family parent (the picker confirms a move away from the owner).
+      import('./familyParentGuard.js').then(({ familyParentsByTicket }) => familyParentsByTicket(items.map((t) => t.id), workspaceId)).catch(() => new Map()),
     ]);
 
     return {
@@ -2666,6 +2669,8 @@ class TicketService {
         combinedInto: combinedByTicket.get(t.id) || null,
         // MEGA 11-14 Part H: { unseen, latest: [{ by, at, seen }] } or null.
         mentionsOfMe: mentionsByTicket.get(t.id) || null,
+        // QA 12-18 #4: { kind, personName, ownerTechId, ownerName } for a family parent, else null.
+        familyParent: familyParents?.get?.(t.id) || null,
       })),
       total,
       ...(totalCapped ? { totalCapped: true } : {}),
@@ -3678,11 +3683,18 @@ class TicketService {
       ? await this._groupedInto(ticket.id, workspaceId)
       : null;
     const detailStatusSets = await statusService.baseStatusSets(workspaceId);
+    // QA 12-18 #4: a family parent says so (the assignee picker confirms a move away from the owner).
+    const familyParent = await import('./familyParentGuard.js')
+      .then(({ familyParentInfo }) => familyParentInfo(ticket.id, workspaceId))
+      .catch(() => null);
 
     return {
       ...ticket,
       mergedInto,
       groupedInto,
+      familyParent: familyParent
+        ? { kind: familyParent.kind, personName: familyParent.personName, ownerTechId: familyParent.ownerTechId, ownerName: familyParent.ownerName }
+        : null,
       tagLinks: undefined,
       tags: ticketTags(ticket),
       displayRef: ticketDisplayRef(ticket),
@@ -5415,7 +5427,11 @@ class TicketService {
    * our row — an FS failure (or silent non-acceptance) changes NOTHING
    * locally, so the two systems can never diverge through this path.
    */
-  async updateFsTicket(ticketId, workspaceId, input, actor, { allowAssignableOnly = false, assignableOnlyFact = false, notifyLifecycle = true, auditDetails = null, handOver = false, suppressRequesterMail = false, handBackAlertTo = null, onlyIfUnassigned = false } = {}) {
+  async updateFsTicket(ticketId, workspaceId, input, actor, { allowAssignableOnly = false, assignableOnlyFact = false, notifyLifecycle = true, auditDetails: auditDetailsIn = null, handOver = false, suppressRequesterMail = false, handBackAlertTo = null, onlyIfUnassigned = false, familyParentOverride = null } = {}) {
+    // QA 12-18 #4: a confirmed move of a family parent away from its owner rides the audit row.
+    const auditDetails = familyParentOverride
+      ? { ...(auditDetailsIn && typeof auditDetailsIn === 'object' && !Array.isArray(auditDetailsIn) ? auditDetailsIn : {}), familyParentOverride }
+      : auditDetailsIn;
     const ticket = await prisma.ticket.findFirst({
       where: { id: ticketId, workspaceId },
       include: TICKET_INCLUDE,
@@ -5436,7 +5452,7 @@ class TicketService {
     if (!(await this._fsBornWritable(ticket, workspaceId, 'writeback'))) {
       const adopted = await this._adoptForWrite(ticket, workspaceId, actor);
       if (!adopted) return this._importedLeftAsIs(ticket);
-      return this._applyFsEditNatively(adopted, workspaceId, input, actor, { allowAssignableOnly, assignableOnlyFact, notifyLifecycle, auditDetails, suppressRequesterMail, handBackAlertTo, onlyIfUnassigned });
+      return this._applyFsEditNatively(adopted, workspaceId, input, actor, { allowAssignableOnly, assignableOnlyFact, notifyLifecycle, auditDetails, suppressRequesterMail, handBackAlertTo, onlyIfUnassigned, familyParentOverride });
     }
 
     const workspace = await this._getWorkspace(workspaceId);
@@ -6347,7 +6363,7 @@ class TicketService {
     return { ...updated, displayRef: ticketDisplayRef(updated), changed: true };
   }
 
-  async assignTicket(ticketId, workspaceId, technicianId, actor, { fromFreshService = false, handBack: handBackInput = null, allowAssignableOnly = false, assignableOnlyFact = false, notifyLifecycle = true, handOver = null, refuseHandedOver = false, auditNote = null, suppressRequesterMail = false, handBackAlertTo = null, onlyIfUnassigned = false } = {}) {
+  async assignTicket(ticketId, workspaceId, technicianId, actor, { fromFreshService = false, handBack: handBackInput = null, allowAssignableOnly = false, assignableOnlyFact = false, notifyLifecycle = true, handOver = null, refuseHandedOver = false, auditNote = null, suppressRequesterMail = false, handBackAlertTo = null, onlyIfUnassigned = false, familyParentOverride = null } = {}) {
     const ticket = await this._requireNativeTicket(ticketId, workspaceId);
     const targetId = technicianId === null || technicianId === undefined ? null : Number(technicianId);
     // QA 10-16 item 1: a change from one person to another may carry the same
@@ -6464,9 +6480,12 @@ class TicketService {
         : (targetId === null
           ? (handingOver ? `Unassigned — handed over to ${handOver.teamLabel || 'another team'}`
             : isHandBack ? `Handed back${isRealHandBackReason(handBack?.code) ? ` — ${handBackLabel(handBack.code)}` : ''}` : 'Unassigned')
-          : (reassigning && isRealHandBackReason(handBack?.code) ? `Ticket reassigned — ${handBackLabel(handBack.code)}` : 'Ticket reassigned')),
+          : (reassigning && isRealHandBackReason(handBack?.code) ? `Ticket reassigned — ${handBackLabel(handBack.code)}` : 'Ticket reassigned'))
+        // QA 12-18 #4: a person moved a family parent away from its owner, after confirming.
+        + (familyParentOverride ? ` · family ticket moved away from ${familyParentOverride.ownerName || 'the Comings & Goings owner'} (confirmed)` : ''),
       ...(fromFreshService ? { via: 'freshservice' } : {}),
       ...(handBackEvent ? { handBack: handBackEvent } : {}),
+      ...(familyParentOverride ? { familyParentOverride } : {}),
     });
     // The actor rides along so a review this settles names who assigned it (MEGA 11-14 Part B).
     // notifyLifecycle:false (a workflow's write, carried from updateFsTicket on

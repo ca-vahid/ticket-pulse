@@ -1066,7 +1066,7 @@ describe('organise now: existing tickets are taken in, only the missing ones cre
     return t;
   };
 
-  test('a departure FreshService already organised: its children join, the gaps are filled, the owner stays', async () => {
+  test('a departure FreshService already organised: its children join, the gaps are filled, the parent goes to the Comings & Goings owner', async () => {
     await setMode('live');
     const parent = departure('Matt Lin', day(8));
     parent.assignedTechId = 4;
@@ -1087,8 +1087,9 @@ describe('organise now: existing tickets are taken in, only the missing ones cre
       ['decommission_account', 'child'], ['disable_account', 'child'], ['ipad', 'child'], ['laptop', 'child'], ['phone', 'child'],
     ]);
     expect(members.filter((m) => [laptop.id, phone.id, disable.id].includes(m.ticketId))).toHaveLength(3);
-    // The notice already had an owner: not reassigned. Its due date was blank: set.
-    expect(ticketSvc.updateFsTicket.mock.calls.some((c) => c[0] === parent.id && c[2].assignedTechId !== undefined)).toBe(false);
+    // QA 12-18 #4: the notice already had an owner (4), and still goes to the
+    // Comings & Goings owner (1). Its due date was blank: set.
+    expect(ticketSvc.updateFsTicket).toHaveBeenCalledWith(parent.id, 1, { assignedTechId: 1 }, expect.anything());
     expect(ticketSvc.updateFsTicket).toHaveBeenCalledWith(parent.id, 1, { dueBy: dueInstant(cal.addBusinessDays(day(8), 3, null)) }, expect.anything());
     const note = ticketSvc.addPrivateNote.mock.calls.find((c) => c[0] === parent.id)[2].bodyHtml;
     expect(note).toMatch(/Laptop \(already existed\)/);

@@ -31,9 +31,16 @@ export const HAND_BACK_REASONS = Object.freeze({
   escalate: 'Escalate to Advanced Troubleshooting Team',
   other: 'Other',
   skipped: 'No reason given',
+  // QA 12-18 #5: the workspace does not ask (handback_reason_ws<N> mode 'off').
+  not_asked: 'Not asked',
 });
 
 const REAL_REASON_CODES = new Set(['location', 'capacity', 'competency', 'access', 'escalate', 'other']);
+/** Codes that record a change with no reason given (Skip, or the workspace does not ask). */
+export const NO_REASON_CODES = Object.freeze(['skipped', 'not_asked']);
+export function isNoReasonCode(code) {
+  return NO_REASON_CODES.includes(code);
+}
 
 /**
  * QA 10-16 item 1: the same reason is now asked when the assignee changes to
@@ -95,7 +102,7 @@ export function normalizeHandBack(input, { kind = HAND_BACK_KINDS.UNASSIGN } = {
   if (code === 'other' && !note) {
     throw new ValidationError('Add a short note when the reason is Other');
   }
-  if (code === 'skipped') note = '';
+  if (isNoReasonCode(code)) note = '';
   return { code, note: note || null };
 }
 

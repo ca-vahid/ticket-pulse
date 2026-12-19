@@ -3,7 +3,7 @@ import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { cleanup, fireEvent, render as rtlRender, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import TicketBoard, { canDragTicket, planStatusDrop } from './TicketBoard';
+import TicketBoard, { canDragTicket, planBoardDrop, planStatusDrop } from './TicketBoard';
 
 // Card anchors (QA 08-07 #7) use <Link>/useLocation, so the board needs a
 // router context everywhere it renders.
@@ -51,29 +51,11 @@ describe('TicketBoard bucket honesty (QA 08-04 #15/#16)', () => {
     expect(within(open).getByText('on page')).toBeInTheDocument();
   });
 
-  test('empty Closed column explains a scope that hides terminal statuses and offers to widen it', () => {
-    const onShowClosed = vi.fn();
-    render(
-      <TicketBoard
-        tickets={[t(1, 'Open'), t(2, 'Pending')]}
-        ticketingOn
-        closedExcluded
-        onShowClosed={onShowClosed}
-      />,
-    );
-    const closed = screen.getByRole('region', { name: 'Closed column' });
-    expect(within(closed).getByText('Closed hidden by current filters')).toBeInTheDocument();
-    within(closed).getByRole('button', { name: 'Show closed' }).click();
-    expect(onShowClosed).toHaveBeenCalledTimes(1);
-    // The generic drag hint must not double up with the explanation.
-    expect(within(closed).queryByText(/drag a card over/)).not.toBeInTheDocument();
-  });
-
-  test('without closedExcluded the Closed column keeps the plain empty hint', () => {
+  test('the legacy one-page board keeps its three status columns and the plain empty hint', () => {
     render(<TicketBoard tickets={[t(1, 'Open')]} ticketingOn />);
     const closed = screen.getByRole('region', { name: 'Closed column' });
     expect(within(closed).getByText(/drag a card over/)).toBeInTheDocument();
-    expect(within(closed).queryByText(/hidden by current filters/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Parked column' })).toBeNull();
   });
 });
 
@@ -248,6 +230,20 @@ describe('TicketBoard drag rules (Mega 08-30 Phase MB6, QA 08-27 #6)', () => {
     expect(planStatusDrop(t(1, 'Closed'), 'closed', DEFS)).toBeNull();
     expect(planStatusDrop(t(1, 'Needs Rework'), 'pending', DEFS)).toBeNull();
     expect(planStatusDrop(t(1, 'Open'), 'open', DEFS)).toBeNull();
+  });
+
+  // QA 12-18 #6: the Parked column parks; a parked card back on Pending unparks.
+  test('planBoardDrop: onto Parked parks (not a closed ticket); a parked card onto Pending unparks; elsewhere sets the status', () => {
+    expect(planBoardDrop(t(1, 'Open'), 'parked', DEFS)).toEqual({ kind: 'park' });
+    expect(planBoardDrop(t(1, 'Pending'), 'parked', DEFS)).toEqual({ kind: 'park' });
+    expect(planBoardDrop(t(1, 'Closed'), 'parked', DEFS)).toBeNull();
+    const parked = t(2, 'Pending', { parkedUntil: '2027-01-04T16:00:00Z' });
+    expect(planBoardDrop(parked, 'parked', DEFS)).toBeNull();
+    expect(planBoardDrop(parked, 'pending', DEFS)).toEqual({ kind: 'unpark' });
+    expect(planBoardDrop(parked, 'open', DEFS)).toEqual({ kind: 'status', status: 'Open' });
+    expect(planStatusDrop(parked, 'pending', DEFS)).toBeNull();
+    // No Parked column on the board → a parked card is just a Pending card.
+    expect(planBoardDrop(parked, 'pending', DEFS, { parkedColumn: false })).toBeNull();
   });
 
   test('planStatusDrop: unknown column / missing ticket → null', () => {

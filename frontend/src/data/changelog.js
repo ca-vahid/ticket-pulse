@@ -1,6 +1,16 @@
-export const APP_VERSION = '4.4.87-preview';
+export const APP_VERSION = '4.4.88-preview';
 
 export const changelog = [
+  {
+    version: '4.4.88-preview',
+    date: 'December 18, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>The board shows the statuses you picked, and Parked has its own column</strong> &mdash; tick only Pending and the board shows one Pending column, with no Closed column beside it. Parked tickets now sit in a Parked column instead of in Pending. With no status picked, the board shows Open, Pending, Parked and Closed. Drag a card onto Parked to park it (you pick the date); drag a parked card back onto Pending to unpark it.' },
+      { type: 'new', html: '<strong>Choose how firmly Ticket Pulse asks why a ticket is handed back</strong> &mdash; in Settings &rarr; AI &amp; Routing &rarr; Hand-back reason, each workspace picks: always ask, ask but anyone can skip, ask but chosen people can skip, or don&rsquo;t ask. A switch decides whether &ldquo;Escalate to an advanced team&rdquo; is offered. A skipped or unasked question counts as no reason: the assignment AI and the reviews don&rsquo;t read it as one.' },
+      { type: 'fixed', html: '<strong>Onboarding and offboarding family tickets stay with the Comings &amp; Goings owner</strong> &mdash; organising a family now gives the parent ticket to that owner, also when it already had someone. Automatic assignment never moves a family parent away, and moving one to someone else by hand asks first (&ldquo;Family tickets stay with &hellip; Assign anyway?&rdquo;) and is noted in the activity.' },
+      { type: 'new', html: '<strong>&ldquo;Open in Ticket Pulse&rdquo; on the public status page</strong> &mdash; when you open a ticket&rsquo;s status link while signed in, and you can see that ticket, the page offers a link straight to it. Requesters see the page as before.' },
+    ],
+  },
   {
     version: '4.4.87-preview',
     date: 'December 18, 2026',

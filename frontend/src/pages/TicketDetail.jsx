@@ -2193,7 +2193,7 @@ export default function TicketDetail() {
         ...(groupMove ? [groupMove] : []),
         { field: 'Assignee', from: ticket?.assignedTech?.name || 'Unassigned', to: tech?.name || 'Unassigned' },
       ],
-      { assignedTechId: techId, ...(extra?.handBack ? { handBack: extra.handBack } : {}) },
+      { assignedTechId: techId, ...(extra?.handBack ? { handBack: extra.handBack } : {}), ...(extra?.confirmFamilyParent ? { confirmFamilyParent: true } : {}) },
     );
   }, [requestFsSync, meta?.technicians, meta?.groups, ticket?.assignedTech?.name, ticket?.groupId]);
 
@@ -4664,6 +4664,7 @@ export default function TicketDetail() {
               onClose={() => { setMobileAssignOpen(false); setConfirmPickup(false); }}
               technicians={meta?.technicians || []}
               assignFn={fsEditable ? fsAssign : undefined}
+              familyParent={ticket.familyParent || null}
               canReview={canReview}
               onAiAssign={canReview ? () => { setMobileAssignOpen(false); setAiModalOpen(true); } : null}
               handOverTeams={forwardAvailable ? pickerHandOverTeams : []}
@@ -6127,6 +6128,7 @@ export default function TicketDetail() {
                         technicians={meta?.technicians || []}
                         ticketOrigin={ticket.origin}
                         assignFn={fsEditable ? fsAssign : undefined}
+                        familyParent={ticket.familyParent || null}
                         showAi={canReview}
                         aiSuggestion={canReview ? aiSuggestionForPicker : null}
                         onAiAssign={canReview ? () => setAiModalOpen(true) : null}

@@ -411,6 +411,18 @@ router.get('/me/time-zone', asyncHandler(async (req, res) => {
   res.json({ success: true, data: await viewerTimeFor(req, { includeAutomatic: true }) });
 }));
 
+/**
+ * QA 12-18 #5: how the hand-back reason dialog behaves for the signed-in
+ * person in this workspace → { mode, ask, canSkip, showAdvancedTeam }.
+ * Any member or agent (everyone who can change an assignee). Never fails:
+ * the defaults (always ask) when the setting cannot be read.
+ */
+router.get('/hand-back-policy', asyncHandler(async (req, res) => {
+  const { default: settingsService } = await import('../services/handBackReasonSettingsService.js');
+  const policy = await settingsService.policy(req.workspaceId, req.ticketActor?.technicianId || null);
+  res.json({ success: true, data: policy });
+}));
+
 router.get('/meta', asyncHandler(async (req, res) => {
   // QA 12-17 #1: started first so its reads run beside the ones below (never rejects).
   const viewerTimePending = viewerTimeFor(req);
@@ -1433,7 +1445,10 @@ router.get('/:id/park-suggestion', asyncHandler(async (req, res) => {
 }));
 
 router.delete('/:id/park', asyncHandler(async (req, res) => {
-  const result = await ticketParkService.unpark(parseTicketId(req), req.workspaceId, { reason: 'unparked', reopen: true }, req.ticketActor);
+  // ?keepStatus=1 (the board's Parked → Pending drop, QA 12-18 #6): end the
+  // park, leave the status as it is. Default: back to Open, as the button.
+  const keepStatus = String(req.query?.keepStatus || '') === '1';
+  const result = await ticketParkService.unpark(parseTicketId(req), req.workspaceId, { reason: 'unparked', reopen: !keepStatus }, req.ticketActor);
   res.json({ success: true, data: result });
 }));
 
@@ -2530,12 +2545,29 @@ router.post('/:id/fs-delete', asyncHandler(async (req, res) => {
   res.json({ success: true, data: ticket });
 }));
 
+/**
+ * QA 12-18 #4: a family parent stays with the Comings & Goings owner. A person
+ * moving it to anyone else (or clearing it) must confirm: without
+ * `confirmFamilyParent: true` the move is refused with a 409 the picker turns
+ * into "This is the Onboarding family ticket for … Assign anyway?". Confirmed,
+ * the override is returned for the activity row. Moving it to the owner, or
+ * leaving it where it is, never asks.
+ */
+async function familyParentCheck(req, ticketId, toTechId) {
+  const { checkManualMove } = await import('../services/familyParentGuard.js');
+  return checkManualMove({
+    ticketId, workspaceId: req.workspaceId, toTechId, confirm: req.body?.confirmFamilyParent === true, actorEmail: req.ticketActor?.email || null,
+  });
+}
+
 router.post('/:id/assign', requireNativeTicketing, asyncHandler(async (req, res) => {
   const technicianId = req.body?.technicianId ?? null;
+  const ticketId = parseTicketId(req);
+  const familyParentOverride = await familyParentCheck(req, ticketId, technicianId);
   const ticket = await ticketService.assignTicket(
-    parseTicketId(req), req.workspaceId, technicianId, req.ticketActor,
+    ticketId, req.workspaceId, technicianId, req.ticketActor,
     // Review N1: the manual picker may choose assignable-only people.
-    { handBack: req.body?.handBack ?? null, allowAssignableOnly: true, refuseHandedOver: true },
+    { handBack: req.body?.handBack ?? null, allowAssignableOnly: true, refuseHandedOver: true, ...(familyParentOverride ? { familyParentOverride } : {}) },
   );
   res.json({ success: true, data: ticket });
 }));
@@ -2544,9 +2576,15 @@ router.post('/:id/assign', requireNativeTicketing, asyncHandler(async (req, res)
 // then update Ticket Pulse — an FS failure changes nothing locally.
 // Deliberately NOT behind requireNativeTicketing (it's an FS feature).
 router.post('/:id/fs-update', asyncHandler(async (req, res) => {
+  const ticketId = parseTicketId(req);
+  const input = { ...(req.body || {}) };
+  delete input.confirmFamilyParent;
+  const familyParentOverride = input.assignedTechId !== undefined
+    ? await familyParentCheck(req, ticketId, input.assignedTechId)
+    : null;
   const ticket = await ticketService.updateFsTicket(
-    parseTicketId(req), req.workspaceId, req.body || {}, req.ticketActor,
-    { allowAssignableOnly: true },
+    ticketId, req.workspaceId, input, req.ticketActor,
+    { allowAssignableOnly: true, ...(familyParentOverride ? { familyParentOverride } : {}) },
   );
   res.json({ success: true, data: ticket });
 }));

@@ -1395,7 +1395,7 @@ export default function Tickets() {
           ...(groupMoveFor(tech, ticket.groupId, meta?.groups) ? [groupMoveFor(tech, ticket.groupId, meta?.groups)] : []),
           { field: 'Assignee', from: ticket.assignedTech?.name || 'Unassigned', to: tech?.name || 'Unassigned' },
         ],
-        payload: { assignedTechId: techId, ...(extra?.handBack ? { handBack: extra.handBack } : {}) },
+        payload: { assignedTechId: techId, ...(extra?.handBack ? { handBack: extra.handBack } : {}), ...(extra?.confirmFamilyParent ? { confirmFamilyParent: true } : {}) },
         resolve,
         reject,
       });
@@ -1507,6 +1507,7 @@ export default function Tickets() {
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   // Parked (plans/PARKED_BUILD_PLAN.md): bulk park dialog state.
   const [bulkPark, setBulkPark] = useState(null); // null | { busy, error }
+  const [boardPark, setBoardPark] = useState(null); // null | { ticket, busy, error } — board drop onto Parked
 
   // Keyboard queue navigation (gap plan 2 P4.2): j/k (or ↑/↓) move the peek
   // selection — j with nothing open starts at the top — Enter opens the
@@ -1859,19 +1860,33 @@ export default function Tickets() {
   }, [ticketingOn, fsOn, refreshAfterEdit, showToast, fsStatusChange, statusDefs, statusInScope, segment, statuses, openStatuses, setParams]);
   const sortLabel = SORT_OPTIONS.find((o) => o.value === sort)?.label || 'Last activity';
 
-  // Board "Closed hidden" affordance: does the effective fetch scope exclude
-  // terminal statuses? Segments carry their own scope; otherwise the rail's
-  // status checkboxes decide (default Open+Pending bases → yes, hidden).
-  // Terminal = Resolved/Closed-BASE, so custom terminal statuses count too
-  // (Phase 8b).
-  const boardClosedExcluded = segment !== 'all'
-    ? ['open', 'unassigned', 'awaiting', 'due_today', 'overdue'].includes(segment)
-    : statuses.length > 0 && !statuses.some((s) => isTerminalStatus(statusDefs, s));
-  // One-click widen — only meaningful in checkbox scope (a segment's scope
-  // isn't expressible as a status list, so there the empty-state is text-only).
-  const onBoardShowClosed = segment === 'all' && boardClosedExcluded
-    ? () => setParams({ status: [...statuses, ...statusNamesForBase(statusDefs, ['Resolved', 'Closed'])].join(',') })
-    : null;
+  // QA 12-18 #6: a card dropped onto the Parked column opens the park dialog
+  // (the same one the ticket page uses); a parked card dropped onto Pending
+  // ends the park and stays Pending.
+  const onBoardParkDrop = useCallback((ticket) => setBoardPark({ ticket, busy: false, error: null }), []);
+  const onBoardUnparkDrop = useCallback(async (ticket) => {
+    try {
+      await ticketsAPI.unpark(ticket.id, { keepStatus: true });
+      refreshAfterEdit();
+      showToast(`${ticket.displayRef} unparked · stays ${ticket.status}`);
+    } catch (err) {
+      refreshAfterEdit();
+      showToast(err?.response?.data?.message || err?.message || `Could not unpark ${ticket.displayRef}`, null, { tone: 'red' });
+    }
+  }, [refreshAfterEdit, showToast]);
+  const submitBoardPark = useCallback(async (data) => {
+    const ticket = boardPark?.ticket;
+    if (!ticket) return;
+    setBoardPark((prev) => (prev ? { ...prev, busy: true, error: null } : prev));
+    try {
+      await ticketsAPI.park(ticket.id, data);
+      setBoardPark(null);
+      refreshAfterEdit();
+      showToast(`${ticket.displayRef} parked`);
+    } catch (err) {
+      setBoardPark((prev) => (prev ? { ...prev, busy: false, error: err?.response?.data?.message || err?.message || 'Park failed' } : prev));
+    }
+  }, [boardPark, refreshAfterEdit, showToast]);
   // QA 10-27 #4: each board column fetches its own statuses (the page's other
   // filters, sort and search unchanged) instead of slicing one 50-row page.
   const boardScopes = useMemo(
@@ -2612,8 +2627,8 @@ export default function Tickets() {
                         onCardClick={onRowClick}
                         onCardDoubleClick={onRowDoubleClick}
                         onStatusDrop={onBoardStatusDrop}
-                        closedExcluded={boardClosedExcluded}
-                        onShowClosed={onBoardShowClosed}
+                        onParkDrop={onBoardParkDrop}
+                        onUnparkDrop={onBoardUnparkDrop}
                         columnData={boardColumnData}
                       />
                       {/* No pager: each column loads more on its own (QA 10-27 #4). */}
@@ -3359,6 +3374,16 @@ export default function Tickets() {
               setBulkPark({ busy: false, error: err.response?.data?.message || err.message || 'Park failed' });
             }
           }}
+        />
+      )}
+
+      {boardPark && (
+        <ParkDialog
+          ticketRef={boardPark.ticket.displayRef}
+          busy={boardPark.busy}
+          error={boardPark.error}
+          onClose={() => setBoardPark(null)}
+          onSubmit={submitBoardPark}
         />
       )}
 

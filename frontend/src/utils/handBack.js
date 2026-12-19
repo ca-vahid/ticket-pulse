@@ -30,6 +30,7 @@ export function reasonOptions(mode = 'unassign') {
 
 export function handBackLabel(code) {
   if (code === 'skipped') return 'No reason given';
+  if (code === 'not_asked') return 'Not asked'; // QA 12-18 #5: the workspace does not ask
   return HAND_BACK_OPTIONS.find((o) => o.code === code)?.label || null;
 }
 

@@ -41,6 +41,49 @@ router.get('/', asyncHandler(async (req, res) => {
   res.json({ success: true, data });
 }));
 
+/** Is the caller a workspace admin? Asked quietly: the settings card shows the editor. Never throws. */
+async function isWorkspaceAdmin(req) {
+  try {
+    const user = sessionUser(req);
+    if (user?.role === 'admin') return true;
+    if (!user?.email || !req.workspaceId) return false;
+    const { default: workspaceRepository } = await import('../services/workspaceRepository.js');
+    return (await workspaceRepository.getAccessRole(user.email, req.workspaceId)) === 'admin';
+  } catch {
+    return false;
+  }
+}
+
+// GET /api/hand-backs/settings — how this workspace asks for a hand-back reason
+// (QA 12-18 #5), the people an admin can let skip, and whether the caller may change it.
+router.get('/settings', asyncHandler(async (req, res) => {
+  const { default: settingsService } = await import('../services/handBackReasonSettingsService.js');
+  const { default: prisma } = await import('../services/prisma.js');
+  const [settings, people, canManage, advancedAvailable] = await Promise.all([
+    settingsService.get(req.workspaceId, { fresh: true }),
+    Promise.resolve().then(() => prisma.technician.findMany({
+      where: { workspaceId: Number(req.workspaceId), isActive: true },
+      select: { id: true, name: true },
+      orderBy: { name: 'asc' },
+    })).catch(() => []),
+    isWorkspaceAdmin(req),
+    settingsService.hasAdvancedPeople(req.workspaceId),
+  ]);
+  res.json({ success: true, data: { settings, people, canManage, advancedAvailable } });
+}));
+
+// PUT /api/hand-backs/settings { mode, skipTechIds, showAdvancedTeam } — workspace admins. Audited (Access history).
+router.put('/settings', asyncHandler(async (req, res) => {
+  if (!(await isWorkspaceAdmin(req))) throw new AuthorizationError('Admin access required', 'admin_required');
+  const { default: settingsService } = await import('../services/handBackReasonSettingsService.js');
+  const user = sessionUser(req) || {};
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const settings = await settingsService.save(req.workspaceId, {
+    mode: body.mode, skipTechIds: body.skipTechIds, showAdvancedTeam: body.showAdvancedTeam,
+  }, { actorEmail: user.email || null });
+  res.json({ success: true, data: { settings } });
+}));
+
 // GET /api/hand-backs/ticket/:ticketId — the reasons given on one ticket.
 router.get('/ticket/:ticketId', asyncHandler(async (req, res) => {
   const ticketId = Number.parseInt(req.params.ticketId, 10);

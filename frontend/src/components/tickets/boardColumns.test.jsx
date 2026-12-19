@@ -28,12 +28,37 @@ afterEach(cleanup);
 beforeEach(() => { list.mockReset(); });
 
 describe('boardColumnScopes', () => {
-  test('no status filter → every column, Pending also takes parked tickets', () => {
-    const s = byKey(boardColumnScopes({ statusDefs: DEFS, statuses: [], allCount: ALL }));
+  const shown = (scopes) => scopes.filter((s) => s.inScope).map((s) => s.key);
+
+  // QA 12-18 #6: the column set follows the status filter, Parked is its own column.
+  test('no status filter → Open, Pending, Parked, Closed in that order; Pending leaves parked tickets to Parked', () => {
+    const scopes = boardColumnScopes({ statusDefs: DEFS, statuses: [], allCount: ALL });
+    expect(shown(scopes)).toEqual(['open', 'pending', 'parked', 'closed']);
+    const s = byKey(scopes);
     expect(s.open.statusParam).toBe('Open,In Triage');
-    expect(s.pending.statusParam).toBe('Pending,Waiting on Customer,Waiting on Third Party,parked');
+    expect(s.pending.statusParam).toBe('Pending,Waiting on Customer,Waiting on Third Party');
+    expect(s.parked.statusParam).toBe('parked');
     expect(s.closed.statusParam).toBe('Resolved,Closed');
     expect(s.closed.note).toBe('incl. Resolved');
+  });
+
+  test('Pending only → just the Pending column (no Closed, no Parked)', () => {
+    expect(shown(boardColumnScopes({ statusDefs: DEFS, statuses: ['Pending'], allCount: ALL }))).toEqual(['pending']);
+  });
+
+  test('Pending + Parked → exactly Pending and Parked', () => {
+    const scopes = boardColumnScopes({ statusDefs: DEFS, statuses: ['Pending', 'parked'], allCount: ALL });
+    expect(shown(scopes)).toEqual(['pending', 'parked']);
+    expect(byKey(scopes).pending.statusParam).toBe('Pending');
+  });
+
+  test('Closed only → just the Closed column', () => {
+    expect(shown(boardColumnScopes({ statusDefs: DEFS, statuses: ['Closed'], allCount: ALL }))).toEqual(['closed']);
+  });
+
+  test('every option ticked reads as no filter', () => {
+    const all = ['Open', 'Pending', 'Resolved', 'Closed', 'In Triage', 'parked'];
+    expect(shown(boardColumnScopes({ statusDefs: DEFS, statuses: all, allCount: ALL }))).toEqual(['open', 'pending', 'parked', 'closed']);
   });
 
   test('the QA pick (Open, Pending, Closed) → each column asks for its own; Closed alone, no Resolved note', () => {
@@ -52,11 +77,10 @@ describe('boardColumnScopes', () => {
     expect(s.closed).toMatchObject({ inScope: true, statusParam: 'Resolved', label: 'Resolved', dropStatus: 'Resolved' });
   });
 
-  test('Parked alone → only the Pending column, asking for parked tickets', () => {
-    const s = byKey(boardColumnScopes({ statusDefs: DEFS, statuses: ['parked'], allCount: ALL }));
-    expect(s.pending.statusParam).toBe('parked');
-    expect(s.open.inScope).toBe(false);
-    expect(s.closed.inScope).toBe(false);
+  test('Parked alone → only the Parked column, asking for parked tickets', () => {
+    const scopes = boardColumnScopes({ statusDefs: DEFS, statuses: ['parked'], allCount: ALL });
+    expect(shown(scopes)).toEqual(['parked']);
+    expect(byKey(scopes).parked.statusParam).toBe('parked');
   });
 
   test('segments keep their own scope', () => {
@@ -67,6 +91,8 @@ describe('boardColumnScopes', () => {
     expect([overdue.open.inScope, overdue.pending.inScope, overdue.closed.inScope]).toEqual([true, false, false]);
     const deleted = boardColumnScopes({ statusDefs: DEFS, segment: 'deleted', allCount: ALL });
     expect(deleted.every((c) => !c.inScope)).toBe(true);
+    expect(shown(boardColumnScopes({ statusDefs: DEFS, segment: 'parked', allCount: ALL }))).toEqual(['parked']);
+    expect(shown(boardColumnScopes({ statusDefs: DEFS, segment: 'open', allCount: ALL }))).toEqual(['open', 'pending']);
   });
 
   test('columnQuery keeps the page filters and swaps in the column statuses', () => {
@@ -151,10 +177,28 @@ describe('TicketBoard with per-column data', () => {
     expect(screen.queryByRole('region', { name: 'Pending column' })).toBeNull();
   });
 
-  test('Closed out of scope keeps its explainer column', () => {
-    const scopes = boardColumnScopes({ statusDefs: DEFS, statuses: ['Open'], allCount: ALL });
-    render(<TicketBoard tickets={[]} ticketingOn statusDefs={DEFS} closedExcluded onShowClosed={vi.fn()} columnData={{ scopes, columns: { open: { items: [], total: 0, loading: false } }, loadMore: vi.fn() }} />);
-    expect(screen.getByRole('region', { name: 'Closed column' })).toBeInTheDocument();
-    expect(screen.getByText('Closed hidden by current filters')).toBeInTheDocument();
+  // QA 12-18 #6: no placeholder for a status the filter leaves out.
+  test('Pending only → one Pending column, no Closed placeholder', () => {
+    const scopes = boardColumnScopes({ statusDefs: DEFS, statuses: ['Pending'], allCount: ALL });
+    render(<TicketBoard tickets={[]} ticketingOn statusDefs={DEFS} columnData={{ scopes, columns: { pending: { items: [t(1, 'Pending')], total: 1, loading: false } }, loadMore: vi.fn() }} />);
+    expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual(['Pending column']);
+    expect(screen.queryByText(/hidden by current filters/)).toBeNull();
+  });
+
+  test('Pending + Parked → two columns; a parked ticket sits in Parked; an empty Parked column invites a drop', () => {
+    const scopes = boardColumnScopes({ statusDefs: DEFS, statuses: ['Pending', 'parked'], allCount: ALL });
+    const parked = { ...t(2, 'Pending'), parkedUntil: '2027-01-04T16:00:00Z' };
+    const { rerender } = render(<TicketBoard tickets={[]} ticketingOn statusDefs={DEFS} columnData={{ scopes, columns: { pending: { items: [t(1, 'Pending')], total: 1, loading: false }, parked: { items: [parked], total: 1, loading: false } }, loadMore: vi.fn() }} />);
+    expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual(['Pending column', 'Parked column']);
+    expect(within(screen.getByRole('region', { name: 'Parked column' })).getByText('Ticket 2')).toBeInTheDocument();
+    expect(within(screen.getByRole('region', { name: 'Pending column' })).queryByText('Ticket 2')).toBeNull();
+    rerender(<TicketBoard tickets={[]} ticketingOn statusDefs={DEFS} columnData={{ scopes, columns: { pending: { items: [], total: 0, loading: false }, parked: { items: [], total: 0, loading: false } }, loadMore: vi.fn() }} />);
+    expect(screen.getByText(/Nothing parked/)).toBeInTheDocument();
+  });
+
+  test('Closed only → one Closed column', () => {
+    const scopes = boardColumnScopes({ statusDefs: DEFS, statuses: ['Closed'], allCount: ALL });
+    render(<TicketBoard tickets={[]} ticketingOn statusDefs={DEFS} columnData={{ scopes, columns: { closed: { items: [], total: 0, loading: false } }, loadMore: vi.fn() }} />);
+    expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual(['Closed column']);
   });
 });

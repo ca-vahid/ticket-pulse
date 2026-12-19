@@ -27,6 +27,7 @@ import aiProviderRoutes from './aiProvider.routes.js';
 import analyticsRoutes from './analytics.routes.js';
 import summitRoutes, { summitPublicRouter } from './summit.routes.js';
 import { publicTicketStatusPublicRouter } from './publicTicketStatus.routes.js';
+import { staffLinkRouter } from './publicTicketStatusStaffLink.routes.js';
 import agentRoutes from './agent.routes.js';
 import ticketsRoutes, { ticketApprovalPublicRouter, approvalReplyPublicRouter, approvalsRouter } from './tickets.routes.js';
 import statusesRoutes from './statuses.routes.js';
@@ -85,6 +86,9 @@ router.use('/summit/public', summitPublicRouter);
 // Public requester-facing ticket status pages bypass app auth but require the
 // per-ticket bearer token in the URL.
 router.use('/ticket-status/public', publicTicketStatusPublicRouter);
+// Q2 (18 Dec 2026): "Open in Ticket Pulse" for a signed-in person with access.
+// Before requireAuth on purpose: no session is the same 404 as no access.
+router.use('/ticket-status', staffLinkRouter);
 
 // Approval magic links bypass app auth — the per-approval token is the credential.
 router.use('/ticket-approvals/public', ticketApprovalPublicRouter);

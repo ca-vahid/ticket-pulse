@@ -12,6 +12,10 @@ const ROLE_LABEL = { admin: 'Admin', reviewer: 'Reviewer', viewer: 'Viewer', rea
 const role = (r) => ROLE_LABEL[r] || r || 'none';
 const who = (email) => (email ? String(email).split('@')[0] : 'someone');
 const FS_MODE_WORD = { connected: 'Connected', shadow: 'Shadow', off: 'Off' };
+// QA 12-18 #5: Settings → AI & Routing → Hand-back reason.
+const HANDBACK_MODE_WORD = {
+  ask: 'Always ask why', skip_all: 'Ask, but anyone can skip', skip_some: 'Ask, but these people can skip', off: "Don't ask",
+};
 
 const CREDENTIAL_VERB = {
   created: 'created', updated: 'changed', enabled: 'switched back on', rotated: 'gave a new secret to',
@@ -36,6 +40,7 @@ export function describeAccessEvent(e) {
     const stillOn = e.details?.switchedOff === false ? ' (FreshService stayed on)' : '';
     return `${actor} adopted ${n} open FreshService ticket${n === 1 ? '' : 's'} while switching FreshService off${tail}${stillOn}`;
   }
+  case 'handback_reason_changed': return `${actor} set the hand-back reason question to "${HANDBACK_MODE_WORD[e.newValue] || e.newValue || 'a new setting'}"${e.oldValue && e.oldValue !== e.newValue ? ` (was "${HANDBACK_MODE_WORD[e.oldValue] || e.oldValue}")` : ''}`;
   case 'dashboard_view_changed': return `${actor} turned Dashboard view ${e.newValue === 'on' ? 'on' : 'off'} for ${target}`;
   case 'admin_list_changed': {
     const added = e.details?.added || [];

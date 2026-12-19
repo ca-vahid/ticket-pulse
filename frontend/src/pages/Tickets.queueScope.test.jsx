@@ -114,11 +114,15 @@ describe('Tickets queue scope (QA 08-04 Phase 1)', () => {
     expect(lastListParams().status).toBe('Open,Pending');
   });
 
-  test('board with an Open+Pending scope shows the Closed-hidden empty state', async () => {
+  // QA 12-18 #6: the board draws only the filter's columns, no Closed placeholder.
+  test('board with an Open+Pending scope shows Open and Pending only', async () => {
     localStorage.setItem('tp_ticket_layout', 'board');
     mount('/tickets?status=Open,Pending');
-    await waitFor(() => expect(screen.getByText('Closed hidden by current filters')).toBeInTheDocument());
-    expect(screen.getByRole('button', { name: 'Show closed' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Pending column' })).toBeInTheDocument());
+    expect(screen.getByRole('region', { name: 'Open column' })).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Closed column' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Parked column' })).toBeNull();
+    expect(screen.queryByText(/hidden by current filters/)).toBeNull();
   });
 
   test('All-tickets card applies status=any — card scope now matches its count (parity with the rail view)', async () => {

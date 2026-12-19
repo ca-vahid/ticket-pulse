@@ -50,6 +50,8 @@ export const ACTIONS = Object.freeze({
   FRESHSERVICE_TICKETS_ADOPTED: 'freshservice_tickets_adopted',
   // QA 12-01 #1: a workspace admin switched the category system (modern / legacy).
   CATEGORY_SYSTEM_CHANGED: 'category_system_changed',
+  // QA 12-18 #5: a workspace admin changed how the hand-back reason is asked.
+  HANDBACK_REASON_CHANGED: 'handback_reason_changed',
 });
 
 // The changes that hand out a working secret, or switch one back on: these alert.

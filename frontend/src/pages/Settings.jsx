@@ -72,6 +72,7 @@ import { filterSettingsNavItems, resolveActiveSettingsItem, resolveSettingsAlias
 import { useWorkspaceRole } from '../components/nav/navDestinations';
 import useSettingsSectionHash from '../hooks/useSettingsSectionHash';
 import ErrorBoundary from '../components/ErrorBoundary';
+import HandBackReasonSettings from '../components/settings/HandBackReasonSettings';
 import { lazyRoute } from '../utils/lazyRoute';
 
 // The AI & Routing section reuses Assignment Review's config panel. Importing it
@@ -1527,6 +1528,10 @@ export default function Settings() {
                       <Suspense fallback={<div className="flex justify-center py-16" role="status" aria-label="Loading AI & Routing"><Activity className="h-6 w-6 animate-spin text-primary" aria-hidden="true" /></div>}>
                         <AssignmentConfigPanel workspaceTimezone={currentWorkspace?.defaultTimezone || 'America/Vancouver'} />
                       </Suspense>
+                    </ErrorBoundary>
+                    {/* QA 12-18 #5: how firmly to ask why a ticket is handed back. */}
+                    <ErrorBoundary variant="inline" label="Hand-back reason settings">
+                      <HandBackReasonSettings />
                     </ErrorBoundary>
                   </div>
                 )}

@@ -122,7 +122,8 @@ function escalationLines(escalation) {
  * candidate; the agent-facing briefing still never repeats it.
  */
 export function buildHandBackReasonBlock(reason) {
-  if (!reason || !reason.code || reason.code === 'skipped') return '';
+  // Skipped / not asked (QA 12-18 #5) are no reason at all: never shown to the model.
+  if (!reason || !reason.code || reason.code === 'skipped' || reason.code === 'not_asked') return '';
   const label = reason.label || HAND_BACK_LABELS[reason.code] || reason.code;
   const note = reason.note ? String(reason.note).replace(/\s+/g, ' ').trim().slice(0, 500) : '';
   let block = `\n\nReason given: ${label}${note ? ` — "${note}"` : ''}`;

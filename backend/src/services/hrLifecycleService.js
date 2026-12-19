@@ -2459,8 +2459,11 @@ class HrLifecycleService {
       },
     });
 
-    // Organise now: a notice somebody already owns (or dated) is left as it is.
-    if (!(plan.adopt && ticket.assignedTechId)) await this._assign(ticket, plan.parent.assigneeTechId, out);
+    // QA 12-18 #4: the parent goes to the Comings & Goings owner whenever one
+    // is set — organise / adopt included, even when the notice already had an
+    // owner (older families adopted from FreshService kept their FS owner).
+    // Organise now: a dated notice keeps its date.
+    await this._assign(ticket, plan.parent.assigneeTechId, out);
     if (!(plan.adopt && ticket.dueBy)) await this._setDue(ticket, plan.parent.dueDate, tz, out);
 
     const body = plainBody(ticket);

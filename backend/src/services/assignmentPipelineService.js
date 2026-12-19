@@ -200,6 +200,22 @@ class AssignmentPipelineService {
       return { skipped: true, reason: 'asleep_until_needed' };
     }
 
+    // ── A family parent stays with the Comings & Goings owner (QA 12-18 #4) ─
+    // An onboarding / offboarding family's parent ticket belongs to the owner
+    // set in Settings → Comings & Goings. No automatic run (new ticket,
+    // rebound, safety net, urgent, level match, spread, shares …) may hand it
+    // to someone else; a person can still run it by hand. Assessment-only
+    // runs never assign, so they still run.
+    if (!isManual && !isClassificationOnly && !isPriorityAssessmentOnly) {
+      const { familyParentInfo } = await import('./familyParentGuard.js');
+      const family = await familyParentInfo(ticketId, workspaceId, { withName: false });
+      if (family) {
+        logger.info('Pipeline skipped: family parent stays with the Comings & Goings owner', { ticketId, triggerSource, familyId: family.familyId });
+        emit({ type: 'complete' });
+        return { skipped: true, reason: 'family_parent' };
+      }
+    }
+
     // ── priority_changed eligibility: never reassess a dead ticket ───────
     // The noise auto-close's own FS write can shift priority; the next sync
     // then records a priority event that would re-run the pipeline on the
@@ -756,6 +772,14 @@ class AssignmentPipelineService {
 
     if (await this._asleepForOnboarding(run.ticketId)) {
       return { valid: false, reason: 'Asleep until its onboarding / offboarding date: the owner is chosen when it wakes' };
+    }
+
+    // QA 12-18 #4: a family parent stays with the Comings & Goings owner.
+    if (!['manual', 'classification_only', 'priority_assessment_only', 'priority_assessment_after_hours', 'priority_changed'].includes(run.triggerSource)) {
+      const { familyParentInfo } = await import('./familyParentGuard.js');
+      if (await familyParentInfo(run.ticketId, null, { withName: false })) {
+        return { valid: false, reason: 'Family parent ticket: it stays with the Comings & Goings owner' };
+      }
     }
 
     const newerRun = await prisma.assignmentPipelineRun.findFirst({

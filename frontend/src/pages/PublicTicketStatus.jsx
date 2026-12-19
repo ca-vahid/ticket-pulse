@@ -746,6 +746,25 @@ export default function PublicTicketStatus() {
     load();
   }, [load]);
 
+  // Q2 (18 Dec 2026): once the page has loaded, one quiet same-origin call
+  // asks whether the visitor is signed in with access to this ticket. Only a
+  // path shows the link; every other answer shows nothing (no flash, no error).
+  const [staffPath, setStaffPath] = useState(null);
+  const loaded = Boolean(data);
+  useEffect(() => {
+    if (!loaded || !token) return undefined;
+    let live = true;
+    Promise.resolve()
+      .then(() => publicTicketStatusAPI.staffLink(token))
+      .then((res) => {
+        const path = res?.data?.path;
+        // Same-origin app paths only.
+        if (live && typeof path === 'string' && path.startsWith('/') && !path.startsWith('//')) setStaffPath(path);
+      })
+      .catch(() => { /* not signed in, or no access: nothing to show */ });
+    return () => { live = false; };
+  }, [loaded, token]);
+
   if (loading && !data) {
     return (
       <Shell>
@@ -771,10 +790,10 @@ export default function PublicTicketStatus() {
     );
   }
 
-  return <StatusView data={data} loading={loading} onRefresh={load} />;
+  return <StatusView data={data} loading={loading} onRefresh={load} staffPath={staffPath} />;
 }
 
-export function StatusView({ data, loading = false, onRefresh }) {
+export function StatusView({ data, loading = false, onRefresh, staffPath = null }) {
   const ticket = data?.ticket || {};
   const eta = data?.eta || {};
   const branding = data?.branding || {};
@@ -858,6 +877,17 @@ export function StatusView({ data, loading = false, onRefresh }) {
               <span aria-hidden="true" className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: colors.dot }} />
               {progress.headline}
             </p>
+            {/* Q2: staff signed in with access get a way into the ticket. */}
+            {staffPath && (
+              <a
+                href={staffPath}
+                className="tp-focus-ring ml-auto inline-flex items-center gap-1 rounded text-sm font-semibold text-blue-700 underline-offset-2 hover:underline"
+                data-testid="staff-link"
+              >
+                Open in Ticket Pulse
+                <span aria-hidden="true">→</span>
+              </a>
+            )}
           </div>
           <h1 id="tp-status-subject" className="mt-4 break-words text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
             {ticket.subject}

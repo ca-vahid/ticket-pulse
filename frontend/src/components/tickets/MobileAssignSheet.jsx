@@ -10,6 +10,7 @@ import { assignmentAPI, ticketsAPI } from '../../services/api';
 import { useCurrentIdentity } from '../../utils/currentIdentity';
 import { asksChangeReason, isSignedInAs, splitTeams } from '../../utils/handBack';
 import { offersHandOver, visibleOtherTeams } from '../../utils/handOver';
+import { familyConfirmText, needsFamilyConfirm, useFamilyParentConfirm } from './FamilyParentConfirm';
 
 /**
  * Touch-first assignment for the mobile Tickets queue: a bottom sheet (vaul)
@@ -44,7 +45,13 @@ export default function MobileAssignSheet({
   onAssignToMe = null,
   assignToMeConfirming = false,
   assignToMeBusy = false,
+  // QA 12-18 #4: a family parent (default: the ticket's own) asks before it
+  // moves away from the Comings & Goings owner.
+  familyParent: familyParentProp = null,
 }) {
+  const familyParent = familyParentProp || ticket?.familyParent || null;
+  const family = useFamilyParentConfirm();
+  const familyOkRef = useRef(false);
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
   const [selectedAiTechId, setSelectedAiTechId] = useState(null);
@@ -118,9 +125,29 @@ export default function MobileAssignSheet({
     onClose?.();
   };
 
-  const pickUnassigned = () => {
+  // A write that says when a family-parent move was confirmed, and asks when
+  // the server refuses one the sheet did not see coming.
+  const writeFor = (fn, tid, target, extra) => {
+    const base = familyOkRef.current ? { ...(extra || {}), confirmFamilyParent: true } : extra;
+    return family.guard((x) => (fn ? (x ? fn(target, x) : fn(target)) : (x ? ticketsAPI.assign(tid, target, x) : ticketsAPI.assign(tid, target))), base);
+  };
+  // QA 12-18 #4: true = asked first (the pick continues from `then` once confirmed).
+  const askFamilyFirst = (target, then) => {
+    familyOkRef.current = false;
+    if (ticketId == null || !needsFamilyConfirm(familyParent, value, target)) return false;
+    onClose?.();
+    family.confirm(familyConfirmText(familyParent)).then((ok) => {
+      if (!ok) return;
+      familyOkRef.current = true;
+      then();
+    });
+    return true;
+  };
+
+  const pickUnassigned = (familyAsked = false) => {
     if (busy) return;
-    if (value == null) { assign(null); return; }
+    if (!familyAsked && askFamilyFirst(null, () => pickUnassigned(true))) return;
+    if (value == null) { assign(null, { familyAsked: true }); return; }
     askWhy('unassign');
   };
 
@@ -131,7 +158,7 @@ export default function MobileAssignSheet({
     setHandBackBusy(true);
     setHandBack(null);
     try {
-      const res = await (ctx.assignFn ? ctx.assignFn(target, { handBack: reason }) : ticketsAPI.assign(ctx.ticketId, target, { handBack: reason }));
+      const res = await writeFor(ctx.assignFn, ctx.ticketId, target, { handBack: reason });
       // Skipped on a move away from an AI pick: still ask "why the override?".
       if (target != null && reason?.code === 'skipped') overridePrompt.maybePrompt(res, ctx.ticketId, target);
       ctx.onAssigned?.(target);
@@ -143,8 +170,9 @@ export default function MobileAssignSheet({
     setHandBackBusy(false);
   };
 
-  const assign = (techId) => {
+  const assign = (techId, { familyAsked = false } = {}) => {
     if (busy) return;
+    if (!familyAsked && askFamilyFirst(techId, () => assign(techId, { familyAsked: true }))) return;
     const toTech = technicians.find((t) => t.id === techId) || null;
     if (toTech?.away && techId !== value) {
       setAwayAsk({ techId, tech: toTech });
@@ -163,7 +191,7 @@ export default function MobileAssignSheet({
     }
     setBusy(true);
     try {
-      const res = await (assignFn ? assignFn(techId) : ticketsAPI.assign(ticketId, techId));
+      const res = await writeFor(assignFn, ticketId, techId);
       // {success, data} envelope — aiOverride flags a manual pick that
       // overrode a completed AI decision (native assign and FS write-back).
       overridePrompt.maybePrompt(res, ticketId, techId);
@@ -221,6 +249,7 @@ export default function MobileAssignSheet({
         onSubmit={submitHandBack}
         onCancel={() => { if (!handBackBusy) setHandBack(null); }}
       />
+      {family.dialog}
       <OverridePromptToast
         prompt={overridePrompt.prompt}
         state={overridePrompt.state}
@@ -299,7 +328,7 @@ export default function MobileAssignSheet({
                     </span>
                   </span>
                   <button
-                    onClick={pickUnassigned}
+                    onClick={() => pickUnassigned()}
                     disabled={busy}
                     className="tp-focus-ring shrink-0 text-xs font-medium text-muted-foreground px-2.5 py-2 rounded-lg hover:bg-muted disabled:opacity-60"
                   >
@@ -419,7 +448,7 @@ export default function MobileAssignSheet({
 
               <div className="pb-1">
                 <button
-                  onClick={pickUnassigned}
+                  onClick={() => pickUnassigned()}
                   className="tp-focus-ring w-full flex items-center gap-2.5 px-2 py-2.5 rounded-lg active:bg-muted text-left"
                 >
                   <span className="h-8 w-8 rounded-full border-[1.5px] border-dashed border-input text-muted-foreground/75 inline-flex items-center justify-center flex-shrink-0">
