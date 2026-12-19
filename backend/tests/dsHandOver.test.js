@@ -604,3 +604,29 @@ describe('a family parent is never handed over (QA 12-18 #4, review round 2)', (
     _resetFamilyMemo();
   });
 });
+
+describe('a family parent is refused before any adoption (QA 12-18 #4, review round 3)', () => {
+  test('imported FreshService-born parent (FreshService off): refused, never adopted, nothing sent', async () => {
+    const { _resetFamilyMemo } = await import('../src/services/familyParentGuard.js');
+    _resetFamilyMemo();
+    prismaMock.hrLifecycleFamily.findFirst.mockResolvedValue({ id: 9, kind: 'offboarding', personName: 'Robin Roe', workspaceId: 1 });
+    prismaMock.hrLifecycleSettings.findUnique.mockResolvedValue({ parentAssigneeTechId: 501 });
+    current = { ...TICKET, origin: 'freshservice', freshserviceTicketId: BigInt(90502), nativeNumber: null };
+    const spies = spyClose();
+    const writable = jest.spyOn(ticketService, '_fsBornWritable').mockResolvedValue(false);
+    const adopt = jest.spyOn(ticketService, '_adoptForWrite').mockResolvedValue({ ...current, origin: 'ticketpulse', mirrorState: 'adopted' });
+    const err = await ticketService.handOverTicket(501, 1, { teamForwardId: 3 }, actor).catch((e) => e);
+    expect(err).toMatchObject({ statusCode: 409, code: 'family_parent_locked' });
+    expect(adopt).not.toHaveBeenCalled();
+    expect(sendgridMock.sendEmail).not.toHaveBeenCalled();
+    expect(prismaMock.ticket.update).not.toHaveBeenCalled();
+    expect(spies.assign).not.toHaveBeenCalled();
+    expect(spies.status).not.toHaveBeenCalled();
+    expect(spies.fs).not.toHaveBeenCalled();
+    writable.mockRestore();
+    adopt.mockRestore();
+    prismaMock.hrLifecycleFamily.findFirst.mockReset();
+    prismaMock.hrLifecycleSettings.findUnique.mockReset();
+    _resetFamilyMemo();
+  });
+});

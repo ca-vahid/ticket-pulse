@@ -7915,6 +7915,18 @@ class TicketService {
     // already went to this team in the last 10 minutes — never send it twice.
     await this._assertNoRecentHandOver(ticket, workspaceId, team);
 
+    // QA 12-18 #4 (review round 2): a family parent stays with the Comings &
+    // Goings owner, so it is never handed over. Refused here, before anything
+    // is adopted, sent, marked or closed (round 3: above the FreshService adoption too).
+    {
+      const { familyParentInfo, FAMILY_PARENT_LOCKED_CODE, FAMILY_HANDOVER_TEXT } = await import('./familyParentGuard.js');
+      if (await familyParentInfo(ticket.id, workspaceId, { withName: false })) {
+        const err = new ConflictError(FAMILY_HANDOVER_TEXT);
+        err.code = FAMILY_PARENT_LOCKED_CODE;
+        throw err;
+      }
+    }
+
     // FS-born: written through FreshService when the workspace is connected;
     // imported history (FreshService off) is adopted first, then handled like
     // a Ticket Pulse ticket. Adoption happens before the forward, so a refusal
@@ -7931,17 +7943,6 @@ class TicketService {
     }
     // A parent with open children cannot close (roll-up): say so before the forward goes.
     if (ticket.origin === TICKET_ORIGIN.TICKETPULSE) await ticketRollUpService.assertNoOpenChildren(ticket.id, workspaceId);
-    // QA 12-18 #4 (review round 2): a family parent stays with the Comings &
-    // Goings owner, so it is never handed over. Refused here, before anything
-    // is sent, marked or closed (the guard in the unassign step came after the forward).
-    {
-      const { familyParentInfo, FAMILY_PARENT_LOCKED_CODE, FAMILY_HANDOVER_TEXT } = await import('./familyParentGuard.js');
-      if (await familyParentInfo(ticket.id, workspaceId, { withName: false })) {
-        const err = new ConflictError(FAMILY_HANDOVER_TEXT);
-        err.code = FAMILY_PARENT_LOCKED_CODE;
-        throw err;
-      }
-    }
 
     // The ticket's own files by default: every file that is not from an internal
     // note and fits in an e-mail (the dialog sends the ids it ticked).
