@@ -51,6 +51,7 @@ import {
   PRIORITY_LABELS, PRIORITY_STRIP_COLORS, ticketCategoryLabels, timeAgo,
 } from '../components/tickets/ticketUi';
 import ParkDialog, { ParkedMark } from '../components/tickets/ParkControls';
+import { familyErrorMessage } from '../components/tickets/FamilyParentConfirm';
 import { baseStatusOf, isTerminalStatus, statusDefsFromMeta, statusNamesForBase, statusToneFromDefs, PARKED_STATUS, withParkedDefault } from '../components/tickets/statusDefs';
 import {
   BypassBadge, CELL, ColumnResizeHandle, DEFAULT_COLUMN_KEYS, FOCUS_COLUMN_KEYS, FOCUS_TRACKS, InlinePriorityPicker, QUEUE_COLUMNS, QueueColumnsMenu,
@@ -67,6 +68,7 @@ import { useWorkspaceRole } from '../components/nav/navDestinations';
 import { useSSE } from '../hooks/useSSE';
 import useMediaQuery from '../hooks/useMediaQuery';
 import { useDelayedFlag } from '../hooks/useDelayedFlag';
+import { isNoReasonCode } from '../utils/handBack';
 
 // Status vocabulary comes from the workspace registry in the queue meta
 // (Phase 8b, statusDefs.js) — canonical 4 until meta loads.
@@ -1429,7 +1431,7 @@ export default function Tickets() {
       refreshAfterEdit();
       showToast(`${ticket.displayRef} is yours`);
     } catch (err) {
-      if (err?.message !== 'cancelled') showToast(err?.response?.data?.message || err?.message || `Could not pick up ${ticket.displayRef}`, null, { tone: 'red' });
+      if (err?.message !== 'cancelled') showToast(familyErrorMessage(err, `Could not pick up ${ticket.displayRef}`), null, { tone: 'red' });
     }
   };
   const phoneResolve = async (ticket, viaFs) => {
@@ -1644,6 +1646,7 @@ export default function Tickets() {
           ok: res.data.applied,
           failed: res.data.failed || [],
           skipped: res.data.skippedFsBorn || 0,
+          familyKept: res.data.familyKept || 0,
           label: bulkAction.label,
         });
       } catch (e) {
@@ -1660,7 +1663,13 @@ export default function Tickets() {
     // Tags apply to both origins (a TP-side annotation); everything else is
     // TP-born only (QA 09-18 #3 opened tags/category to page selections).
     const tagAction = bulkAction.type === 'add_tags' || bulkAction.type === 'remove_tags';
-    const targets = tagAction ? selectedTickets : editableSelected;
+    // QA 12-18 #4 (review round 1): a bulk assign leaves family parents with
+    // the Comings & Goings owner (no per-ticket question here) and says how many.
+    const bulkTarget = bulkAction.value == null ? null : Number(bulkAction.value);
+    const familyHeld = (t) => bulkAction.type === 'assign' && t.familyParent?.ownerTechId
+      && bulkTarget !== Number(t.familyParent.ownerTechId) && (t.assignedTechId ?? null) !== bulkTarget;
+    const familyKept = bulkAction.type === 'assign' ? editableSelected.filter(familyHeld).length : 0;
+    const targets = tagAction ? selectedTickets : editableSelected.filter((t) => !familyHeld(t));
     const results = await Promise.allSettled(targets.map((t) => {
       if (bulkAction.type === 'assign') {
         return (releasing || moving) && handBack && t.assignedTechId && Number(t.assignedTechId) !== Number(bulkAction.value)
@@ -1690,13 +1699,13 @@ export default function Tickets() {
     // Bulk assign over completed AI decisions → one aggregated "why?" prompt —
     // only when the reason dialog was not shown or was skipped (a given reason already reached
     // the AI's correction loop on the server).
-    if (bulkAction.type === 'assign' && bulkAction.value != null && (!handBack || handBack.code === 'skipped')) {
+    if (bulkAction.type === 'assign' && bulkAction.value != null && (!handBack || isNoReasonCode(handBack.code))) {
       const overriddenIds = targets
         .filter((_, i) => results[i].status === 'fulfilled' && results[i].value?.data?.aiOverride)
         .map((t) => t.id);
       if (overriddenIds.length > 0) bulkOverride.openPrompt(overriddenIds, bulkAction.value);
     }
-    setBulkResult({ ok: targets.length - failed.length, failed, skipped: tagAction ? 0 : bulkSkipCount, label: bulkAction.label });
+    setBulkResult({ ok: targets.length - failed.length, failed, skipped: tagAction ? 0 : bulkSkipCount, familyKept, label: bulkAction.label });
     setBulkBusy(false);
     setBulkAction(null);
     setSelectedIds(new Set());
@@ -1864,11 +1873,27 @@ export default function Tickets() {
   // (the same one the ticket page uses); a parked card dropped onto Pending
   // ends the park and stays Pending.
   const onBoardParkDrop = useCallback((ticket) => setBoardPark({ ticket, busy: false, error: null }), []);
-  const onBoardUnparkDrop = useCallback(async (ticket) => {
+  // Review round 1: a resolved or closed card dropped on Parked says why nothing happened.
+  const onBoardParkRefused = useCallback((ticket) => {
+    showToast(`${ticket.displayRef} is ${ticket.status}: a resolved or closed ticket can't be parked. Reopen it first.`, null, { tone: 'red' });
+  }, [showToast]);
+  // Out of Parked = the ticket page's Unpark (the family wakes too). Onto
+  // Pending it keeps its status; onto Open it goes back to where it was.
+  // Undo parks it again with the same date and reason.
+  const onBoardUnparkDrop = useCallback(async (ticket, { reopen = false } = {}) => {
+    const before = await Promise.resolve().then(() => ticketsAPI.getPark(ticket.id)).then((r) => r?.data?.active || null).catch(() => null);
     try {
-      await ticketsAPI.unpark(ticket.id, { keepStatus: true });
+      await ticketsAPI.unpark(ticket.id, reopen ? {} : { keepStatus: true });
       refreshAfterEdit();
-      showToast(`${ticket.displayRef} unparked · stays ${ticket.status}`);
+      const undo = before
+        ? async () => {
+          try {
+            await ticketsAPI.park(ticket.id, { kind: before.kind, until: before.until, reason: before.reason, ...(before.waitingOn ? { waitingOn: before.waitingOn } : {}) });
+          } catch { /* the refresh shows the truth */ }
+          refreshAfterEdit();
+        }
+        : null;
+      showToast(reopen ? `${ticket.displayRef} unparked` : `${ticket.displayRef} unparked · stays ${ticket.status}`, undo);
     } catch (err) {
       refreshAfterEdit();
       showToast(err?.response?.data?.message || err?.message || `Could not unpark ${ticket.displayRef}`, null, { tone: 'red' });
@@ -1882,11 +1907,17 @@ export default function Tickets() {
       await ticketsAPI.park(ticket.id, data);
       setBoardPark(null);
       refreshAfterEdit();
-      showToast(`${ticket.displayRef} parked`);
+      // Undo: unpark — a Pending ticket stays Pending, anything else goes back to its status before.
+      const wasPending = baseStatusOf(statusDefs, ticket.status) === 'Pending';
+      const undo = async () => {
+        try { await ticketsAPI.unpark(ticket.id, wasPending ? { keepStatus: true } : {}); } catch { /* the refresh shows the truth */ }
+        refreshAfterEdit();
+      };
+      showToast(`${ticket.displayRef} parked`, undo);
     } catch (err) {
       setBoardPark((prev) => (prev ? { ...prev, busy: false, error: err?.response?.data?.message || err?.message || 'Park failed' } : prev));
     }
-  }, [boardPark, refreshAfterEdit, showToast]);
+  }, [boardPark, refreshAfterEdit, showToast, statusDefs]);
   // QA 10-27 #4: each board column fetches its own statuses (the page's other
   // filters, sort and search unchanged) instead of slicing one 50-row page.
   const boardScopes = useMemo(
@@ -2629,6 +2660,7 @@ export default function Tickets() {
                         onStatusDrop={onBoardStatusDrop}
                         onParkDrop={onBoardParkDrop}
                         onUnparkDrop={onBoardUnparkDrop}
+                        onParkRefused={onBoardParkRefused}
                         columnData={boardColumnData}
                       />
                       {/* No pager: each column loads more on its own (QA 10-27 #4). */}

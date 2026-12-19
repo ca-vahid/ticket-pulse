@@ -235,6 +235,12 @@ export default function BulkActionBar({
           {bulkResult.skipped > 0 && (
             <span className="text-xs text-muted-foreground">{bulkResult.skipped} FS-born skipped (read-only)</span>
           )}
+          {/* QA 12-18 #4: family parents stay with the Comings & Goings owner. */}
+          {bulkResult.familyKept > 0 && (
+            <span className="text-xs text-muted-foreground" data-testid="bulk-family-kept">
+              {bulkResult.familyKept} family ticket{bulkResult.familyKept === 1 ? '' : 's'} left with {bulkResult.familyKept === 1 ? 'its' : 'their'} owner
+            </span>
+          )}
           {bulkResult.failed.length > 0 && (
             <span className="max-w-xs truncate text-xs text-red-600 dark:text-red-300" title={bulkResult.failed.map((f) => `${f.ref}: ${f.message}`).join('\n')}>
               {bulkResult.failed.length} failed — {bulkResult.failed.slice(0, 3).map((f) => f.ref).join(', ')}{bulkResult.failed.length > 3 ? '…' : ''}

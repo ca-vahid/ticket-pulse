@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { Activity, RefreshCw, RotateCcw } from 'lucide-react';
 import { assignmentAPI, handBacksAPI } from '../../services/api';
 import { formatDateTimeInTimezone } from '../../utils/dateHelpers';
-import { HAND_BACK_OPTIONS, handBackLabel } from '../../utils/handBack';
+import { HAND_BACK_OPTIONS, handBackLabel, isNoReasonCode } from '../../utils/handBack';
 import { PersonAvatar } from '../tickets/ticketUi';
 import FancySelect from '../common/FancySelect';
 
@@ -187,7 +187,7 @@ export default function HandBacksTab({ workspaceTimezone = 'America/Vancouver', 
                     )}
                   </td>
                   <td className="max-w-[20rem] px-2 py-2 text-xs">
-                    <span className={['skipped', 'not_asked'].includes(it.reasonCode) ? 'text-muted-foreground' : 'text-foreground'}>{it.reasonLabel || handBackLabel(it.reasonCode)}</span>
+                    <span className={isNoReasonCode(it.reasonCode) ? 'text-muted-foreground' : 'text-foreground'}>{it.reasonLabel || handBackLabel(it.reasonCode)}</span>
                     {it.reasonNote && <span className="block text-muted-foreground" title={it.reasonNote}>&ldquo;{it.reasonNote}&rdquo;</span>}
                     {it.reasonCode === 'escalate' && it.escalation?.scope && (
                       <span className="block text-[11px] text-muted-foreground">

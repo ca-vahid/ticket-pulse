@@ -92,16 +92,20 @@ export async function resolveAssignmentTarget(workspaceId, assignTo = {}) {
 }
 
 export const IMPORTED_LEFT_UNCHANGED = 'Imported from FreshService; left unchanged';
+export const FAMILY_PARENT_LEFT = 'Family parent ticket: it stays with the Comings & Goings owner; left unchanged';
 
 /** Apply an assignment origin-aware: TP-born via ticketService, FS-born via the FS write-back. */
 export async function applyWorkflowAssignment(ticket, techId) {
   const { default: ticketService } = await import('./ticketService.js');
   if (ticket.origin === 'ticketpulse') {
-    await ticketService.assignTicket(ticket.id, ticket.workspaceId, techId, WORKFLOW_ACTOR);
+    const res = await ticketService.assignTicket(ticket.id, ticket.workspaceId, techId, WORKFLOW_ACTOR);
+    // QA 12-18 #4: a family parent stays with the Comings & Goings owner.
+    if (res?.skipped === 'family_parent') return { via: 'ticketpulse', skipped: true, reason: FAMILY_PARENT_LEFT };
     return { via: 'ticketpulse' };
   }
   // FS-born: responder write-back through the existing confirmed-update path.
   const result = await ticketService.updateFsTicket(ticket.id, ticket.workspaceId, { assignedTechId: techId }, WORKFLOW_ACTOR);
+  if (result?.skipped === 'family_parent') return { via: 'freshservice_writeback', skipped: true, reason: FAMILY_PARENT_LEFT };
   // FreshService switch: on imported history in an Off workspace a workflow
   // changes nothing (it never adopts) — say so instead of "assigned".
   if (result?.skipped === 'freshservice_off_imported') {

@@ -372,7 +372,7 @@ describe('live: family creation', () => {
     expect(ev).toMatchObject({ mode: 'live', outcome: 'done', decision: 'create_family' });
 
     // Parent (FS-born): assigned to the parent assignee and due on the last day, via the FS write-back path.
-    expect(ticketSvc.updateFsTicket).toHaveBeenCalledWith(parent.id, 1, { assignedTechId: 1 }, expect.objectContaining({ name: 'Ticket Pulse (Onboarding)' }));
+    expect(ticketSvc.updateFsTicket).toHaveBeenCalledWith(parent.id, 1, { assignedTechId: 1 }, expect.objectContaining({ name: 'Ticket Pulse (Onboarding)' }), { familyOwnerBypass: true });
     // QA 11-05 #6: the parent is due a week after the last day.
     expect(ticketSvc.updateFsTicket).toHaveBeenCalledWith(parent.id, 1, { dueBy: dueInstant(cal.addBusinessDays(last, 3, null)) }, expect.anything());
 
@@ -767,7 +767,7 @@ describe('live: the notice is the ticket (leave / transfer)', () => {
     const t = fsNotice({ subject: 'On Leave Notification: Vic Camp', text: `New Leave Records Employee Number Location Leave Type Expected Leave Date Expected Return Date 583 Vancouver Parental Leave ${start} 2027-10-12 Removed Leave Records` });
     const ev = await hr.onTicketCreated(t.id, 1);
     expect(ev).toMatchObject({ decision: 'notice_is_ticket', outcome: 'done' });
-    expect(ticketSvc.updateFsTicket).toHaveBeenCalledWith(t.id, 1, { assignedTechId: 4 }, expect.anything());
+    expect(ticketSvc.updateFsTicket).toHaveBeenCalledWith(t.id, 1, { assignedTechId: 4 }, expect.anything(), { familyOwnerBypass: true });
     expect(ticketSvc.updateFsTicket).toHaveBeenCalledWith(t.id, 1, { dueBy: dueInstant(start) }, expect.anything());
     expect(parkSvc.park).toHaveBeenCalledWith(t.id, 1, expect.objectContaining({ kind: 'until_date' }), expect.anything(), { source: 'suggested_hr' });
     expect(ticketSvc.createTicket).not.toHaveBeenCalled();
@@ -1089,7 +1089,7 @@ describe('organise now: existing tickets are taken in, only the missing ones cre
     expect(members.filter((m) => [laptop.id, phone.id, disable.id].includes(m.ticketId))).toHaveLength(3);
     // QA 12-18 #4: the notice already had an owner (4), and still goes to the
     // Comings & Goings owner (1). Its due date was blank: set.
-    expect(ticketSvc.updateFsTicket).toHaveBeenCalledWith(parent.id, 1, { assignedTechId: 1 }, expect.anything());
+    expect(ticketSvc.updateFsTicket).toHaveBeenCalledWith(parent.id, 1, { assignedTechId: 1 }, expect.anything(), { familyOwnerBypass: true });
     expect(ticketSvc.updateFsTicket).toHaveBeenCalledWith(parent.id, 1, { dueBy: dueInstant(cal.addBusinessDays(day(8), 3, null)) }, expect.anything());
     const note = ticketSvc.addPrivateNote.mock.calls.find((c) => c[0] === parent.id)[2].bodyHtml;
     expect(note).toMatch(/Laptop \(already existed\)/);
@@ -2143,7 +2143,7 @@ describe('QA 12-08 #2: owners when the contract end date moves', () => {
     const to = day(11);
     offOn(2, to);
     await hr.onTicketCreated(contractEnd('Jamie Gill', day(10), to).id, 1);
-    expect(ticketSvc.assignTicket).toHaveBeenCalledWith(account.id, 1, null, expect.anything());
+    expect(ticketSvc.assignTicket).toHaveBeenCalledWith(account.id, 1, null, expect.anything(), { familyOwnerBypass: true });
     expect(ticketSvc._startAiTriage).toHaveBeenCalledWith(account.id, 1);
     expect(account.assignedTechId).toBeNull();
     expect(notesOn(account.id)).toContain(`reassigned because Muhammad Shahidullah is away on ${fmt(to)}: nobody else is set for this ticket, so AI routing picks the owner.`);

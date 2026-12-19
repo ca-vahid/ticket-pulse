@@ -236,11 +236,13 @@ describe('TicketBoard drag rules (Mega 08-30 Phase MB6, QA 08-27 #6)', () => {
   test('planBoardDrop: onto Parked parks (not a closed ticket); a parked card onto Pending unparks; elsewhere sets the status', () => {
     expect(planBoardDrop(t(1, 'Open'), 'parked', DEFS)).toEqual({ kind: 'park' });
     expect(planBoardDrop(t(1, 'Pending'), 'parked', DEFS)).toEqual({ kind: 'park' });
-    expect(planBoardDrop(t(1, 'Closed'), 'parked', DEFS)).toBeNull();
+    // Review round 1: a closed card on Parked says why; out of Parked is the ticket page's Unpark.
+    expect(planBoardDrop(t(1, 'Closed'), 'parked', DEFS)).toEqual({ kind: 'park_refused' });
     const parked = t(2, 'Pending', { parkedUntil: '2027-01-04T16:00:00Z' });
     expect(planBoardDrop(parked, 'parked', DEFS)).toBeNull();
     expect(planBoardDrop(parked, 'pending', DEFS)).toEqual({ kind: 'unpark' });
-    expect(planBoardDrop(parked, 'open', DEFS)).toEqual({ kind: 'status', status: 'Open' });
+    expect(planBoardDrop(parked, 'open', DEFS)).toEqual({ kind: 'unpark', reopen: true });
+    expect(planBoardDrop(parked, 'closed', DEFS)).toEqual({ kind: 'status', status: 'Closed' });
     expect(planStatusDrop(parked, 'pending', DEFS)).toBeNull();
     // No Parked column on the board → a parked card is just a Pending card.
     expect(planBoardDrop(parked, 'pending', DEFS, { parkedColumn: false })).toBeNull();

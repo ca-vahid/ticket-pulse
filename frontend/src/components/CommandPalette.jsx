@@ -14,6 +14,7 @@ import ChangelogModal from './LazyChangelogModal';
 import { getRecentSearches, getRecentTickets, rememberSearch } from '../utils/recentSearches';
 import { pickUpBlocked } from '../utils/assignToMe';
 import { statusDefsFromMeta } from './tickets/statusDefs';
+import { familyErrorMessage } from './tickets/FamilyParentConfirm';
 
 /**
  * Ctrl/Cmd+K command palette (gap plan 2 P4.2): jump to a page, find a ticket,
@@ -191,7 +192,8 @@ export default function CommandPalette() {
       close(); // the detail page refetches via its SSE listener
     } catch (err) {
       setActionBusy(null);
-      setActionError(err.response?.data?.message || err.message || 'Action failed');
+      // QA 12-18 #4: a family parent says so plainly (it is moved from its own page).
+      setActionError(familyErrorMessage(err, 'Action failed'));
     }
   }, [context, close]);
 

@@ -63,7 +63,7 @@ jest.unstable_mockModule('../src/services/assignmentRepository.js', () => ({ def
 
 const guard = await import('../src/services/familyParentGuard.js');
 const { default: pipeline } = await import('../src/services/assignmentPipelineService.js');
-const { planFamilyOwnerFix, applyFamilyOwnerFix, NOTE } = await import('../scripts/fix-family-parent-owners.mjs');
+const { planFamilyOwnerFix, applyFamilyOwnerFix, applyRefusal, NOTE } = await import('../scripts/fix-family-parent-owners.mjs');
 const { asyncHandler, errorHandler } = await import('../src/middleware/errorHandler.js');
 // The assign routes' check, as they call it.
 const familyParentCheck = (req, ticketId, toTechId) => guard.checkManualMove({
@@ -72,6 +72,7 @@ const familyParentCheck = (req, ticketId, toTechId) => guard.checkManualMove({
 
 beforeEach(() => {
   jest.clearAllMocks();
+  guard._resetFamilyMemo();
   db.owner = OWNER;
 });
 
@@ -198,5 +199,15 @@ describe('the data-fix script', () => {
     expect(ticketService.assignTicket).toHaveBeenCalledWith(101, 1, OWNER, expect.objectContaining({ role: 'automation' }), expect.anything());
     expect(ticketService.addPrivateNote).toHaveBeenCalledWith(100, 1, { bodyHtml: `<p>${NOTE}</p>` }, expect.anything());
     expect(NOTE).toBe('Family tickets stay with the Comings & Goings owner.');
+  });
+});
+
+describe('the data-fix script refuses --apply without the live https address', () => {
+  test('PUBLIC_APP_URL unset, http, or this computer → refused; the live https address → allowed', () => {
+    expect(applyRefusal({})).toMatch(/PUBLIC_APP_URL is not set/);
+    expect(applyRefusal({ PUBLIC_APP_URL: 'http://tickets.example.com' })).toMatch(/https/);
+    expect(applyRefusal({ PUBLIC_APP_URL: 'https://localhost:5173' })).toMatch(/this computer/);
+    expect(applyRefusal({ PUBLIC_APP_URL: 'not a url' })).toMatch(/not a URL/);
+    expect(applyRefusal({ PUBLIC_APP_URL: 'https://tickets.example.com' })).toBeNull();
   });
 });

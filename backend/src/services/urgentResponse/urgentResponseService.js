@@ -813,7 +813,8 @@ class UrgentResponseService {
       if (family) throw new Error('Family tickets stay with the Comings & Goings owner');
     }
     const { default: ticketService } = await import('../ticketService.js');
-    const options = { allowAssignableOnly, ...(assignableOnlyFact ? { assignableOnlyFact: true } : {}) };
+    // The undo restores a fact: it may put a family parent back where it was.
+    const options = { allowAssignableOnly, ...(assignableOnlyFact ? { assignableOnlyFact: true } : {}), ...(undo ? { familyOwnerBypass: true } : {}) };
     if (ticket.origin === 'ticketpulse') {
       await ticketService.assignTicket(ticket.id, ticket.workspaceId, toTech.id, { ...ACTOR }, options);
       return { via: 'ticketpulse' };

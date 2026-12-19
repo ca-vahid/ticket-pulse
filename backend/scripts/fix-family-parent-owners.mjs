@@ -8,12 +8,19 @@
 // row, the notifications and the FreshService write-back are the normal ones,
 // and each ticket gets a short internal note:
 //   "Family tickets stay with the Comings & Goings owner."
+//
+// WHAT --apply SENDS: for every ticket moved, ONE assignment notification to
+// the owner (e-mail / Teams, as any assignment), the "ticket assigned"
+// workflows fire as usual, and a FreshService-born ticket is written back to
+// FreshService. The links in those messages use PUBLIC_APP_URL, so --apply
+// refuses to run unless it is set to the https address of the live app
+// (a local run once mailed localhost links).
 /* eslint-disable no-console */
 //
-//   Dry run (default: lists what would move, writes nothing):
+//   Dry run (default: lists what would move, writes nothing, sends nothing):
 //     DATABASE_URL=... node scripts/fix-family-parent-owners.mjs
 //   Apply (writes the undo file first, then moves):
-//     DATABASE_URL=... node scripts/fix-family-parent-owners.mjs --apply --undo scripts/.undo/family-parent-owners-1218.json
+//     PUBLIC_APP_URL=https://<live app> DATABASE_URL=... node scripts/fix-family-parent-owners.mjs --apply --undo scripts/.undo/family-parent-owners-1218.json
 //   Undo (puts each ticket back with its earlier owner, while it is still with the Comings & Goings owner):
 //     DATABASE_URL=... node scripts/fix-family-parent-owners.mjs --restore scripts/.undo/family-parent-owners-1218.json [--apply]
 //
@@ -81,11 +88,13 @@ export async function planFamilyOwnerFix({ prisma, statusService, workspaceId = 
 }
 
 /** Move one ticket through the app's own assignment service. */
-async function moveTo(ticketService, move, techId, workspaceId) {
+async function moveTo(ticketService, move, techId, workspaceId, { restore = false } = {}) {
+  // A restore puts back a fact (the earlier owner): it passes the family guard on purpose.
+  const options = { allowAssignableOnly: true, assignableOnlyFact: true, ...(restore ? { familyOwnerBypass: true } : {}) };
   if (move.origin === 'ticketpulse') {
-    return ticketService.assignTicket(move.ticketId, workspaceId, techId, { ...SCRIPT_ACTOR }, { allowAssignableOnly: true, assignableOnlyFact: true });
+    return ticketService.assignTicket(move.ticketId, workspaceId, techId, { ...SCRIPT_ACTOR }, options);
   }
-  return ticketService.updateFsTicket(move.ticketId, workspaceId, { assignedTechId: techId }, { ...SCRIPT_ACTOR }, { allowAssignableOnly: true, assignableOnlyFact: true });
+  return ticketService.updateFsTicket(move.ticketId, workspaceId, { assignedTechId: techId }, { ...SCRIPT_ACTOR }, options);
 }
 
 /** Apply a plan: move each ticket to the owner and leave the note. Returns { moved, failed }. */
@@ -106,12 +115,27 @@ export async function applyFamilyOwnerFix({ ticketService, plan, workspaceId = W
   return out;
 }
 
+/** --apply sends notifications with links: PUBLIC_APP_URL must be the live https address. Pure. */
+export function applyRefusal(env = process.env) {
+  const url = String(env.PUBLIC_APP_URL || '').trim();
+  if (!url) return 'PUBLIC_APP_URL is not set: --apply sends one assignment notification per ticket, and its links must point at the live app.';
+  let parsed;
+  try { parsed = new URL(url); } catch { return `PUBLIC_APP_URL is not a URL: ${url}`; }
+  if (parsed.protocol !== 'https:') return `PUBLIC_APP_URL must be an https address (got ${url}).`;
+  if (/^(localhost|127\.|0\.0\.0\.0|\[?::1\]?)/i.test(parsed.hostname)) return `PUBLIC_APP_URL points at this computer (${url}); use the live app's address.`;
+  return null;
+}
+
 async function main() {
   const has = (k) => process.argv.includes(k);
   const arg = (k, d = null) => { const i = process.argv.indexOf(k); return i > -1 ? process.argv[i + 1] : d; };
   const APPLY = has('--apply');
   const UNDO = arg('--undo');
   const RESTORE = arg('--restore');
+  if (APPLY) {
+    const refusal = applyRefusal();
+    if (refusal) throw new Error(`${refusal} Nothing was changed.`);
+  }
   const { default: prisma } = await import('../src/services/prisma.js');
   const { default: statusService } = await import('../src/services/statusService.js');
   const { default: ticketService } = await import('../src/services/ticketService.js');
@@ -131,7 +155,7 @@ async function main() {
       if (!APPLY) { console.log('\nDry run: nothing written. Add --apply to put them back.'); return; }
       for (const m of back) {
         try {
-          await moveTo(ticketService, m, m.fromTechId ?? null, WORKSPACE_ID);
+          await moveTo(ticketService, m, m.fromTechId ?? null, WORKSPACE_ID, { restore: true });
           console.log(`  ${m.ref}: put back`);
         } catch (err) {
           console.log(`  ${m.ref}: NOT put back (${err.message})`);

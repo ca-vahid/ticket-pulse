@@ -60,6 +60,7 @@ import AssigneePicker from '../components/tickets/AssigneePicker';
 import EscalationNote from '../components/tickets/EscalationNote';
 import DueDateEditor from '../components/tickets/DueDateEditor';
 import MobileAssignSheet from '../components/tickets/MobileAssignSheet';
+import { familyConfirmText, needsFamilyConfirm, useFamilyParentConfirm } from '../components/tickets/FamilyParentConfirm';
 import CcChips from '../components/tickets/CcChips';
 import RecipientsLine, { seedReplyCc, ccSourceForReply } from '../components/tickets/RecipientsLine';
 import FsSyncConfirm from '../components/tickets/FsSyncConfirm';
@@ -2830,10 +2831,19 @@ export default function TicketDetail() {
     goToTicket(res.data.id);
   });
 
-  const pickUp = () => {
+  // QA 12-18 #4 (review round 1): "Assign to me" on a family parent asks the
+  // family question first, like the assignee picker.
+  const familyAsk = useFamilyParentConfirm();
+  const pickUp = async () => {
     if (!confirmPickup) { setConfirmPickup(true); return; }
     setConfirmPickup(false);
-    applyChange('pickup', () => ticketsAPI.assign(ticketId, meta.actor.technicianId));
+    const me = meta.actor.technicianId;
+    let extra = null;
+    if (needsFamilyConfirm(ticket?.familyParent, ticket?.assignedTechId, me)) {
+      if (!(await familyAsk.confirm(familyConfirmText(ticket.familyParent)))) return;
+      extra = { confirmFamilyParent: true };
+    }
+    applyChange('pickup', () => (extra ? ticketsAPI.assign(ticketId, me, extra) : ticketsAPI.assign(ticketId, me)));
   };
 
   // After a delete, go back to the list the ticket was opened from — with its
@@ -4658,6 +4668,7 @@ export default function TicketDetail() {
                 <StatusPill status={ticket.status} tone={statusToneFromDefs(statusDefs, ticket.status)} />
               </button>
             </div>
+            {familyAsk.dialog}
             <MobileAssignSheet
               ticket={ticket}
               open={mobileAssignOpen}

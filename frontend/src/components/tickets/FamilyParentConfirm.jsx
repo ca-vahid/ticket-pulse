@@ -23,6 +23,26 @@ export function familyConfirmText({ kind, personName, ownerName } = {}) {
   return `This is the ${word} family ticket for ${personName || 'this person'}. Family tickets stay with ${ownerName || 'the Comings & Goings owner'}. Assign anyway?`;
 }
 
+export const FAMILY_LOCKED_CODE = 'family_parent_locked';
+/** The plain sentence where a surface cannot ask (phone quick action, command palette, macros…). */
+export const FAMILY_OPEN_TO_REASSIGN = 'This is a family ticket: open it to reassign.';
+
+/** True for the server's family refusal (either code). */
+export function isFamilyRefusal(err) {
+  const code = err?.response?.data?.code || err?.code;
+  return code === FAMILY_PARENT_CODE || code === FAMILY_LOCKED_CODE;
+}
+
+/** The message to show for a failed write: the family sentence instead of an "Assign anyway?" nobody can answer. */
+export function familyErrorMessage(err, fallback = null) {
+  if (isFamilyRefusal(err)) {
+    const code = err?.response?.data?.code || err?.code;
+    // The locked refusal already says it plainly; the confirmable one asks a question.
+    return code === FAMILY_LOCKED_CODE ? (err?.response?.data?.message || err?.message || FAMILY_OPEN_TO_REASSIGN) : FAMILY_OPEN_TO_REASSIGN;
+  }
+  return err?.response?.data?.message || err?.message || fallback;
+}
+
 /** Does moving this ticket from `currentId` to `targetId` need the question? */
 export function needsFamilyConfirm(familyParent, currentId, targetId) {
   if (!familyParent?.ownerTechId) return false;

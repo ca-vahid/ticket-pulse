@@ -57,6 +57,7 @@ jest.unstable_mockModule('../src/utils/logger.js', () => ({
 
 const svcModule = await import('../src/services/handBackReasonSettingsService.js');
 const { default: svc, policyFor, validateInput, parseStored, settingKey } = svcModule;
+const { default: workspaceRepository } = await import('../src/services/workspaceRepository.js');
 const { default: handBacksRoutes } = await import('../src/routes/handBacks.routes.js');
 const { errorHandler } = await import('../src/middleware/errorHandler.js');
 const { normalizeHandBack, isRealReason, reasonForRebound, isNoReasonCode } = await import('../src/services/ticketHandBackService.js');
@@ -177,5 +178,17 @@ describe('the reason codes recorded', () => {
     expect(buildHandBackReasonBlock({ code: 'not_asked', label: 'Not asked' })).toBe('');
     expect(buildHandBackReasonBlock({ code: 'skipped', label: 'No reason given' })).toBe('');
     expect(buildHandBackReasonBlock({ code: 'capacity', label: 'Capacity full' })).toMatch(/Capacity full/);
+  });
+});
+
+describe('review round 1', () => {
+  test('the admin check failing is a 503 (try again), not a 403', async () => {
+    workspaceRepository.getAccessRole
+      .mockResolvedValueOnce('admin') // the reviewer gate
+      .mockRejectedValueOnce(new Error('connection reset')); // the admin check
+    const res = await request(app).put('/api/hand-backs/settings').set('x-test-user', 'admin')
+      .send({ mode: 'off', skipTechIds: [], showAdvancedTeam: true });
+    expect(res.status).toBe(503);
+    expect(settings.size).toBe(0);
   });
 });

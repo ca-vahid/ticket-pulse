@@ -1448,7 +1448,7 @@ router.delete('/:id/park', asyncHandler(async (req, res) => {
   // ?keepStatus=1 (the board's Parked → Pending drop, QA 12-18 #6): end the
   // park, leave the status as it is. Default: back to Open, as the button.
   const keepStatus = String(req.query?.keepStatus || '') === '1';
-  const result = await ticketParkService.unpark(parseTicketId(req), req.workspaceId, { reason: 'unparked', reopen: !keepStatus }, req.ticketActor);
+  const result = await ticketParkService.unpark(parseTicketId(req), req.workspaceId, { reason: 'unparked', reopen: !keepStatus, wake: true }, req.ticketActor);
   res.json({ success: true, data: result });
 }));
 

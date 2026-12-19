@@ -118,9 +118,11 @@ export const boardBucketOf = (ticket, statusDefs = null, { parkedColumn = true }
 /**
  * What a drop does (QA 12-18 #6):
  *  - onto Parked → `{ kind: 'park' }` (the park dialog asks for the date);
- *    a resolved/closed ticket cannot be parked, so that drop does nothing;
+ *    a resolved/closed ticket cannot be parked → `{ kind: 'park_refused' }`
+ *    (the page says why);
  *  - a parked card onto Pending → `{ kind: 'unpark' }` (ends the park, keeps
- *    it Pending);
+ *    it Pending); onto Open → `{ kind: 'unpark', reopen: true }` (the ticket
+ *    page's Unpark: back to where it was);
  *  - anything else → `{ kind: 'status', status }`, the column's base status
  *    (a status change ends a park on its own);
  *  - same column → null.
@@ -131,9 +133,14 @@ export const planBoardDrop = (ticket, overId, statusDefs = null, { parkedColumn 
   const from = boardBucketOf(ticket, statusDefs, { parkedColumn });
   if (from === column.key) return null; // same column (any member status) — no-op
   if (column.key === 'parked') {
-    return isTerminalStatus(statusDefs, ticket.status) ? null : { kind: 'park' };
+    // A resolved / closed ticket cannot be parked: the page says why.
+    return isTerminalStatus(statusDefs, ticket.status) ? { kind: 'park_refused' } : { kind: 'park' };
   }
+  // Review round 1: out of Parked is an unpark, as the ticket page's button
+  // (the family wakes too). Onto Pending it keeps its status; onto Open it
+  // goes back to where it was before parking.
   if (from === 'parked' && column.key === makeBucketFor(statusDefs)(ticket.status)) return { kind: 'unpark' };
+  if (from === 'parked' && column.key === 'open') return { kind: 'unpark', reopen: true };
   // Dropping into a column always sets that column's BASE canonical status
   // (column.status) — see the drag-out rule in the header comment.
   return { kind: 'status', status: column.status };
@@ -403,7 +410,7 @@ function TicketBoardInner({
   tickets, ticketingOn, onCardClick, onCardDoubleClick, onStatusDrop,
   // QA 12-18 #6: a drop onto Parked parks (the page opens the park dialog);
   // a parked card dropped onto Pending is unparked and stays Pending.
-  onParkDrop = null, onUnparkDrop = null,
+  onParkDrop = null, onUnparkDrop = null, onParkRefused = null,
   // FreshService switch: false when the workspace's FreshService is off.
   fsEnabled = true,
   paginated = false,
@@ -483,7 +490,8 @@ function TicketBoardInner({
     const plan = planBoardDrop(ticket, over.id, statusDefs, { parkedColumn: parkedShown });
     if (!plan) return;
     if (plan.kind === 'park') { onParkDrop?.(ticket); return; }
-    if (plan.kind === 'unpark') { onUnparkDrop?.(ticket); return; }
+    if (plan.kind === 'park_refused') { onParkRefused?.(ticket); return; }
+    if (plan.kind === 'unpark') { onUnparkDrop?.(ticket, { reopen: plan.reopen === true }); return; }
     // A Closed column scoped to Resolved only resolves instead (QA 10-27 #4).
     const nextStatus = scopeByKey.get(String(over.id))?.dropStatus || plan.status;
     if (needsCloseConfirm(ticket, nextStatus)) { setPendingClose(ticket); return; }

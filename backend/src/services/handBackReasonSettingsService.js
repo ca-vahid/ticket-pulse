@@ -106,6 +106,22 @@ export const MODE_WORDS = Object.freeze({
   off: "Don't ask",
 });
 
+/**
+ * Server-side trust (review round 1): what a client sends is checked against
+ * the workspace's setting. `not_asked` only stands where the mode is "Don't
+ * ask" (anywhere else it is a plain Skip); Escalate is refused where it is
+ * not offered. Pure: `settings` from get().
+ */
+export function applyPolicyToHandBack(handBack, settings) {
+  if (!handBack) return handBack;
+  const s = settings || { mode: DEFAULT_MODE, showAdvancedTeam: true };
+  if (handBack.code === 'not_asked' && s.mode !== 'off') return { ...handBack, code: 'skipped', note: null };
+  if (handBack.code === 'escalate' && s.showAdvancedTeam === false) {
+    throw new ValidationError('Escalate to an advanced team is switched off in this workspace. Choose another reason.');
+  }
+  return handBack;
+}
+
 class HandBackReasonSettingsService {
   constructor() {
     this._cache = new Map();
@@ -147,6 +163,13 @@ class HandBackReasonSettingsService {
     };
     this._cache.set(ws, { at: Date.now(), value });
     return value;
+  }
+
+  /** applyPolicyToHandBack with this workspace's setting (a failed read: the defaults). */
+  async enforce(workspaceId, handBack) {
+    if (!handBack || !['not_asked', 'escalate'].includes(handBack.code)) return handBack;
+    const settings = await this.get(workspaceId).catch(() => null);
+    return applyPolicyToHandBack(handBack, settings);
   }
 
   /** The dialog's policy for one person in this workspace. Never throws. */

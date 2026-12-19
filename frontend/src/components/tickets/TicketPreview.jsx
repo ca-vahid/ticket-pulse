@@ -38,6 +38,7 @@ import { cityOf, departmentOf, ticketRequesterPlace, useDepartmentMap } from '..
 import { TicketTimeProvider, makeTicketTime, ticketZones } from './TicketTime';
 import { useViewerTime } from '../../utils/viewerTimeZone';
 import { useWorkspaceOptional } from '../../contexts/WorkspaceContext';
+import { familyConfirmText, needsFamilyConfirm, useFamilyParentConfirm } from './FamilyParentConfirm';
 // Known-tag detector (QA 08-06 #5): plain text carrying angle-bracket tokens
 // like <Processed> renders via the plain-text branch with the tokens intact.
 function looksLikeHtml(s) {
@@ -225,6 +226,17 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
       setSaving(null);
     }
   }, [load, onChanged]);
+  // QA 12-18 #4 (review round 1): "Assign to me" on a family parent asks first.
+  const familyAsk = useFamilyParentConfirm();
+  const pickUpNow = async () => {
+    const me = meta?.actor?.technicianId;
+    let extra = null;
+    if (needsFamilyConfirm(ticket?.familyParent, ticket?.assignedTechId, me)) {
+      if (!(await familyAsk.confirm(familyConfirmText(ticket.familyParent)))) return;
+      extra = { confirmFamilyParent: true };
+    }
+    act('pickup', () => (extra ? ticketsAPI.assign(ticketId, me, extra) : ticketsAPI.assign(ticketId, me)));
+  };
 
   // FS-born tickets take confirmed write-backs for the assignee (same flow as
   // the full detail page): show the picker, but writes go to FreshService after
@@ -896,6 +908,7 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
         ) : null}
       </div>
 
+      {familyAsk.dialog}
       {/* Footer actions */}
       {ticket && (
         <div className="p-3 border-t border-border/60 flex items-center gap-2">
@@ -904,7 +917,7 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
               onClick={() => {
                 if (!confirmPickup) { setConfirmPickup(true); return; }
                 setConfirmPickup(false);
-                act('pickup', () => ticketsAPI.assign(ticketId, meta.actor.technicianId));
+                pickUpNow();
               }}
               onBlur={() => setConfirmPickup(false)}
               disabled={saving === 'pickup'}

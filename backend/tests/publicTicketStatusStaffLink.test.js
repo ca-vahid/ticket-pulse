@@ -18,7 +18,6 @@ const LINKS = {
 };
 const ACCESS = { 'coord@example.com': { 1: 'reviewer' } };
 const TECHS = [{ email: 'agent@example.com', workspaceId: 1 }];
-const roleOverride = { current: undefined };
 
 const prismaMock = {
   publicTicketStatusLink: {
@@ -39,9 +38,16 @@ jest.unstable_mockModule('../src/services/publicTicketStatusService.js', () => (
   hashPublicStatusToken: (t) => `h:${t}`,
   getPublicTicketStatusSettings: async (ws) => ({ enabled: ws !== 2 }),
 }));
+// The real View-as context: requireAuth runs the request inside it, and the
+// repository answers from it exactly as workspaceRepository.getAccessRole does.
+const { roleOverrideForRequest } = await import('../src/services/viewAsContext.js');
 jest.unstable_mockModule('../src/services/workspaceRepository.js', () => ({
   default: {
-    getAccessRole: jest.fn(async (email, ws) => (roleOverride.current !== undefined ? roleOverride.current : (ACCESS[email]?.[ws] || null))),
+    getAccessRole: jest.fn(async (email, ws) => {
+      const override = roleOverrideForRequest(email, ws);
+      if (override !== undefined) return override;
+      return ACCESS[email]?.[ws] || null;
+    }),
   },
 }));
 jest.unstable_mockModule('../src/utils/logger.js', () => ({ default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
@@ -54,6 +60,10 @@ const USERS = {
   agent: { email: 'agent@example.com', role: 'agent' },
   outsider: { email: 'outsider@example.com', role: 'viewer' },
   root: { email: 'root@example.com', role: 'admin' },
+  // View as (role mode): the session carries the reduced role and the marker.
+  viewAgent: { email: 'root@example.com', role: 'agent', viewAs: { mode: 'role', role: 'agent', workspaceId: 1, by: 'root@example.com' } },
+  viewReviewer: { email: 'root@example.com', role: 'viewer', viewAs: { mode: 'role', role: 'reviewer', workspaceId: 1, by: 'root@example.com' } },
+  viewOtherWs: { email: 'root@example.com', role: 'viewer', viewAs: { mode: 'role', role: 'reviewer', workspaceId: 2, by: 'root@example.com' } },
 };
 const app = express();
 app.use((req, _res, next) => {
@@ -68,7 +78,7 @@ const get = (token, user) => {
   return user ? r.set('x-test-user', user) : r;
 };
 
-beforeEach(() => { jest.clearAllMocks(); roleOverride.current = undefined; });
+beforeEach(() => { jest.clearAllMocks(); });
 
 describe('staff link', () => {
   test('signed in with access (a member, an agent, a super admin) → the ticket path', async () => {
@@ -100,9 +110,13 @@ describe('staff link', () => {
     expect(res.body).toEqual({ success: false, message: 'Not found' });
   });
 
-  test('View as: the role being tried on decides', async () => {
-    roleOverride.current = null; // e.g. viewing as someone with no access here
-    expect((await get('good', 'coord')).status).toBe(404);
+  test('View as (the real context): the role being tried on decides', async () => {
+    // A super admin viewing as an agent with no technician profile here: no access.
+    expect((await get('good', 'viewAgent')).status).toBe(404);
+    // Viewing as a reviewer of the ticket's workspace: the link.
+    expect((await get('good', 'viewReviewer')).body).toEqual({ success: true, data: { path: '/tickets/500?ws=1' } });
+    // Viewing as a reviewer of another workspace: no access to this one.
+    expect((await get('good', 'viewOtherWs')).status).toBe(404);
   });
 
   test('the public payload is untouched: nothing counted, no view row, never the internal id in a public field', async () => {

@@ -8,7 +8,7 @@ import AwayAssignConfirm from './AwayAssignConfirm';
 import { awayTag } from '../../utils/away';
 import { assignmentAPI, ticketsAPI } from '../../services/api';
 import { useCurrentIdentity } from '../../utils/currentIdentity';
-import { asksChangeReason, isSignedInAs, splitTeams } from '../../utils/handBack';
+import { asksChangeReason, isNoReasonCode, isSignedInAs, splitTeams } from '../../utils/handBack';
 import { offersHandOver, visibleOtherTeams } from '../../utils/handOver';
 import { familyConfirmText, needsFamilyConfirm, useFamilyParentConfirm } from './FamilyParentConfirm';
 
@@ -160,7 +160,7 @@ export default function MobileAssignSheet({
     try {
       const res = await writeFor(ctx.assignFn, ctx.ticketId, target, { handBack: reason });
       // Skipped on a move away from an AI pick: still ask "why the override?".
-      if (target != null && reason?.code === 'skipped') overridePrompt.maybePrompt(res, ctx.ticketId, target);
+      if (target != null && isNoReasonCode(reason?.code)) overridePrompt.maybePrompt(res, ctx.ticketId, target);
       ctx.onAssigned?.(target);
     } catch (err) {
       if (err?.message !== 'cancelled') {

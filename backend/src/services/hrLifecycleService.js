@@ -1408,8 +1408,8 @@ class HrLifecycleService {
     if (!techId || Number(t.assignedTechId) === Number(techId)) return;
     try {
       const svc = await this._ticketService();
-      if (this._isNative(t)) await svc.assignTicket(t.id, t.workspaceId, techId, HR_LIFECYCLE_ACTOR);
-      else await svc.updateFsTicket(t.id, t.workspaceId, { assignedTechId: techId }, HR_LIFECYCLE_ACTOR);
+      if (this._isNative(t)) await svc.assignTicket(t.id, t.workspaceId, techId, HR_LIFECYCLE_ACTOR, { familyOwnerBypass: true });
+      else await svc.updateFsTicket(t.id, t.workspaceId, { assignedTechId: techId }, HR_LIFECYCLE_ACTOR, { familyOwnerBypass: true });
       t.assignedTechId = techId;
     } catch (err) {
       out.warnings.push(`Assigning ${ticketDisplayRef(t)} failed: ${err.message}`);
@@ -1502,7 +1502,7 @@ class HrLifecycleService {
       // Asleep = nobody's yet: the owner is chosen when it wakes (who is here THEN).
       if (release && t.assignedTechId && this._isNative(t)) {
         const svc = await this._ticketService();
-        await svc.assignTicket(t.id, t.workspaceId, null, HR_LIFECYCLE_ACTOR);
+        await svc.assignTicket(t.id, t.workspaceId, null, HR_LIFECYCLE_ACTOR, { familyOwnerBypass: true });
         t.assignedTechId = null;
         result = result || 'released';
       }
@@ -3149,7 +3149,7 @@ class HrLifecycleService {
     const byGroup = Boolean(item?.groupId);
     try {
       const svc = await this._ticketService();
-      await svc.assignTicket(t.id, ws, null, HR_LIFECYCLE_ACTOR);
+      await svc.assignTicket(t.id, ws, null, HR_LIFECYCLE_ACTOR, { familyOwnerBypass: true });
       t.assignedTechId = null;
       if (byGroup) return { action: 'group' };
       await Promise.resolve().then(() => svc._startAiTriage(t.id, ws)).catch((err) => out.warnings.push(`AI routing not started for ${ticketDisplayRef(t)}: ${err.message}`));

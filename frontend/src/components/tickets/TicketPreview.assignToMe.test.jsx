@@ -92,3 +92,31 @@ describe('peek: Assign to me', () => {
     expect(screen.queryByTestId('peek-assign-to-me')).not.toBeInTheDocument();
   });
 });
+
+// QA 12-18 #4 (review round 1): "Assign to me" on a family parent asks first.
+describe('peek: Assign to me on a family parent', () => {
+  const FAMILY = { kind: 'offboarding', personName: 'Robin Roe', ownerTechId: 8, ownerName: 'Dana Example' };
+
+  test('asks the family question; Assign anyway sends confirmFamilyParent', async () => {
+    renderPreview({ assignedTechId: null, familyParent: FAMILY });
+    await ready();
+    const button = screen.getByTestId('peek-assign-to-me');
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(await screen.findByTestId('family-parent-confirm')).toHaveTextContent('This is the Offboarding family ticket for Robin Roe. Family tickets stay with Dana Example. Assign anyway?');
+    expect(ticketsAPI.assign).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Assign anyway' }));
+    await waitFor(() => expect(ticketsAPI.assign).toHaveBeenCalledWith(7, 5, { confirmFamilyParent: true }));
+  });
+
+  test('Cancel writes nothing', async () => {
+    renderPreview({ assignedTechId: null, familyParent: FAMILY });
+    await ready();
+    const button = screen.getByTestId('peek-assign-to-me');
+    fireEvent.click(button);
+    fireEvent.click(button);
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByTestId('family-parent-confirm')).toBeNull());
+    expect(ticketsAPI.assign).not.toHaveBeenCalled();
+  });
+});

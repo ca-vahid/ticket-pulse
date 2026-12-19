@@ -18,6 +18,9 @@ const prismaMock = {
   assignmentPipelineStep: { aggregate: jest.fn() },
   ticketAssignmentEpisode: { findFirst: jest.fn() },
   autoHelpSettings: { findUnique: jest.fn() },
+  // QA 12-18 #4 review round 1: the write-time family re-check.
+  hrLifecycleFamily: { findFirst: jest.fn() },
+  hrLifecycleSettings: { findUnique: jest.fn() },
 };
 const assignmentRepositoryMock = {
   getConfig: jest.fn(),
@@ -92,6 +95,7 @@ jest.unstable_mockModule('../src/services/assignmentFollowUp/sameDayRepeatServic
 const { default: pipeline } = await import('../src/services/assignmentPipelineService.js');
 const { default: noiseRuleService } = await import('../src/services/noiseRuleService.js');
 const { default: autoHelpPlaybookService } = await import('../src/services/autoHelpPlaybookService.js');
+const { _resetFamilyMemo } = await import('../src/services/familyParentGuard.js');
 
 const RUN_ID = 9201;
 const TICKET_ID = 2001;
@@ -265,6 +269,28 @@ describe('follow-up routing (item 4)', () => {
 
   test('routing throws: the AI\'s pick stands', async () => {
     repeatMock.route.mockRejectedValue(new Error('boom'));
+    await run();
+    expect(finalRunUpdate()).toMatchObject({ decision: 'auto_assigned', assignedTechId: DANA });
+  });
+});
+
+describe('a family parent at write time (QA 12-18 #4, review round 1)', () => {
+  test('the ticket became a family parent while the AI was thinking: the pick stays a suggestion for a person', async () => {
+    _resetFamilyMemo();
+    prismaMock.hrLifecycleFamily.findFirst.mockResolvedValue({ id: 5, kind: 'onboarding', personName: 'Avery Quinn', workspaceId: WS_ID });
+    prismaMock.hrLifecycleSettings.findUnique.mockResolvedValue({ parentAssigneeTechId: 77 });
+    await run();
+    const update = finalRunUpdate();
+    expect(update.decision).toBe('pending_review');
+    expect(update.assignedTechId).toBeUndefined();
+    expect(update.errorMessage).toMatch(/Family parent ticket/);
+    expect(freshServiceActionServiceMock.execute).not.toHaveBeenCalled();
+  });
+
+  test('the pick IS the Comings & Goings owner: it stands', async () => {
+    _resetFamilyMemo();
+    prismaMock.hrLifecycleFamily.findFirst.mockResolvedValue({ id: 5, kind: 'onboarding', personName: 'Avery Quinn', workspaceId: WS_ID });
+    prismaMock.hrLifecycleSettings.findUnique.mockResolvedValue({ parentAssigneeTechId: DANA });
     await run();
     expect(finalRunUpdate()).toMatchObject({ decision: 'auto_assigned', assignedTechId: DANA });
   });

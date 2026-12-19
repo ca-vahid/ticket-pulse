@@ -15,7 +15,7 @@ import PublicTicketStatus from './PublicTicketStatus';
 const payload = {
   workspace: { name: 'IT', timezone: 'America/Vancouver' },
   ticket: {
-    displayRef: 'TP-10018', origin: 'ticketpulse', subject: 'Laptop dock does not wake the screens', status: 'Open', statusTone: 'open',
+    displayRef: 'TP-90018', origin: 'ticketpulse', subject: 'Laptop dock does not wake the screens', status: 'Open', statusTone: 'open',
     requester: null, assignedAgent: { name: 'Sam Okafor', photoUrl: null }, createdAt: '2026-10-14T16:00:00.000Z',
   },
   timeline: [{ key: 'received', label: 'Received', at: '2026-10-14T16:00:00.000Z' }],
@@ -45,11 +45,11 @@ afterEach(() => { cleanup(); consoleError.mockRestore(); });
 
 describe('Open in Ticket Pulse', () => {
   test('signed in with access → the link, to the path the server gave, after the page loaded', async () => {
-    apiMock.staffLink.mockResolvedValue({ data: { path: '/it/TP-10018' } });
+    apiMock.staffLink.mockResolvedValue({ data: { path: '/it/TP-90018' } });
     renderPage();
     const link = await screen.findByTestId('staff-link');
     expect(link).toHaveTextContent('Open in Ticket Pulse');
-    expect(link).toHaveAttribute('href', '/it/TP-10018');
+    expect(link).toHaveAttribute('href', '/it/TP-90018');
     expect(apiMock.staffLink).toHaveBeenCalledTimes(1);
     expect(apiMock.staffLink).toHaveBeenCalledWith('tok');
     expect(apiMock.get.mock.invocationCallOrder[0]).toBeLessThan(apiMock.staffLink.mock.invocationCallOrder[0]);

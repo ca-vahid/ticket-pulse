@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Activity, X } from 'lucide-react';
 import { reasonOptions } from '../../utils/handBack';
@@ -51,11 +51,14 @@ export default function HandBackReasonDialog({
   const noteRef = useRef(null);
   const panelRef = useRef(null);
   const askedOffRef = useRef(false);
+  const prevOpenRef = useRef(false);
   const { policy: fetched, loaded } = useHandBackPolicy(!policyProp);
   const policy = policyProp || fetched;
   const policyReady = Boolean(policyProp) || loaded;
   const notAsked = policyReady && policy.ask === false;
-  const trapTab = useDialogFocus(open && !notAsked, panelRef, returnFocusRef);
+  const trapTab = useDialogFocus(open && (!notAsked || Boolean(error)), panelRef, returnFocusRef);
+  // Cancelling ends this hand-back: the next one may be submitted again.
+  const cancel = useCallback(() => { askedOffRef.current = false; onCancel?.(); }, [onCancel]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -66,24 +69,61 @@ export default function HandBackReasonDialog({
   }, [open]);
 
   // "Don't ask": no dialog; the change goes ahead, recorded as not asked.
+  // Review round 1: submitted ONCE per hand-back. A failed write comes back
+  // with `error` (the caller reopens the dialog with it): that is shown, never
+  // re-submitted — a 403/409 used to loop forever. The guard is let go only
+  // when the dialog is cancelled, or opens fresh (no error) for the next one.
   useEffect(() => {
-    if (!open) { askedOffRef.current = false; return; }
-    if (notAsked && !askedOffRef.current) {
+    const opening = open && !prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (!open) return;
+    if (opening && !error) askedOffRef.current = false;
+    if (notAsked && !error && !askedOffRef.current) {
       askedOffRef.current = true;
       onSubmit?.({ code: 'not_asked', note: null });
     }
-  }, [open, notAsked, onSubmit]);
+  }, [open, notAsked, error, onSubmit]);
 
   useEffect(() => {
     if (!open) return undefined;
     const onKey = (e) => {
-      if (e.key === 'Escape') { e.stopPropagation(); if (!busy) onCancel?.(); }
+      if (e.key === 'Escape') { e.stopPropagation(); if (!busy) cancel(); }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [open, onCancel, busy]);
+  }, [open, cancel, busy]);
 
-  if (!open || notAsked) return null;
+  if (!open) return null;
+  if (notAsked) {
+    if (!error) return null;
+    // Not asked, but the change failed: say why (nothing is retried).
+    return createPortal(
+      <div
+        className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/40 p-4 animate-fadeIn"
+        onClick={(e) => { e.stopPropagation(); if (e.target === e.currentTarget && !busy) cancel(); }}
+        onMouseDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => { if (e.key === 'Tab') trapTab(e); }}
+      >
+        <div
+          ref={panelRef}
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="hand-back-failed-title"
+          className="tp-card w-full max-w-sm rounded-2xl p-5 shadow-soft animate-scaleIn"
+          data-testid="hand-back-failed"
+        >
+          <h2 id="hand-back-failed-title" className="text-sm font-semibold text-foreground">The change did not go through</h2>
+          <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>
+          <div className="mt-4 flex justify-end">
+            <button ref={firstRef} type="button" onClick={cancel} className="tp-focus-ring rounded-lg px-3 py-1.5 text-sm text-muted-foreground hover:bg-muted">
+              Close
+            </button>
+          </div>
+        </div>
+      </div>,
+      document.body,
+    );
+  }
 
   const canSkip = !requireReason || policy.canSkip === true;
   const needsNote = code === 'other' && !note.trim();
@@ -156,7 +196,7 @@ export default function HandBackReasonDialog({
       aria-labelledby="hand-back-title"
       data-testid="hand-back-dialog"
       data-mode={mode}
-      onClick={(e) => { e.stopPropagation(); if (e.target === e.currentTarget && !busy) onCancel?.(); }}
+      onClick={(e) => { e.stopPropagation(); if (e.target === e.currentTarget && !busy) cancel(); }}
       onMouseDown={(e) => e.stopPropagation()}
       onKeyDown={onKeyDown}
     >
@@ -170,7 +210,7 @@ export default function HandBackReasonDialog({
                 : 'The assignment AI reads this when it picks the next person, and the team reviews it to tune skills and routing.'}
             </p>
           </div>
-          <button type="button" onClick={onCancel} disabled={busy} aria-label="Close" className="tp-focus-ring rounded-md p-1 text-muted-foreground hover:bg-muted">
+          <button type="button" onClick={cancel} disabled={busy} aria-label="Close" className="tp-focus-ring rounded-md p-1 text-muted-foreground hover:bg-muted">
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
@@ -223,7 +263,7 @@ export default function HandBackReasonDialog({
           <div className="ml-auto flex items-center gap-2">
             <button
               type="button"
-              onClick={onCancel}
+              onClick={cancel}
               disabled={busy}
               className="tp-focus-ring rounded-lg px-3 py-1.5 text-sm text-muted-foreground hover:bg-muted disabled:opacity-50"
             >

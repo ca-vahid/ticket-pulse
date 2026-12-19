@@ -8,7 +8,7 @@ import AwayAssignConfirm from './AwayAssignConfirm';
 import { awayTag, dayLabel } from '../../utils/away';
 import { assignmentAPI, ticketsAPI } from '../../services/api';
 import { useCurrentIdentity } from '../../utils/currentIdentity';
-import { asksChangeReason, isSignedInAs, splitTeams } from '../../utils/handBack';
+import { asksChangeReason, isNoReasonCode, isSignedInAs, splitTeams } from '../../utils/handBack';
 import { offersHandOver, visibleOtherTeams } from '../../utils/handOver';
 import HandedOverAssignee from './HandedOverAssignee';
 import { familyConfirmText, needsFamilyConfirm, useFamilyParentConfirm } from './FamilyParentConfirm';
@@ -256,7 +256,7 @@ function AssigneePickerControl({
       // Skipped on a move away from an AI pick: the server has no reason to
       // file, so the old "why the override?" prompt still asks (the AI's
       // correction loop must not lose the move).
-      if (target != null && reason?.code === 'skipped') {
+      if (target != null && isNoReasonCode(reason?.code)) {
         if (onOverride) onOverride(res, ticketId, target);
         else overridePrompt.maybePrompt(res, ticketId, target);
       }

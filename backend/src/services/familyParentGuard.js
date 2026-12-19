@@ -1,6 +1,7 @@
 import prisma from './prisma.js';
 import logger from '../utils/logger.js';
 import { ConflictError } from '../utils/errors.js';
+import { actorKindOf } from '../utils/actorKind.js';
 
 /**
  * Family parent tickets stay with the Comings & Goings owner (QA 12-18 #4).
@@ -35,6 +36,32 @@ export function familyConfirmText({ kind, personName, ownerName } = {}) {
   return `This is the ${word} family ticket for ${personName || 'this person'}. Family tickets stay with ${ownerName || 'the Comings & Goings owner'}. Assign anyway?`;
 }
 
+/**
+ * A tiny memo of the family row (review round 1): one request asks twice (the
+ * assign route, then assignTicket), so the same answer is kept for a moment.
+ * Short enough that a family just organised is seen on the next request.
+ */
+const MEMO_MS = 1500;
+const memo = new Map(); // `${ticketId}|${workspaceId}` -> { at, value }
+export function _resetFamilyMemo() { memo.clear(); }
+
+async function familyRow(id, workspaceId) {
+  const key = `${id}|${workspaceId ? Number(workspaceId) : ''}`;
+  const hit = memo.get(key);
+  if (hit && Date.now() - hit.at < MEMO_MS) return hit.value;
+  const value = await soft(() => prisma.hrLifecycleFamily.findFirst({
+    where: {
+      parentTicketId: id, status: 'open', kind: { in: [...FAMILY_PARENT_KINDS] },
+      ...(workspaceId ? { workspaceId: Number(workspaceId) } : {}),
+    },
+    orderBy: { id: 'desc' },
+    select: { id: true, kind: true, personName: true, workspaceId: true },
+  }));
+  if (memo.size > 500) memo.clear();
+  memo.set(key, { at: Date.now(), value });
+  return value;
+}
+
 async function ownerFor(workspaceId) {
   const row = await soft(() => prisma.hrLifecycleSettings.findUnique({
     where: { workspaceId: Number(workspaceId) }, select: { parentAssigneeTechId: true },
@@ -56,14 +83,7 @@ async function techName(id) {
 export async function familyParentInfo(ticketId, workspaceId = null, { withName = true } = {}) {
   const id = Number(ticketId);
   if (!Number.isInteger(id) || id <= 0) return null;
-  const family = await soft(() => prisma.hrLifecycleFamily.findFirst({
-    where: {
-      parentTicketId: id, status: 'open', kind: { in: [...FAMILY_PARENT_KINDS] },
-      ...(workspaceId ? { workspaceId: Number(workspaceId) } : {}),
-    },
-    orderBy: { id: 'desc' },
-    select: { id: true, kind: true, personName: true, workspaceId: true },
-  }));
+  const family = await familyRow(id, workspaceId);
   if (!family) return null;
   const ownerTechId = await ownerFor(family.workspaceId);
   if (!ownerTechId) return null;
@@ -134,4 +154,57 @@ export async function blocksAutomaticMove(ticketId, workspaceId, toTechId) {
   if (!info) return null;
   if (toTechId !== null && toTechId !== undefined && Number(toTechId) === info.ownerTechId) return null;
   return info;
+}
+
+// ---- the central check in assignTicket / updateFsTicket (review round 1) ----
+
+export const FAMILY_PARENT_LOCKED_CODE = 'family_parent_locked';
+const AUTOMATION_ROLES = new Set(['automation', 'system', 'workflow', 'ai']);
+const AUTOMATION_KINDS = new Set(['system', 'workflow', 'ai', 'auto_help', 'reconcile', 'mirror', 'freshservice_sync']);
+
+/**
+ * Ticket Pulse itself (a workflow, the AI, a rule, a sweep, a macro a workflow
+ * runs) — not a person and not an API client. Pure.
+ */
+export function isAutomationActor(actor) {
+  if (!actor || typeof actor !== 'object') return true;
+  const role = String(actor.role || '').trim().toLowerCase();
+  if (AUTOMATION_ROLES.has(role)) return true;
+  if (actor.actorKind && AUTOMATION_KINDS.has(actor.actorKind)) return true;
+  // Writers named for the product with no address ("Notification workflow",
+  // "Ticket Pulse (…)", "Workflow: …") are Ticket Pulse itself.
+  const name = String(actor.name || '').trim().toLowerCase();
+  if (!actor.email && !actor.technicianId && (name.startsWith('ticket pulse') || name.startsWith('workflow') || name.includes('workflow'))) return true;
+  return AUTOMATION_KINDS.has(actorKindOf(actor));
+}
+
+/** For a person who cannot confirm where they are (macros, hand-over, Teams, review, the API). Pure. */
+export function familyLockedText({ kind, personName, ownerName } = {}) {
+  const word = KIND_WORD[kind] || 'family';
+  return `This is a family ticket: open it to reassign. The ${word} family ticket for ${personName || 'this person'} stays with ${ownerName || 'the Comings & Goings owner'}.`;
+}
+
+/**
+ * The central check, for every writer that is not FreshService's own echo and
+ * has no explicit bypass (the Comings & Goings engine, the urgent rule's undo)
+ * or confirmed override. A move away from the owner:
+ *  - by Ticket Pulse itself (workflow, AI, rule, automation macro) → { skip }:
+ *    the caller leaves the ticket as it is and says so;
+ *  - by anyone else (a person, an API key, Teams) → a 409 with code
+ *    `family_parent_locked` and a plain sentence.
+ * Not a family parent, the owner, or no change → null.
+ */
+export async function familyMoveVerdict({ ticketId, workspaceId, toTechId, actor, currentAssigneeId }) {
+  const to = toTechId === null || toTechId === undefined || toTechId === '' ? null : Number(toTechId);
+  if (currentAssigneeId !== undefined && (currentAssigneeId ?? null) === to) return null;
+  const info = await familyParentInfo(ticketId, workspaceId);
+  if (!info) return null;
+  if (to !== null && to === info.ownerTechId) return null;
+  if (isAutomationActor(actor)) {
+    logger.info(`Ticket ${ticketId}: family parent left with the Comings & Goings owner (${actor?.name || 'automation'} wanted ${to ?? 'nobody'})`);
+    return { skip: true, info };
+  }
+  const err = new ConflictError(familyLockedText(info));
+  err.code = FAMILY_PARENT_LOCKED_CODE;
+  throw err;
 }
