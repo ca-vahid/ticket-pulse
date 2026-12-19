@@ -174,7 +174,7 @@ describe('park / unpark', () => {
     prismaMock.ticketPark.findFirst.mockResolvedValue({ id: 5, kind: 'until_date', statusBefore: 'Open', until: inDays(3) });
     prismaMock.ticketPark.updateMany.mockResolvedValue({ count: 1 });
     const awake = jest.spyOn(parks, '_familyAwake').mockResolvedValue();
-    const out = await parks.unpark(45000, 1, { reason: 'unparked', reopen: false, wake: true }, { name: 'Andrii' });
+    const out = await parks.unpark(45000, 1, { reason: 'unparked', reopen: false, wake: true }, { name: 'Sam Rivera' });
     expect(out).toEqual({ unparked: true, reason: 'unparked' });
     expect(changeStatus).not.toHaveBeenCalled();
     expect(awake).toHaveBeenCalledWith(expect.objectContaining({ id: 45000 }), 'unparked');
