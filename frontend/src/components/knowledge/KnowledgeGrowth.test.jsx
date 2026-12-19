@@ -10,6 +10,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 
 const growth = {
   gaps: vi.fn(),
+  categoryCoverage: vi.fn(),
   draftFromTickets: vi.fn(),
   draftFromTicket: vi.fn(),
   getSettings: vi.fn(),
@@ -151,6 +152,56 @@ describe('Gaps tab', () => {
     growth.gaps.mockResolvedValue({ success: true, data: { playbooks: [], totals: { tickets: 0 } } });
     renderIn(<GapsPanel canManage />);
     expect(await screen.findByText('No gaps found')).toBeInTheDocument();
+  });
+
+  // QA 12-18 #1: coverage from the workspace's own categories (invented ones here).
+  const COVERAGE = {
+    generatedAt: new Date().toISOString(), days: 90, totals: { tickets: 51, articles: 5, gaps: 2 },
+    categories: [
+      {
+        id: 1, name: 'Accounts & Access', tickets: 42, articles: 4, gaps: 2, topScore: 12,
+        subcategories: [
+          { id: 12, name: 'MFA', tickets: 12, articles: 0, score: 12, level: 'none' },
+          { id: 11, name: 'Password reset', tickets: 30, articles: 3, score: 7.5, level: 'thin' },
+          { id: 13, name: 'Shared mailbox', tickets: 0, articles: 0, score: 0, level: 'quiet' },
+        ],
+      },
+      { id: 2, name: 'Printing', tickets: 9, articles: 1, gaps: 0, topScore: 4.5, subcategories: [{ id: 21, name: 'Plotter', tickets: 9, articles: 1, score: 4.5, level: 'ok' }] },
+      { id: 3, name: 'Facilities', tickets: 0, articles: 0, gaps: 0, topScore: 0, subcategories: [{ id: 31, name: 'Keys', tickets: 0, articles: 0, score: 0, level: 'quiet' }] },
+    ],
+  };
+
+  test('QA 12-18: the categories are listed by gap; ones with gaps start open, the rest fold', async () => {
+    growth.categoryCoverage.mockResolvedValue({ success: true, data: COVERAGE });
+    renderIn(<GapsPanel canManage />);
+    const blocks = await screen.findAllByTestId('coverage-category');
+    expect(blocks.map((b) => within(b).getByRole('button').textContent)).toEqual([
+      expect.stringContaining('Accounts & Access'), expect.stringContaining('Printing'), expect.stringContaining('Facilities'),
+    ]);
+    expect(within(blocks[0]).getByRole('button')).toHaveAttribute('aria-expanded', 'true');
+    expect(within(blocks[0]).getByRole('button')).toHaveTextContent('42 tickets · 4 articles · 2 gaps');
+    const rows = within(blocks[0]).getAllByTestId('coverage-subcategory');
+    expect(rows.map((r) => r.querySelector('th span').textContent)).toEqual(['MFA', 'Password reset']);
+    expect(rows[0]).toHaveTextContent('No article');
+    expect(rows[1]).toHaveTextContent('Thin: 3 for 30 tickets');
+    expect(blocks[0]).toHaveTextContent('No tickets in 90 days: Shared mailbox.');
+    // No gaps: folded until opened; a quiet category says so in one line.
+    expect(within(blocks[1]).getByRole('button')).toHaveAttribute('aria-expanded', 'false');
+    expect(within(blocks[1]).queryByTestId('coverage-subcategory')).toBeNull();
+    fireEvent.click(within(blocks[2]).getByRole('button'));
+    expect(within(blocks[2]).getByTestId('coverage-category-empty')).toHaveTextContent('No tickets and no articles in the last 90 days.');
+    // The unanswered questions are still there, as their own section.
+    expect(screen.getByRole('heading', { name: 'Questions Knowledge could not answer' })).toBeInTheDocument();
+    expect(await screen.findAllByTestId('gap-cluster')).toHaveLength(2);
+    expect(growth.categoryCoverage).toHaveBeenCalledWith({});
+  });
+
+  test('QA 12-18: Recalculate recounts the categories too', async () => {
+    growth.categoryCoverage.mockResolvedValue({ success: true, data: COVERAGE });
+    renderIn(<GapsPanel canManage />);
+    await screen.findAllByTestId('gap-cluster');
+    fireEvent.click(screen.getByRole('button', { name: 'Recalculate the gaps' }));
+    await waitFor(() => expect(growth.categoryCoverage).toHaveBeenLastCalledWith({ refresh: 1 }));
   });
 
   test('a draft failure is shown in words', async () => {

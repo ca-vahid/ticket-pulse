@@ -3,6 +3,7 @@ import { Building2, Loader2, X } from 'lucide-react';
 import { ticketsAPI } from '../../services/api';
 import { initials } from './ticketUi';
 import { EMAIL_ADDRESS } from '../../utils/emailAddress';
+import { usePeopleResolve } from '../../hooks/usePeopleResolve';
 
 // QA 12-17 Q-B: the same check the server uses.
 const EMAIL_RE = EMAIL_ADDRESS;
@@ -36,6 +37,7 @@ export default function CcChips({
   const [active, setActive] = useState(-1);
   const [showAll, setShowAll] = useState(false);
   const boxRef = useRef(null);
+  const people = usePeopleResolve(value);
   const foldable = collapseAfter > 0 && value.length > collapseAfter;
   const shown = foldable && !showAll ? value.slice(0, collapseAfter) : value;
 
@@ -146,7 +148,8 @@ export default function CcChips({
             title={email}
             className={`inline-flex items-center gap-1 max-w-full min-w-0 pl-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-500/30 text-xs text-blue-800 dark:text-blue-200 ${readOnly ? 'pr-2' : 'pr-1'}`}
           >
-            <span className="truncate min-w-0">{email}</span>
+            {/* QA 12-18 Q1: a known person's name; the address stays in the tooltip. */}
+            <span className="truncate min-w-0">{people[String(email).toLowerCase()]?.name || email}</span>
             {!readOnly && (
               <button
                 type="button"

@@ -227,6 +227,31 @@ class AzureAdService {
   }
 
   /**
+   * A person's directory card for the To/Cc names (QA 12-18 Q1): display
+   * name, job title, department, office. Never phones. null when Entra is not
+   * configured, the address has no account, or Graph does not answer within
+   * `timeoutMs`.
+   */
+  async getDirectoryCard(email, { timeoutMs = 2500 } = {}) {
+    const address = String(email || '').trim().toLowerCase();
+    if (!address.includes('@') || !this.clientId || !this.tenantId) return null;
+    try {
+      const token = await this.getAccessToken();
+      const response = await axios.get(`${this.graphApiUrl}/users/${encodeURIComponent(address)}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        params: { $select: 'displayName,jobTitle,department,officeLocation' },
+        timeout: Number(timeoutMs) > 0 ? Number(timeoutMs) : 2500,
+      });
+      const d = response.data || {};
+      if (!d.displayName) return null;
+      return { name: d.displayName, jobTitle: d.jobTitle || null, department: d.department || null, office: d.officeLocation || null };
+    } catch (error) {
+      if (error.response?.status !== 404) logger.warn('Directory card lookup failed', { status: error.response?.status || null });
+      return null;
+    }
+  }
+
+  /**
    * Get profiles for multiple users (officeLocation, city, state/country, etc.)
    * @param {Array<{email: string, id: number}>} users
    * @param {number} concurrency

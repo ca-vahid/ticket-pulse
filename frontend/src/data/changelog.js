@@ -1,6 +1,15 @@
-export const APP_VERSION = '4.4.87-preview';
+export const APP_VERSION = '4.4.88-preview';
 
 export const changelog = [
+  {
+    version: '4.4.88-preview',
+    date: 'December 18, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>Urgent response rules read as plain questions</strong> &mdash; Settings &rarr; Urgent response &rarr; Rules now goes top to bottom: which tickets count, who can be given one, what if nobody is at work, what if the owner is away, what if nobody touches it, what if it keeps moving, and who is told. Each step&rsquo;s On/Off sits in its heading and folds the step to one line when off; numbers have &minus; and + with the unit beside them; and an &ldquo;In plain words&rdquo; panel reads your settings back as you change them. Same settings, same Save.' },
+      { type: 'improved', html: '<strong>Knowledge &rarr; Gaps starts from your own categories</strong> &mdash; every category and subcategory of the workspace, with its tickets from the last 90 days against the published articles filed there, most tickets with the fewest articles first. The questions Knowledge could not answer are still listed below it.' },
+      { type: 'improved', html: '<strong>To and Cc show names</strong> &mdash; on the ticket page, the people a mail went to read as names (&ldquo;To: IT Helpdesk &middot; Cc: Jean Example&rdquo;); hover or tab to a name for their photo, job title, department, office and e-mail, and whether it is an agent or a mailbox. Addresses we don&rsquo;t know stay as addresses.' },
+    ],
+  },
   {
     version: '4.4.87-preview',
     date: 'December 18, 2026',
