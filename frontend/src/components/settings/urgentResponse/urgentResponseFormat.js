@@ -206,39 +206,59 @@ export function rulesInPlainWords(d, { techById = new Map(), teamsEnabled = true
     }).join(' ');
   }
 
-  // Who can be given one
+  // Which steps can act at all (on, and with a priority ticked).
   const assignOn = d.assignEnabled && d.assignPriorities.length > 0;
-  if (assignOn) {
-    const grace = d.assignGraceMinutes;
-    const left = d.assignMinShiftLeftMinutes;
-    const at = grace === 0 ? 'someone at work right now' : `someone at work or starting within ${shown(grace)} min`;
-    const shift = left === 0 ? '' : `, with at least ${shown(left)} minutes of shift left`;
-    out.assign = `${priorityWords(d.assignPriorities)} tickets only go to ${at}${shift}.`;
-  } else {
-    out.assign = 'Urgent tickets are assigned as usual, even to someone who is away.';
+  const raiseOn = d.raiseEnabled && d.raisePriorities.length > 0;
+  const clockOn = d.clockEnabled && d.clockPriorities.length > 0;
+  const anyOn = assignOn || raiseOn || clockOn;
+
+  // How people are told: nothing that can be sent means every "is told" is only "would be told".
+  const channels = (d.notifyChannels || []).filter((c) => c === 'email' || (c === 'teams' && teamsEnabled));
+  const canTell = channels.length > 0;
+  const told = (who, verb) => (canTell ? `${who} ${verb} told` : `${who} would be told, but no way to tell them is ticked`);
+
+  // Who counts as at work (all three steps), and the shift left a new owner needs (assigning and raising).
+  const grace = d.assignGraceMinutes;
+  const left = d.assignMinShiftLeftMinutes;
+  const atWorkWords = grace === 0 ? 'at work right now' : `at work now or starting within ${shown(grace)} min`;
+  const leftWords = left === 0 ? '' : `, with at least ${shown(left)} minutes of shift left`;
+  if (!anyOn) out.atWork = 'No step is on, so this is not used.';
+  else {
+    const usesLeft = assignOn || raiseOn;
+    out.atWork = `Someone counts as at work when they are ${atWorkWords}.${usesLeft
+      ? (left === 0 ? ' A new owner needs no minimum of shift left.' : ` A new owner also needs at least ${shown(left)} minutes of their shift left.`)
+      : ''}`;
   }
 
-  // Nobody at work
+  // Who can be given one
+  out.assign = assignOn
+    ? `${priorityWords(d.assignPriorities)} tickets only go to someone ${atWorkWords}${leftWords}.`
+    : 'Urgent tickets are assigned as usual, even to someone who is away.';
+
+  // Nobody at work: only used by a step that is on.
   const lead = assignOn ? 'if nobody is, ' : 'if nobody is at work, ';
   const contact = d.nobodyContactTechnicianId ? (techById.get(Number(d.nobodyContactTechnicianId))?.name || 'the person chosen') : null;
-  if (d.nobodyMode === 'on_call') out.nobody = capital(`${lead}the on-call person gets it and is texted.`);
-  else if (contact) out.nobody = capital(`${lead}it stays with its owner and ${contact} is told.`);
+  if (!anyOn) out.nobody = 'No step is on, so nobody is told or moved.';
+  else if (d.nobodyMode === 'on_call') {
+    out.nobody = capital(`${lead}the on-call person gets it and is texted.`)
+      + (contact ? ` If they are on leave with no cover, ${told(contact, 'is')}.` : '');
+  } else if (contact) out.nobody = capital(`${lead}it stays with its owner and ${told(contact, 'is')}.`);
   else out.nobody = capital(`${lead}it stays with its owner until someone is at work. Nobody is told.`);
 
   // Owner away when it becomes urgent
-  if (d.raiseEnabled && d.raisePriorities.length) {
+  if (raiseOn) {
     const tail = d.raiseManualAction === 'move'
       ? ', even if a person picked that owner.'
-      : `, unless a person picked that owner: then ${aud.who} ${aud.verb} told instead.`;
-    out.raise = `When a ticket becomes ${priorityWords(d.raisePriorities, 'or')} and its owner is away, it moves to someone at work at once${tail}`;
+      : `, unless a person picked that owner: then ${told(aud.who, aud.verb)} instead.`;
+    out.raise = `When a ticket becomes ${priorityWords(d.raisePriorities, 'or')} and its owner is not ${atWorkWords}, it moves at once to someone who is${leftWords}${tail}`;
   } else {
     out.raise = 'A ticket that becomes urgent stays with its owner, even if they are away.';
   }
 
   // Nobody touches it
-  if (d.clockEnabled && d.clockPriorities.length) {
+  if (clockOn) {
     const words = priorityWords(d.clockPriorities, 'or');
-    out.clock = `If ${/^[AEIOU]/.test(words) ? 'an' : 'a'} ${words} ticket sits untouched ${shown(d.clockNotifyMinutes)} min, ${aud.who} ${aud.verb} told; after ${shown(d.clockMoveMinutes)} min it moves.`;
+    out.clock = `If ${/^[AEIOU]/.test(words) ? 'an' : 'a'} ${words} ticket sits untouched ${shown(d.clockNotifyMinutes)} business minutes, ${told(aud.who, aud.verb)}; after ${shown(d.clockMoveMinutes)} business minutes it moves.`;
     out.moves = d.maxMoves === 0
       ? 'Its first move goes straight to the coordinator.'
       : `After ${shown(d.maxMoves)} ${d.maxMoves === 1 ? 'move' : 'moves'}, it goes to the coordinator, and the clock stops.`;
@@ -247,13 +267,11 @@ export function rulesInPlainWords(d, { techById = new Map(), teamsEnabled = true
     out.moves = 'Tickets only keep moving when “What if nobody touches it?” is on.';
   }
 
-  // How people are told
-  const channels = (d.notifyChannels || []).filter((c) => c === 'email' || (c === 'teams' && teamsEnabled));
-  out.told = channels.length
+  out.told = canTell
     ? `Notices go by ${andList(channels.map((c) => (c === 'teams' ? 'Teams' : 'e-mail')))}. The requester is never told a ticket moved.`
     : 'Nothing is ticked that can be sent, so nobody is told.';
 
-  out.sentences = [out.assign, out.nobody, out.raise, out.clock, d.clockEnabled && d.clockPriorities.length ? out.moves : null, out.told].filter(Boolean);
+  out.sentences = [out.assign, out.nobody, out.raise, out.clock, clockOn ? out.moves : null, anyOn ? out.told : null].filter(Boolean);
   return out;
 }
 

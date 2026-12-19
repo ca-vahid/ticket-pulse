@@ -229,8 +229,9 @@ class AzureAdService {
   /**
    * A person's directory card for the To/Cc names (QA 12-18 Q1): display
    * name, job title, department, office. Never phones. null when Entra is not
-   * configured, the address has no account, or Graph does not answer within
-   * `timeoutMs`.
+   * configured or the address has no account (404). Any other failure
+   * (timeout, 429, 5xx) THROWS, so a caller can cache "not found" for long
+   * and an outage only briefly.
    */
   async getDirectoryCard(email, { timeoutMs = 2500 } = {}) {
     const address = String(email || '').trim().toLowerCase();
@@ -246,8 +247,9 @@ class AzureAdService {
       if (!d.displayName) return null;
       return { name: d.displayName, jobTitle: d.jobTitle || null, department: d.department || null, office: d.officeLocation || null };
     } catch (error) {
-      if (error.response?.status !== 404) logger.warn('Directory card lookup failed', { status: error.response?.status || null });
-      return null;
+      if (error.response?.status === 404) return null;
+      logger.warn('Directory card lookup failed', { status: error.response?.status || null });
+      throw error;
     }
   }
 

@@ -138,7 +138,8 @@ describe('RecipientsLine: names and the person card', () => {
     const ana = await screen.findByText('Ana Agent');
     act(() => { ana.focus(); });
     const card = await screen.findByRole('tooltip');
-    expect(ana).toHaveAttribute('aria-describedby', card.id);
+    // Described from the first focus, without waiting for the card.
+    expect(ana).toHaveAccessibleDescription('IT Analyst. IT, Calgary. ana@example.com. Agent');
     expect(card).toHaveTextContent('Ana Agent');
     expect(card).toHaveTextContent('Agent');
     expect(card).toHaveTextContent('IT Analyst');
@@ -163,6 +164,39 @@ describe('RecipientsLine: names and the person card', () => {
     expect(await screen.findByText("Liam O'Brien")).toHaveAttribute('title', "o'brien@example.com");
     expect(screen.getByText(/team\/ops@example\.com/)).toBeInTheDocument();
     expect(document.querySelector('i')).toBeNull();
+  });
+
+  test('review 1: an address already on its way is not asked for again, even from another ticket line', async () => {
+    const { rerender } = render(<RecipientsLine cc={['jean@example.com']} ticketId={42} />);
+    rerender(<><RecipientsLine cc={['jean@example.com']} ticketId={42} /><RecipientsLine cc={['jean@example.com']} /></>);
+    expect(await screen.findAllByText('Jean Example')).toHaveLength(2);
+    expect(api.resolve).toHaveBeenCalledTimes(1);
+  });
+
+  test('review 1: a failure is not remembered; the next view asks again', async () => {
+    api.resolve.mockRejectedValueOnce(new Error('offline'));
+    const first = render(<RecipientsLine cc={['jean@example.com']} />);
+    await waitFor(() => expect(api.resolve).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('recipient-name')).toBeNull();
+    first.unmount();
+    render(<RecipientsLine cc={['jean@example.com']} />);
+    expect(await screen.findByText('Jean Example')).toBeInTheDocument();
+    expect(api.resolve).toHaveBeenCalledTimes(2);
+  });
+
+  test('review 1: a name taken only from their own e-mail is quieter, and the card says so', async () => {
+    PEOPLE['pat@vendor.example'] = { email: 'pat@vendor.example', name: 'Pat Partner', kind: 'unknown', source: 'email' };
+    try {
+      render(<RecipientsLine cc={['pat@vendor.example', 'jean@example.com']} ticketId={42} />);
+      const pat = await screen.findByText('Pat Partner');
+      expect(pat).toHaveClass('text-muted-foreground');
+      expect(screen.getByText('Jean Example')).not.toHaveClass('text-muted-foreground');
+      expect(pat).toHaveAccessibleDescription('pat@vendor.example. Name from their e-mail');
+      act(() => { pat.focus(); });
+      expect(await screen.findByRole('tooltip')).toHaveTextContent('Name from their e-mail');
+    } finally {
+      delete PEOPLE['pat@vendor.example'];
+    }
   });
 
   test('a failed lookup leaves the addresses as they are', async () => {

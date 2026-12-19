@@ -114,7 +114,6 @@ export default function CategoryCoverage({ refreshKey = 0 }) {
     return () => { cancelled = true; };
   }, [refreshKey]);
 
-  if (failed && !data) return null;
   const categories = data?.categories || [];
   const withGaps = categories.filter((c) => c.gaps > 0).slice(0, OPEN_FIRST).map((c) => c.id);
 
@@ -126,8 +125,13 @@ export default function CategoryCoverage({ refreshKey = 0 }) {
           The last {data?.days || 90} days, from this workspace&rsquo;s categories and subcategories: tickets filed there (closed ones count) against the published articles filed there. Most tickets with the fewest articles first.
         </p>
       </div>
+      {failed && (
+        <p role="alert" className="border-t border-border px-4 py-3 text-xs text-red-700 dark:text-red-300 sm:px-5" data-testid="category-coverage-error">
+          The category counts could not be loaded just now.{data ? ' These are the last ones that loaded.' : ' Recalculate to try again.'}
+        </p>
+      )}
       {!data ? (
-        <p className="border-t border-border px-4 py-3 text-xs text-muted-foreground sm:px-5">Counting…</p>
+        !failed && <p role="status" className="border-t border-border px-4 py-3 text-xs text-muted-foreground sm:px-5">Counting…</p>
       ) : !categories.length ? (
         <p className="border-t border-border px-4 py-3 text-xs text-muted-foreground sm:px-5">This workspace has no categories yet. Once it has some, they show here with their subcategories.</p>
       ) : (

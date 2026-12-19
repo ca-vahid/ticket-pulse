@@ -74,6 +74,9 @@ export function NumberStepper({ id = undefined, value, onChange, label, describe
     const snapped = dir > 0 ? Math.floor(n / step) * step + step : Math.ceil(n / step) * step - step;
     onChange(Math.min(max, Math.max(min, snapped)));
   };
+  // The unit is read with the field ("30, min"): its own id joins aria-describedby.
+  const unitId = `${useId()}-unit`;
+  const described = [describedBy, unit ? unitId : null].filter(Boolean).join(' ') || undefined;
   const btn = 'tp-focus-ring flex w-8 items-center justify-center text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-30 disabled:hover:bg-transparent';
   const name = label || 'value';
   return (
@@ -92,7 +95,7 @@ export function NumberStepper({ id = undefined, value, onChange, label, describe
           value={value}
           /* With an id, a visible <label htmlFor> names the field; without one, `label` does. */
           aria-label={id ? undefined : label}
-          aria-describedby={describedBy}
+          aria-describedby={described}
           onChange={(e) => onChange(e.target.value === '' ? '' : Number(e.target.value))}
           className="tp-focus-ring w-14 bg-transparent px-1 text-center text-sm font-semibold tabular-nums text-foreground [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
         />
@@ -100,7 +103,7 @@ export function NumberStepper({ id = undefined, value, onChange, label, describe
           <Plus className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
       </span>
-      {unit && <span className="text-sm text-muted-foreground" aria-hidden="true">{unit}</span>}
+      {unit && <span id={unitId} className="text-sm text-muted-foreground">{unit}</span>}
     </span>
   );
 }

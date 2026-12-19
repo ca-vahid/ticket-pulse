@@ -42,6 +42,7 @@ const TELL = 'Tell the people at work after';
 const MOVE = 'Move it to someone at work after';
 const QUESTIONS = [
   'Which tickets count as urgent?',
+  'Who counts as at work?',
   'Who can be given an urgent ticket?',
   'What if nobody is at work?',
   'What if the owner is away when it becomes urgent?',
@@ -91,15 +92,15 @@ describe('Urgent response: Rules', () => {
   test('QA 12-18: "In plain words" reads the form back with the numbers on screen', () => {
     setup();
     const box = screen.getByTestId('urgent-plain-words');
-    expect(box).toHaveTextContent('Urgent and High tickets only go to someone at work or starting within 30 min, with at least 30 minutes of shift left.');
+    expect(box).toHaveTextContent('Urgent and High tickets only go to someone at work now or starting within 30 min, with at least 30 minutes of shift left.');
     expect(box).toHaveTextContent('If nobody is, it stays with its owner and Susan Xu is told.');
-    expect(box).toHaveTextContent('If an Urgent ticket sits untouched 15 min, the people at work are told; after 30 min it moves.');
+    expect(box).toHaveTextContent('If an Urgent ticket sits untouched 15 business minutes, the people at work are told; after 30 business minutes it moves.');
     fireEvent.change(num(TELL), { target: { value: '10' } });
     fireEvent.click(screen.getByRole('radio', { name: /Give it to the on-call person/ }));
-    expect(box).toHaveTextContent('If an Urgent ticket sits untouched 10 min');
-    expect(box).toHaveTextContent('If nobody is, the on-call person gets it and is texted.');
+    expect(box).toHaveTextContent('If an Urgent ticket sits untouched 10 business minutes');
+    expect(box).toHaveTextContent('If nobody is, the on-call person gets it and is texted. If they are on leave with no cover, Susan Xu is told.');
     // Each question repeats its own sentence under its controls.
-    expect(screen.getByRole('region', { name: 'What if nobody touches it?' })).toHaveTextContent('after 30 min it moves.');
+    expect(screen.getByRole('region', { name: 'What if nobody touches it?' })).toHaveTextContent('after 30 business minutes it moves.');
   });
 
   test('QA 12-18: a step switched off folds to one line saying what is skipped', () => {
@@ -113,6 +114,34 @@ describe('Urgent response: Rules', () => {
     // The minutes are kept, not lost: switching back shows them again.
     fireEvent.click(within(clock()).getByRole('switch', { name: 'If nobody touches it: on or off' }));
     expect(num(TELL)).toHaveValue(15);
+  });
+
+  test('review 1: with assigning off and raising on, "who counts as at work" stays editable and is described', async () => {
+    setup();
+    const assign = screen.getByRole('region', { name: 'Who can be given an urgent ticket?' });
+    fireEvent.click(within(assign).getByRole('switch', { name: 'When assigning: on or off' }));
+    const atWork = screen.getByRole('region', { name: 'Who counts as at work?' });
+    fireEvent.change(within(atWork).getByRole('spinbutton', { name: GRACE }), { target: { value: '20' } });
+    fireEvent.change(within(atWork).getByRole('spinbutton', { name: LEFT }), { target: { value: '45' } });
+    expect(atWork).toHaveTextContent('Someone counts as at work when they are at work now or starting within 20 min. A new owner also needs at least 45 minutes of their shift left.');
+    // The raise sentence quotes both numbers.
+    expect(screen.getByTestId('urgent-plain-words')).toHaveTextContent('its owner is not at work now or starting within 20 min, it moves at once to someone who is, with at least 45 minutes of shift left');
+    // The unit is read with the field.
+    expect(within(atWork).getByRole('spinbutton', { name: GRACE })).toHaveAccessibleDescription(/0 means at work right now\. min/);
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ assignEnabled: false, assignGraceMinutes: 20, assignMinShiftLeftMinutes: 45 }));
+  });
+
+  test('review 1: with every step off, "who counts as at work" and "nobody at work" say they are not used', () => {
+    setup();
+    ['When assigning', 'When it becomes urgent', 'If nobody touches it'].forEach((label) => {
+      fireEvent.click(screen.getByRole('switch', { name: `${label}: on or off` }));
+    });
+    expect(screen.getByTestId('urgent-q-at-work-off')).toHaveTextContent('Not used: every step is off.');
+    expect(screen.queryByRole('spinbutton', { name: GRACE })).toBeNull();
+    const box = screen.getByTestId('urgent-plain-words');
+    expect(box).toHaveTextContent('No step is on, so nobody is told or moved.');
+    expect(box).not.toHaveTextContent('Notices go by');
   });
 
   test('QA 12-18: the default priorities set every step at once', async () => {
@@ -198,11 +227,11 @@ describe('Urgent response: Rules', () => {
     await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ assignGraceMinutes: 0 }));
   });
 
-  test('QA 12-17: "minutes of their shift left" is edited under "Who can be given an urgent ticket?", 0 to 240', async () => {
+  test('QA 12-17: "minutes of their shift left" is edited under "Who counts as at work?", 0 to 240', async () => {
     setup();
     const left = num(LEFT);
     expect(left).toHaveValue(30);
-    expect(screen.getByRole('region', { name: 'Who can be given an urgent ticket?' })).toContainElement(left);
+    expect(screen.getByRole('region', { name: 'Who counts as at work?' })).toContainElement(left);
     fireEvent.change(left, { target: { value: '241' } });
     expect(screen.getByTestId('urgent-rule-problems')).toHaveTextContent('“Minutes of their shift left” needs a whole number from 0 to 240.');
     expect(saveButton()).toBeDisabled();

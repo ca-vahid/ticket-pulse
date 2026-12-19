@@ -36,9 +36,9 @@ function Radio({ name, value, current, onChange, children }) {
  * One question. `toggle` = { checked, onChange, label } puts the step's switch
  * in the header, with its state in words; off folds the body to `offLine`.
  */
-function Question({ n, title, help = null, toggle = null, offLine = null, meaning = null, testId = undefined, children }) {
+function Question({ n, title, help = null, toggle = null, collapsed = false, offLine = null, meaning = null, testId = undefined, children = null }) {
   const titleId = useId();
-  const off = toggle && !toggle.checked;
+  const off = (toggle && !toggle.checked) || collapsed;
   return (
     <section aria-labelledby={titleId} data-testid={testId} className="px-4 py-5 sm:px-6">
       <div className="flex gap-3">
@@ -58,9 +58,9 @@ function Question({ n, title, help = null, toggle = null, offLine = null, meanin
             <p className="mt-2 text-sm text-muted-foreground" data-testid={testId ? `${testId}-off` : undefined}>{offLine}</p>
           ) : (
             <>
-              <div className="mt-4 space-y-4">{children}</div>
+              {children && <div className="mt-4 space-y-4">{children}</div>}
               {meaning && (
-                <p className="mt-4 border-l-2 border-primary/40 pl-3 text-sm text-foreground/85">
+                <p className="mt-3 border-l-2 border-primary/40 pl-3 text-sm text-foreground/85">
                   <span className="sr-only">What this means: </span>{meaning}
                 </p>
               )}
@@ -443,6 +443,7 @@ export default function RulesTab({
 
   const onCallNow = onCall?.current?.technician || null;
   const clockOn = draft.clockEnabled && draft.clockPriorities.length > 0;
+  const anyStepOn = RULE_STEPS.some(({ key }) => draft[`${key}Enabled`] && draft[`${key}Priorities`].length > 0);
 
   return (
     <div className="max-w-[76rem] space-y-5">
@@ -457,14 +458,16 @@ export default function RulesTab({
             <PriorityPicker draft={draft} set={set} />
           </Question>
 
+          {/* Review round 1: these two numbers drive every step (raise and clock too), so
+              they are their own question and stay visible whenever any step is on. */}
           <Question
             n={2}
-            title="Who can be given an urgent ticket?"
-            help="When an urgent ticket is assigned and the pick is away, the best person at work gets it instead."
-            toggle={{ checked: draft.assignEnabled, onChange: (v) => set({ assignEnabled: v }), label: `${RULE_STEPS[0].label}: on or off` }}
-            offLine="Off: urgent tickets are assigned as usual, even to someone who is away."
-            meaning={words.assign}
-            testId="urgent-q-assign"
+            title="Who counts as at work?"
+            help="Used by every step below: who is away, who can take a ticket over."
+            collapsed={!anyStepOn}
+            offLine="Not used: every step is off."
+            meaning={words.atWork}
+            testId="urgent-q-at-work"
           >
             <NumberRow
               label="Counts as at work if their shift starts within"
@@ -475,7 +478,7 @@ export default function RulesTab({
             />
             <NumberRow
               label="Has at least this much of their shift left"
-              hint="Also used when a ticket becomes urgent. 0 turns this check off."
+              hint="Needed by a new owner, when assigning and when a ticket becomes urgent. 0 turns this check off."
               value={draft.assignMinShiftLeftMinutes}
               onChange={(v) => set({ assignMinShiftLeftMinutes: v })}
               testId="urgent-min-shift-left"
@@ -483,7 +486,17 @@ export default function RulesTab({
             />
           </Question>
 
-          <Question n={3} title="What if nobody is at work?" help="When there is no one at work to give the ticket to, in any of the steps." meaning={words.nobody} testId="urgent-q-nobody">
+          <Question
+            n={3}
+            title="Who can be given an urgent ticket?"
+            help="When an urgent ticket is assigned and the pick is away, the best person at work gets it instead."
+            toggle={{ checked: draft.assignEnabled, onChange: (v) => set({ assignEnabled: v }), label: `${RULE_STEPS[0].label}: on or off` }}
+            offLine="Off: urgent tickets are assigned as usual, even to someone who is away."
+            meaning={words.assign}
+            testId="urgent-q-assign"
+          />
+
+          <Question n={4} title="What if nobody is at work?" help="When there is no one at work to give the ticket to, in any of the steps." meaning={words.nobody} testId="urgent-q-nobody">
             <fieldset>
               <legend className="sr-only">What happens when nobody is at work</legend>
               <Radio name="nobody-mode" value="hold" current={draft.nobodyMode} onChange={(v) => set({ nobodyMode: v })}>
@@ -515,7 +528,7 @@ export default function RulesTab({
           </Question>
 
           <Question
-            n={4}
+            n={5}
             title="What if the owner is away when it becomes urgent?"
             help="A ticket that is raised to urgent moves to someone at work right away."
             toggle={{ checked: draft.raiseEnabled, onChange: (v) => set({ raiseEnabled: v }), label: `${RULE_STEPS[1].label}: on or off` }}
@@ -534,7 +547,7 @@ export default function RulesTab({
           </Question>
 
           <Question
-            n={5}
+            n={6}
             title="What if nobody touches it?"
             help="Only business minutes count. Any reply, note or change by an agent stops the clock; nothing the requester does counts."
             toggle={{ checked: draft.clockEnabled, onChange: (v) => set({ clockEnabled: v }), label: `${RULE_STEPS[2].label}: on or off` }}
@@ -558,7 +571,7 @@ export default function RulesTab({
           </Question>
 
           <Question
-            n={6}
+            n={7}
             title="What if it keeps moving?"
             help={clockOn ? 'So a ticket is not passed around for ever.' : 'Only used while “What if nobody touches it?” is on.'}
             meaning={clockOn ? words.moves : null}
@@ -578,7 +591,7 @@ export default function RulesTab({
             <GroupCoordinatorList items={groupCoordinators} />
           </Question>
 
-          <Question n={7} title="Who is told, and how?" help="Used by every step that tells people. The requester is never told that a ticket moved." meaning={words.told} testId="urgent-q-told">
+          <Question n={8} title="Who is told, and how?" help="Used by every step that tells people. The requester is never told that a ticket moved." meaning={words.told} testId="urgent-q-told">
             <fieldset>
               <legend className="text-sm font-medium text-foreground">Who</legend>
               <div className="mt-1">

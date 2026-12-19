@@ -21,7 +21,7 @@ const directory = { getDirectoryCard: jest.fn() };
 jest.unstable_mockModule('../src/services/azureAdService.js', () => ({ default: directory }));
 
 const { resolvePeople, cleanEmails, _clearDirectoryCache } = await import('../src/services/peopleResolveService.js');
-const { default: peopleRoutes } = await import('../src/routes/people.routes.js');
+const { default: peopleRoutes, _resetResolveRateLimit } = await import('../src/routes/people.routes.js');
 const { errorHandler } = await import('../src/middleware/errorHandler.js');
 
 const WS = 4;
@@ -53,7 +53,7 @@ beforeEach(() => {
       .filter((t) => t.workspaceId === where.workspaceId && wanted.includes(t.email.toLowerCase()));
   });
   prismaMock.requester.findMany.mockImplementation(async ({ where, select }) => REQUESTERS
-    .filter((r) => where.email.in.includes(r.email) && inScope(where, r))
+    .filter((r) => (where.email.mode === 'insensitive' ? where.email.in.map((e) => e.toLowerCase()).includes(r.email.toLowerCase()) : where.email.in.includes(r.email)) && inScope(where, r))
     .map((r) => Object.fromEntries(Object.keys(select).map((k) => [k, r[k] ?? null]))));
   directory.getDirectoryCard.mockImplementation(async (email) => (email === 'dana@example.com'
     ? { name: 'Dana Directory', jobTitle: 'Payroll', department: 'Finance', office: 'Toronto' } : null));
@@ -113,6 +113,62 @@ describe('resolvePeople', () => {
     expect(liam).toMatchObject({ name: "Liam O'Brien", kind: 'requester' });
   });
 
+  test('review 1: a requester stored with a mixed-case e-mail is still found (both lookups are case-insensitive)', async () => {
+    REQUESTERS.push({ name: 'Mixed Case', email: 'Mixed.Case@Example.com', entraJobTitle: 'Planner', workspaces: [WS] });
+    try {
+      const [mixed] = await resolvePeople({ workspaceId: WS, emails: ['mixed.case@example.com'] });
+      expect(mixed).toMatchObject({ name: 'Mixed Case', jobTitle: 'Planner', kind: 'requester' });
+      for (const [args] of prismaMock.requester.findMany.mock.calls) expect(args.where.email.mode).toBe('insensitive');
+      // The agent-profile lookup too.
+      await resolvePeople({ workspaceId: WS, emails: ['ana@example.com'] });
+      const agentCall = prismaMock.requester.findMany.mock.calls.at(-1)[0];
+      expect(agentCall.where.email).toEqual({ in: ['ana@example.com'], mode: 'insensitive' });
+    } finally {
+      REQUESTERS.pop();
+    }
+  });
+
+  test('review 1: Entra "not found" is kept for a day, an Entra error only for a few minutes', async () => {
+    const realNow = Date.now;
+    let now = realNow();
+    Date.now = () => now;
+    try {
+      directory.getDirectoryCard.mockImplementation(async (email) => {
+        if (email === 'gone@example.com') return null; // 404
+        throw Object.assign(new Error('timeout'), { code: 'ECONNABORTED' });
+      });
+      await resolvePeople({ workspaceId: WS, emails: ['gone@example.com', 'flaky@example.com'] });
+      expect(directory.getDirectoryCard).toHaveBeenCalledTimes(2);
+      // Ten minutes later: the error is asked again, the 404 is not.
+      now += 10 * 60 * 1000;
+      directory.getDirectoryCard.mockImplementation(async (email) => (email === 'flaky@example.com' ? { name: 'Flaky Found', jobTitle: null, department: null, office: null } : null));
+      const out = await resolvePeople({ workspaceId: WS, emails: ['gone@example.com', 'flaky@example.com'] });
+      expect(directory.getDirectoryCard).toHaveBeenCalledTimes(3);
+      expect(directory.getDirectoryCard).toHaveBeenLastCalledWith('flaky@example.com', expect.any(Object));
+      expect(out[1]).toMatchObject({ name: 'Flaky Found', source: 'directory' });
+      // An error inside the 5 minutes is not asked again.
+      directory.getDirectoryCard.mockRejectedValue(new Error('429'));
+      await resolvePeople({ workspaceId: WS, emails: ['other-flaky@example.com'] });
+      now += 2 * 60 * 1000;
+      await resolvePeople({ workspaceId: WS, emails: ['other-flaky@example.com'] });
+      expect(directory.getDirectoryCard).toHaveBeenCalledTimes(4);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  test('review 1: the latest name the person sent mail under wins over agent-side rows', async () => {
+    prismaMock.ticketThreadEntry.findMany.mockResolvedValue([
+      // newest first, as asked for
+      { actorEmail: 'pat@vendor.example', actorName: 'Pat (forwarded by agent)', incoming: false, authorType: 'agent' },
+      { actorEmail: 'pat@vendor.example', actorName: 'Pat Partner', incoming: true, authorType: 'requester' },
+      { actorEmail: 'pat@vendor.example', actorName: 'P. Partner (old)', incoming: true, authorType: 'requester' },
+    ]);
+    const [pat] = await resolvePeople({ workspaceId: WS, ticketId: 77, emails: ['pat@vendor.example'] });
+    expect(pat).toMatchObject({ name: 'Pat Partner', source: 'email' });
+    expect(prismaMock.ticketThreadEntry.findMany.mock.calls[0][0].orderBy).toEqual({ occurredAt: 'desc' });
+  });
+
   test('a failing read never throws: the address stays unknown', async () => {
     prismaMock.requester.findMany.mockRejectedValue(new Error('db down'));
     prismaMock.technician.findMany.mockRejectedValue(new Error('db down'));
@@ -135,6 +191,19 @@ describe('POST /people/resolve', () => {
     expect(ok.body.data.people).toHaveLength(50);
     const tooMany = await request(app).post('/people/resolve').send({ emails: [...fifty, 'one-more@elsewhere.example'] });
     expect(tooMany.status).toBe(400);
+  });
+
+  test('review 1: 60 look-ups a minute per person, then 429 with Retry-After', async () => {
+    _resetResolveRateLimit();
+    for (let i = 0; i < 60; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await request(app).post('/people/resolve').send({ emails: [] });
+      expect(res.status).toBe(200);
+    }
+    const limited = await request(app).post('/people/resolve').send({ emails: [] });
+    expect(limited.status).toBe(429);
+    expect(limited.headers['retry-after']).toBeDefined();
+    _resetResolveRateLimit();
   });
 
   test('emails must be a list', async () => {

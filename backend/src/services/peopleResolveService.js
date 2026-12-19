@@ -14,7 +14,9 @@
  *      of this workspace. A requester known only to another workspace is
  *      never named here.
  *   4. Entra, only for addresses on this workspace's own domains (its
- *      internal domains and its mailboxes' domains); cached in process
+ *      internal domains and its mailboxes' domains); cached in process. This
+ *      names a colleague on our own domain even when their requester row is
+ *      only seen in another workspace, exactly as the Cc typeahead does.
  *   5. the name the person sent mail under on THIS ticket (the From name on
  *      its thread entries): kind stays unknown, source 'email'
  *
@@ -30,6 +32,7 @@ export const MAX_RESOLVE = 50;
 const MAX_DIRECTORY_LOOKUPS = 12;
 const DIRECTORY_TIMEOUT_MS = 2500;
 const DIRECTORY_TTL_MS = 24 * 60 * 60 * 1000;
+export const DIRECTORY_ERROR_TTL_MS = 5 * 60 * 1000;
 const DIRECTORY_CACHE_MAX = 3000;
 const directoryCache = new Map(); // email -> { at, card|null }
 
@@ -74,13 +77,25 @@ function requesterProfile(r) {
   };
 }
 
+/**
+ * Review round 1: a card or a "no such account" (404) is kept for 24 hours;
+ * a failure (timeout, 429, 5xx, no token) only for 5 minutes, so an Entra
+ * outage never hides a name for the rest of the day.
+ */
 async function directoryCard(email) {
   const hit = directoryCache.get(email);
-  if (hit && Date.now() - hit.at < DIRECTORY_TTL_MS) return hit.card;
-  const card = await soft(() => azureAdService.getDirectoryCard(email, { timeoutMs: DIRECTORY_TIMEOUT_MS }), null, 'directory');
-  directoryCache.set(email, { at: Date.now(), card: card || null });
+  if (hit && Date.now() - hit.at < hit.ttl) return hit.card;
+  let card = null;
+  let ttl = DIRECTORY_TTL_MS;
+  try {
+    card = (await azureAdService.getDirectoryCard(email, { timeoutMs: DIRECTORY_TIMEOUT_MS })) || null;
+  } catch (err) {
+    logger.warn(`People resolve: directory unavailable (${err?.message || 'error'})`);
+    ttl = DIRECTORY_ERROR_TTL_MS;
+  }
+  directoryCache.set(email, { at: Date.now(), ttl, card });
   while (directoryCache.size > DIRECTORY_CACHE_MAX) directoryCache.delete(directoryCache.keys().next().value);
-  return card || null;
+  return card;
 }
 
 export async function resolvePeople({ workspaceId, emails, ticketId = null }) {
@@ -133,14 +148,15 @@ export async function resolvePeople({ workspaceId, emails, ticketId = null }) {
     const [seen, agentRows] = await Promise.all([
       todo.length ? soft(() => prisma.requester.findMany({
         where: {
-          email: { in: todo },
+          // Review round 1: stored e-mails can be mixed case (FreshService copies).
+          email: { in: todo, mode: 'insensitive' },
           OR: [{ tickets: { some: { workspaceId: ws } } }, { workspaceContacts: { some: { workspaceId: ws } } }],
         },
         select,
         take: MAX_RESOLVE * 2,
       }), [], 'requesters') : [],
       // An agent of this workspace is visible here anyway: their own requester row only adds the card fields.
-      agents.length ? soft(() => prisma.requester.findMany({ where: { email: { in: agents } }, select, take: MAX_RESOLVE * 2 }), [], 'agent profiles') : [],
+      agents.length ? soft(() => prisma.requester.findMany({ where: { email: { in: agents, mode: 'insensitive' } }, select, take: MAX_RESOLVE * 2 }), [], 'agent profiles') : [],
     ]);
     for (const r of seen || []) {
       const e = String(r.email || '').toLowerCase();
@@ -174,11 +190,14 @@ export async function resolvePeople({ workspaceId, emails, ticketId = null }) {
   if (open().length && Number.isInteger(tid) && tid > 0) {
     const entries = await soft(() => prisma.ticketThreadEntry.findMany({
       where: { ticketId: tid, workspaceId: ws, actorEmail: { not: null }, actorName: { not: null } },
-      select: { actorEmail: true, actorName: true },
-      orderBy: { occurredAt: 'asc' },
+      select: { actorEmail: true, actorName: true, incoming: true, authorType: true },
+      orderBy: { occurredAt: 'desc' },
       take: 500,
     }), [], 'thread names');
-    for (const en of entries || []) {
+    // The latest mail the person sent in (inbound / requester entries) wins over older or agent-side rows.
+    const sentByThem = (en) => en.incoming === true || en.authorType === 'requester';
+    const ordered = [...(entries || []).filter(sentByThem), ...(entries || []).filter((en) => !sentByThem(en))];
+    for (const en of ordered) {
       const e = String(en.actorEmail || '').trim().toLowerCase();
       const name = clip(en.actorName);
       const cur = out.get(e);

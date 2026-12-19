@@ -85,6 +85,7 @@ const GAPS = {
 beforeEach(() => {
   vi.clearAllMocks();
   growth.gaps.mockResolvedValue({ success: true, data: GAPS });
+  growth.categoryCoverage.mockResolvedValue({ success: true, data: null });
   growth.draftFromTickets.mockResolvedValue({ success: true, data: { article: { id: 88 }, used: 2 } });
   growth.reviewDigest.mockResolvedValue({ success: true, data: { count: 0, groups: [] } });
   growth.backtestStatus.mockResolvedValue({ success: true, data: null });
@@ -194,6 +195,16 @@ describe('Gaps tab', () => {
     expect(screen.getByRole('heading', { name: 'Questions Knowledge could not answer' })).toBeInTheDocument();
     expect(await screen.findAllByTestId('gap-cluster')).toHaveLength(2);
     expect(growth.categoryCoverage).toHaveBeenCalledWith({});
+  });
+
+  test('review 1: "Counting…" is a status, and a failed load says so in words', async () => {
+    let fail;
+    growth.categoryCoverage.mockImplementation(() => new Promise((_, reject) => { fail = reject; }));
+    renderIn(<GapsPanel canManage />);
+    await waitFor(() => expect(screen.getAllByRole('status').some((s) => s.textContent === 'Counting…')).toBe(true));
+    await act(async () => { fail(new Error('offline')); });
+    expect(await screen.findByTestId('category-coverage-error')).toHaveTextContent('The category counts could not be loaded just now. Recalculate to try again.');
+    expect(screen.queryByText('Counting…')).toBeNull();
   });
 
   test('QA 12-18: Recalculate recounts the categories too', async () => {
