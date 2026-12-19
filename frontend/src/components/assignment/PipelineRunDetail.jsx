@@ -20,6 +20,7 @@ import { getRecommendationList, withNormalizedRecommendations } from '../../util
 import NonActionableBadge from './NonActionableBadge';
 import { priorityOverrideFor, priorityOverrideTitle } from './priorityOverride';
 import { assignmentRuleLines } from './assignmentRuleLines';
+import { useFamilyParentConfirm } from '../tickets/FamilyParentConfirm';
 
 const ticketDescriptionMdComponents = {
   ...transcriptMdComponents,
@@ -961,20 +962,24 @@ function ReassignTicketModal({ run, onClose, onComplete }) {
       || tech.location?.toLowerCase().includes(query);
   });
 
+  const family = useFamilyParentConfirm();
   const submit = async () => {
     if (!canSubmit) return;
     setSubmitting(true);
     setError(null);
     try {
-      await assignmentAPI.reassignRun(run.id, {
+      const body = {
         assignedTechId: selected.assignedTechId,
         selectionSource: selected.selectionSource,
         recommendationRank: selected.recommendationRank,
         reason: reason.trim(),
-      });
+      };
+      // QA 12-18 #4 (review round 2): a family parent asks the family question first, then retries with the confirm.
+      await family.guard((extra) => assignmentAPI.reassignRun(run.id, { ...body, ...(extra || {}) }));
       onComplete?.();
       onClose();
     } catch (err) {
+      if (err?.message === 'cancelled') return;
       const apiError = err?.response?.data;
       const details = apiError?.freshserviceError?.body?.errors
         ? ` ${apiError.freshserviceError.body.errors.map((e) => `${e.field}: ${e.message}`).join('; ')}`
@@ -987,6 +992,7 @@ function ReassignTicketModal({ run, onClose, onComplete }) {
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/40 dark:bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+      {family.dialog}
       <div className="w-full max-w-3xl max-h-[90vh] overflow-hidden bg-card rounded-lg shadow-xl border border-border flex flex-col">
         <div className="px-5 py-4 border-b border-border flex items-start justify-between gap-4">
           <div>

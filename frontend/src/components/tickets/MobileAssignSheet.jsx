@@ -205,7 +205,8 @@ export default function MobileAssignSheet({
     if (busy || !ai?.runId || !chosen) return;
     setBusy(true);
     try {
-      await assignmentAPI.decide(ai.runId, { decision: 'approved', assignedTechId: chosen });
+      // QA 12-18 #4 (review round 2): a family parent asks the family question first.
+      await family.guard((x) => assignmentAPI.decide(ai.runId, { decision: 'approved', assignedTechId: chosen, ...(x || {}) }));
       done(chosen);
     } catch { /* stale suggestion — refresh shows the true state */ }
     setBusy(false);

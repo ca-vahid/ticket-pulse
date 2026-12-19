@@ -7931,6 +7931,17 @@ class TicketService {
     }
     // A parent with open children cannot close (roll-up): say so before the forward goes.
     if (ticket.origin === TICKET_ORIGIN.TICKETPULSE) await ticketRollUpService.assertNoOpenChildren(ticket.id, workspaceId);
+    // QA 12-18 #4 (review round 2): a family parent stays with the Comings &
+    // Goings owner, so it is never handed over. Refused here, before anything
+    // is sent, marked or closed (the guard in the unassign step came after the forward).
+    {
+      const { familyParentInfo, FAMILY_PARENT_LOCKED_CODE, FAMILY_HANDOVER_TEXT } = await import('./familyParentGuard.js');
+      if (await familyParentInfo(ticket.id, workspaceId, { withName: false })) {
+        const err = new ConflictError(FAMILY_HANDOVER_TEXT);
+        err.code = FAMILY_PARENT_LOCKED_CODE;
+        throw err;
+      }
+    }
 
     // The ticket's own files by default: every file that is not from an internal
     // note and fits in an e-mail (the dialog sends the ids it ticked).

@@ -4,6 +4,7 @@ import { AlertTriangle, ExternalLink, FileText, Hand, Loader2, Sparkles, X } fro
 import { assignmentAPI } from '../../services/api';
 import ErrorBoundary from '../ErrorBoundary';
 import { lazyRoute } from '../../utils/lazyRoute';
+import { familyErrorMessage } from './FamilyParentConfirm';
 
 // The pipeline view brings react-markdown and the streaming transcript (~200 KB):
 // it loads when the modal opens, not with the ticket list (perf plan Phase 2C).
@@ -65,7 +66,7 @@ export default function AiAssignModal({ ticket, onClose, onDone }) {
       onDone?.(decisionData);
       onClose();
     } catch (e) {
-      setError(e.response?.data?.message || e.message || 'Decision failed');
+      setError(familyErrorMessage(e, 'Decision failed'));
       setDeciding(false);
     }
   };

@@ -171,10 +171,13 @@ export function handOverFromEvent({ before = null, statusBaseBefore = null, extr
  *   'assigned'      the ticket now belongs to `techId`;
  *   'raced'         someone else has it (refused, or theirs by now);
  *   'not_assigned'  nothing changed hands (imported history left as it is,
- *                   no change written) — nobody has it.
+ *                   no change written) — nobody has it;
+ *   'family_kept'   a family parent: it stays with the Comings & Goings owner.
  */
 export function giveBackResult(res, techId) {
   if (!res) return 'not_assigned';
+  // QA 12-18 #4: a family parent stays with the Comings & Goings owner.
+  if (res.skipped === 'family_parent') return 'family_kept';
   if (res.raced) return 'raced';
   if (res.skipped === 'freshservice_off_imported') return 'not_assigned';
   const owner = res.assignedTechId ?? null;
@@ -576,6 +579,8 @@ class HandBackService {
       const res = await ticketService.assignTicket(ticket.id, ticket.workspaceId, tech.id, HAND_BACK_ACTOR, {
         ...quiet, onlyIfUnassigned: true, auditNote: note,
       });
+      // QA 12-18 #4: a family parent stays with the Comings & Goings owner (nothing moved).
+      if (res?.skipped === 'family_parent') return 'family_kept';
       return res?.raced ? 'raced' : 'assigned';
     }
     // FreshService-born (adopted or not): updateFsTicket refuses when someone
@@ -636,7 +641,11 @@ class HandBackService {
     if (plan === 'assigned_back') {
       try {
         const done = await this._giveBack(ticket, hander.tech, note);
-        if (done === 'raced') {
+        if (done === 'family_kept') {
+          // QA 12-18 #4: a family parent is kept with the Comings & Goings owner — not given back, nobody alerted.
+          out.outcome = 'family_parent_kept';
+          await setOutcome({ outcome: 'family_parent_kept' });
+        } else if (done === 'raced') {
           // Somebody took it meanwhile: theirs. Nothing moved, nobody alerted.
           out.outcome = 'already_assigned';
           out.raced = true;

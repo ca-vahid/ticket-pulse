@@ -1625,6 +1625,20 @@ class FreshServiceActionService {
         });
         return { success: false, error: 'Assigned technician not found' };
       }
+      // QA 12-18 #4 (review round 2): a family parent stays with the Comings &
+      // Goings owner — a forced Approve included — unless the reviewer answered
+      // the family question (the decide route passes familyConfirmed).
+      if (!options.familyConfirmed && ticket.assignedTechId !== run.assignedTechId) {
+        const { blocksAutomaticMove } = await import('./familyParentGuard.js');
+        if (await blocksAutomaticMove(ticket.id, run.workspaceId ?? workspaceId, run.assignedTechId).catch(() => null)) {
+          const reason = 'Family parent ticket: it stays with the Comings & Goings owner';
+          await prisma.assignmentPipelineRun.update({
+            where: { id: run.id },
+            data: { syncStatus: 'skipped', syncError: reason, syncPayload: buildSyncPayload(actions, reason, dryRun, { localOnly: true }) },
+          });
+          return { success: false, skipped: true, error: reason };
+        }
+      }
       if (ticket.assignedTechId && ticket.assignedTechId !== run.assignedTechId && !force) {
         const reason = 'Ticket already assigned locally to a different technician';
         await prisma.assignmentPipelineRun.update({

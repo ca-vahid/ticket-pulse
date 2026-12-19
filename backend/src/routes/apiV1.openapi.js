@@ -169,7 +169,7 @@ const T = {
     type: 'object',
     properties: {
       status: { type: 'string', example: 'Pending', description: 'Any label from GET /meta statuses. On a FreshService-born ticket the change is written to FreshService first and needs the client permission "may change status on FreshService tickets" (403 fs_status_write_not_enabled otherwise; 409 freshservice_rejected when FreshService refuses). Roll-up and resolution-reason rules apply to both kinds.' }, priority: { type: 'integer', enum: [1, 2, 3, 4] },
-      subject: { type: 'string' }, assignedTechId: { type: 'integer', nullable: true },
+      subject: { type: 'string' }, assignedTechId: { type: 'integer', nullable: true, description: 'Reassign (null unassigns). A family parent ticket (onboarding / offboarding) stays with the Comings & Goings owner: any other value is 409 family_parent_locked.' },
       requesterEmail: { type: 'string', format: 'email', description: 'Re-point the ticket at another requester by e-mail (or requesterId). Recorded as a requester change in the ticket history; sends no e-mail. A plus-address of an unattended integration requester (continuit+bri@…) is created unattended on first use. On a FreshService-born ticket the new requester must exist in FreshService.' },
       requesterId: { type: 'integer', description: 'Ticket Pulse requester id — alternative to requesterEmail.' },
       requesterName: { type: 'string', description: 'Name used only when requesterEmail creates a new requester.' },
@@ -566,6 +566,7 @@ export const PROBLEM_CODES = Object.freeze([
   { code: 'external_ref_immutable', status: 409, meaning: 'The ticket already carries a different `externalRef`; it is set once.' },
   { code: 'external_ref_taken', status: 409, meaning: 'Another ticket in the workspace already carries that `externalRef`.' },
   { code: 'idempotency_in_flight', status: 409, meaning: 'A request with the same Idempotency-Key is still being processed; retry shortly.' },
+  { code: 'family_parent_locked', status: 409, meaning: 'The ticket is the parent of an onboarding / offboarding family: it stays with the Comings & Goings owner, so its assignee cannot be changed through the API (detail names the family and the owner). Assigning it to that owner is allowed; reassign it in Ticket Pulse.' },
   { code: 'precondition_failed', status: 412, meaning: 'A conditional header did not match.' },
   { code: 'unknown_custom_fields', status: 422, meaning: 'PATCH carried custom-field keys with no definition; `errors` lists every offender.' },
   { code: 'idempotency_key_reused', status: 422, meaning: 'The Idempotency-Key was reused with a different request body.' },

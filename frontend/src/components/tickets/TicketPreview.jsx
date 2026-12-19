@@ -329,11 +329,12 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
     if (!aiPending || aiDeciding) return;
     setAiDeciding(true);
     try {
-      await assignmentAPI.decide(aiPending.id, { decision: 'approved', assignedTechId: aiTop?.techId || undefined });
+      // QA 12-18 #4 (review round 2): a family parent asks the family question first.
+      await familyAsk.guard((x) => assignmentAPI.decide(aiPending.id, { decision: 'approved', assignedTechId: aiTop?.techId || undefined, ...(x || {}) }));
       await load({ silent: true });
       onChanged?.();
     } catch (err) {
-      setError(err.response?.data?.message || err.message);
+      if (err?.message !== 'cancelled') setError(err.response?.data?.message || err.message);
     }
     setAiDeciding(false);
   };

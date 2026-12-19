@@ -1191,6 +1191,24 @@ router.post('/runs/:id/decide', requireReviewer, asyncHandler(async (req, res) =
 
   const decidedByEmail = (req.session?.user ?? req.user)?.email || 'unknown';
 
+  // QA 12-18 #4 (review round 2): approving a pick on a family parent — the
+  // held one included — moves it away from the Comings & Goings owner, so the
+  // reviewer is asked first (409 family_parent_owner; `confirmFamilyParent`
+  // goes ahead). Checked before the decision is recorded.
+  let familyParentOverride = null;
+  if (decision === 'approved' || decision === 'modified') {
+    const target = assignedTechId || run.recommendation?.recommendations?.[0]?.techId || null;
+    try {
+      const { checkManualMove } = await import('../services/familyParentGuard.js');
+      familyParentOverride = target
+        ? await checkManualMove({ ticketId: run.ticketId, workspaceId: req.workspaceId, toTechId: target, confirm: req.body?.confirmFamilyParent === true, actorEmail: decidedByEmail })
+        : null;
+    } catch (err) {
+      if (err?.statusCode === 409) return res.status(409).json({ success: false, code: err.code || null, message: err.message });
+      throw err;
+    }
+  }
+
   const updated = await assignmentRepository.recordDecisionIfPending(runId, {
     decision,
     assignedTechId: assignedTechId || run.recommendation?.recommendations?.[0]?.techId,
@@ -1240,7 +1258,7 @@ router.post('/runs/:id/decide', requireReviewer, asyncHandler(async (req, res) =
   // FreshService write-back (fire-and-forget)
   if (decision === 'approved' || decision === 'modified') {
     const config = await assignmentRepository.getConfig(req.workspaceId);
-    freshServiceActionService.execute(runId, req.workspaceId, config?.dryRunMode ?? true, { force: !!force }).catch((err) =>
+    freshServiceActionService.execute(runId, req.workspaceId, config?.dryRunMode ?? true, { force: !!force, familyConfirmed: Boolean(familyParentOverride) }).catch((err) =>
       logger.warn('FreshService sync failed after decide', { runId, error: err.message }),
     );
   }
@@ -1265,6 +1283,7 @@ router.post('/runs/:id/reassign', requireAdmin, asyncHandler(async (req, res) =>
     return res.status(result.status || 400).json({
       success: false,
       message: result.message,
+      ...(result.code ? { code: result.code } : {}), // family_parent_owner → the review asks first
       freshserviceError: result.freshserviceError,
     });
   }

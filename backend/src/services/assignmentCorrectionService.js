@@ -221,6 +221,22 @@ class AssignmentCorrectionService {
       return { success: false, status: 409, message: 'Ticket is already assigned to that technician' };
     }
 
+    // QA 12-18 #4 (review round 2): a family parent stays with the Comings &
+    // Goings owner. Moving it elsewhere from the review asks first (409
+    // family_parent_owner, which the review's confirm understands); confirmed,
+    // the move goes on and the activity records the override. Checked before
+    // any correction row, FreshService call or local write.
+    let familyParentOverride = null;
+    try {
+      const { checkManualMove } = await import('./familyParentGuard.js');
+      familyParentOverride = await checkManualMove({
+        ticketId: run.ticketId, workspaceId, toTechId: targetTech.id, confirm: input?.confirmFamilyParent === true, actorEmail,
+      });
+    } catch (error) {
+      if (error?.statusCode === 409) return { success: false, status: 409, code: error.code || null, message: error.message };
+      throw error;
+    }
+
     const fromTech = currentTechId
       ? await prisma.technician.findUnique({ where: { id: currentTechId }, select: { id: true, name: true, email: true } })
       : null;
@@ -242,6 +258,7 @@ class AssignmentCorrectionService {
           assignedTechId: targetTech.id,
           selectionSource: normalized.selectionSource,
           recommendationRank: normalized.recommendationRank,
+          ...(familyParentOverride ? { familyParentOverride } : {}),
         },
       },
       include: {
@@ -253,7 +270,7 @@ class AssignmentCorrectionService {
     if (localOnlyReason) {
       try {
         const result = await this._applyCorrectionLocally({
-          run, correction, fromTech, targetTech, reason: normalized.reason, workspaceId, actorEmail, localOnlyReason,
+          run, correction, fromTech, targetTech, reason: normalized.reason, workspaceId, actorEmail, localOnlyReason, familyParentOverride,
         });
         return { success: true, status: 200, data: result };
       } catch (error) {
@@ -307,7 +324,7 @@ class AssignmentCorrectionService {
    * history, notifications), and the correction is recorded with
    * freshserviceSyncStatus 'skipped' and the reason.
    */
-  async _applyCorrectionLocally({ run, correction, fromTech, targetTech, reason, workspaceId, actorEmail, localOnlyReason }) {
+  async _applyCorrectionLocally({ run, correction, fromTech, targetTech, reason, workspaceId, actorEmail, localOnlyReason, familyParentOverride = null }) {
     // An admin's correction (the route is admin-only): a person, never a background writer.
     const actor = { email: actorEmail || null, name: actorEmail || 'Ticket Pulse admin', role: 'admin' };
     const ticket = await prisma.ticket.findFirst({ where: { id: run.ticketId, workspaceId }, select: { id: true, origin: true } });
@@ -317,7 +334,9 @@ class AssignmentCorrectionService {
       if (!adopted) throw new Error('This imported ticket could not be adopted, so the correction was not applied');
     }
     const { default: ticketService } = await import('./ticketService.js');
-    await ticketService.assignTicket(run.ticketId, workspaceId, targetTech.id, actor, { allowAssignableOnly: true });
+    await ticketService.assignTicket(run.ticketId, workspaceId, targetTech.id, actor, {
+      allowAssignableOnly: true, ...(familyParentOverride ? { familyParentOverride } : {}),
+    });
 
     const now = new Date();
     const updatedCorrection = await prisma.assignmentCorrection.update({

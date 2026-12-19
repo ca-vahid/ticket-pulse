@@ -159,6 +159,8 @@ export async function blocksAutomaticMove(ticketId, workspaceId, toTechId) {
 // ---- the central check in assignTicket / updateFsTicket (review round 1) ----
 
 export const FAMILY_PARENT_LOCKED_CODE = 'family_parent_locked';
+/** A family parent is never handed over to another team (review round 2). */
+export const FAMILY_HANDOVER_TEXT = 'This is a family ticket: hand over its child tickets instead, or reassign it in Comings & Goings.';
 const AUTOMATION_ROLES = new Set(['automation', 'system', 'workflow', 'ai']);
 const AUTOMATION_KINDS = new Set(['system', 'workflow', 'ai', 'auto_help', 'reconcile', 'mirror', 'freshservice_sync']);
 

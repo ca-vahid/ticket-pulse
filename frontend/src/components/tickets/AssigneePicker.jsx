@@ -343,10 +343,11 @@ function AssigneePickerControl({
     if (busy || !aiSuggestion?.runId || !chosen) return;
     setBusy(true);
     try {
-      await assignmentAPI.decide(aiSuggestion.runId, { decision: 'approved', assignedTechId: chosen });
+      // QA 12-18 #4 (review round 2): approving a pick on a family parent asks the family question first.
+      await family.guard((x) => assignmentAPI.decide(aiSuggestion.runId, { decision: 'approved', assignedTechId: chosen, ...(x || {}) }));
       setOpen(false);
       onAssigned?.(chosen ?? value);
-    } catch { /* stale suggestion — the refresh shows the true state */ }
+    } catch { /* cancelled, or a stale suggestion — the refresh shows the true state */ }
     setBusy(false);
   };
 

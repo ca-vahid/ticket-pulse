@@ -13,6 +13,7 @@ import {
 } from './StreamingComponents';
 import { getRecommendationList } from '../../utils/assignmentRecommendations';
 import NonActionableBadge from './NonActionableBadge';
+import { familyErrorMessage } from '../tickets/FamilyParentConfirm';
 
 /** Strip obvious script/event-handler vectors before rendering FreshService HTML. Not a full sanitizer. */
 function sanitizeBriefingHtml(html) {
@@ -657,7 +658,8 @@ export default function LivePipelineView({ ticketId, onComplete, onBack, streamP
       await assignmentAPI.decide(runId, decisionData);
       onComplete?.();
     } catch (err) {
-      setError(err.message);
+      // QA 12-18 #4: a family parent says so plainly (it is approved from the run or the ticket).
+      setError(familyErrorMessage(err, err.message));
     } finally {
       setDeciding(false);
     }
