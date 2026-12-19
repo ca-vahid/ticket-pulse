@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { knowledgeGrowthAPI } from '../../services/api';
 import CoverageTable from './CoverageTable';
+import CategoryCoverage from './CategoryCoverage';
 import FancySelect from '../common/FancySelect';
 import { timeAgo } from '../tickets/ticketUi';
 import { EmptyState, Loading } from './knowledgeUi';
@@ -164,9 +165,12 @@ export default function GapsPanel({ canManage = false, canRefresh = canManage })
   const [busyKey, setBusyKey] = useState(null);
   const [draftError, setDraftError] = useState(null);
   const [pickOpen, setPickOpen] = useState(false);
+  // Recalculate also recounts the category coverage (QA 12-18 #1).
+  const [coverageKey, setCoverageKey] = useState(0);
 
   const load = useCallback(async ({ refresh = false } = {}) => {
     setRefreshing(refresh);
+    if (refresh) setCoverageKey((n) => n + 1);
     setError(null);
     try {
       const res = await knowledgeGrowthAPI.gaps({ days, ...(refresh ? { refresh: 1 } : {}) });
@@ -199,6 +203,8 @@ export default function GapsPanel({ canManage = false, canRefresh = canManage })
   const groups = data?.playbooks || [];
   return (
     <div className="space-y-5" data-testid="gaps-panel">
+      <CategoryCoverage refreshKey={coverageKey} />
+      <h2 className="px-1 pt-2 text-sm font-semibold text-foreground">Questions Knowledge could not answer</h2>
       <CoverageTable />
       {canManage && (
         <TabActions>

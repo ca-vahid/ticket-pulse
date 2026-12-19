@@ -5,6 +5,7 @@ import { dashboardAPI, handBacksAPI } from '../../services/api';
 import { getTicketCategoryLabel } from '../../utils/ticketFilter';
 import { FRESHSERVICE_DOMAIN } from './constants';
 import { TicketRefLink } from '../tickets/ticketUi';
+import { isNoReasonCode } from '../../utils/handBack';
 
 const PRIORITY_LABELS = { 1: 'Low', 2: 'Medium', 3: 'High', 4: 'Urgent' };
 const PRIORITY_PILL = {
@@ -154,7 +155,7 @@ export default function BouncedTab({ technician, viewMode = 'daily', selectedDat
         const byTicket = new Map();
         for (const it of res?.data?.items || []) {
           // A reason given for moving it to a named person (QA 10-16) is not a bounce.
-          if (it.reasonCode === 'skipped' || it.kind === 'reassigned') continue;
+          if (isNoReasonCode(it.reasonCode) || it.kind === 'reassigned') continue;
           if (it.episodeId && !byEpisode.has(it.episodeId)) byEpisode.set(it.episodeId, it);
           if (it.ticket?.id && !byTicket.has(it.ticket.id)) byTicket.set(it.ticket.id, it);
         }

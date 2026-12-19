@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { Minus, Plus } from 'lucide-react';
 import { PersonAvatar } from '../../tickets/ticketUi';
 import { useRequesterPhoto } from '../../../hooks/useRequesterPhoto';
 
@@ -56,6 +57,56 @@ export function InlineNumber({ value, onChange, label, min = 0, max = 480, disab
       onChange={(e) => onChange(e.target.value === '' ? '' : Number(e.target.value))}
       className="tp-focus-ring mx-0.5 h-7 w-14 rounded-md border border-input bg-card shadow-subtle px-1.5 text-center text-sm font-medium text-foreground disabled:opacity-50"
     />
+  );
+}
+
+/**
+ * A number with − / + either side and its unit after it ("[− 30 +] min").
+ * The field keeps the typed value as it is ('' while empty) so the form's
+ * validation says what is wrong; − and + clamp to min/max. The buttons stay
+ * out of the Tab order: the arrow keys do the same in the field.
+ */
+export function NumberStepper({ id = undefined, value, onChange, label, describedBy = undefined, unit = 'min', min = 0, max = 480, step = 5, field = undefined, invalid = false }) {
+  const n = Number.isInteger(value) ? value : null;
+  const nudge = (dir) => {
+    if (n === null) { onChange(min); return; }
+    // Snap to the step first (32 → 35 on +, 30 on −), then clamp.
+    const snapped = dir > 0 ? Math.floor(n / step) * step + step : Math.ceil(n / step) * step - step;
+    onChange(Math.min(max, Math.max(min, snapped)));
+  };
+  // The unit is read with the field ("30, min"): its own id joins aria-describedby.
+  const unitId = `${useId()}-unit`;
+  const described = [describedBy, unit ? unitId : null].filter(Boolean).join(' ') || undefined;
+  const btn = 'tp-focus-ring flex w-8 items-center justify-center text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-30 disabled:hover:bg-transparent';
+  const name = label || 'value';
+  return (
+    <span className="inline-flex shrink-0 items-center gap-2">
+      <span className="inline-flex h-9 items-stretch overflow-hidden rounded-md border border-input bg-card shadow-subtle">
+        <button type="button" tabIndex={-1} aria-label={`${name}: less`} disabled={n !== null && n <= min} onClick={() => nudge(-1)} className={`${btn} border-r border-input`}>
+          <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+        <input
+          id={id}
+          type="number"
+          inputMode="numeric"
+          min={min}
+          max={max}
+          step={1}
+          value={value}
+          /* With an id, a visible <label htmlFor> names the field; without one, `label` does. */
+          aria-label={id ? undefined : label}
+          aria-describedby={described}
+          aria-invalid={invalid || undefined}
+          data-field={field}
+          onChange={(e) => onChange(e.target.value === '' ? '' : Number(e.target.value))}
+          className="tp-focus-ring w-14 bg-transparent px-1 text-center text-sm font-semibold tabular-nums text-foreground [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+        />
+        <button type="button" tabIndex={-1} aria-label={`${name}: more`} disabled={n !== null && n >= max} onClick={() => nudge(1)} className={`${btn} border-l border-input`}>
+          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </span>
+      {unit && <span id={unitId} className="text-sm text-muted-foreground">{unit}</span>}
+    </span>
   );
 }
 

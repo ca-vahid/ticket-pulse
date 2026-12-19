@@ -297,7 +297,8 @@ ${this.renderGrouping(digest.grouping, { baseUrl })}
     await ticketService.setNoise(ticket.id, Number(workspaceId), { noise: false }, actor);
 
     const { default: assignmentPipelineService } = await import('./assignmentPipelineService.js');
-    assignmentPipelineService.runPipeline(ticket.id, Number(workspaceId), 'manual').catch((error) => {
+    // automated: Ticket Pulse starts this run, so the automatic guards apply (a family parent stays put).
+    assignmentPipelineService.runPipeline(ticket.id, Number(workspaceId), 'manual', null, null, { automated: true }).catch((error) => {
       logger.error('Reopen & route: pipeline run failed', { runId, ticketId: ticket.id, error: error.message });
     });
     logger.info('Noise close reversed: ticket reopened and routed', {

@@ -8,7 +8,8 @@ import { runWithViewAs, viewAsRoleOverride } from '../services/viewAsContext.js'
 // calls are reads sent as POST, and a few are background beacons that should
 // fail silently instead of raising an error on every page.
 const VIEW_AS_QUIET = /\/(usage\/batch|presence|sse\/telemetry)(\/|$|\?)/;
-const VIEW_AS_READS_BY_POST = /\/(preview|search|query|validate|dry-run)(\/|$|\?)/;
+// people/resolve (QA 12-18 Q1): the To / Cc names on the ticket page, a read.
+const VIEW_AS_READS_BY_POST = /\/(preview|search|query|validate|dry-run|people\/resolve)(\/|$|\?)/;
 
 /** Continue the request inside its "view as" context (or plainly when there is none). */
 function continueAs(user, req, res, next) {

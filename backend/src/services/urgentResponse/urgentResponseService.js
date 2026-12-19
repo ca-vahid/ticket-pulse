@@ -804,9 +804,17 @@ class UrgentResponseService {
    * Pulse ticket directly, a FreshService ticket through the confirmed
    * write-back. Throws when the write is refused (group membership, FS busy…).
    */
-  async moveTicket(ticket, toTech, { allowAssignableOnly = false, assignableOnlyFact = false } = {}) {
+  async moveTicket(ticket, toTech, { allowAssignableOnly = false, assignableOnlyFact = false, undo = false } = {}) {
+    // QA 12-18 #4: a family parent stays with the Comings & Goings owner; the
+    // rule never moves it away (an undo restores a fact, so it may).
+    if (!undo) {
+      const { blocksAutomaticMove } = await import('../familyParentGuard.js');
+      const family = await blocksAutomaticMove(ticket.id, ticket.workspaceId, toTech?.id ?? null);
+      if (family) throw new Error('Family tickets stay with the Comings & Goings owner');
+    }
     const { default: ticketService } = await import('../ticketService.js');
-    const options = { allowAssignableOnly, ...(assignableOnlyFact ? { assignableOnlyFact: true } : {}) };
+    // The undo restores a fact: it may put a family parent back where it was.
+    const options = { allowAssignableOnly, ...(assignableOnlyFact ? { assignableOnlyFact: true } : {}), ...(undo ? { familyOwnerBypass: true } : {}) };
     if (ticket.origin === 'ticketpulse') {
       await ticketService.assignTicket(ticket.id, ticket.workspaceId, toTech.id, { ...ACTOR }, options);
       return { via: 'ticketpulse' };
@@ -1685,7 +1693,7 @@ class UrgentResponseService {
     if (!claimed.count) throw new ConflictError('This has already been undone');
     try {
       // Undo restores the owner it had: a fact, not a fresh pick (QA 11-30 #5a).
-      await this.moveTicket(ticket, { id: row.fromTechnicianId }, { allowAssignableOnly: true, assignableOnlyFact: true });
+      await this.moveTicket(ticket, { id: row.fromTechnicianId }, { allowAssignableOnly: true, assignableOnlyFact: true, undo: true });
     } catch (err) {
       await prisma.urgentResponseAction.updateMany({ where: { id: row.id }, data: { undoneAt: null, undoneBy: null } }).catch(() => {});
       logger.warn('Urgent response: undo failed', { ticketId: ticket.id, workspaceId: row.workspaceId, actionId: row.id, error: err.message });

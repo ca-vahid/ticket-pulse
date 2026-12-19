@@ -237,6 +237,7 @@ function renderAssignee(ticket, ctx) {
             technicians={technicians}
             ticketOrigin={ticket.origin}
             assignFn={fsRowEditable ? ((techId, extra) => ctx.fsAssign(ticket, techId, extra)) : undefined}
+            familyParent={ticket.familyParent || null}
             onAssigned={(techId) => ctx.onManualAssigned(ticket.id, techId)}
             onOverride={ctx.onOverride}
             categoryLabel={(() => { const c = ticketCategoryLabels(ticket); return [c.category, c.subcategory].filter(Boolean).join(' / ') || null; })()}

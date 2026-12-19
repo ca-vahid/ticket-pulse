@@ -101,7 +101,7 @@ describe('updateFsTicket', () => {
 
     expect(adoptionMock.adoptForWrite).toHaveBeenCalledWith(77, 1, actor);
     expect(fields).toHaveBeenCalledWith(77, 1, { priority: 3 }, actor);
-    expect(assign).toHaveBeenCalledWith(77, 1, 9, actor, { handBack: null, allowAssignableOnly: true, notifyLifecycle: true });
+    expect(assign).toHaveBeenCalledWith(77, 1, 9, actor, { handBack: null, allowAssignableOnly: true, notifyLifecycle: true, familyOwnerBypass: true });
     expect(status).toHaveBeenCalledWith(77, 1, 'Resolved', actor, { notifyLifecycle: true });
     expect(fsClient.updateTicketFields).not.toHaveBeenCalled();
     expect(mirrorServiceMock.getInteractiveClient).not.toHaveBeenCalled();

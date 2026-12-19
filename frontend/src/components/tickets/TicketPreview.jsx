@@ -38,6 +38,7 @@ import { cityOf, departmentOf, ticketRequesterPlace, useDepartmentMap } from '..
 import { TicketTimeProvider, makeTicketTime, ticketZones } from './TicketTime';
 import { useViewerTime } from '../../utils/viewerTimeZone';
 import { useWorkspaceOptional } from '../../contexts/WorkspaceContext';
+import { familyConfirmText, needsFamilyConfirm, useFamilyParentConfirm } from './FamilyParentConfirm';
 // Known-tag detector (QA 08-06 #5): plain text carrying angle-bracket tokens
 // like <Processed> renders via the plain-text branch with the tokens intact.
 function looksLikeHtml(s) {
@@ -225,6 +226,17 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
       setSaving(null);
     }
   }, [load, onChanged]);
+  // QA 12-18 #4 (review round 1): "Assign to me" on a family parent asks first.
+  const familyAsk = useFamilyParentConfirm();
+  const pickUpNow = async () => {
+    const me = meta?.actor?.technicianId;
+    let extra = null;
+    if (needsFamilyConfirm(ticket?.familyParent, ticket?.assignedTechId, me)) {
+      if (!(await familyAsk.confirm(familyConfirmText(ticket.familyParent)))) return;
+      extra = { confirmFamilyParent: true };
+    }
+    act('pickup', () => (extra ? ticketsAPI.assign(ticketId, me, extra) : ticketsAPI.assign(ticketId, me)));
+  };
 
   // FS-born tickets take confirmed write-backs for the assignee (same flow as
   // the full detail page): show the picker, but writes go to FreshService after
@@ -262,7 +274,7 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
     const tech = techId ? (meta?.technicians || []).find((t) => t.id === techId) : null;
     return requestFsSync(
       [{ field: 'Assignee', from: ticket?.assignedTech?.name || 'Unassigned', to: tech?.name || 'Unassigned' }],
-      { assignedTechId: techId, ...(extra?.handBack ? { handBack: extra.handBack } : {}) },
+      { assignedTechId: techId, ...(extra?.handBack ? { handBack: extra.handBack } : {}), ...(extra?.confirmFamilyParent ? { confirmFamilyParent: true } : {}) },
     );
   }, [requestFsSync, meta?.technicians, ticket?.assignedTech?.name]);
 
@@ -317,11 +329,12 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
     if (!aiPending || aiDeciding) return;
     setAiDeciding(true);
     try {
-      await assignmentAPI.decide(aiPending.id, { decision: 'approved', assignedTechId: aiTop?.techId || undefined });
+      // QA 12-18 #4 (review round 2): a family parent asks the family question first.
+      await familyAsk.guard((x) => assignmentAPI.decide(aiPending.id, { decision: 'approved', assignedTechId: aiTop?.techId || undefined, ...(x || {}) }));
       await load({ silent: true });
       onChanged?.();
     } catch (err) {
-      setError(err.response?.data?.message || err.message);
+      if (err?.message !== 'cancelled') setError(err.response?.data?.message || err.message);
     }
     setAiDeciding(false);
   };
@@ -609,6 +622,7 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
                   technicians={meta?.technicians || []}
                   ticketOrigin={ticket.origin}
                   assignFn={fsEditable ? fsAssign : undefined}
+                  familyParent={ticket.familyParent || null}
                   showAi={canReview}
                   aiSuggestion={aiSuggestionForPicker}
                   onAiAssign={canReview ? () => setAiOpen(true) : null}
@@ -676,7 +690,7 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
               <div>
                 <span className="block text-[10px] font-semibold uppercase tracking-wide text-muted-foreground/75 mb-1">Description</span>
                 {/* Who else received the original email (QA 08-05 #3) */}
-                <RecipientsLine to={ticket.toEmails} cc={ticket.ccEmails} compact className="mb-1" />
+                <RecipientsLine to={ticket.toEmails} cc={ticket.ccEmails} ticketId={ticket.id} compact className="mb-1" />
                 <div className="rounded-lg border border-border/60 bg-card p-2.5 max-h-64 overflow-y-auto settings-scrollbar">
                   {looksLikeHtml(ticket.description) ? (
                     <TicketHtml html={ticket.description} ticketId={ticketId} className="!text-xs" />
@@ -895,6 +909,7 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
         ) : null}
       </div>
 
+      {familyAsk.dialog}
       {/* Footer actions */}
       {ticket && (
         <div className="p-3 border-t border-border/60 flex items-center gap-2">
@@ -903,7 +918,7 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
               onClick={() => {
                 if (!confirmPickup) { setConfirmPickup(true); return; }
                 setConfirmPickup(false);
-                act('pickup', () => ticketsAPI.assign(ticketId, meta.actor.technicianId));
+                pickUpNow();
               }}
               onBlur={() => setConfirmPickup(false)}
               disabled={saving === 'pickup'}

@@ -36,6 +36,20 @@ function setup(props = {}) {
 
 const num = (name) => screen.getByRole('spinbutton', { name });
 const saveButton = () => screen.getByRole('button', { name: 'Save' });
+const GRACE = 'Counts as at work if their shift starts within';
+const LEFT = 'Has at least this much of their shift left';
+const TELL = 'Tell the people at work after';
+const MOVE = 'Move it to someone at work after';
+const QUESTIONS = [
+  'Which tickets count as urgent?',
+  'Who counts as at work?',
+  'Who can be given an urgent ticket?',
+  'What if nobody is at work?',
+  'What if the owner is away when it becomes urgent?',
+  'What if nobody touches it?',
+  'What if it keeps moving?',
+  'Who is told, and how?',
+];
 
 beforeEach(() => {
   Object.assign(api, {
@@ -48,17 +62,23 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 describe('Urgent response: Rules', () => {
-  test('draws the three steps from the settings', async () => {
+  test('QA 12-18: reads top to bottom as plain questions, drawn from the settings', async () => {
     setup();
-    const steps = screen.getAllByRole('listitem').filter((li) => /^Step \d/.test(li.getAttribute('aria-label') || ''));
-    expect(steps.map((li) => li.getAttribute('aria-label'))).toEqual([
-      'Step 1: When assigning', 'Step 2: When it becomes urgent', 'Step 3: If nobody touches it',
-    ]);
-    expect(num('Minutes before a shift starts that still count as at work')).toHaveValue(30);
-    expect(steps[0]).toHaveTextContent(/Only assign to people who are at work, or who start within\s*min\./);
-    expect(num('Minutes before the people at work are told')).toHaveValue(15);
-    expect(num('Minutes before the ticket moves')).toHaveValue(30);
-    expect(screen.getByRole('switch', { name: 'When assigning: on or off' })).toBeChecked();
+    const regions = screen.getAllByRole('region').map((r) => r.getAttribute('aria-labelledby') && r.querySelector('h3')?.textContent).filter(Boolean);
+    expect(regions.slice(0, QUESTIONS.length)).toEqual(QUESTIONS);
+    expect(num(GRACE)).toHaveValue(30);
+    expect(num(LEFT)).toHaveValue(30);
+    expect(num(TELL)).toHaveValue(15);
+    expect(num(MOVE)).toHaveValue(30);
+    expect(num('Most moves before the coordinator')).toHaveValue(2);
+    // Each step's switch is in its header, with the state in words.
+    const assign = screen.getByRole('region', { name: 'Who can be given an urgent ticket?' });
+    expect(within(assign).getByRole('switch', { name: 'When assigning: on or off' })).toBeChecked();
+    expect(within(assign).getByText('On')).toBeInTheDocument();
+    // The steps differ (High only when assigning), so the default shows "some" and the per-step list is open.
+    expect(screen.getByRole('checkbox', { name: 'Urgent' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: /^High/ })).toBePartiallyChecked();
+    expect(screen.getByRole('button', { name: 'Adjust per step' })).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByRole('checkbox', { name: 'When assigning: applies to High' })).toBeChecked();
     expect(screen.getByRole('checkbox', { name: 'When it becomes urgent: applies to High' })).not.toBeChecked();
     expect(screen.getByRole('radio', { name: /Leave it with them and tell the people at work/ })).toBeChecked();
@@ -69,6 +89,103 @@ describe('Urgent response: Rules', () => {
     await waitFor(() => expect(api.preview).toHaveBeenCalled());
   });
 
+  test('QA 12-18: "In plain words" reads the form back with the numbers on screen', () => {
+    setup();
+    const box = screen.getByTestId('urgent-plain-words');
+    expect(box).toHaveTextContent('Urgent and High tickets only go to someone at work now or starting within 30 min, with at least 30 minutes of shift left.');
+    expect(box).toHaveTextContent('If nobody is, it stays with its owner and Susan Xu is told.');
+    expect(box).toHaveTextContent('If an Urgent ticket sits untouched 15 business minutes, the people at work are told; after 30 business minutes it moves.');
+    fireEvent.change(num(TELL), { target: { value: '10' } });
+    fireEvent.click(screen.getByRole('radio', { name: /Give it to the on-call person/ }));
+    expect(box).toHaveTextContent('If an Urgent ticket sits untouched 10 business minutes');
+    expect(box).toHaveTextContent('If nobody is, the on-call person gets it and is texted. If they are on leave with no cover, Susan Xu is told.');
+    // Each question repeats its own sentence under its controls.
+    expect(screen.getByRole('region', { name: 'What if nobody touches it?' })).toHaveTextContent('after 30 business minutes it moves.');
+  });
+
+  test('QA 12-18: a step switched off folds to one line saying what is skipped', () => {
+    setup();
+    const clock = () => screen.getByRole('region', { name: 'What if nobody touches it?' });
+    fireEvent.click(within(clock()).getByRole('switch', { name: 'If nobody touches it: on or off' }));
+    expect(within(clock()).getByText('Off')).toBeInTheDocument();
+    expect(within(clock()).queryByRole('spinbutton')).not.toBeInTheDocument();
+    expect(screen.getByTestId('urgent-q-clock-off')).toHaveTextContent('Off: nobody is chased about an untouched urgent ticket');
+    expect(screen.getByTestId('urgent-plain-words')).toHaveTextContent('Nobody is chased about an untouched urgent ticket.');
+    // The minutes are kept, not lost: switching back shows them again.
+    fireEvent.click(within(clock()).getByRole('switch', { name: 'If nobody touches it: on or off' }));
+    expect(num(TELL)).toHaveValue(15);
+  });
+
+  test('review 1: with assigning off and raising on, "who counts as at work" stays editable and is described', async () => {
+    setup();
+    const assign = screen.getByRole('region', { name: 'Who can be given an urgent ticket?' });
+    fireEvent.click(within(assign).getByRole('switch', { name: 'When assigning: on or off' }));
+    const atWork = screen.getByRole('region', { name: 'Who counts as at work?' });
+    fireEvent.change(within(atWork).getByRole('spinbutton', { name: GRACE }), { target: { value: '20' } });
+    fireEvent.change(within(atWork).getByRole('spinbutton', { name: LEFT }), { target: { value: '45' } });
+    expect(atWork).toHaveTextContent('Someone counts as at work when they are at work now or starting within 20 min. A new owner also needs at least 45 minutes of their shift left.');
+    // The raise sentence quotes both numbers.
+    expect(screen.getByTestId('urgent-plain-words')).toHaveTextContent('its owner is not at work now or starting within 20 min, it moves at once to someone who is, with at least 45 minutes of shift left');
+    // The unit is read with the field.
+    expect(within(atWork).getByRole('spinbutton', { name: GRACE })).toHaveAccessibleDescription(/0 means at work right now\. min/);
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ assignEnabled: false, assignGraceMinutes: 20, assignMinShiftLeftMinutes: 45 }));
+  });
+
+  test('review 1: with every step off, "who counts as at work" and "nobody at work" say they are not used', () => {
+    setup();
+    ['When assigning', 'When it becomes urgent', 'If nobody touches it'].forEach((label) => {
+      fireEvent.click(screen.getByRole('switch', { name: `${label}: on or off` }));
+    });
+    expect(screen.getByTestId('urgent-q-at-work-off')).toHaveTextContent('Not used: every step is off.');
+    expect(screen.queryByRole('spinbutton', { name: GRACE })).toBeNull();
+    const box = screen.getByTestId('urgent-plain-words');
+    expect(box).toHaveTextContent('No step is on, so nobody is told or moved.');
+    expect(box).not.toHaveTextContent('Notices go by');
+  });
+
+  test('review 2: a step switched off while its number is wrong stays open, and "Show what to fix" focuses that number', () => {
+    setup();
+    fireEvent.change(num(MOVE), { target: { value: '5' } });
+    const clock = () => screen.getByRole('region', { name: 'What if nobody touches it?' });
+    fireEvent.click(within(clock()).getByRole('switch', { name: 'If nobody touches it: on or off' }));
+    // Off, but held open with the field to fix, marked invalid.
+    expect(within(clock()).getByText('Off')).toBeInTheDocument();
+    expect(screen.getByTestId('urgent-q-clock-held-open')).toHaveTextContent('A number here still needs fixing before you can save.');
+    expect(num(MOVE)).toHaveAttribute('aria-invalid', 'true');
+    expect(saveButton()).toBeDisabled();
+    expect(screen.getByTestId('urgent-save-blocked')).toHaveTextContent('Can’t save yet: one thing to fix.');
+    fireEvent.click(screen.getByRole('button', { name: 'Show what to fix' }));
+    expect(num(MOVE)).toHaveFocus();
+    // Fixed: the step folds again and Save is back.
+    fireEvent.change(num(MOVE), { target: { value: '30' } });
+    expect(within(clock()).queryByRole('spinbutton')).toBeNull();
+    expect(screen.getByTestId('urgent-q-clock-off')).toBeInTheDocument();
+    expect(saveButton()).toBeEnabled();
+  });
+
+  test('QA 12-18: the default priorities set every step at once', async () => {
+    setup();
+    fireEvent.click(screen.getByRole('checkbox', { name: /^High/ }));
+    expect(screen.getByRole('checkbox', { name: /^High/ })).toBeChecked();
+    expect(screen.getByRole('region', { name: 'Which tickets count as urgent?' })).toHaveTextContent('Every step acts on Urgent and High tickets.');
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ raisePriorities: [4, 3], clockPriorities: [4, 3] }));
+  });
+
+  test('QA 12-18: the − and + keep to the limits', () => {
+    setup();
+    const left = num(LEFT);
+    fireEvent.click(screen.getByRole('button', { name: `${LEFT}: more` }));
+    expect(left).toHaveValue(35);
+    fireEvent.change(left, { target: { value: '238' } });
+    fireEvent.click(screen.getByRole('button', { name: `${LEFT}: more` }));
+    expect(left).toHaveValue(240);
+    expect(screen.getByRole('button', { name: `${LEFT}: more` })).toBeDisabled();
+    fireEvent.change(num(GRACE), { target: { value: '0' } });
+    expect(screen.getByRole('button', { name: `${GRACE}: less` })).toBeDisabled();
+  });
+
   test('the estimate is worked out from the draft and marked as an estimate', async () => {
     setup();
     const box = screen.getByTestId('urgent-preview');
@@ -76,13 +193,13 @@ describe('Urgent response: Rules', () => {
     expect(within(box).getByText('Estimate')).toBeInTheDocument();
     expect(api.preview).toHaveBeenLastCalledWith(expect.objectContaining({ clockNotifyMinutes: 15, clockMoveMinutes: 30 }));
 
-    fireEvent.change(num('Minutes before the people at work are told'), { target: { value: '10' } });
+    fireEvent.change(num(TELL), { target: { value: '10' } });
     await waitFor(() => expect(api.preview).toHaveBeenLastCalledWith(expect.objectContaining({ clockNotifyMinutes: 10 })));
   });
 
   test('Save sends only what changed', async () => {
     const { onSaved } = setup();
-    fireEvent.change(num('Minutes before the people at work are told'), { target: { value: '10' } });
+    fireEvent.change(num(TELL), { target: { value: '10' } });
     fireEvent.click(screen.getByRole('checkbox', { name: 'If nobody touches it: applies to High' }));
     expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
     fireEvent.click(saveButton());
@@ -94,11 +211,11 @@ describe('Urgent response: Rules', () => {
 
   test('problems are said in plain words and block Save', async () => {
     setup();
-    fireEvent.change(num('Minutes before the ticket moves'), { target: { value: '5' } });
+    fireEvent.change(num(MOVE), { target: { value: '5' } });
     const problems = () => screen.getByTestId('urgent-rule-problems');
     expect(problems()).toHaveTextContent('The ticket cannot move before people are told');
     expect(saveButton()).toBeDisabled();
-    fireEvent.change(num('Minutes before the ticket moves'), { target: { value: '30' } });
+    fireEvent.change(num(MOVE), { target: { value: '30' } });
     expect(screen.queryByTestId('urgent-rule-problems')).not.toBeInTheDocument();
 
     // A step that is on needs at least one priority.
@@ -121,7 +238,7 @@ describe('Urgent response: Rules', () => {
 
   test('the grace minutes go from 0 (strictly at work) to 480', async () => {
     setup();
-    const grace = num('Minutes before a shift starts that still count as at work');
+    const grace = num(GRACE);
     fireEvent.change(grace, { target: { value: '481' } });
     expect(screen.getByTestId('urgent-rule-problems')).toHaveTextContent('from 0 to 480');
     fireEvent.change(grace, { target: { value: '0' } });
@@ -130,11 +247,11 @@ describe('Urgent response: Rules', () => {
     await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ assignGraceMinutes: 0 }));
   });
 
-  test('QA 12-17: "minutes of their shift left" is edited in the When assigning step, 0 to 240', async () => {
+  test('QA 12-17: "minutes of their shift left" is edited under "Who counts as at work?", 0 to 240', async () => {
     setup();
-    const left = num('Minutes of their shift that must be left');
+    const left = num(LEFT);
     expect(left).toHaveValue(30);
-    expect(screen.getByTestId('urgent-min-shift-left')).toHaveTextContent(/Only pick someone with at least\s*minutes of their shift left\./);
+    expect(screen.getByRole('region', { name: 'Who counts as at work?' })).toContainElement(left);
     fireEvent.change(left, { target: { value: '241' } });
     expect(screen.getByTestId('urgent-rule-problems')).toHaveTextContent('“Minutes of their shift left” needs a whole number from 0 to 240.');
     expect(saveButton()).toBeDisabled();
@@ -147,8 +264,8 @@ describe('Urgent response: Rules', () => {
   test('the estimate waits while there is a problem', async () => {
     setup();
     await waitFor(() => expect(api.preview).toHaveBeenCalledTimes(1));
-    fireEvent.change(num('Minutes before the ticket moves'), { target: { value: '' } });
-    expect(screen.getByTestId('urgent-preview')).toHaveTextContent('Fix the points below');
+    fireEvent.change(num(MOVE), { target: { value: '' } });
+    expect(screen.getByTestId('urgent-preview')).toHaveTextContent(/Fix the points? below/);
     await new Promise((r) => setTimeout(r, 20));
     expect(api.preview).toHaveBeenCalledTimes(1);
   });
@@ -190,7 +307,7 @@ describe('Urgent response: Rules', () => {
         { groupId: 4, groupName: 'Network', groupActive: true, coordinator: { id: 9, name: 'Gone Person', isActive: false }, backup: null },
       ],
     });
-    const box = screen.getByRole('region', { name: 'If it keeps moving' });
+    const box = screen.getByRole('region', { name: 'What if it keeps moving?' });
     expect(within(box).getByText('Coordinators')).toBeInTheDocument();
     expect(within(box).getByText('Used when the ticket’s group has no coordinator of its own. Most workspaces only need this.')).toBeInTheDocument();
     expect(within(box).queryByRole('combobox', { name: 'Workspace coordinator' })).not.toBeInTheDocument();
@@ -267,13 +384,13 @@ describe('Urgent response: workspace coordinators', () => {
 
   test('a rule change and a coordinator change go out with one Save; Discard puts the list back', async () => {
     crew({ workspaceCoordinators: { technicianIds: [11], mode: 'first_available' } });
-    fireEvent.change(num('Minutes before the people at work are told'), { target: { value: '10' } });
+    fireEvent.change(num(TELL), { target: { value: '10' } });
     add('Lena Brooks');
     fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
     expect(listed()).toEqual(['Priya Nair']);
     expect(saveButton()).toBeDisabled();
 
-    fireEvent.change(num('Minutes before the people at work are told'), { target: { value: '10' } });
+    fireEvent.change(num(TELL), { target: { value: '10' } });
     add('Lena Brooks');
     fireEvent.click(saveButton());
     await waitFor(() => expect(api.updateCoordinators).toHaveBeenCalledWith({ technicianIds: [11, 14], mode: 'first_available' }));
@@ -310,7 +427,7 @@ describe('Urgent response: workspace coordinators', () => {
   test('a refused rules change never keeps the coordinators from being stored', async () => {
     api.updateSettings = vi.fn(async () => { throw new Error('Who is told: pick active technicians of this workspace'); });
     crew({ workspaceCoordinators: { technicianIds: [11], mode: 'first_available' } });
-    fireEvent.change(num('Minutes before the people at work are told'), { target: { value: '10' } });
+    fireEvent.change(num(TELL), { target: { value: '10' } });
     add('Lena Brooks');
     fireEvent.click(saveButton());
     await waitFor(() => expect(api.updateCoordinators).toHaveBeenCalledWith({ technicianIds: [11, 14], mode: 'first_available' }));

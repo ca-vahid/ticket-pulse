@@ -2,6 +2,7 @@ import express from 'express';
 import { asyncHandler } from '../middleware/errorHandler.js';
 import { ValidationError } from '../utils/errors.js';
 import knowledgeGapService from '../services/knowledgeGapService.js';
+import knowledgeCategoryCoverageService from '../services/knowledgeCategoryCoverageService.js';
 import articleDraftService, { DRAFT_MAX_TICKETS } from '../services/articleDraftService.js';
 import knowledgeSettingsService from '../services/knowledgeSettingsService.js';
 import knowledgeReviewDigestService from '../services/knowledgeReviewDigestService.js';
@@ -63,6 +64,16 @@ export default function knowledgeGrowthRoutes({
       days: req.query.days,
       refresh: wantsRefresh(req),
     });
+    res.json({ success: true, data });
+  }));
+
+  /**
+   * QA 12-18 #1: coverage of the workspace's own categories/subcategories
+   * (tickets in 90 days vs published articles). Same gate as /gaps: members
+   * read the cached list, ?refresh=1 needs the review capability.
+   */
+  router.get('/gaps/categories', refreshNeedsReviewer, asyncHandler(async (req, res) => {
+    const data = await knowledgeCategoryCoverageService.coverage(req.workspaceId, { refresh: wantsRefresh(req) });
     res.json({ success: true, data });
   }));
 

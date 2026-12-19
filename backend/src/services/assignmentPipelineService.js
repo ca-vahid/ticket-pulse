@@ -200,6 +200,25 @@ class AssignmentPipelineService {
       return { skipped: true, reason: 'asleep_until_needed' };
     }
 
+    // ── A family parent stays with the Comings & Goings owner (QA 12-18 #4) ─
+    // An onboarding / offboarding family's parent ticket belongs to the owner
+    // set in Settings → Comings & Goings. No automatic run (new ticket,
+    // rebound, safety net, urgent, level match, spread, shares …) may hand it
+    // to someone else; a person can still run it by hand. Assessment-only
+    // runs never assign, so they still run.
+    // A 'manual' run started by Ticket Pulse itself (options.automated: the
+    // noise-close digest's reopen) counts as automatic.
+    const automatedRun = !isManual || options.automated === true;
+    if (automatedRun && !isClassificationOnly && !isPriorityAssessmentOnly) {
+      const { familyParentInfo } = await import('./familyParentGuard.js');
+      const family = await familyParentInfo(ticketId, workspaceId, { withName: false });
+      if (family) {
+        logger.info('Pipeline skipped: family parent stays with the Comings & Goings owner', { ticketId, triggerSource, familyId: family.familyId });
+        emit({ type: 'complete' });
+        return { skipped: true, reason: 'family_parent' };
+      }
+    }
+
     // ── priority_changed eligibility: never reassess a dead ticket ───────
     // The noise auto-close's own FS write can shift priority; the next sync
     // then records a priority event that would re-run the pipeline on the
@@ -249,7 +268,7 @@ class AssignmentPipelineService {
         const claimed = await assignmentRepository.claimQueuedRun(openRun.id);
         if (claimed) {
           this._broadcastRunUpdate(workspaceId, ticketId, openRun.id, 'running');
-          return this._executeRun(openRun.id, ticketId, workspaceId, triggerSource, pipelineStart, emit, signal);
+          return this._executeRun(openRun.id, ticketId, workspaceId, triggerSource, pipelineStart, emit, signal, { automated: options.automated === true });
         }
       }
       logger.info('Pipeline skipped: open run exists', { ticketId, existingRunId: openRun.id, existingStatus: openRun.status, triggerSource });
@@ -460,7 +479,7 @@ class AssignmentPipelineService {
     }
 
     this._broadcastRunUpdate(workspaceId, ticketId, run.id, 'running');
-    return this._executeRun(run.id, ticketId, workspaceId, triggerSource, pipelineStart, emit, signal);
+    return this._executeRun(run.id, ticketId, workspaceId, triggerSource, pipelineStart, emit, signal, { automated: options.automated === true });
   }
 
   /**
@@ -756,6 +775,14 @@ class AssignmentPipelineService {
 
     if (await this._asleepForOnboarding(run.ticketId)) {
       return { valid: false, reason: 'Asleep until its onboarding / offboarding date: the owner is chosen when it wakes' };
+    }
+
+    // QA 12-18 #4: a family parent stays with the Comings & Goings owner.
+    if (!['manual', 'classification_only', 'priority_assessment_only', 'priority_assessment_after_hours', 'priority_changed'].includes(run.triggerSource)) {
+      const { familyParentInfo } = await import('./familyParentGuard.js');
+      if (await familyParentInfo(run.ticketId, ticket?.workspaceId ?? run.workspaceId ?? null, { withName: false })) {
+        return { valid: false, reason: 'Family parent ticket: it stays with the Comings & Goings owner' };
+      }
     }
 
     const newerRun = await prisma.assignmentPipelineRun.findFirst({
@@ -1073,7 +1100,9 @@ class AssignmentPipelineService {
     return this._executeRun(liveRunId, ticketId, workspaceId, triggerSource, Date.now(), () => {}, signal, { shadow: { model, provider } });
   }
 
-  async _executeRun(runId, ticketId, workspaceId, triggerSource, pipelineStart, emit, signal, { shadow = null, originalTriggerSource = null } = {}) {
+  async _executeRun(runId, ticketId, workspaceId, triggerSource, pipelineStart, emit, signal, { shadow = null, originalTriggerSource = null, automated = false } = {}) {
+    // QA 12-18 #4: a run Ticket Pulse started (any trigger but a person's 'manual') — the family re-check applies.
+    const automatedRun = triggerSource !== 'manual' || automated === true;
     // Keyed on the trigger the run was QUEUED with too, so nothing that
     // rewrites triggerSource on the way can lift the assignment-only rules.
     const isRequesterReopen = triggerSource === REQUESTER_REOPEN_TRIGGER || originalTriggerSource === REQUESTER_REOPEN_TRIGGER;
@@ -2260,9 +2289,25 @@ class AssignmentPipelineService {
         recheckReverted ? urgentRecheck.sentence : null,
       ].filter(Boolean).join(' ');
 
+      // QA 12-18 #4 (review round 1): the write-time re-check. The ticket may
+      // have become a family parent while the AI was thinking (organised in
+      // the meantime): an automatic pick never moves it away from the
+      // Comings & Goings owner — it stays a suggestion for a person.
+      let familyHeld = false;
+      if (decision === 'auto_assigned' && assignTechId && automatedRun) {
+        const { blocksAutomaticMove } = await import('./familyParentGuard.js');
+        if (await blocksAutomaticMove(ticketId, workspaceId, assignTechId).catch(() => null)) {
+          decision = 'pending_review';
+          familyHeld = true;
+          logger.info('Pipeline: family parent - the pick stays a suggestion (Comings & Goings owner keeps it)', { runId, ticketId, workspaceId });
+        }
+      }
+
       const finalStatus = recommendation ? 'completed' : 'failed_schema_validation';
       let errorMessage = recommendation ? null : 'Could not extract structured recommendation from LLM output';
-      if (closeGuard?.hold) {
+      if (familyHeld) {
+        errorMessage = 'Family parent ticket: it stays with the Comings & Goings owner, so the pick was left for a person.';
+      } else if (closeGuard?.hold) {
         errorMessage = `Noise close held: ${closeGuard.message}`;
       } else if (autoHelpGuardApplied) {
         errorMessage = 'Auto-help guard: the requester got an Auto-help answer, so the AI noise verdict was held for a person.';

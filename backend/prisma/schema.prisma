@@ -4993,6 +4993,8 @@ model HrLifecycleFamily {
   @@index([workspaceId, status], map: "idx_hr_lifecycle_families_ws_status")
   @@index([workspaceId, employeeId], map: "idx_hr_lifecycle_families_ws_emp")
   @@index([workspaceId, personKey], map: "idx_hr_lifecycle_families_ws_person")
+  // QA 12-18 #4: "is this ticket a family parent" (familyParentGuard), on every assign.
+  @@index([parentTicketId], map: "idx_hr_lifecycle_families_parent")
   @@map("hr_lifecycle_families")
 }
 

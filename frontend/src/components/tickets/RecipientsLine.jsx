@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { Mail } from 'lucide-react';
+import { usePeopleResolve } from '../../hooks/usePeopleResolve';
+import PersonHoverName from './PersonHoverName';
 
 // Cc visibility (QA 08-05 #3). One quiet, reusable "To / Cc" line used in
 // three places: the ticket description card, per-message thread headers, and
@@ -54,24 +56,38 @@ export function ccSourceForReply(ticket) {
   return [...new Set(all)];
 }
 
-function RecipientGroup({ label, emails, expanded, visibleCount }) {
+/**
+ * QA 12-18 Q1: a known person reads as their name (address in the tooltip and
+ * in the card that opens on hover or focus); an unknown address stays as it is.
+ */
+function RecipientGroup({ label, emails, expanded, visibleCount, people }) {
   const shown = expanded ? emails : emails.slice(0, visibleCount);
+  // Plain addresses stay plain text in one run ("a@x.com, b@y.com"); a known person is a name with a card.
+  const parts = [];
+  shown.forEach((email, i) => {
+    if (i > 0) parts.push(', ');
+    const person = people[email.toLowerCase()];
+    parts.push(person?.name ? <PersonHoverName key={email} email={email} person={person} /> : email);
+  });
   return (
     <span className="min-w-0">
       <span className="font-semibold text-muted-foreground/75">{label}:</span>{' '}
-      <span className="break-all">{shown.join(', ')}</span>
+      <span className="[overflow-wrap:anywhere]">{parts}</span>
     </span>
   );
 }
 
 /**
- * Quiet recipients line: "To: it@… · Cc: a@…, b@… +2 more". Renders nothing
- * when both lists are empty. `compact` shrinks it for thread-entry headers.
+ * Quiet recipients line: "To: IT Helpdesk · Cc: Jean Example, b@… +2 more".
+ * Renders nothing when both lists are empty. `compact` shrinks it for
+ * thread-entry headers. `ticketId` lets the names fall back to the name a
+ * person sent mail under on this ticket.
  */
-export default function RecipientsLine({ to, cc, className = '', compact = false, visibleCount = 2 }) {
+export default function RecipientsLine({ to, cc, className = '', compact = false, visibleCount = 2, ticketId = null }) {
   const [expanded, setExpanded] = useState(false);
   const toList = normalizeRecipients(to);
   const ccList = normalizeRecipients(cc);
+  const people = usePeopleResolve([...toList, ...ccList], { ticketId });
   if (toList.length === 0 && ccList.length === 0) return null;
 
   const hiddenCount = Math.max(0, toList.length - visibleCount) + Math.max(0, ccList.length - visibleCount);
@@ -83,11 +99,11 @@ export default function RecipientsLine({ to, cc, className = '', compact = false
       <Mail className={`${iconSize} mt-0.5 flex-none text-muted-foreground/75`} aria-hidden="true" />
       <span className="min-w-0 leading-relaxed">
         {toList.length > 0 && (
-          <RecipientGroup label="To" emails={toList} expanded={expanded} visibleCount={visibleCount} />
+          <RecipientGroup label="To" emails={toList} expanded={expanded} visibleCount={visibleCount} people={people} />
         )}
         {toList.length > 0 && ccList.length > 0 && <span className="text-muted-foreground/50" aria-hidden="true">{' · '}</span>}
         {ccList.length > 0 && (
-          <RecipientGroup label="Cc" emails={ccList} expanded={expanded} visibleCount={visibleCount} />
+          <RecipientGroup label="Cc" emails={ccList} expanded={expanded} visibleCount={visibleCount} people={people} />
         )}
         {hiddenCount > 0 && (
           <>

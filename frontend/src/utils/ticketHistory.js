@@ -200,6 +200,8 @@ export function returnedFromTeamDetail(d = {}) {
   if (d.outcome === 'assigned_back') what = who ? `given back to ${who}` : 'given back to whoever handed it over';
   else if (d.outcome === 'sent_for_assignment') what = `sent for assignment${why && who ? ` (${who} ${why})` : ''}`;
   else if (d.outcome === 'already_assigned') what = 'already assigned';
+  // QA 12-18 #4: a family parent is not given back; it stays with the Comings & Goings owner.
+  else if (d.outcome === 'family_parent_kept') what = 'stayed with the family owner';
   // Nobody had it: the coordinators (or admins) were told.
   const told = Number(d.coordinatorsAlerted) > 0 ? 'coordinators told' : null;
   return [team ? `Back from ${team}` : null, what, told].filter(Boolean).join(' · ') || null;

@@ -1363,7 +1363,9 @@ export const ticketsAPI = {
   // Parked (plans/PARKED_BUILD_PLAN.md)
   getPark: async (id) => api.get(`/tickets/${id}/park`),
   park: async (id, data) => api.post(`/tickets/${id}/park`, data),
-  unpark: async (id) => api.delete(`/tickets/${id}/park`),
+  // keepStatus: end the park but leave the status as it is (the board's
+  // Parked → Pending drop, QA 12-18 #6). Default reopens, as the Unpark button.
+  unpark: async (id, { keepStatus = false } = {}) => api.delete(`/tickets/${id}/park`, keepStatus ? { params: { keepStatus: '1' } } : undefined),
   parkSuggestion: async (id) => api.get(`/tickets/${id}/park-suggestion`),
   bulkPark: async (ids, data) => api.post('/tickets/bulk-park', { ids, ...data }),
   bulkUnpark: async (ids) => api.post('/tickets/bulk-park', { ids, unpark: true }),
@@ -1878,6 +1880,8 @@ export const knowledgeAPI = {
  */
 export const knowledgeGrowthAPI = {
   gaps: (params = {}) => api.get('/knowledge/gaps', { params }),
+  // QA 12-18 #1: the workspace's own categories/subcategories, tickets vs published articles (90 days).
+  categoryCoverage: (params = {}) => api.get('/knowledge/gaps/categories', { params }),
   draftFromTickets: (data) => apiLongTimeout.post('/knowledge/drafts', data, { timeout: 120000 }),
   draftFromTicket: (ticketId) => apiLongTimeout.post(`/knowledge/drafts/from-ticket/${ticketId}`, {}, { timeout: 120000 }),
   getSettings: () => api.get('/knowledge/growth-settings'),
@@ -2256,6 +2260,11 @@ export const calendarLeaveAPI = {
 export const handBacksAPI = {
   list: async (params = {}) => await api.get('/hand-backs', { params }),
   forTicket: async (ticketId) => await api.get(`/hand-backs/ticket/${ticketId}`),
+  // QA 12-18 #5: how this workspace asks for a hand-back reason.
+  getSettings: async () => await api.get('/hand-backs/settings'),
+  saveSettings: async (body) => await api.put('/hand-backs/settings', body),
+  // The dialog's behaviour for the signed-in person (any member or agent).
+  policy: async () => await api.get('/tickets/hand-back-policy'),
 };
 
 export const assignmentAPI = {
@@ -2571,6 +2580,9 @@ export const summitAPI = {
 
 export const publicTicketStatusAPI = {
   get: (token) => api.get(`/ticket-status/public/${encodeURIComponent(token)}`),
+  // Q2 (18 Dec 2026): the ticket's page in Ticket Pulse for a signed-in person
+  // with access → { data: { path } }; anyone else gets a 404 (the page shows nothing).
+  staffLink: (token) => api.get(`/ticket-status/${encodeURIComponent(token)}/staff-link`),
 };
 
 export const publicTicketEscalationAPI = {
@@ -2723,6 +2735,11 @@ export const ticketGroupingAPI = {
   dismiss: (id) => api.post(`/ticket-grouping/events/${id}/dismiss`),
   saveSettings: (body) => api.put('/ticket-grouping/settings', body),
   updateSender: (id, body) => api.patch(`/ticket-grouping/senders/${id}`, body),
+};
+
+// QA 12-18 Q1: names for the To / Cc addresses on the ticket page (at most 50 per call).
+export const peopleAPI = {
+  resolve: (emails, ticketId = null) => api.post('/people/resolve', { emails, ...(ticketId ? { ticketId } : {}) }),
 };
 
 export const urgentResponseAPI = {

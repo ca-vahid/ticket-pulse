@@ -7,6 +7,7 @@ import { useWorkspace } from '../contexts/WorkspaceContext';
 import { useAuth } from '../contexts/AuthContext';
 import AppShell from '../components/AppShell';
 import PipelineRunDetail from '../components/assignment/PipelineRunDetail';
+import { familyErrorMessage, useFamilyParentConfirm } from '../components/tickets/FamilyParentConfirm';
 import AiVisibilitySetting from '../components/assignment/AiVisibilitySetting';
 import CompetencyManager from '../components/assignment/CompetencyManager';
 import CompetencyRequestsTab from '../components/assignment/CompetencyRequestsTab';
@@ -1346,6 +1347,7 @@ function QueueTab({ deepRunId, isAdmin = false, workspaceTimezone = 'America/Van
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [deciding, setDeciding] = useState(false);
+  const familyAsk = useFamilyParentConfirm();
   const [actionMsg, setActionMsg] = useState(null);
   // When the user clicks "Run Now" on a queued row we open a slide-over with
   // LivePipelineView wired to the run-now SSE endpoint, so the streaming LLM
@@ -1768,13 +1770,16 @@ function QueueTab({ deepRunId, isAdmin = false, workspaceTimezone = 'America/Van
     if (!selectedRun) return;
     try {
       setDeciding(true);
-      await assignmentAPI.decide(selectedRun.id, decisionData);
+      // QA 12-18 #4 (review round 2): approving a held pick on a family parent asks the family question first.
+      await familyAsk.guard((x) => assignmentAPI.decide(selectedRun.id, { ...decisionData, ...(x || {}) }));
       setSelectedRun(null);
       navigate('/assignments/queue');
       await fetchQueue();
     } catch (err) {
-      setActionMsg(`Failed: ${err.message}`);
-      setTimeout(() => setActionMsg(null), 3000);
+      if (err?.message !== 'cancelled') {
+        setActionMsg(`Failed: ${familyErrorMessage(err, err.message)}`);
+        setTimeout(() => setActionMsg(null), 3000);
+      }
     } finally {
       setDeciding(false);
     }
@@ -1882,7 +1887,8 @@ function QueueTab({ deepRunId, isAdmin = false, workspaceTimezone = 'America/Van
       fetchQueue({ silent: true });
       setTimeout(() => setActionMsg(null), 2000);
     } catch (err) {
-      setActionMsg(`Failed: ${err.message}`);
+      // A family parent: open the run to approve it (it asks the family question there).
+      setActionMsg(`Failed: ${familyErrorMessage(err, err.message)}`);
       fetchQueue();
       setTimeout(() => setActionMsg(null), 3000);
     } finally {
@@ -1904,6 +1910,7 @@ function QueueTab({ deepRunId, isAdmin = false, workspaceTimezone = 'America/Van
   if (selectedRun) {
     return (
       <div>
+        {familyAsk.dialog}
         <PipelineRunDetail run={selectedRun} workspaceTimezone={workspaceTimezone} onDecide={handleDecide} deciding={deciding} isAdmin={isAdmin} onSyncComplete={async () => {
           try { const res = await assignmentAPI.getRun(selectedRun.id); setSelectedRun(res?.data || null); } catch { /* ignore */ }
         }} />

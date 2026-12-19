@@ -4,9 +4,9 @@ import {
   DndContext, DragOverlay, KeyboardSensor, PointerSensor,
   useDraggable, useDroppable, useSensor, useSensors,
 } from '@dnd-kit/core';
-import { Activity, Circle, Clock3, CheckCircle2, Lock } from 'lucide-react';
+import { Activity, Circle, Clock3, CheckCircle2, Lock, PauseCircle } from 'lucide-react';
 import { PersonAvatar, SlaChip, StatusPill, TypePill, PRIORITY_STRIP_COLORS, PRIORITY_LABELS } from './ticketUi';
-import { baseStatusOf, statusToneFromDefs } from './statusDefs';
+import { baseStatusOf, isTerminalStatus, statusToneFromDefs } from './statusDefs';
 import ErrorBoundary from '../ErrorBoundary';
 import { useDelayedFlag } from '../../hooks/useDelayedFlag';
 import { dayOrAgo, formatPacificFull } from '../../utils/ticketDates';
@@ -59,6 +59,17 @@ const BOARD_COLUMNS = [
     ring: 'ring-amber-300 dark:ring-amber-500/60',
   },
   {
+    // QA 12-18 #6: parked tickets get their own column. A drop here parks the
+    // ticket (the park dialog asks for the date); it has no status of its own.
+    key: 'parked',
+    label: 'Parked',
+    status: null,
+    Icon: PauseCircle,
+    accent: 'text-violet-600 dark:text-violet-300',
+    headerBg: 'bg-violet-50/80 dark:bg-violet-500/10 border-violet-200 dark:border-violet-500/30',
+    ring: 'ring-violet-300 dark:ring-violet-500/60',
+  },
+  {
     key: 'closed',
     label: 'Closed',
     status: 'Closed',
@@ -94,13 +105,50 @@ export const canDragTicket = (ticket, ticketingOn, fsEnabled = true) => {
   // FS-born → confirmed write-back; never while the workspace's FreshService is off.
   return Boolean(ticket.freshserviceTicketId) && fsEnabled !== false;
 };
-export const planStatusDrop = (ticket, overId, statusDefs = null) => {
+/**
+ * The column a card sits in. A parked ticket (still Pending underneath) sits
+ * in Parked when that column is on the board, otherwise in its status column.
+ */
+export const boardBucketOf = (ticket, statusDefs = null, { parkedColumn = true } = {}) => {
+  if (!ticket) return null;
+  if (parkedColumn && ticket.parkedUntil) return 'parked';
+  return makeBucketFor(statusDefs)(ticket.status);
+};
+
+/**
+ * What a drop does (QA 12-18 #6):
+ *  - onto Parked → `{ kind: 'park' }` (the park dialog asks for the date);
+ *    a resolved/closed ticket cannot be parked → `{ kind: 'park_refused' }`
+ *    (the page says why);
+ *  - a parked card onto Pending → `{ kind: 'unpark' }` (ends the park, keeps
+ *    it Pending); onto Open → `{ kind: 'unpark', reopen: true }` (the ticket
+ *    page's Unpark: back to where it was);
+ *  - anything else → `{ kind: 'status', status }`, the column's base status
+ *    (a status change ends a park on its own);
+ *  - same column → null.
+ */
+export const planBoardDrop = (ticket, overId, statusDefs = null, { parkedColumn = true } = {}) => {
   const column = BOARD_COLUMNS.find((c) => c.key === overId);
   if (!ticket || !column) return null;
-  if (makeBucketFor(statusDefs)(ticket.status) === column.key) return null; // same column (any member status) — no-op
+  const from = boardBucketOf(ticket, statusDefs, { parkedColumn });
+  if (from === column.key) return null; // same column (any member status) — no-op
+  if (column.key === 'parked') {
+    // A resolved / closed ticket cannot be parked: the page says why.
+    return isTerminalStatus(statusDefs, ticket.status) ? { kind: 'park_refused' } : { kind: 'park' };
+  }
+  // Review round 1: out of Parked is an unpark, as the ticket page's button
+  // (the family wakes too). Onto Pending it keeps its status; onto Open it
+  // goes back to where it was before parking.
+  if (from === 'parked' && column.key === makeBucketFor(statusDefs)(ticket.status)) return { kind: 'unpark' };
+  if (from === 'parked' && column.key === 'open') return { kind: 'unpark', reopen: true };
   // Dropping into a column always sets that column's BASE canonical status
   // (column.status) — see the drag-out rule in the header comment.
-  return column.status;
+  return { kind: 'status', status: column.status };
+};
+/** The status a drop sets, or null (park/unpark drops set none). */
+export const planStatusDrop = (ticket, overId, statusDefs = null) => {
+  const plan = planBoardDrop(ticket, overId, statusDefs);
+  return plan?.kind === 'status' ? plan.status : null;
 };
 
 // Anchor clicks on a card (QA 08-07 #7): plain left-click preventDefaults into
@@ -360,9 +408,12 @@ function BoardColumn({ column, tickets, activeBucket, paginated, emptyState, tot
 
 function TicketBoardInner({
   tickets, ticketingOn, onCardClick, onCardDoubleClick, onStatusDrop,
+  // QA 12-18 #6: a drop onto Parked parks (the page opens the park dialog);
+  // a parked card dropped onto Pending is unparked and stays Pending.
+  onParkDrop = null, onUnparkDrop = null, onParkRefused = null,
   // FreshService switch: false when the workspace's FreshService is off.
   fsEnabled = true,
-  closedExcluded = false, onShowClosed = null, paginated = false,
+  paginated = false,
   statusDefs = null, // workspace status registry (queue meta) — base-aware buckets
   slaCalendarAware = false, // Phase SLA: business-hours tooltip on due chips
   // QA 10-27 #4: per-column data from useBoardColumns — { scopes, columns,
@@ -385,7 +436,7 @@ function TicketBoardInner({
   const bucketFor = useMemo(() => makeBucketFor(statusDefs), [statusDefs]);
 
   const buckets = useMemo(() => {
-    const map = { open: [], pending: [], closed: [] };
+    const map = { open: [], pending: [], parked: [], closed: [] };
     if (columnData) {
       // Each column's own fetch; a card is shown once, in the column of its status.
       const seen = new Set();
@@ -406,16 +457,19 @@ function TicketBoardInner({
   }, [tickets, bucketFor, columnData]);
 
   const scopeByKey = useMemo(() => new Map((columnData?.scopes || []).map((s) => [s.key, s])), [columnData]);
-  // Columns follow the status filter (QA 10-27 #4): one whose statuses are all
-  // out of scope is not shown — except Closed, which explains itself.
+  // Columns follow the status filter (QA 10-27 #4, QA 12-18 #6): only the
+  // columns whose statuses are in the filter, in registry order, empty ones
+  // included. Nothing stands in for a status the filter leaves out. The
+  // legacy one-page mode keeps its three status columns.
   const shownColumns = useMemo(() => (columnData
     ? BOARD_COLUMNS
-      .filter((c) => scopeByKey.get(c.key)?.inScope || (c.key === 'closed' && closedExcluded))
+      .filter((c) => scopeByKey.get(c.key)?.inScope)
       .map((c) => ({ ...c, label: scopeByKey.get(c.key)?.label || c.label }))
-    : BOARD_COLUMNS), [columnData, scopeByKey, closedExcluded]);
+    : BOARD_COLUMNS.filter((c) => c.key !== 'parked')), [columnData, scopeByKey]);
+  const parkedShown = shownColumns.some((c) => c.key === 'parked');
 
   const byId = useMemo(
-    () => new Map([...buckets.open, ...buckets.pending, ...buckets.closed, ...(columnData ? [] : tickets)].map((t) => [String(t.id), t])),
+    () => new Map([...buckets.open, ...buckets.pending, ...buckets.parked, ...buckets.closed, ...(columnData ? [] : tickets)].map((t) => [String(t.id), t])),
     [buckets, tickets, columnData],
   );
   // Crash guard (QA 08-07 #10): a live-refetch can remove the dragged ticket
@@ -423,7 +477,7 @@ function TicketBoardInner({
   // overlay's ternary safe, and the effect below cancels the phantom drag so
   // dnd-kit isn't left mid-gesture on an unmounted draggable.
   const activeTicket = activeId ? (byId.get(activeId) ?? null) : null;
-  const activeBucket = activeTicket ? bucketFor(activeTicket.status) : null;
+  const activeBucket = activeTicket ? boardBucketOf(activeTicket, statusDefs, { parkedColumn: parkedShown }) : null;
 
   useEffect(() => {
     if (activeId && !byId.has(activeId)) setActiveId(null);
@@ -433,10 +487,13 @@ function TicketBoardInner({
     setActiveId(null);
     if (!over) return;
     const ticket = byId.get(String(active.id));
-    const planned = planStatusDrop(ticket, over.id, statusDefs);
-    if (!planned) return;
+    const plan = planBoardDrop(ticket, over.id, statusDefs, { parkedColumn: parkedShown });
+    if (!plan) return;
+    if (plan.kind === 'park') { onParkDrop?.(ticket); return; }
+    if (plan.kind === 'park_refused') { onParkRefused?.(ticket); return; }
+    if (plan.kind === 'unpark') { onUnparkDrop?.(ticket, { reopen: plan.reopen === true }); return; }
     // A Closed column scoped to Resolved only resolves instead (QA 10-27 #4).
-    const nextStatus = scopeByKey.get(String(over.id))?.dropStatus || planned;
+    const nextStatus = scopeByKey.get(String(over.id))?.dropStatus || plan.status;
     if (needsCloseConfirm(ticket, nextStatus)) { setPendingClose(ticket); return; }
     onStatusDrop?.(ticket, nextStatus);
   };
@@ -451,7 +508,7 @@ function TicketBoardInner({
       <div className="flex gap-3 overflow-x-auto pb-2" role="list" aria-label="Ticket board">
         {shownColumns.length === 0 && (
           <p className="w-full rounded-xl border border-border bg-card px-4 py-10 text-center text-sm text-muted-foreground">
-            The board shows Open, Pending and Closed work, and this view has none of those. Switch to the list to see it.
+            The board shows Open, Pending, Parked and Closed work, and this view has none of those. Switch to the list to see it.
           </p>
         )}
         {shownColumns.map((column) => {
@@ -471,21 +528,8 @@ function TicketBoardInner({
               hasMore={Boolean(data && !data.loading && data.items.length < data.total)}
               loadingMore={Boolean(data?.loadingMore)}
               onLoadMore={columnData ? () => columnData.loadMore(column.key) : null}
-              // The board honors the queue's status scope (QA 08-04 #15/#16) —
-              // when that scope excludes Resolved/Closed, say so instead of
-              // presenting an empty Closed column as "no closed tickets".
-              emptyState={column.key === 'closed' && closedExcluded ? (
-                <div className="py-6 text-center">
-                  <p className="text-xs text-muted-foreground/75">Closed hidden by current filters</p>
-                  {onShowClosed && (
-                    <button
-                      onClick={onShowClosed}
-                      className="tp-focus-ring mt-2 rounded-md border border-border bg-card px-2.5 py-1 text-xs font-semibold text-muted-foreground shadow-subtle transition-colors hover:border-emerald-300 dark:hover:border-emerald-500/40 hover:text-emerald-700 dark:hover:text-emerald-200"
-                    >
-                    Show closed
-                    </button>
-                  )}
-                </div>
+              emptyState={column.key === 'parked' ? (
+                <p className="py-6 text-center text-xs text-muted-foreground/75">Nothing parked. Drag a card here to park it.</p>
               ) : null}
             >
               {buckets[column.key].map((ticket) => (

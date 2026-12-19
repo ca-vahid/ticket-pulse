@@ -160,7 +160,7 @@ jest.unstable_mockModule('../src/services/twilioNotificationService.js', () => (
 jest.unstable_mockModule('../src/services/publicTicketStatusService.js', () => ({
   buildPublicTicketStatusUrl: jest.fn(), ensurePublicTicketStatusLink: jest.fn(), getPublicTicketStatusSettings: jest.fn(),
   previewPublicTicketStatus: jest.fn(), resetPublicTicketStatusLink: jest.fn(), revokePublicTicketStatusLink: jest.fn(),
-  updatePublicTicketStatusSettings: jest.fn(),
+  updatePublicTicketStatusSettings: jest.fn(), hashPublicStatusToken: jest.fn(),
 }));
 jest.unstable_mockModule('../src/services/publicFeedbackService.js', () => ({
   getFeedbackSettings: jest.fn(), updateFeedbackSettings: jest.fn(), listFeedbackSubmissions: jest.fn(), deleteFeedbackSubmission: jest.fn(),

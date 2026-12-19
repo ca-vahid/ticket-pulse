@@ -27,6 +27,7 @@ import aiProviderRoutes from './aiProvider.routes.js';
 import analyticsRoutes from './analytics.routes.js';
 import summitRoutes, { summitPublicRouter } from './summit.routes.js';
 import { publicTicketStatusPublicRouter } from './publicTicketStatus.routes.js';
+import { staffLinkRouter } from './publicTicketStatusStaffLink.routes.js';
 import agentRoutes from './agent.routes.js';
 import ticketsRoutes, { ticketApprovalPublicRouter, approvalReplyPublicRouter, approvalsRouter } from './tickets.routes.js';
 import statusesRoutes from './statuses.routes.js';
@@ -40,6 +41,7 @@ import teamRoutingSettingsRoutes from './teamRoutingSettings.routes.js';
 import workspaceContactsRoutes from './workspaceContacts.routes.js';
 import hrLifecycleRoutes from './hrLifecycle.routes.js';
 import urgentResponseRoutes from './urgentResponse.routes.js';
+import peopleRoutes from './people.routes.js';
 import ticketGroupingRoutes from './ticketGrouping.routes.js';
 import assignmentSpreadRoutes from './assignmentSpread.routes.js';
 import assignmentLevelMatchRoutes from './assignmentLevelMatch.routes.js';
@@ -85,6 +87,9 @@ router.use('/summit/public', summitPublicRouter);
 // Public requester-facing ticket status pages bypass app auth but require the
 // per-ticket bearer token in the URL.
 router.use('/ticket-status/public', publicTicketStatusPublicRouter);
+// Q2 (18 Dec 2026): "Open in Ticket Pulse" for a signed-in person with access.
+// Before requireAuth on purpose: no session is the same 404 as no access.
+router.use('/ticket-status', staffLinkRouter);
 
 // Approval magic links bypass app auth — the per-approval token is the credential.
 router.use('/ticket-approvals/public', ticketApprovalPublicRouter);
@@ -149,6 +154,9 @@ router.use('/sse', requireWorkspace, requireWorkspaceMemberOrAgent, sseRoutes);
 // as /sse — agents read the on-call schedule and answer the cover requests
 // sent to them. Rules, log, covers and settings are requireAdmin inside the router.
 router.use('/urgent-response', requireWorkspace, requireWorkspaceMemberOrAgent, urgentResponseRoutes);
+// QA 12-18 Q1: names for the To / Cc people on the ticket page — the same
+// agent-allowed tier (agents work tickets with no workspace_access row).
+router.use('/people', requireWorkspace, requireWorkspaceMemberOrAgent, peopleRoutes);
 router.use('/ticket-grouping', requireWorkspace, ticketGroupingRoutes);
 router.use('/assignment-spread', requireWorkspace, assignmentSpreadRoutes);
 router.use('/assignment-level-match', requireWorkspace, assignmentLevelMatchRoutes);

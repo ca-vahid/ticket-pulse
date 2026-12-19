@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { Activity, RefreshCw, RotateCcw } from 'lucide-react';
 import { assignmentAPI, handBacksAPI } from '../../services/api';
 import { formatDateTimeInTimezone } from '../../utils/dateHelpers';
-import { HAND_BACK_OPTIONS, handBackLabel } from '../../utils/handBack';
+import { HAND_BACK_OPTIONS, handBackLabel, isNoReasonCode } from '../../utils/handBack';
 import { PersonAvatar } from '../tickets/ticketUi';
 import FancySelect from '../common/FancySelect';
 
@@ -16,6 +16,7 @@ const REASON_FILTERS = [
   { value: '', label: 'All reasons' },
   ...HAND_BACK_OPTIONS.map((o) => ({ value: o.code, label: o.label })),
   { value: 'skipped', label: 'No reason given' },
+  { value: 'not_asked', label: 'Not asked' },
 ];
 
 function isoDay(offsetDays = 0) {
@@ -186,7 +187,7 @@ export default function HandBacksTab({ workspaceTimezone = 'America/Vancouver', 
                     )}
                   </td>
                   <td className="max-w-[20rem] px-2 py-2 text-xs">
-                    <span className={it.reasonCode === 'skipped' ? 'text-muted-foreground' : 'text-foreground'}>{it.reasonLabel || handBackLabel(it.reasonCode)}</span>
+                    <span className={isNoReasonCode(it.reasonCode) ? 'text-muted-foreground' : 'text-foreground'}>{it.reasonLabel || handBackLabel(it.reasonCode)}</span>
                     {it.reasonNote && <span className="block text-muted-foreground" title={it.reasonNote}>&ldquo;{it.reasonNote}&rdquo;</span>}
                     {it.reasonCode === 'escalate' && it.escalation?.scope && (
                       <span className="block text-[11px] text-muted-foreground">

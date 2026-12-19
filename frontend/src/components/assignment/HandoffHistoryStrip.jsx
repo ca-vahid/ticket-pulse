@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { User, RotateCcw, ArrowRight, Clock, Loader2 } from 'lucide-react';
 import { dashboardAPI, handBacksAPI } from '../../services/api';
 import { formatDateTimeInTimezone } from '../../utils/dateHelpers';
+import { isNoReasonCode } from '../../utils/handBack';
 
 /**
  * Compact horizontal ownership timeline for a ticket, showing every
@@ -19,7 +20,7 @@ export default function HandoffHistoryStrip({ ticketId, freshserviceTicketId, wo
   useEffect(() => {
     if (!ticketId) return;
     Promise.resolve().then(() => handBacksAPI.forTicket(ticketId))
-      .then((res) => setHandBacks(Array.isArray(res?.data) ? res.data.filter((h) => h.reasonCode && h.reasonCode !== 'skipped') : []))
+      .then((res) => setHandBacks(Array.isArray(res?.data) ? res.data.filter((h) => h.reasonCode && !isNoReasonCode(h.reasonCode)) : []))
       .catch(() => setHandBacks([]));
   }, [ticketId]);
 

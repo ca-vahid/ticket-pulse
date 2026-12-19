@@ -332,7 +332,7 @@ class TicketParkService {
    *  - automatic (requester replied, someone changed the status, closed): only
    *    the marker ends; whatever changed the ticket already set its status.
    */
-  async unpark(ticketId, workspaceId, { reason = 'unparked', reopen = true, note = null } = {}, actor = null) {
+  async unpark(ticketId, workspaceId, { reason = 'unparked', reopen = true, note = null, wake = false } = {}, actor = null) {
     const ticket = await this._loadTicket(ticketId, workspaceId);
     const park = await this.activePark(ticket.id);
     if (!park) {
@@ -367,7 +367,9 @@ class TicketParkService {
       details: { reason, kind: park.kind, until: park.until, ...(note ? { note } : {}) },
     }).catch(() => {});
     this._broadcast({ ...ticket, parkedUntil: null, parkKind: null }, 'unparked');
-    if (reopen) await this._familyAwake(ticket, reason);
+    // `wake`: a person's unpark that keeps the status (the board's Parked →
+    // Pending drop) still wakes the family, like the Unpark button.
+    if (reopen || wake) await this._familyAwake(ticket, reason);
     return { unparked: true, reason };
   }
 

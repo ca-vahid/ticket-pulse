@@ -62,6 +62,9 @@ describe('Activity tab: returned_from_team', () => {
       .toBe('Back from Example Solutions · sent for assignment');
     expect(returnedFromTeamDetail({ teamLabel: 'Example Solutions', outcome: 'sent_for_assignment', notGivenBack: 'hander_unknown', coordinatorsAlerted: 2 }))
       .toBe('Back from Example Solutions · sent for assignment · coordinators told');
+    // QA 12-18 #4: a family parent stays with the Comings & Goings owner.
+    expect(returnedFromTeamDetail({ teamLabel: 'Example Solutions', outcome: 'family_parent_kept' }))
+      .toBe('Back from Example Solutions · stayed with the family owner');
   });
 
   test('a reopen sent for assignment reads as its own row', () => {

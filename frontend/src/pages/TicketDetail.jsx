@@ -60,6 +60,7 @@ import AssigneePicker from '../components/tickets/AssigneePicker';
 import EscalationNote from '../components/tickets/EscalationNote';
 import DueDateEditor from '../components/tickets/DueDateEditor';
 import MobileAssignSheet from '../components/tickets/MobileAssignSheet';
+import { familyConfirmText, needsFamilyConfirm, useFamilyParentConfirm } from '../components/tickets/FamilyParentConfirm';
 import CcChips from '../components/tickets/CcChips';
 import RecipientsLine, { seedReplyCc, ccSourceForReply } from '../components/tickets/RecipientsLine';
 import FsSyncConfirm from '../components/tickets/FsSyncConfirm';
@@ -870,6 +871,7 @@ export function ThreadEntry({ entry, attachments = [], ticketId = null, onPrevie
           to={entry.eventType === 'forward' ? meta.to_emails : null}
           cc={meta.cc_emails}
           compact
+          ticketId={ticketId}
           className="-mt-1 mb-2.5"
         />
         {editing ? (
@@ -2193,7 +2195,7 @@ export default function TicketDetail() {
         ...(groupMove ? [groupMove] : []),
         { field: 'Assignee', from: ticket?.assignedTech?.name || 'Unassigned', to: tech?.name || 'Unassigned' },
       ],
-      { assignedTechId: techId, ...(extra?.handBack ? { handBack: extra.handBack } : {}) },
+      { assignedTechId: techId, ...(extra?.handBack ? { handBack: extra.handBack } : {}), ...(extra?.confirmFamilyParent ? { confirmFamilyParent: true } : {}) },
     );
   }, [requestFsSync, meta?.technicians, meta?.groups, ticket?.assignedTech?.name, ticket?.groupId]);
 
@@ -2830,10 +2832,19 @@ export default function TicketDetail() {
     goToTicket(res.data.id);
   });
 
-  const pickUp = () => {
+  // QA 12-18 #4 (review round 1): "Assign to me" on a family parent asks the
+  // family question first, like the assignee picker.
+  const familyAsk = useFamilyParentConfirm();
+  const pickUp = async () => {
     if (!confirmPickup) { setConfirmPickup(true); return; }
     setConfirmPickup(false);
-    applyChange('pickup', () => ticketsAPI.assign(ticketId, meta.actor.technicianId));
+    const me = meta.actor.technicianId;
+    let extra = null;
+    if (needsFamilyConfirm(ticket?.familyParent, ticket?.assignedTechId, me)) {
+      if (!(await familyAsk.confirm(familyConfirmText(ticket.familyParent)))) return;
+      extra = { confirmFamilyParent: true };
+    }
+    applyChange('pickup', () => (extra ? ticketsAPI.assign(ticketId, me, extra) : ticketsAPI.assign(ticketId, me)));
   };
 
   // After a delete, go back to the list the ticket was opened from — with its
@@ -4658,12 +4669,14 @@ export default function TicketDetail() {
                 <StatusPill status={ticket.status} tone={statusToneFromDefs(statusDefs, ticket.status)} />
               </button>
             </div>
+            {familyAsk.dialog}
             <MobileAssignSheet
               ticket={ticket}
               open={mobileAssignOpen}
               onClose={() => { setMobileAssignOpen(false); setConfirmPickup(false); }}
               technicians={meta?.technicians || []}
               assignFn={fsEditable ? fsAssign : undefined}
+              familyParent={ticket.familyParent || null}
               canReview={canReview}
               onAiAssign={canReview ? () => { setMobileAssignOpen(false); setAiModalOpen(true); } : null}
               handOverTeams={forwardAvailable ? pickerHandOverTeams : []}
@@ -4775,7 +4788,7 @@ export default function TicketDetail() {
                           )}
                         </div>
                         {/* Who else received the original email (QA 08-05 #3) */}
-                        <RecipientsLine to={ticket.toEmails} cc={ticket.ccEmails} className="-mt-0.5 mb-2" />
+                        <RecipientsLine to={ticket.toEmails} cc={ticket.ccEmails} ticketId={ticketId} className="-mt-0.5 mb-2" />
                         <CollapsibleBody html={ticket.description} text={ticket.descriptionText} ticketId={ticketId} inlineImages={descriptionImages} onImageRef={previewImageRef} />
                         <DescriptionImageStrip ticketId={ticketId} images={descriptionStripImages} onPreview={previewImage} />
                         {descriptionFiles.length > 0 && (
@@ -6127,6 +6140,7 @@ export default function TicketDetail() {
                         technicians={meta?.technicians || []}
                         ticketOrigin={ticket.origin}
                         assignFn={fsEditable ? fsAssign : undefined}
+                        familyParent={ticket.familyParent || null}
                         showAi={canReview}
                         aiSuggestion={canReview ? aiSuggestionForPicker : null}
                         onAiAssign={canReview ? () => setAiModalOpen(true) : null}

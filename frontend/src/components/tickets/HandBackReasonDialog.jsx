@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Activity, X } from 'lucide-react';
 import { reasonOptions } from '../../utils/handBack';
 import useDialogFocus from '../../hooks/useDialogFocus';
+import useHandBackPolicy from '../../hooks/useHandBackPolicy';
 
 /**
  * Assignee-change reason (QA 09-25 item 3; QA 10-16 item 1): THE one dialog
@@ -18,6 +19,11 @@ import useDialogFocus from '../../hooks/useDialogFocus';
  *
  * `requireReason` (the person is giving up their own ticket) hides Skip; a
  * coordinator changing someone else's may Skip (sent as code 'skipped').
+ *
+ * QA 12-18 #5: the workspace decides how firmly to ask (handback_reason_ws<N>,
+ * read through useHandBackPolicy): "Don't ask" shows no dialog and submits
+ * code 'not_asked' at once; "anyone can skip" / "these people can skip" offer
+ * Skip even on one's own ticket; Escalate shows only where it is offered.
  * Enter submits (Shift+Enter = new line in the note), Esc cancels (ignored
  * while saving). Focus stays inside the dialog and returns to the trigger
  * (`returnFocusRef` fallback) when it closes.
@@ -35,13 +41,24 @@ export default function HandBackReasonDialog({
   busy = false,
   error = null,
   returnFocusRef = null,
+  // QA 12-18 #5: the workspace's setting for this person ({ ask, canSkip,
+  // showAdvancedTeam }); read from the server when not given (tests pass it).
+  policy: policyProp = null,
 }) {
   const [code, setCode] = useState('');
   const [note, setNote] = useState('');
   const firstRef = useRef(null);
   const noteRef = useRef(null);
   const panelRef = useRef(null);
-  const trapTab = useDialogFocus(open, panelRef, returnFocusRef);
+  const askedOffRef = useRef(false);
+  const prevOpenRef = useRef(false);
+  const { policy: fetched, loaded } = useHandBackPolicy(!policyProp);
+  const policy = policyProp || fetched;
+  const policyReady = Boolean(policyProp) || loaded;
+  const notAsked = policyReady && policy.ask === false;
+  const trapTab = useDialogFocus(open && (!notAsked || Boolean(error)), panelRef, returnFocusRef);
+  // Cancelling ends this hand-back: the next one may be submitted again.
+  const cancel = useCallback(() => { askedOffRef.current = false; onCancel?.(); }, [onCancel]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -51,17 +68,64 @@ export default function HandBackReasonDialog({
     return () => clearTimeout(t);
   }, [open]);
 
+  // "Don't ask": no dialog; the change goes ahead, recorded as not asked.
+  // Review round 1: submitted ONCE per hand-back. A failed write comes back
+  // with `error` (the caller reopens the dialog with it): that is shown, never
+  // re-submitted — a 403/409 used to loop forever. The guard is let go only
+  // when the dialog is cancelled, or opens fresh (no error) for the next one.
+  useEffect(() => {
+    const opening = open && !prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (!open) return;
+    if (opening && !error) askedOffRef.current = false;
+    if (notAsked && !error && !askedOffRef.current) {
+      askedOffRef.current = true;
+      onSubmit?.({ code: 'not_asked', note: null });
+    }
+  }, [open, notAsked, error, onSubmit]);
+
   useEffect(() => {
     if (!open) return undefined;
     const onKey = (e) => {
-      if (e.key === 'Escape') { e.stopPropagation(); if (!busy) onCancel?.(); }
+      if (e.key === 'Escape') { e.stopPropagation(); if (!busy) cancel(); }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [open, onCancel, busy]);
+  }, [open, cancel, busy]);
 
   if (!open) return null;
+  if (notAsked) {
+    if (!error) return null;
+    // Not asked, but the change failed: say why (nothing is retried).
+    return createPortal(
+      <div
+        className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/40 p-4 animate-fadeIn"
+        onClick={(e) => { e.stopPropagation(); if (e.target === e.currentTarget && !busy) cancel(); }}
+        onMouseDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => { if (e.key === 'Tab') trapTab(e); }}
+      >
+        <div
+          ref={panelRef}
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="hand-back-failed-title"
+          className="tp-card w-full max-w-sm rounded-2xl p-5 shadow-soft animate-scaleIn"
+          data-testid="hand-back-failed"
+        >
+          <h2 id="hand-back-failed-title" className="text-sm font-semibold text-foreground">The change did not go through</h2>
+          <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>
+          <div className="mt-4 flex justify-end">
+            <button ref={firstRef} type="button" onClick={cancel} className="tp-focus-ring rounded-lg px-3 py-1.5 text-sm text-muted-foreground hover:bg-muted">
+              Close
+            </button>
+          </div>
+        </div>
+      </div>,
+      document.body,
+    );
+  }
 
+  const canSkip = !requireReason || policy.canSkip === true;
   const needsNote = code === 'other' && !note.trim();
   const canSubmit = Boolean(code) && !needsNote && !busy;
   const submit = () => { if (canSubmit) onSubmit?.({ code, note: note.trim() || null }); };
@@ -89,7 +153,8 @@ export default function HandBackReasonDialog({
   }
   const options = reasonOptions(mode);
   const reasons = options.filter((o) => !o.unassignOnly);
-  const escalate = options.find((o) => o.code === 'escalate') || null;
+  // Escalate only where the workspace offers it (QA 12-18 #5).
+  const escalate = policy.showAdvancedTeam === false ? null : (options.find((o) => o.code === 'escalate') || null);
   const submitLabel = code === 'escalate' ? 'Escalate' : (reassign ? 'Reassign' : (requireReason ? 'Hand back' : 'Release'));
 
   const renderOption = (o, i) => {
@@ -131,7 +196,7 @@ export default function HandBackReasonDialog({
       aria-labelledby="hand-back-title"
       data-testid="hand-back-dialog"
       data-mode={mode}
-      onClick={(e) => { e.stopPropagation(); if (e.target === e.currentTarget && !busy) onCancel?.(); }}
+      onClick={(e) => { e.stopPropagation(); if (e.target === e.currentTarget && !busy) cancel(); }}
       onMouseDown={(e) => e.stopPropagation()}
       onKeyDown={onKeyDown}
     >
@@ -145,7 +210,7 @@ export default function HandBackReasonDialog({
                 : 'The assignment AI reads this when it picks the next person, and the team reviews it to tune skills and routing.'}
             </p>
           </div>
-          <button type="button" onClick={onCancel} disabled={busy} aria-label="Close" className="tp-focus-ring rounded-md p-1 text-muted-foreground hover:bg-muted">
+          <button type="button" onClick={cancel} disabled={busy} aria-label="Close" className="tp-focus-ring rounded-md p-1 text-muted-foreground hover:bg-muted">
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
@@ -184,12 +249,13 @@ export default function HandBackReasonDialog({
         {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
 
         <div className="mt-4 flex items-center gap-2">
-          {!requireReason && (
+          {canSkip && (
             <button
               type="button"
               onClick={() => onSubmit?.({ code: 'skipped', note: null })}
               disabled={busy}
               className="tp-focus-ring rounded px-1 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline disabled:opacity-50"
+              data-testid="hand-back-skip"
             >
               Skip
             </button>
@@ -197,7 +263,7 @@ export default function HandBackReasonDialog({
           <div className="ml-auto flex items-center gap-2">
             <button
               type="button"
-              onClick={onCancel}
+              onClick={cancel}
               disabled={busy}
               className="tp-focus-ring rounded-lg px-3 py-1.5 text-sm text-muted-foreground hover:bg-muted disabled:opacity-50"
             >

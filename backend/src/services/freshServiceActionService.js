@@ -1213,6 +1213,24 @@ class FreshServiceActionService {
       return { success: true, preview, skipped: true };
     }
 
+    // QA 12-18 #4 (review round 3): the FreshService path writes the assignee
+    // straight to FreshService and mirrors it (not through assignTicket), so
+    // the family check sits here too, as in _executeLocalOnly: a family parent
+    // moves away from its owner only when the reviewer answered the family
+    // question (the decide route passes familyConfirmed).
+    if (!options.familyConfirmed && run.assignedTechId && actions.some((a) => a.type === 'assign')
+      && (run.ticket?.assignedTechId ?? null) !== run.assignedTechId) {
+      const { blocksAutomaticMove } = await import('./familyParentGuard.js');
+      if (await blocksAutomaticMove(run.ticketId, run.ticket?.workspaceId ?? workspaceId, run.assignedTechId).catch(() => null)) {
+        const reason = 'Family parent ticket: it stays with the Comings & Goings owner';
+        await prisma.assignmentPipelineRun.update({
+          where: { id: runId },
+          data: { syncStatus: 'skipped', syncError: reason, syncPayload: buildSyncPayload(actions, reason, dryRun) },
+        });
+        return { success: false, skipped: true, error: reason };
+      }
+    }
+
     // Store payload regardless of mode
     let payloadData = buildSyncPayload(actions, preview, dryRun);
 
@@ -1624,6 +1642,20 @@ class FreshServiceActionService {
           data: { syncStatus: 'failed', syncError: 'Assigned technician not found', syncPayload: buildSyncPayload(actions, 'Local assignment failed', dryRun, { localOnly: true }) },
         });
         return { success: false, error: 'Assigned technician not found' };
+      }
+      // QA 12-18 #4 (review round 2): a family parent stays with the Comings &
+      // Goings owner — a forced Approve included — unless the reviewer answered
+      // the family question (the decide route passes familyConfirmed).
+      if (!options.familyConfirmed && ticket.assignedTechId !== run.assignedTechId) {
+        const { blocksAutomaticMove } = await import('./familyParentGuard.js');
+        if (await blocksAutomaticMove(ticket.id, run.workspaceId ?? workspaceId, run.assignedTechId).catch(() => null)) {
+          const reason = 'Family parent ticket: it stays with the Comings & Goings owner';
+          await prisma.assignmentPipelineRun.update({
+            where: { id: run.id },
+            data: { syncStatus: 'skipped', syncError: reason, syncPayload: buildSyncPayload(actions, reason, dryRun, { localOnly: true }) },
+          });
+          return { success: false, skipped: true, error: reason };
+        }
       }
       if (ticket.assignedTechId && ticket.assignedTechId !== run.assignedTechId && !force) {
         const reason = 'Ticket already assigned locally to a different technician';

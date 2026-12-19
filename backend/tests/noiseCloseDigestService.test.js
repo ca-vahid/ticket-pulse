@@ -180,7 +180,7 @@ describe('reopenAndRoute', () => {
     expect(ticketServiceMock.updateFsTicket).toHaveBeenCalledWith(50, 1, { status: 'Open' }, actor);
     expect(ticketServiceMock.changeStatus).not.toHaveBeenCalled();
     expect(ticketServiceMock.setNoise).toHaveBeenCalledWith(50, 1, { noise: false }, actor);
-    expect(pipelineMock.runPipeline).toHaveBeenCalledWith(50, 1, 'manual');
+    expect(pipelineMock.runPipeline).toHaveBeenCalledWith(50, 1, 'manual', null, null, { automated: true });
   });
 
   test('TP-born: reopens locally', async () => {

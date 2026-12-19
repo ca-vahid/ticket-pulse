@@ -1779,7 +1779,8 @@ async function getAssignmentRiskSignals(workspaceId, input = {}) {
       const stored = storedHandBacks.get(`${episode.ticketId}:${episode.technicianId}`);
       const sameDay = !!(episode.endedAt && episode.endedAt >= todayStart && episode.endedAt <= todayEnd);
       const sameSubcategory = !!subcategoryByEpisode.get(episode);
-      const statedReason = !!(stored && stored.reasonCode && stored.reasonCode !== 'skipped');
+      // Skipped / not asked (QA 12-18 #5) are no reason given.
+      const statedReason = !!(stored && stored.reasonCode && !['skipped', 'not_asked'].includes(stored.reasonCode));
       let reason = null;
       let noteGuess = null;
       if (statedReason) {

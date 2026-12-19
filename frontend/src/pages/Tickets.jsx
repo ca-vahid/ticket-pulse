@@ -51,6 +51,7 @@ import {
   PRIORITY_LABELS, PRIORITY_STRIP_COLORS, ticketCategoryLabels, timeAgo,
 } from '../components/tickets/ticketUi';
 import ParkDialog, { ParkedMark } from '../components/tickets/ParkControls';
+import { familyErrorMessage } from '../components/tickets/FamilyParentConfirm';
 import { baseStatusOf, isTerminalStatus, statusDefsFromMeta, statusNamesForBase, statusToneFromDefs, PARKED_STATUS, withParkedDefault } from '../components/tickets/statusDefs';
 import {
   BypassBadge, CELL, ColumnResizeHandle, DEFAULT_COLUMN_KEYS, FOCUS_COLUMN_KEYS, FOCUS_TRACKS, InlinePriorityPicker, QUEUE_COLUMNS, QueueColumnsMenu,
@@ -67,6 +68,7 @@ import { useWorkspaceRole } from '../components/nav/navDestinations';
 import { useSSE } from '../hooks/useSSE';
 import useMediaQuery from '../hooks/useMediaQuery';
 import { useDelayedFlag } from '../hooks/useDelayedFlag';
+import { isNoReasonCode } from '../utils/handBack';
 
 // Status vocabulary comes from the workspace registry in the queue meta
 // (Phase 8b, statusDefs.js) — canonical 4 until meta loads.
@@ -1395,7 +1397,7 @@ export default function Tickets() {
           ...(groupMoveFor(tech, ticket.groupId, meta?.groups) ? [groupMoveFor(tech, ticket.groupId, meta?.groups)] : []),
           { field: 'Assignee', from: ticket.assignedTech?.name || 'Unassigned', to: tech?.name || 'Unassigned' },
         ],
-        payload: { assignedTechId: techId, ...(extra?.handBack ? { handBack: extra.handBack } : {}) },
+        payload: { assignedTechId: techId, ...(extra?.handBack ? { handBack: extra.handBack } : {}), ...(extra?.confirmFamilyParent ? { confirmFamilyParent: true } : {}) },
         resolve,
         reject,
       });
@@ -1429,7 +1431,7 @@ export default function Tickets() {
       refreshAfterEdit();
       showToast(`${ticket.displayRef} is yours`);
     } catch (err) {
-      if (err?.message !== 'cancelled') showToast(err?.response?.data?.message || err?.message || `Could not pick up ${ticket.displayRef}`, null, { tone: 'red' });
+      if (err?.message !== 'cancelled') showToast(familyErrorMessage(err, `Could not pick up ${ticket.displayRef}`), null, { tone: 'red' });
     }
   };
   const phoneResolve = async (ticket, viaFs) => {
@@ -1507,6 +1509,7 @@ export default function Tickets() {
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   // Parked (plans/PARKED_BUILD_PLAN.md): bulk park dialog state.
   const [bulkPark, setBulkPark] = useState(null); // null | { busy, error }
+  const [boardPark, setBoardPark] = useState(null); // null | { ticket, busy, error } — board drop onto Parked
 
   // Keyboard queue navigation (gap plan 2 P4.2): j/k (or ↑/↓) move the peek
   // selection — j with nothing open starts at the top — Enter opens the
@@ -1643,6 +1646,7 @@ export default function Tickets() {
           ok: res.data.applied,
           failed: res.data.failed || [],
           skipped: res.data.skippedFsBorn || 0,
+          familyKept: res.data.familyKept || 0,
           label: bulkAction.label,
         });
       } catch (e) {
@@ -1659,7 +1663,13 @@ export default function Tickets() {
     // Tags apply to both origins (a TP-side annotation); everything else is
     // TP-born only (QA 09-18 #3 opened tags/category to page selections).
     const tagAction = bulkAction.type === 'add_tags' || bulkAction.type === 'remove_tags';
-    const targets = tagAction ? selectedTickets : editableSelected;
+    // QA 12-18 #4 (review round 1): a bulk assign leaves family parents with
+    // the Comings & Goings owner (no per-ticket question here) and says how many.
+    const bulkTarget = bulkAction.value == null ? null : Number(bulkAction.value);
+    const familyHeld = (t) => bulkAction.type === 'assign' && t.familyParent?.ownerTechId
+      && bulkTarget !== Number(t.familyParent.ownerTechId) && (t.assignedTechId ?? null) !== bulkTarget;
+    const familyKept = bulkAction.type === 'assign' ? editableSelected.filter(familyHeld).length : 0;
+    const targets = tagAction ? selectedTickets : editableSelected.filter((t) => !familyHeld(t));
     const results = await Promise.allSettled(targets.map((t) => {
       if (bulkAction.type === 'assign') {
         return (releasing || moving) && handBack && t.assignedTechId && Number(t.assignedTechId) !== Number(bulkAction.value)
@@ -1689,13 +1699,13 @@ export default function Tickets() {
     // Bulk assign over completed AI decisions → one aggregated "why?" prompt —
     // only when the reason dialog was not shown or was skipped (a given reason already reached
     // the AI's correction loop on the server).
-    if (bulkAction.type === 'assign' && bulkAction.value != null && (!handBack || handBack.code === 'skipped')) {
+    if (bulkAction.type === 'assign' && bulkAction.value != null && (!handBack || isNoReasonCode(handBack.code))) {
       const overriddenIds = targets
         .filter((_, i) => results[i].status === 'fulfilled' && results[i].value?.data?.aiOverride)
         .map((t) => t.id);
       if (overriddenIds.length > 0) bulkOverride.openPrompt(overriddenIds, bulkAction.value);
     }
-    setBulkResult({ ok: targets.length - failed.length, failed, skipped: tagAction ? 0 : bulkSkipCount, label: bulkAction.label });
+    setBulkResult({ ok: targets.length - failed.length, failed, skipped: tagAction ? 0 : bulkSkipCount, familyKept, label: bulkAction.label });
     setBulkBusy(false);
     setBulkAction(null);
     setSelectedIds(new Set());
@@ -1859,19 +1869,55 @@ export default function Tickets() {
   }, [ticketingOn, fsOn, refreshAfterEdit, showToast, fsStatusChange, statusDefs, statusInScope, segment, statuses, openStatuses, setParams]);
   const sortLabel = SORT_OPTIONS.find((o) => o.value === sort)?.label || 'Last activity';
 
-  // Board "Closed hidden" affordance: does the effective fetch scope exclude
-  // terminal statuses? Segments carry their own scope; otherwise the rail's
-  // status checkboxes decide (default Open+Pending bases → yes, hidden).
-  // Terminal = Resolved/Closed-BASE, so custom terminal statuses count too
-  // (Phase 8b).
-  const boardClosedExcluded = segment !== 'all'
-    ? ['open', 'unassigned', 'awaiting', 'due_today', 'overdue'].includes(segment)
-    : statuses.length > 0 && !statuses.some((s) => isTerminalStatus(statusDefs, s));
-  // One-click widen — only meaningful in checkbox scope (a segment's scope
-  // isn't expressible as a status list, so there the empty-state is text-only).
-  const onBoardShowClosed = segment === 'all' && boardClosedExcluded
-    ? () => setParams({ status: [...statuses, ...statusNamesForBase(statusDefs, ['Resolved', 'Closed'])].join(',') })
-    : null;
+  // QA 12-18 #6: a card dropped onto the Parked column opens the park dialog
+  // (the same one the ticket page uses); a parked card dropped onto Pending
+  // ends the park and stays Pending.
+  const onBoardParkDrop = useCallback((ticket) => setBoardPark({ ticket, busy: false, error: null }), []);
+  // Review round 1: a resolved or closed card dropped on Parked says why nothing happened.
+  const onBoardParkRefused = useCallback((ticket) => {
+    showToast(`${ticket.displayRef} is ${ticket.status}: a resolved or closed ticket can't be parked. Reopen it first.`, null, { tone: 'red' });
+  }, [showToast]);
+  // Out of Parked = the ticket page's Unpark (the family wakes too). Onto
+  // Pending it keeps its status; onto Open it goes back to where it was.
+  // Undo parks it again with the same date and reason.
+  const onBoardUnparkDrop = useCallback(async (ticket, { reopen = false } = {}) => {
+    const before = await Promise.resolve().then(() => ticketsAPI.getPark(ticket.id)).then((r) => r?.data?.active || null).catch(() => null);
+    try {
+      await ticketsAPI.unpark(ticket.id, reopen ? {} : { keepStatus: true });
+      refreshAfterEdit();
+      const undo = before
+        ? async () => {
+          try {
+            await ticketsAPI.park(ticket.id, { kind: before.kind, until: before.until, reason: before.reason, ...(before.waitingOn ? { waitingOn: before.waitingOn } : {}) });
+          } catch { /* the refresh shows the truth */ }
+          refreshAfterEdit();
+        }
+        : null;
+      showToast(reopen ? `${ticket.displayRef} unparked` : `${ticket.displayRef} unparked · stays ${ticket.status}`, undo);
+    } catch (err) {
+      refreshAfterEdit();
+      showToast(err?.response?.data?.message || err?.message || `Could not unpark ${ticket.displayRef}`, null, { tone: 'red' });
+    }
+  }, [refreshAfterEdit, showToast]);
+  const submitBoardPark = useCallback(async (data) => {
+    const ticket = boardPark?.ticket;
+    if (!ticket) return;
+    setBoardPark((prev) => (prev ? { ...prev, busy: true, error: null } : prev));
+    try {
+      await ticketsAPI.park(ticket.id, data);
+      setBoardPark(null);
+      refreshAfterEdit();
+      // Undo: unpark — a Pending ticket stays Pending, anything else goes back to its status before.
+      const wasPending = baseStatusOf(statusDefs, ticket.status) === 'Pending';
+      const undo = async () => {
+        try { await ticketsAPI.unpark(ticket.id, wasPending ? { keepStatus: true } : {}); } catch { /* the refresh shows the truth */ }
+        refreshAfterEdit();
+      };
+      showToast(`${ticket.displayRef} parked`, undo);
+    } catch (err) {
+      setBoardPark((prev) => (prev ? { ...prev, busy: false, error: err?.response?.data?.message || err?.message || 'Park failed' } : prev));
+    }
+  }, [boardPark, refreshAfterEdit, showToast, statusDefs]);
   // QA 10-27 #4: each board column fetches its own statuses (the page's other
   // filters, sort and search unchanged) instead of slicing one 50-row page.
   const boardScopes = useMemo(
@@ -2612,8 +2658,9 @@ export default function Tickets() {
                         onCardClick={onRowClick}
                         onCardDoubleClick={onRowDoubleClick}
                         onStatusDrop={onBoardStatusDrop}
-                        closedExcluded={boardClosedExcluded}
-                        onShowClosed={onBoardShowClosed}
+                        onParkDrop={onBoardParkDrop}
+                        onUnparkDrop={onBoardUnparkDrop}
+                        onParkRefused={onBoardParkRefused}
                         columnData={boardColumnData}
                       />
                       {/* No pager: each column loads more on its own (QA 10-27 #4). */}
@@ -3359,6 +3406,16 @@ export default function Tickets() {
               setBulkPark({ busy: false, error: err.response?.data?.message || err.message || 'Park failed' });
             }
           }}
+        />
+      )}
+
+      {boardPark && (
+        <ParkDialog
+          ticketRef={boardPark.ticket.displayRef}
+          busy={boardPark.busy}
+          error={boardPark.error}
+          onClose={() => setBoardPark(null)}
+          onSubmit={submitBoardPark}
         />
       )}
 

@@ -167,6 +167,29 @@ describe('park / unpark', () => {
     expect(prismaMock.ticket.update).toHaveBeenCalledWith({ where: { id: 45000 }, data: { parkedUntil: null, parkKind: null } });
     expect(changeStatus).toHaveBeenCalledWith(45000, 1, 'Open', expect.objectContaining({ _parkChange: true }), {});
   });
+
+  // QA 12-18 #6 (review round 1): the board's Parked → Pending drop (keepStatus).
+  test('keepStatus (reopen: false, wake: true): the park ends, the status stays, the family still wakes', async () => {
+    prismaMock.ticket.findFirst.mockResolvedValue({ ...TP_TICKET, status: 'Pending', parkedUntil: inDays(3) });
+    prismaMock.ticketPark.findFirst.mockResolvedValue({ id: 5, kind: 'until_date', statusBefore: 'Open', until: inDays(3) });
+    prismaMock.ticketPark.updateMany.mockResolvedValue({ count: 1 });
+    const awake = jest.spyOn(parks, '_familyAwake').mockResolvedValue();
+    const out = await parks.unpark(45000, 1, { reason: 'unparked', reopen: false, wake: true }, { name: 'Sam Rivera' });
+    expect(out).toEqual({ unparked: true, reason: 'unparked' });
+    expect(changeStatus).not.toHaveBeenCalled();
+    expect(awake).toHaveBeenCalledWith(expect.objectContaining({ id: 45000 }), 'unparked');
+    awake.mockRestore();
+  });
+
+  test('an automatic end (a status change) neither reopens nor wakes the family', async () => {
+    prismaMock.ticket.findFirst.mockResolvedValue({ ...TP_TICKET, status: 'Pending', parkedUntil: inDays(3) });
+    prismaMock.ticketPark.findFirst.mockResolvedValue({ id: 5, kind: 'until_date', statusBefore: 'Open', until: inDays(3) });
+    prismaMock.ticketPark.updateMany.mockResolvedValue({ count: 1 });
+    const awake = jest.spyOn(parks, '_familyAwake').mockResolvedValue();
+    await parks.unpark(45000, 1, { reason: 'status_changed', reopen: false }, { name: 'Ticket Pulse' });
+    expect(awake).not.toHaveBeenCalled();
+    awake.mockRestore();
+  });
 });
 
 describe('hooks', () => {

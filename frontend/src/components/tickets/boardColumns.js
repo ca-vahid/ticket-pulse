@@ -13,11 +13,18 @@ import { PARKED_STATUS, baseStatusOf, statusNamesForBase } from './statusDefs';
  * search unchanged), shows that column's true total, and loads more on its
  * own.
  *
- * Columns follow the status filter: a column whose statuses are all out of
- * scope is not shown (Closed keeps its "hidden by current filters" note and
- * "Show closed", QA 08-04 #15/#16). The Closed column holds Resolved too
+ * Columns follow the status filter (QA 12-18 #6): a column is shown only when
+ * its statuses are in the filter, and then even when empty. No placeholder
+ * column for statuses the filter leaves out (the old Closed "hidden by
+ * current filters" column is gone). The Closed column holds Resolved too
  * (QA 07-27 #2); with only Resolved-base statuses ticked it is titled
  * "Resolved" and a drop there resolves instead of closing.
+ *
+ * Parked is its own column (QA 12-18 #6), between Pending and Closed: a
+ * parked ticket keeps its Pending status, so the Pending column asks for
+ * "Pending, not parked" (parkedSplit) and the Parked column for the parked
+ * token. It shows when Parked is ticked, when no status filter is set, and
+ * in the Parked segment.
  */
 
 export const BOARD_PAGE = 50;
@@ -33,9 +40,12 @@ const SEGMENT_BUCKETS = {
   overdue: ['open'],
   resolved: ['closed'],
   closed: ['closed'],
-  parked: ['pending'],
+  parked: ['parked'],
   deleted: [],
 };
+
+/** Column order: the registry's base order, Parked sitting after Pending. */
+export const BOARD_COLUMN_KEYS = ['open', 'pending', 'parked', 'closed'];
 
 /**
  * Which statuses each column asks for. `statuses` is the rail's status pick
@@ -52,19 +62,17 @@ export function boardColumnScopes({ statusDefs, statuses = [], segment = 'all', 
   const everything = !segmentOn && (statuses.length === 0 || (allCount != null && statuses.length >= allCount));
   const segmentBuckets = segmentOn ? (SEGMENT_BUCKETS[segment] || ['open', 'pending', 'closed']) : null;
 
-  return ['open', 'pending', 'closed'].map((key) => {
-    let names;
+  return BOARD_COLUMN_KEYS.map((key) => {
+    let names = [];
     let parked = false;
-    if (segmentOn) {
-      const inSegment = segmentBuckets.includes(key);
-      names = inSegment && segment !== 'parked' ? members[key] : [];
-      parked = segment === 'parked' && key === 'pending';
+    if (key === 'parked') {
+      parked = segmentOn ? segmentBuckets.includes('parked') : (everything || statuses.includes(PARKED_STATUS));
+    } else if (segmentOn) {
+      names = segmentBuckets.includes(key) ? members[key] : [];
     } else if (everything) {
       names = members[key];
-      parked = key === 'pending';
     } else {
       names = members[key].filter((name) => statuses.includes(name));
-      parked = key === 'pending' && statuses.includes(PARKED_STATUS);
     }
     const statusParam = [...names, ...(parked ? [PARKED_STATUS] : [])].join(',');
     const scope = { key, statuses: names, parked, statusParam, inScope: statusParam.length > 0 };
