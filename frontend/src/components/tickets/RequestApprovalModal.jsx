@@ -7,7 +7,7 @@ import RichTextEditor, { isRichContent } from './RichTextEditor';
 import StagedFileChip from './StagedFileChip';
 import { formatMoney } from './ApprovalHandoff';
 import LaptopPicker, { RecipientField, assetTitle } from './LaptopPicker';
-import OldLaptops, { tickedFor } from './OldLaptops';
+import OldLaptops, { comingBackFrom, needsAnswer, saidNone, useOldLaptops } from './OldLaptops';
 import { useHardwareOwner } from './useHardwareOwner';
 
 const MAX_FILES = 5;
@@ -91,6 +91,16 @@ export default function RequestApprovalModal({
   const anyDevice = items.some((it) => it.source === 'assetron');
   const hardwareReady = !hardwareOn
     || (items.length > 0 && items.every(itemDone) && (!anyDevice || Boolean(recipient?.email)));
+  // The old laptop (22 Dec 2026): a new device waits for an answer about the one they have now.
+  const oldLaptops = useOldLaptops(recipient, hardwareOn);
+  const returnOpen = hardwareOn && anyDevice && needsAnswer(oldLaptops, returnPick, recipient);
+  const comingBack = hardwareOn ? comingBackFrom(oldLaptops, returnPick, recipient) : [];
+  const noReturn = saidNone(returnPick, recipient) ? 'No old laptop comes back'
+    : oldLaptops.error ? 'Old laptop not checked: Assetron did not answer'
+      : !oldLaptops.available && !oldLaptops.unknown ? 'Old laptop not checked: Assetron did not share it'
+        : !oldLaptops.laptops.length ? 'No old laptop to collect'
+          : oldLaptops.laptops.every((l) => l.waitingIn) ? 'Their old laptop is already coming back in another ticket'
+            : 'No old laptop chosen to come back';
   const updateItem = (key, patch) => setItems((list) => list.map((it) => (it.key === key ? { ...it, ...patch } : it)));
   const addItem = () => {
     if (items.length >= MAX_ITEMS) return;
@@ -146,13 +156,13 @@ export default function RequestApprovalModal({
   const startApprovers = startTier ? (startTier.managerEmails || []).filter((e) => String(e).toLowerCase() !== me) : [];
   const tierOneCount = startApprovers.length;
 
-  const canSend = Boolean(selected) && !busy && !selfOnEveryTier && hardwareReady && !(monetary && amountTouched && !amountValid);
+  const canSend = Boolean(selected) && !busy && !selfOnEveryTier && hardwareReady && !returnOpen && !(monetary && amountTouched && !amountValid);
   const submit = (e) => {
     e.preventDefault();
-    if (step !== 'details') { if (step === 'hardware' && hardwareReady) setStep('details'); return; }
+    if (step !== 'details') { if (step === 'hardware' && hardwareReady && !returnOpen) setStep('details'); return; }
     if (!categoryId || busy) return;
     if (!amountValid) { setAmountTouched(true); return; }
-    if (!hardwareReady) { setStep('hardware'); return; }
+    if (!hardwareReady || returnOpen) { setStep('hardware'); return; }
     // Assetron items are reserved; manual items are not reserved anywhere —
     // they lead the request note so the approver reads exactly what is asked
     // for (pasted tables and lists included).
@@ -177,7 +187,7 @@ export default function RequestApprovalModal({
       files,
       hardware: deviceItems.length && recipient?.email ? deviceItems.map((it) => ({ assetId: it.device.id, recipient })) : null,
       requestedFor: hardwareOn ? requestedFor : null,
-      returnAssetIds: hardwareOn && tickedFor(returnPick, recipient).length ? tickedFor(returnPick, recipient) : null,
+      returnAssetIds: comingBack.length ? comingBack.map((l) => l.id) : null,
     });
   };
 
@@ -237,7 +247,8 @@ export default function RequestApprovalModal({
               <div className={`rounded-lg px-3 ${ownerField.warning ? 'border border-amber-300 bg-amber-50 py-2.5 dark:border-amber-500/40 dark:bg-amber-500/10' : 'bg-muted/40 py-1.5'}`}>
                 <RecipientField recipient={recipient} onRecipient={setRecipient} {...ownerField} />
               </div>
-              <OldLaptops person={recipient} pick={returnPick} onPick={setReturnPick} />
+              <OldLaptops always required={anyDevice} lookup={oldLaptops} person={recipient} pick={returnPick} onPick={setReturnPick}
+                title={`Which laptop comes back from ${recipient?.name || recipient?.email}?`} hint="Once this is approved, a ticket opens to collect it." />
               {items.map((it, i) => (
                 <HardwareItem
                   key={it.key} index={i} item={it} count={items.length}
@@ -279,6 +290,18 @@ export default function RequestApprovalModal({
                           </span>
                         </li>
                       ))}
+                      {comingBack.map((l) => (
+                        <li key={l.id} className="flex items-start gap-2 text-foreground/85" data-testid="coming-back">
+                          <ArrowLeft className="mt-0.5 h-4 w-4 flex-shrink-0 text-primary" aria-hidden="true" />
+                          <span className="min-w-0"><span className="font-medium text-foreground">{assetTitle(l)}</span>{l.serialNumber ? ` · S/N ${l.serialNumber}` : ''} comes back once this is approved</span>
+                        </li>
+                      ))}
+                      {recipient?.email && oldLaptops.ready && !comingBack.length && (
+                        <li className="flex items-start gap-2 text-muted-foreground" data-testid="coming-back">
+                          <ArrowLeft className="mt-0.5 h-4 w-4 flex-shrink-0" aria-hidden="true" />
+                          {noReturn}
+                        </li>
+                      )}
                     </ul>
                     <button type="button" onClick={() => setStep('hardware')} className="tp-focus-ring text-xs font-semibold text-primary hover:underline">Change</button>
                   </div>
@@ -414,6 +437,7 @@ export default function RequestApprovalModal({
             </button>
           )}
           <span className="flex-1" />
+          {step === 'hardware' && hardwareReady && returnOpen && <span className="text-xs text-muted-foreground" role="status">{oldLaptops.ready ? 'Say which laptop comes back first' : 'Looking up their laptops…'}</span>}
           <button type="button" onClick={onClose} className="tp-focus-ring px-3.5 py-2 text-sm font-medium rounded-lg text-muted-foreground hover:bg-muted">Cancel</button>
           {step === 'what' && (
             <button type="button" disabled={!selected} onClick={() => selected && pickCategory(selected)}
@@ -422,7 +446,7 @@ export default function RequestApprovalModal({
             </button>
           )}
           {step === 'hardware' && (
-            <button type="button" disabled={!hardwareReady} onClick={() => setStep('details')}
+            <button type="button" disabled={!hardwareReady || returnOpen} onClick={() => setStep('details')}
               className="tp-focus-ring inline-flex items-center gap-1.5 px-4 py-2 text-sm font-semibold rounded-lg bg-primary text-primary-foreground hover:bg-blue-700 disabled:opacity-50">
               Next <ArrowRight className="h-4 w-4" aria-hidden="true" />
             </button>

@@ -64,7 +64,7 @@ export default function ApprovalLaptop({ hold = null, decided, canChange = false
       {editing && (
         <div className="mt-3 rounded-lg border border-border p-3">
           <LaptopPicker recipient={recipient} onRecipient={setRecipient} value={pick} onChange={setPick} />
-          {newPerson && <div className="mt-3"><OldLaptops person={recipient} pick={returnPick} onPick={setReturnPick} /></div>}
+          {newPerson && <div className="mt-3"><OldLaptops always person={recipient} pick={returnPick} onPick={setReturnPick} /></div>}
           <div className="mt-3 flex gap-2">
             <button type="button" onClick={save} disabled={!pick || !recipient?.email || saving}
               className="tp-focus-ring inline-flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-blue-700 disabled:opacity-60">
