@@ -100,6 +100,17 @@ export async function findLeaver(name) {
 
 const refFor = async (email) => (await resolveEntraId(email)) || email;
 
+/**
+ * Who asked, when nobody did: Ticket Pulse, with its own sending address.
+ * Assetron's contract makes the e-mail required here (only `decidedBy` may
+ * go without), so a return started by itself must carry one.
+ */
+async function automaticRequester() {
+  const { default: settingsRepository } = await import('./settingsRepository.js');
+  const from = await settingsRepository.getSendGridConfig().then((c) => c?.fromEmail || c?.smtpFromEmail || null).catch(() => null);
+  return { ...SYSTEM, email: from };
+}
+
 class AssetronReturnService {
   constructor() { this._timer = null; this._running = false; }
 
@@ -262,7 +273,7 @@ class AssetronReturnService {
       requestedFor: entraObjectId ? { entraObjectId } : { email: row.personEmail },
       ...(row.reason === 'UPGRADE' ? { assetIds: list(row.plannedAssets).map((a) => a.id) } : {}),
       ticket: { ref: ticketDisplayRef(ticket), url: `${ticketLinkUrl(base, ticket)}` },
-      requestedBy: row.startedByEmail ? { email: row.startedByEmail, displayName: row.startedByName || row.startedByEmail } : SYSTEM,
+      requestedBy: row.startedByEmail ? { email: row.startedByEmail, displayName: row.startedByName || row.startedByEmail } : await automaticRequester(),
     };
   }
 

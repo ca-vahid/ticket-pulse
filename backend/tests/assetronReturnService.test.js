@@ -46,6 +46,7 @@ jest.unstable_mockModule('../src/utils/logger.js', () => ({ default: { info: jes
 jest.unstable_mockModule('../src/services/ticketService.js', () => ({ default: { createTicket } }));
 jest.unstable_mockModule('../src/services/ticketLinkService.js', () => ({ default: { setParent } }));
 jest.unstable_mockModule('../src/services/hrLifecycleService.js', () => ({ dueInstant: (iso) => `${iso}T17:00:00-07:00` }));
+jest.unstable_mockModule('../src/services/settingsRepository.js', () => ({ default: { getSendGridConfig: jest.fn(async () => ({ fromEmail: 'pulse@example.com' })) } }));
 jest.unstable_mockModule('../src/services/azureAdService.js', () => ({
   default: {
     getUserProfile: jest.fn(async (email) => { const p = assetron.people.find((x) => x.email === email); return p ? { id: p.id } : null; }),
@@ -170,7 +171,7 @@ describe('upgrade', () => {
 describe('offboarding', () => {
   test('exactly one person: started for all their laptops, none chosen by us', async () => {
     await offboard();
-    expect(posts()[0].body).toMatchObject({ reason: 'OFFBOARDING', ticket: { ref: 'TP-1800' }, requestedBy: { email: null, displayName: 'Ticket Pulse' } });
+    expect(posts()[0].body).toMatchObject({ reason: 'OFFBOARDING', ticket: { ref: 'TP-1800' }, requestedBy: { email: 'pulse@example.com', displayName: 'Ticket Pulse' } });
     expect(posts()[0].body).not.toHaveProperty('assetIds');
     expect(row().items.map((i) => i.asset.id)).toEqual([L1.id, L2.id]);
   });

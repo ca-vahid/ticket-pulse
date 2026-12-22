@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.4.92-preview';
+export const APP_VERSION = '4.4.93-preview';
 
 export const changelog = [
+  {
+    version: '4.4.93-preview',
+    date: 'December 22, 2026',
+    entries: [
+      { type: 'fixed', html: '<strong>Laptop returns that start by themselves</strong> &mdash; when Ticket Pulse starts an offboarding return without an agent, it now signs the request with its own address, which Assetron requires. Returns are still hidden until Assetron switches them on.' },
+    ],
+  },
   {
     version: '4.4.92-preview',
     date: 'December 22, 2026',

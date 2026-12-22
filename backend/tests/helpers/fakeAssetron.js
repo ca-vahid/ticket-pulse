@@ -43,6 +43,8 @@ export function createFakeAssetron({ people = [], laptops = [], locations = ['To
     }
     if (method === 'POST' && path === '/returns') {
       const ref = body.requestedFor?.entraObjectId || body.requestedFor?.email;
+      // Its openapi.json: requestedBy is a Person, e-mail and name both required.
+      if (!body.requestedBy?.email || !body.requestedBy.displayName) return fail(400, 'REQUIRED', 'requestedBy.email is required', 'requestedBy.email');
       if (body.reason === 'UPGRADE' && !body.assetIds?.length) return fail(400, 'REQUIRED', 'assetIds is required', 'assetIds');
       if (body.reason === 'OFFBOARDING' && body.assetIds) return fail(400, 'INVALID', 'assetIds is not allowed', 'assetIds');
       const p = findPerson(ref);
