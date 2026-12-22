@@ -2409,9 +2409,14 @@ router.get('/:id', asyncHandler(async (req, res) => {
       try {
         const { default: urgentResponseService } = await import('../services/urgentResponse/urgentResponseService.js');
         // QA 12-21: the owner sees "I'm on it" (and, when switched on, sends the view heartbeat).
-        const clock = await urgentResponseService.clockView(ticketId, {
-          viewerTechnicianId: req.ticketActor?.technicianId ?? null, assignedTechId: ticket.assignedTechId,
-        });
+        // Review round 1: the REAL signed-in person (never a "view as" stand-in); nobody acks while viewing as.
+        const realUser = req.session?.user || req.user || null;
+        let viewerTechnicianId = null;
+        if (realUser?.email && !realUser.viewAs) {
+          const { default: urgentSettings } = await import('../services/urgentResponse/settingsService.js');
+          viewerTechnicianId = (await urgentSettings.technicianForEmail(req.workspaceId, realUser.email).catch(() => null))?.id ?? null;
+        }
+        const clock = await urgentResponseService.clockView(ticketId, { viewerTechnicianId, assignedTechId: ticket.assignedTechId });
         if (clock) ticket.urgentClock = clock;
       } catch (error) {
         logger.debug?.(`Urgent clock not attached to ticket ${ticketId}: ${error.message}`);

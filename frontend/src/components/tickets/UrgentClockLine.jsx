@@ -33,7 +33,7 @@ export function urgentClockText(clock, now = Date.now()) {
   if (clock.state !== 'running') return null;
   const pausedUntil = clock.pausedUntil ? new Date(clock.pausedUntil).getTime() : NaN;
   if (!Number.isNaN(pausedUntil) && pausedUntil > now) {
-    return `Urgent: the owner opened it, so the clock waits until ${clockTime(clock.pausedUntil)} unless they act.`;
+    return `Urgent: the owner opened it: no move before ${clockTime(clock.pausedUntil)} unless they act.`;
   }
   const started = new Date(clock.startedAt).getTime();
   const elapsed = Number.isNaN(started) ? null : Math.max(0, Math.floor((now - started) / 60000));
@@ -69,7 +69,8 @@ export function useOwnerViewHeartbeat(ticketId, enabled) {
       const focused = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
       if (!visible || !focused) return;
       urgentResponseAPI.viewing(ticketId)
-        .then((res) => { if (res?.data?.paused || res?.data?.reason === 'already' || res?.data?.reason === 'off') doneRef.current = true; })
+        // Final answers stop the beats: paused, already paused, switched off, or no clock to pause.
+        .then((res) => { if (res?.data?.paused || ['already', 'off', 'no_clock', 'not_owner'].includes(res?.data?.reason)) doneRef.current = true; })
         .catch(() => { /* a light signal: a failure is simply skipped */ });
     };
     beat();

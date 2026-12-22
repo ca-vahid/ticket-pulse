@@ -243,3 +243,91 @@ describe('Q2: the escalation skips the FreshService write-back where it cannot a
     }));
   });
 });
+
+describe('QA 12-21 review round 1', () => {
+  const link = (ticketId = 501) => ({
+    id: 20,
+    workspaceId: 1,
+    ticketId,
+    tokenHash: 'hash:token-1',
+    tokenPrefix: 'token-1',
+    enabled: true,
+    revokedAt: null,
+    expiresAt: null,
+    ticket: {
+      id: ticketId, workspaceId: 1, origin: 'ticketpulse', nativeNumber: 1042, freshserviceTicketId: null, subject: 'License server down', status: 'Open', priority: 2, assessedPriority: 'Medium', assessedPriorityId: 2,
+      workspace: { id: 1, name: 'IT', slug: 'it', defaultTimezone: 'America/Vancouver' }, requester: { name: 'Rowan Requester', email: 'rowan@example.com' }, assignedTech: null,
+    },
+  });
+
+  test('the AI page and the requester press page the same people (base + self_extra)', async () => {
+    await service.queueForPriorityRun(run());
+    const aiScopes = prismaMock.urgentEscalationRecipient.findMany.mock.calls.at(-1)[0].where.scope.in;
+    prismaMock.urgentEscalationRecipient.findMany.mockClear();
+    db.previous = null;
+    prismaMock.publicTicketStatusLink.findUnique.mockResolvedValue(link(502));
+    await service.submitPublicSelfEscalation('token-1', { ip: '127.0.0.1', userAgent: 'jest' });
+    const pressScopes = prismaMock.urgentEscalationRecipient.findMany.mock.calls.at(-1)[0].where.scope.in;
+    expect([...aiScopes]).toEqual(['base', 'self_extra']);
+    expect([...pressScopes]).toEqual([...aiScopes]);
+  });
+
+  test('the on-call person\'s text carries their "I\'m on it" link; nobody else\'s does', async () => {
+    assignOnCall.mockResolvedValue({ assigned: true, to: { id: 17, name: 'Alex Agent' }, shadow: false, ackSms: " I'm on it: https://ticketpulse.example.com/ack/x-y-z-s-ABCDEFGHIJKLMNOP" });
+    await service.queueForPriorityRun(run());
+    const rows = prismaMock.notificationDelivery.createMany.mock.calls[0][0].data;
+    const sms = rows.find((r) => r.channel === 'sms' && r.technicianId === 17);
+    const mail = rows.find((r) => r.channel === 'email' && r.technicianId === 17);
+    expect(sms.payload.message).toMatch(/I'm on it: https:\/\/ticketpulse\.example\.com\/ack\/x-y-z-s-ABCDEFGHIJKLMNOP$/);
+    expect(mail.payload.message).not.toMatch(/I'm on it/);
+  });
+
+  test('Live with the switch on: a ticket that must not page never falls through to the older "automatic" setting', async () => {
+    prismaMock.urgentEscalationPolicy.upsert.mockResolvedValue({ ...policyRow, automaticEnabled: true });
+    db.ticket = ticketRow({ isNoise: true });
+    expect(await service.queueForPriorityRun(run())).toMatchObject({ queued: 0, skipped: 'noise' });
+    db.ticket = ticketRow();
+    db.previous = { id: 82 };
+    expect(await service.queueForPriorityRun(run())).toMatchObject({ queued: 0, skipped: 'already_paged' });
+    expect(prismaMock.urgentEscalationEvent.create).not.toHaveBeenCalled();
+    prismaMock.urgentEscalationPolicy.upsert.mockResolvedValue(policyRow);
+  });
+
+  test('Shadow logs the would-be page, then the older Live "automatic" page still goes out', async () => {
+    prismaMock.urgentEscalationPolicy.upsert.mockResolvedValue({ ...policyRow, automaticEnabled: true });
+    urgentSettings.getSettings.mockResolvedValue({ mode: 'observe', afterHoursAutoPage: true });
+    await service.queueForPriorityRun(run());
+    expect(assignOnCall).toHaveBeenCalledWith(expect.objectContaining({ shadow: true }));
+    expect(prismaMock.urgentEscalationEvent.create).toHaveBeenCalledWith({ data: expect.objectContaining({ source: 'automatic', triggeredBy: 'priority_assessment_after_hours' }) });
+    prismaMock.urgentEscalationPolicy.upsert.mockResolvedValue(policyRow);
+  });
+
+  test('alert occurrences and integration intake are machines too', async () => {
+    db.ticket = ticketRow({ origin: 'ticketpulse', source: 106 });
+    expect(await service.queueForPriorityRun(run())).toMatchObject({ skipped: 'automated_source' });
+    db.ticket = ticketRow({ origin: 'ticketpulse', source: 103, externalRef: 'alert:fingerprint-1' });
+    expect(await service.queueForPriorityRun(run())).toMatchObject({ skipped: 'automated_source' });
+    db.ticket = ticketRow({ origin: 'ticketpulse', source: 1 });
+    expect(await service.queueForPriorityRun(run())).toMatchObject({ eventId: 83 });
+  });
+
+  test('a requester press while the AI page is still running says it was already sent', async () => {
+    prismaMock.publicTicketStatusLink.findUnique.mockResolvedValue(link());
+    db.previous = { id: 83, source: 'ai_assessed', status: 'running', createdAt: new Date('2026-12-20T04:20:00Z'), cooldownUntil: null };
+    const out = await service.submitPublicSelfEscalation('token-1', { ip: '127.0.0.1', userAgent: 'jest' });
+    expect(out.status).toBe('already_escalated');
+    expect(prismaMock.urgentEscalationEvent.create).not.toHaveBeenCalled();
+  });
+
+  test('two runs finishing together page once (lock and re-check)', async () => {
+    let release;
+    assignOnCall.mockImplementationOnce(() => new Promise((r) => { release = () => r({ assigned: true, to: { id: 38 } }); }));
+    const first = service.queueForPriorityRun(run());
+    await new Promise((r) => setTimeout(r, 10));
+    const second = await service.queueForPriorityRun(run());
+    expect(second).toMatchObject({ queued: 0, skipped: 'already_paging' });
+    release();
+    await first;
+    expect(prismaMock.urgentEscalationEvent.create).toHaveBeenCalledTimes(1);
+  });
+});

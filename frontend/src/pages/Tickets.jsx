@@ -1672,9 +1672,11 @@ export default function Tickets() {
     const targets = tagAction ? selectedTickets : editableSelected.filter((t) => !familyHeld(t));
     const results = await Promise.allSettled(targets.map((t) => {
       if (bulkAction.type === 'assign') {
+        // QA 12-21 review: the bulk away question, once answered, also answers the server's on-leave one.
+        const leaveOk = bulkAwayOk.current !== null && bulkAwayOk.current === Number(bulkAction.value) ? { confirmOnLeave: true } : {};
         return (releasing || moving) && handBack && t.assignedTechId && Number(t.assignedTechId) !== Number(bulkAction.value)
-          ? ticketsAPI.assign(t.id, bulkAction.value, { handBack })
-          : ticketsAPI.assign(t.id, bulkAction.value);
+          ? ticketsAPI.assign(t.id, bulkAction.value, { handBack, ...leaveOk })
+          : (leaveOk.confirmOnLeave ? ticketsAPI.assign(t.id, bulkAction.value, leaveOk) : ticketsAPI.assign(t.id, bulkAction.value));
       }
       if (bulkAction.type === 'status') return ticketsAPI.setStatus(t.id, bulkAction.value);
       if (tagAction) {

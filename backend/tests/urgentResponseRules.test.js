@@ -191,7 +191,9 @@ describe('QA 12-21: "on leave until", the other zone, and WFH', () => {
 
   test('the new sentences', () => {
     expect(sentenceFor('acknowledged', { to: 'Rowan Tate' })).toBe('Rowan Tate is on it.');
-    expect(sentenceFor('viewed', { to: 'Rowan Tate', minutes: 30 })).toBe('Rowan Tate opened it; the clock waits 30 minutes.');
+    expect(sentenceFor('viewed', { to: 'Rowan Tate', minutes: 30 })).toBe('Rowan Tate opened it: no move for 30 minutes from now.');
+    expect(sentenceFor('acknowledged', { to: 'Rowan Tate', via: 'sms' })).toBe('Rowan Tate is on it (marked from a text link).');
+    expect(sentenceFor('after_hours_paged', { to: 'Nora Lind', keptWith: 'Kai Morgan' })).toBe('Urgent after hours: paged; it stays with Kai Morgan, who already has it.');
     expect(sentenceFor('after_hours_paged', { to: 'Nora Lind' })).toBe('Urgent after hours: paged and assigned to the on-call person, Nora Lind.');
     expect(sentenceFor('after_hours_paged', { shadow: true, to: 'Nora Lind' })).toBe('Shadow: Urgent after hours: would have paged and assigned to the on-call person, Nora Lind.');
   });

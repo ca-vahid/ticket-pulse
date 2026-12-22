@@ -84,7 +84,7 @@ describe('QA 12-21', () => {
   });
 
   test('a paused clock says the owner opened it', () => {
-    expect(urgentClockText(running({ pausedUntil: minutesAgo(-20) }), NOW)).toMatch(/^Urgent: the owner opened it, so the clock waits until \d\d:\d\d unless they act\.$/);
+    expect(urgentClockText(running({ pausedUntil: minutesAgo(-20) }), NOW)).toMatch(/^Urgent: the owner opened it: no move before \d\d:\d\d unless they act\.$/);
   });
 
   test('"I\'m on it" is only for the owner, stops the clock and says so', async () => {
@@ -126,6 +126,19 @@ describe('QA 12-21', () => {
     expect(urgentResponseAPI.viewing).toHaveBeenCalledTimes(2);
     await act(async () => { vi.advanceTimersByTime(VIEW_HEARTBEAT_MS * 3); });
     expect(urgentResponseAPI.viewing).toHaveBeenCalledTimes(2);
+    hasFocus.mockRestore();
+  });
+});
+describe('QA 12-21 review round 1: the heartbeat stops on a final answer', () => {
+  test('no clock to pause: no more beats', async () => {
+    urgentResponseAPI.viewing.mockClear();
+    urgentResponseAPI.viewing.mockResolvedValue({ success: true, data: { paused: false, reason: 'no_clock' } });
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    render(<UrgentClockLine clock={running({ canAck: true, watchView: true })} ticketId={42} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(urgentResponseAPI.viewing).toHaveBeenCalledTimes(1);
+    await act(async () => { vi.advanceTimersByTime(VIEW_HEARTBEAT_MS * 3); });
+    expect(urgentResponseAPI.viewing).toHaveBeenCalledTimes(1);
     hasFocus.mockRestore();
   });
 });

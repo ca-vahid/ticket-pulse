@@ -30,6 +30,7 @@ function matches(row, where = {}) {
       if (op === 'gte') return v !== null && v !== undefined && cmp(v) >= cmp(x);
       if (op === 'lt') return v !== null && v !== undefined && cmp(v) < cmp(x);
       if (op === 'lte') return v !== null && v !== undefined && cmp(v) <= cmp(x);
+      if (op === 'startsWith') return typeof v === 'string' && v.startsWith(x);
       return true;
     });
   });
@@ -1451,7 +1452,7 @@ describe('QA 12-21: the team is told once per incident', () => {
     expect(actionsOf('team_told')).toHaveLength(1);
     // The move notice went to the old and the new owner, and the new owner's copy carries "I'm on it".
     const movedCall = tellPeople.mock.calls.find((c) => /moved to/.test(c[0].title));
-    expect(movedCall[0].ack).toMatchObject({ technicianId: actionsOf('moved')[0].toTechnicianId, url: expect.stringMatching(/\/ack\/[0-9a-z]+-[0-9a-z]+-[0-9a-z]+-[A-Za-z0-9_-]{16}$/) });
+    expect(movedCall[0].ack).toMatchObject({ technicianId: actionsOf('moved')[0].toTechnicianId, url: expect.stringMatching(/\/ack\/[0-9a-z]+-[0-9a-z]+-[0-9a-z]+-e-[A-Za-z0-9_-]{16}$/), teamsUrl: expect.stringMatching(/-t-[A-Za-z0-9_-]{16}$/) });
   });
 
   test('a clock written before the new columns reads its own start as the incident', async () => {
@@ -1465,7 +1466,7 @@ describe('QA 12-21: the team is told once per incident', () => {
   });
 });
 
-describe('QA 12-21 defect 2: a person\'s assignment counts as touched', () => {
+describe('QA 12-21 defect 2 (review round 1): only taking it yourself counts as touched', () => {
   const handBack = (ticketId, toTechId, when, by = 'Andrew Fong') => {
     Object.assign(ticketOf(ticketId), { assignedTechId: toTechId });
     db.activities.push({
@@ -1488,16 +1489,63 @@ describe('QA 12-21 defect 2: a person\'s assignment counts as touched', () => {
     expect(actionsOf('team_told')).toHaveLength(0);
   });
 
-  test('the clock never moves a ticket a person assigned within the last N minutes (FreshService episode)', async () => {
-    db.tickets = [ticketRow(1, { assignedTechId: 11, origin: 'freshservice', freshserviceTicketId: BigInt(5001) })];
-    db.clocks = [{
+  test('the clock never moves a ticket its owner picked up in FreshService within the last N minutes (self-pick episode)', async () => {
+    const clock = () => ({
       ticketId: 1, workspaceId: 1, ownerTechnicianId: 11, state: 'running', startedAt: WED_10, notifyAt: minutes(WED_10, 15), moveAt: minutes(WED_10, 30),
       notifiedAt: minutes(WED_10, 15), incidentStartedAt: WED_10, teamNotifiedAt: minutes(WED_10, 15), moveCount: 0, chainTechnicianIds: [], shadow: false,
-    }];
-    db.episodes = [{ ticketId: 1, technicianId: 11, startedAt: minutes(WED_10, 1), endedAt: null, startMethod: 'coordinator_assigned', startAssignedByName: 'Maria Lee' }];
+    });
+    db.tickets = [ticketRow(1, { assignedTechId: 11, origin: 'freshservice', freshserviceTicketId: BigInt(5001) })];
+    db.clocks = [clock()];
+    db.episodes = [{ ticketId: 1, technicianId: 11, startedAt: minutes(WED_10, 1), endedAt: null, startMethod: 'self_picked', startAssignedByName: 'Andrew Fong' }];
     await engine.sweep({ now: minutes(WED_10, 30) });
     expect(actionsOf('moved')).toHaveLength(0);
     expect(clockOf(1)).toMatchObject({ state: 'stopped', stopReason: 'touched' });
+
+    // A coordinator's assignment is not a touch: the clock still moves it.
+    db.clocks = [clock()];
+    db.episodes = [{ ticketId: 1, technicianId: 11, startedAt: minutes(WED_10, 1), endedAt: null, startMethod: 'coordinator_assigned', startAssignedByName: 'Maria Lee' }];
+    await engine.sweep({ now: minutes(WED_10, 30) });
+    expect(actionsOf('moved')).toHaveLength(1);
+  });
+
+  test('a third person assigns it to someone at work: a fresh incident with a running clock', async () => {
+    db.tickets = [ticketRow(1, { assignedTechId: 22 })];
+    handBack(1, 11, minutes(WED_10, -1), 'Maria Lee');
+    await engine.sweep({ now: WED_10 });
+    expect(clockOf(1)).toMatchObject({ state: 'running', ownerTechnicianId: 11, incidentStartedAt: WED_10 });
+    await engine.sweep({ now: minutes(WED_10, 15) });
+    expect(actionsOf('team_told')).toHaveLength(1);
+  });
+
+  test('a third person assigns it to someone away: raiseManualAction decides, as before', async () => {
+    // David (33) starts at 13:00. "notify" (the default): it stays, the people at work are told, the clock runs.
+    db.tickets = [ticketRow(1, { assignedTechId: 22, assignedBy: 'Maria Lee' })];
+    handBack(1, 33, minutes(WED_10, -1), 'Maria Lee');
+    ticketOf(1).assignedBy = 'Maria Lee';
+    await engine.sweep({ now: WED_10 });
+    expect(actionsOf('told_owner_away')).toHaveLength(1);
+    expect(actionsOf('moved')).toHaveLength(0);
+    expect(clockOf(1)).toMatchObject({ state: 'running', ownerTechnicianId: 33 });
+
+    // "move": it moves to someone at work.
+    db.actions = [];
+    db.clocks = [];
+    use({ raiseManualAction: 'move' });
+    Object.assign(ticketOf(1), { assignedTechId: 22 });
+    handBack(1, 33, minutes(WED_10, 4), 'Maria Lee');
+    await engine.sweep({ now: minutes(WED_10, 5) });
+    expect(actionsOf('moved')).toEqual([expect.objectContaining({ layer: 'raise', fromTechnicianId: 33 })]);
+  });
+
+  test('after hours with nobody at work, a third-person assignment still goes the on-call way', async () => {
+    use({ nobodyMode: 'on_call', onCallOrder: [44] });
+    onCallMock.current.mockResolvedValue({ configured: true, technician: { id: 44, name: 'Susan Xu' }, onLeaveNoCover: false });
+    db.tickets = [ticketRow(1, { assignedTechId: 22 })];
+    handBack(1, 11, minutes(WED_NIGHT, -1), 'Maria Lee');
+    await engine.sweep({ now: WED_NIGHT });
+    expect(actionsOf('on_call_assigned')).toEqual([expect.objectContaining({ toTechnicianId: 44 })]);
+    // The on-call text carries a short-lived "I'm on it" link.
+    expect(textOnCall.mock.calls[0][1]).toMatch(/I'm on it: \S+\/ack\/[0-9a-z]+-[0-9a-z]+-[0-9a-z]+-s-[A-Za-z0-9_-]{16}$/);
   });
 
   test('our own move and the AI are not a person', async () => {
@@ -1517,17 +1565,49 @@ describe('QA 12-21: "I\'m on it"', () => {
   test('the owner stops the clock; the Log says so and nobody is told; a second press is "already"', async () => {
     db.tickets = [ticketRow(1, { assignedTechId: 11 })];
     db.clocks = [runningClock()];
-    const out = await engine.acknowledge({ ticketId: 1, technicianId: 11, via: 'link', jti: 'abcdefghijklmnop', now: minutes(WED_10, 5) });
+    const out = await engine.acknowledge({
+      ticketId: 1, technicianId: 11, via: 'sms', jti: 'abcdefghijklmnop', userAgent: 'Mozilla/5.0 (iPhone)', now: minutes(WED_10, 5),
+    });
     expect(out).toMatchObject({ acknowledged: true });
     expect(clockOf(1)).toMatchObject({ state: 'stopped', stopReason: 'acknowledged' });
-    expect(actionsOf('acknowledged')).toEqual([expect.objectContaining({ sentence: 'Andrew Fong is on it.', toTechnicianId: 11, dedupeKey: 'ack-token:abcdefghijklmnop' })]);
+    expect(actionsOf('acknowledged')).toEqual([expect.objectContaining({
+      sentence: 'Andrew Fong is on it (marked from a text link).',
+      toTechnicianId: 11,
+      dedupeKey: `ack-token:abcdefghijklmnop:${WED_10.toISOString()}`,
+      details: expect.objectContaining({ via: 'sms', note: 'marked from a text link', userAgent: 'Mozilla/5.0 (iPhone)' }),
+    })]);
     expect(tellPeople).not.toHaveBeenCalled();
-    expect(await engine.acknowledge({ ticketId: 1, technicianId: 11, via: 'link', jti: 'abcdefghijklmnop' })).toMatchObject({ already: true });
+    expect(await engine.acknowledge({ ticketId: 1, technicianId: 11, via: 'sms', jti: 'abcdefghijklmnop' })).toMatchObject({ already: true });
 
     // The sweep does not start it again for the same owner.
     for (const n of [15, 30, 60]) await engine.sweep({ now: minutes(WED_10, n) });
     expect(actionsOf('moved')).toHaveLength(0);
     expect(actionsOf('team_told')).toHaveLength(0);
+  });
+
+  test('how it was marked is in the Log: page, e-mail, Teams', async () => {
+    db.tickets = [ticketRow(1, { assignedTechId: 11 })];
+    for (const [via, words] of [['page', 'on the ticket page'], ['email', 'from the e-mail'], ['teams', 'from Teams']]) {
+      db.clocks = [runningClock()];
+      db.actions = [];
+      await engine.acknowledge({ ticketId: 1, technicianId: 11, via }); // eslint-disable-line no-await-in-loop
+      expect(actionsOf('acknowledged')[0]).toMatchObject({ sentence: `Andrew Fong is on it (${words}).`, details: expect.objectContaining({ via }) });
+    }
+  });
+
+  test('a link used before marks a newer clock of the same owner; otherwise it says it was used', async () => {
+    db.tickets = [ticketRow(1, { assignedTechId: 11 })];
+    db.clocks = [runningClock()];
+    await engine.acknowledge({ ticketId: 1, technicianId: 11, via: 'email', jti: 'ABCDEFGHIJKLMNOP' });
+    // The clock started again later for the same owner (a new incident).
+    db.clocks = [{ ...runningClock(), startedAt: minutes(WED_10, 60), incidentStartedAt: minutes(WED_10, 60) }];
+    expect(await engine.acknowledge({ ticketId: 1, technicianId: 11, via: 'email', jti: 'ABCDEFGHIJKLMNOP' })).toMatchObject({ acknowledged: true });
+    expect(actionsOf('acknowledged')).toHaveLength(2);
+    // Stopped for another reason since: the link has nothing left to do.
+    db.clocks = [{ ...runningClock(), state: 'stopped', stopReason: 'touched' }];
+    expect(await engine.acknowledge({ ticketId: 1, technicianId: 11, via: 'email', jti: 'ABCDEFGHIJKLMNOP' })).toMatchObject({
+      acknowledged: false, reason: 'used', message: 'This link was already used. Open the ticket.',
+    });
   });
 
   test('anyone else is refused: "Only the person it\'s assigned to can mark this"', async () => {
@@ -1579,7 +1659,7 @@ describe('QA 12-21: "I\'m on it"', () => {
     const paused = await beat(260);
     expect(paused).toMatchObject({ paused: true });
     expect(clockOf(1)).toMatchObject({ pausedUntil: minutes(t0, 30 + 260 / 60), moveAt: minutes(t0, 30 + 260 / 60) });
-    expect(actionsOf('viewed')).toEqual([expect.objectContaining({ sentence: 'Andrew Fong opened it; the clock waits 30 minutes.' })]);
+    expect(actionsOf('viewed')).toEqual([expect.objectContaining({ sentence: 'Andrew Fong opened it: no move for 30 minutes from now.' })]);
 
     // Paused: the 30-minute deadline passes without a move.
     await engine.sweep({ now: minutes(WED_10, 30) });
@@ -1595,7 +1675,7 @@ describe('QA 12-21 Q3: hand-assigning to someone on leave', () => {
     technicianId, leaveDate: new Date(`${d}T00:00:00Z`), category: 'OFF', leaveTypeName: 'Vacation', status: 'APPROVED', isFullDay: true,
   }));
 
-  test('Urgent to someone on leave: a 409 that says until when; confirmed, kept with a notice and no move', async () => {
+  test('Urgent to someone on leave: a 409 that says until when; confirmed, "leave it and notify" keeps it and tells', async () => {
     db.tickets = [ticketRow(1, { assignedTechId: 22 })];
     db.leaves = offDays(11, ['2026-10-14', '2026-10-15']);
     await expect(engine.checkHandAssign({ workspaceId: 1, ticketId: 1, technicianId: 11, now: WED_10 })).rejects.toMatchObject({
@@ -1605,16 +1685,15 @@ describe('QA 12-21 Q3: hand-assigning to someone on leave', () => {
       workspaceId: 1, ticketId: 1, technicianId: 11, confirm: true, now: WED_10,
     })).toMatchObject({ onLeave: true, phrase: 'Andrew is on leave until Thu 15 Oct' });
 
-    // The person assigns it; the rule keeps it and tells the people at work.
-    Object.assign(ticketOf(1), { assignedTechId: 11 });
+    // The person assigns it; "leave it and notify" (the default) keeps it and tells the people at work.
+    Object.assign(ticketOf(1), { assignedTechId: 11, assignedBy: 'Maria Lee' });
     db.activities.push({ id: 1, ticketId: 1, activityType: 'assigned', performedBy: 'Maria Lee', performedAt: minutes(WED_10, 1), details: { toTechId: 11, actorKind: 'human' } });
     await engine.sweep({ now: minutes(WED_10, 2) });
     expect(actionsOf('moved')).toHaveLength(0);
     expect(actionsOf('told_owner_away')).toEqual([expect.objectContaining({ fromTechnicianId: 11 })]);
-    expect(actionsOf('told_owner_away')[0].sentence).toContain('Andrew is on leave until Thu 15 Oct');
+    expect(actionsOf('told_owner_away')[0].details.reason).toBe('Andrew is on leave until Thu 15 Oct');
     expect(tellPeople).toHaveBeenCalledTimes(1);
-    for (const n of [30, 60, 90]) await engine.sweep({ now: minutes(WED_10, n) });
-    expect(actionsOf('moved')).toHaveLength(0);
+    expect(tellPeople.mock.calls[0][0].lines).toContain('Andrew is on leave until Thu 15 Oct');
     expect(ticketOf(1).assignedTechId).toBe(11);
   });
 
@@ -1675,5 +1754,55 @@ describe('QA 12-21 Q1: after hours, the on-call person gets the ticket', () => {
     expect(shadow).toMatchObject({ assigned: false, shadow: true });
     expect(ticketOf(2).assignedTechId).toBeNull();
     expect(actionsOf('after_hours_paged')[0]).toMatchObject({ shadow: true });
+  });
+});
+
+describe('QA 12-21 review round 1', () => {
+  test('Shadow parity: when the move comes before the tell, Shadow logs the team notice it would send', async () => {
+    use({ mode: 'observe', clockMoveMinutes: 15, clockNotifyMinutes: 30 });
+    db.tickets = [ticketRow(1, { assignedTechId: 11 })];
+    await engine.sweep({ now: WED_10 });
+    await engine.sweep({ now: minutes(WED_10, 15) });
+    expect(actionsOf('moved')).toEqual([expect.objectContaining({ shadow: true, layer: 'clock' })]);
+    expect(actionsOf('team_told')).toEqual([expect.objectContaining({
+      shadow: true, sentence: expect.stringMatching(/^Shadow: would have told the people at work/), details: expect.objectContaining({ wouldBeAt: minutes(WED_10, 30), afterMove: true }),
+    })]);
+    expect(tellPeople).not.toHaveBeenCalled();
+  });
+
+  test('the team notice names the zone of its "moves at" time', async () => {
+    use({ clockMoveMinutes: 40, clockNotifyMinutes: 15 });
+    db.tickets = [ticketRow(1, { assignedTechId: 11 })];
+    await engine.sweep({ now: WED_10 });
+    await engine.sweep({ now: minutes(WED_10, 15) });
+    const told = tellPeople.mock.calls.find((c) => /has not been touched/.test(c[0].title));
+    expect(told[0].lines).toContain('If nobody touches it, it moves to someone at work at 10:40 Vancouver time.');
+  });
+
+  test('Q1: on-call gets it only if nobody has it at write time', async () => {
+    onCallMock.current.mockResolvedValue({ configured: true, technician: { id: 44, name: 'Susan Xu' }, onLeaveNoCover: false });
+    db.tickets = [ticketRow(1, { assignedTechId: 22 })];
+    const kept = await engine.assignOnCallAfterHours({ workspaceId: 1, ticketId: 1, now: WED_NIGHT });
+    expect(kept).toMatchObject({ assigned: false, keptWith: { id: 22 }, ackSms: '' });
+    expect(ticketOf(1).assignedTechId).toBe(22);
+    expect(actionsOf('after_hours_paged')[0].sentence).toBe('Urgent after hours: paged; it stays with Maria Lee, who already has it.');
+
+    // Someone takes it between the read and the write: the conditional write loses, it stays with them.
+    db.actions = [];
+    db.tickets = [ticketRow(2, { assignedTechId: null })];
+    assignTicket.mockImplementationOnce(async (ticketId, _ws, _to, _actor, opts) => {
+      expect(opts).toMatchObject({ onlyIfUnassigned: true });
+      Object.assign(ticketOf(ticketId), { assignedTechId: 33 });
+      return { raced: true };
+    });
+    const raced = await engine.assignOnCallAfterHours({ workspaceId: 1, ticketId: 2, now: WED_NIGHT });
+    expect(raced).toMatchObject({ assigned: false, keptWith: { id: 33 } });
+
+    // Unassigned: it goes to on-call, and their text gets a short-lived "I'm on it" link.
+    db.actions = [];
+    db.tickets = [ticketRow(3, { assignedTechId: null })];
+    const given = await engine.assignOnCallAfterHours({ workspaceId: 1, ticketId: 3, now: WED_NIGHT });
+    expect(given).toMatchObject({ assigned: true, to: { id: 44 } });
+    expect(given.ackSms).toMatch(/^ I'm on it: \S+\/ack\/[0-9a-z]+-[0-9a-z]+-[0-9a-z]+-s-[A-Za-z0-9_-]{16}$/);
   });
 });

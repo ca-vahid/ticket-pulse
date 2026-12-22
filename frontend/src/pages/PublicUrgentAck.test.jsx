@@ -13,7 +13,7 @@ import PublicUrgentAck from './PublicUrgentAck';
 
 const renderAt = (token = 'abc-b-c-ABCDEFGHIJKLMNOP') => render(
   <MemoryRouter initialEntries={[`/ack/${token}`]}>
-    <Routes><Route path="/ack/:token" element={<PublicUrgentAck />} /></Routes>
+    <Routes><Route path="/ack/:token" element={<PublicUrgentAck />} /><Route path="/login" element={<p>Login page</p>} /></Routes>
   </MemoryRouter>,
 );
 
@@ -53,5 +53,24 @@ describe('PublicUrgentAck', () => {
     renderAt();
     fireEvent.click(await screen.findByRole('button', { name: "I'm on it" }));
     expect(await screen.findByRole('alert')).toHaveTextContent("Only the person it's assigned to can mark this");
+  });
+});
+
+describe('PublicUrgentAck — review round 1: e-mail and Teams links need sign-in', () => {
+  test('signed out: "Sign in" remembers the link and goes to the login page', async () => {
+    api.get.mockResolvedValue({ success: true, data: { state: 'sign_in', message: 'Sign in to Ticket Pulse to mark it — only the person it is assigned to can.', ticket: { ref: 'TP-1042' } } });
+    renderAt('abc-b-c-e-ABCDEFGHIJKLMNOP');
+    expect(await screen.findByTestId('urgent-ack-sign-in')).toHaveTextContent('Sign in to Ticket Pulse to mark it');
+    expect(screen.queryByRole('button', { name: "I'm on it" })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByText('Login page')).toBeInTheDocument();
+    expect(window.sessionStorage.getItem('tp_postLoginPath')).toBe('/ack/abc-b-c-e-ABCDEFGHIJKLMNOP');
+  });
+
+  test('a press the server refuses for no session turns into the sign-in prompt', async () => {
+    api.submit.mockRejectedValue(Object.assign(new Error('Sign in to Ticket Pulse to mark it — only the person it is assigned to can.'), { code: 'sign_in_required', status: 401 }));
+    renderAt();
+    fireEvent.click(await screen.findByRole('button', { name: "I'm on it" }));
+    expect(await screen.findByTestId('urgent-ack-sign-in')).toBeInTheDocument();
   });
 });

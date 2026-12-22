@@ -1,7 +1,7 @@
 import express from 'express';
 import { asyncHandler } from '../middleware/errorHandler.js';
-import { requireAdmin } from '../middleware/auth.js';
 import { AuthorizationError, ValidationError } from '../utils/errors.js';
+import { identityBeforeAuth, requireAdmin } from '../middleware/auth.js';
 import { readAckToken } from '../services/urgentResponse/ackToken.js';
 import settingsService from '../services/urgentResponse/settingsService.js';
 import onCallService from '../services/urgentResponse/onCallService.js';
@@ -137,7 +137,7 @@ router.post('/tickets/:id/ack', asyncHandler(async (req, res) => {
   res.json({
     success: true,
     data: await service.acknowledge({
-      ticketId: idParam(req), technicianId: me.id, via: 'ticket page', workspaceId: req.workspaceId,
+      ticketId: idParam(req), technicianId: me.id, via: 'page', workspaceId: req.workspaceId,
     }),
   });
 }));
@@ -251,9 +251,10 @@ export default router;
 //   GET  /:token   what the page shows (the ticket, whose it is, whether it can still be marked)
 //   POST /:token   mark it (a press, never a GET: mail scanners open links)
 //
-// The signed token names the ticket and the person it was sent to. A signed-in
-// session that is somebody else, or a ticket that has moved on, gets "Only the
-// person it's assigned to can mark this".
+// Review round 1: an e-mail or Teams link needs the owner signed in (no
+// session = "sign in first"); a text link works without signing in but expires
+// at the incident's next deadline (at most an hour). A signed-in somebody else,
+// or a ticket that has moved on, gets "Only the person it's assigned to can mark this".
 
 export const urgentAckPublicRouter = express.Router();
 
@@ -262,6 +263,8 @@ const TOKEN_WORDS = {
   bad_signature: 'This link is not valid. Open the ticket in Ticket Pulse instead.',
   expired: 'This link has expired. Open the ticket in Ticket Pulse instead.',
 };
+const SIGN_IN_WORDS = 'Sign in to Ticket Pulse to mark it — only the person it is assigned to can.';
+const NOT_OWNER_WORDS = "Only the person it's assigned to can mark this";
 
 async function ackTicketView(ticketId) {
   const { default: prisma } = await import('../services/prisma.js');
@@ -284,13 +287,18 @@ async function ackTicketView(ticketId) {
   };
 }
 
-/** A signed-in session that is somebody else in the ticket's workspace. */
-async function sessionIsSomeoneElse(req, ticket, technicianId) {
-  const email = req.session?.user?.email;
-  if (!email || !ticket) return false;
+/**
+ * Who is pressing: 'none' (not signed in), 'owner' (the signed-in person is the
+ * token's technician in the ticket's workspace) or 'other'.
+ */
+async function presser(req, ticket, technicianId) {
+  const email = identityBeforeAuth(req)?.email;
+  if (!email || !ticket) return 'none';
   const me = await settingsService.technicianForEmail(ticket.workspaceId, email).catch(() => null);
-  return Boolean(me && me.id !== technicianId);
+  return me && me.id === technicianId ? 'owner' : 'other';
 }
+
+const needsSignIn = (channel) => channel === 'email' || channel === 'teams';
 
 urgentAckPublicRouter.get('/:token', asyncHandler(async (req, res) => {
   const read = readAckToken(req.params.token);
@@ -298,20 +306,34 @@ urgentAckPublicRouter.get('/:token', asyncHandler(async (req, res) => {
   const ticket = await ackTicketView(read.ticketId);
   if (!ticket) return res.json({ success: true, data: { state: 'invalid', message: TOKEN_WORDS.bad_signature } });
   const shown = { ref: ticket.ref, subject: ticket.subject };
-  if (ticket.assignedTechId !== read.technicianId || await sessionIsSomeoneElse(req, ticket, read.technicianId)) {
-    return res.json({ success: true, data: { state: 'not_owner', message: "Only the person it's assigned to can mark this.", ticket: shown } });
+  const who = await presser(req, ticket, read.technicianId);
+  if (ticket.assignedTechId !== read.technicianId || who === 'other') {
+    return res.json({ success: true, data: { state: 'not_owner', message: `${NOT_OWNER_WORDS}.`, ticket: shown } });
   }
-  return res.json({ success: true, data: { state: 'ready', ticket: { ...shown, ownerFirstName: ticket.ownerFirstName }, expiresAt: read.expiresAt } });
+  if (needsSignIn(read.channel) && who === 'none') {
+    return res.json({ success: true, data: { state: 'sign_in', message: SIGN_IN_WORDS, ticket: shown, channel: read.channel } });
+  }
+  return res.json({
+    success: true, data: { state: 'ready', ticket: { ...shown, ownerFirstName: ticket.ownerFirstName }, channel: read.channel, expiresAt: read.expiresAt },
+  });
 }));
 
 urgentAckPublicRouter.post('/:token', asyncHandler(async (req, res) => {
   const read = readAckToken(req.params.token);
   if (!read.ok) return res.status(410).json({ success: false, code: `ack_${read.reason}`, message: TOKEN_WORDS[read.reason] || TOKEN_WORDS.bad_signature });
   const ticket = await ackTicketView(read.ticketId);
-  if (ticket && await sessionIsSomeoneElse(req, ticket, read.technicianId)) {
-    throw new AuthorizationError("Only the person it's assigned to can mark this", 'not_owner');
+  const who = await presser(req, ticket, read.technicianId);
+  if (who === 'other') throw new AuthorizationError(NOT_OWNER_WORDS, 'not_owner');
+  if (needsSignIn(read.channel) && who === 'none') {
+    return res.status(401).json({ success: false, code: 'sign_in_required', message: SIGN_IN_WORDS });
   }
   const service = await engine();
-  const result = await service.acknowledge({ ticketId: read.ticketId, technicianId: read.technicianId, via: 'link', jti: read.jti });
+  const result = await service.acknowledge({
+    ticketId: read.ticketId,
+    technicianId: read.technicianId,
+    via: read.channel,
+    jti: read.jti,
+    userAgent: read.channel === 'sms' ? String(req.headers['user-agent'] || '').slice(0, 300) : null,
+  });
   return res.json({ success: true, data: { ...result, state: result.acknowledged ? 'done' : 'nothing' } });
 }));

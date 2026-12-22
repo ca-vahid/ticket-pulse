@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import {
   Activity, CheckCircle2, Hand, ShieldAlert,
 } from 'lucide-react';
 import { publicUrgentAckAPI } from '../services/api';
+import { rememberPostLoginPath } from '../utils/postLoginRedirect';
 
 /**
  * QA 12-21: the "I'm on it" link of an urgent alert (e-mail, Teams card,
@@ -12,6 +13,10 @@ import { publicUrgentAckAPI } from '../services/api';
  * signed token names the ticket and the person it was sent to: anyone else —
  * a forwarded link, a ticket that has moved on, a signed-in colleague — sees
  * "Only the person it's assigned to can mark this".
+ *
+ * Review round 1: an e-mail or Teams link asks the owner to sign in first (the
+ * page comes back here after sign-in); a text link works signed out but expires
+ * within the hour.
  *
  * A public page: always light (`.tp-light`), tokens only, works on a phone.
  */
@@ -41,6 +46,7 @@ function TicketLine({ ticket }) {
 
 export default function PublicUrgentAck() {
   const { token } = useParams();
+  const navigate = useNavigate();
   const [state, setState] = useState({ loading: true, data: null, error: null });
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
@@ -59,7 +65,8 @@ export default function PublicUrgentAck() {
     try {
       setResult({ ok: true, ...unwrap(await publicUrgentAckAPI.submit(token)) });
     } catch (err) {
-      setResult({ ok: false, message: err?.message || 'That did not work. Try again, or open the ticket in Ticket Pulse.' });
+      if (err?.code === 'sign_in_required') setState((s) => ({ ...s, data: { ...(s.data || {}), state: 'sign_in', message: err.message } }));
+      else setResult({ ok: false, message: err?.message || 'That did not work. Try again, or open the ticket in Ticket Pulse.' });
     } finally {
       setBusy(false);
     }
@@ -105,6 +112,24 @@ export default function PublicUrgentAck() {
             <p className="mt-1 text-[15px] text-foreground/85">{refusal}</p>
           </div>
         </div>
+      </Shell>
+    );
+  }
+
+  if (data?.state === 'sign_in') {
+    const signIn = () => { rememberPostLoginPath(`/ack/${token}`); navigate('/login'); };
+    return (
+      <Shell>
+        <TicketLine ticket={data?.ticket} />
+        <h1 className="text-xl font-bold">Sign in to mark it</h1>
+        <p className="mt-1 text-[15px] text-foreground/85" data-testid="urgent-ack-sign-in">{data.message}</p>
+        <button
+          type="button"
+          onClick={signIn}
+          className="tp-focus-ring mt-6 inline-flex min-h-[48px] w-full items-center justify-center rounded-xl bg-primary px-5 text-base font-semibold text-primary-foreground hover:bg-primary/90"
+        >
+          Sign in
+        </button>
       </Shell>
     );
   }

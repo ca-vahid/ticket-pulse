@@ -302,7 +302,7 @@ function lastLeaveDay(fromDateStr, away, isBusinessDay) {
 }
 
 /** 'America/Toronto' → 'Toronto', 'America/Argentina/Buenos_Aires' → 'Buenos Aires'. */
-const zoneCity = (zone) => String(zone || '').split('/').pop().replace(/_/g, ' ');
+export const zoneCity = (zone) => String(zone || '').split('/').pop().replace(/_/g, ' ');
 
 /**
  * "David starts at 09:00" / "David is on leave until Thu 24 Dec" — the
@@ -784,16 +784,19 @@ export function sentenceFor(action, ctx = {}) {
   }
   case 'undone':
     return endStop(`Moved back to ${to} by ${person(ctx.actor)} (undo)`);
-  case 'acknowledged':
-    // QA 12-21: "I'm on it" — the clock stops; nobody is told.
-    return endStop(`${person(ctx.to, 'The owner')} is on it${ctx.via ? ` (${ctx.via})` : ''}`);
+  case 'acknowledged': {
+    // QA 12-21: "I'm on it" — the clock stops; nobody is told. How it was marked rides along.
+    const how = { page: 'on the ticket page', email: 'from the e-mail', teams: 'from Teams', sms: 'marked from a text link' }[ctx.via];
+    return endStop(`${person(ctx.to, 'The owner')} is on it${how ? ` (${how})` : ''}`);
+  }
   case 'viewed':
     // QA 12-21 optional sensor: a soft acknowledgement that lapses unless they act.
-    return endStop(`${person(ctx.to, 'The owner')} opened it; the clock waits ${minutesText(ctx.minutes ?? 30)}`);
+    return endStop(`${person(ctx.to, 'The owner')} opened it: no move for ${minutesText(ctx.minutes ?? 30)} from now`);
   case 'after_hours_paged': {
     // QA 12-21 Q1: the AI rated it Urgent after hours.
     if (shadow) return endStop(`Shadow: Urgent after hours: would have paged and assigned to the on-call person${ctx.to ? `, ${to}` : ''}`);
     if (!ctx.to) return endStop('Urgent after hours: paged; there is no on-call person to assign it to');
+    if (ctx.keptWith) return endStop(`Urgent after hours: paged; it stays with ${ctx.keptWith}, who already has it`);
     if (ctx.assigned === false) return endStop(`Urgent after hours: paged; it could not be assigned to the on-call person, ${to}${ctx.error ? `: ${ctx.error}` : ''}`);
     return endStop(`Urgent after hours: paged and assigned to the on-call person, ${to}`);
   }

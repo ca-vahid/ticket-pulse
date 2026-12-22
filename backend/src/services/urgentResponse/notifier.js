@@ -96,7 +96,7 @@ class UrgentResponseNotifier {
    * @param {{ workspaceId: number, technicianIds: number[], title: string, lines: string[], ticket?: object|null,
    *   refKey?: string|null, channels?: string[], link?: string|null }} input
    *   `ticket` (id + what ticketDisplayRef reads) adds the ticket link; without a ticket, `link` is a PATH on the app.
-   *   `ack` = { technicianId, url } (QA 12-21): that person's copy carries an "I'm on it" button.
+   *   `ack` = { technicianId, url, teamsUrl } (QA 12-21): that person's copy carries an "I'm on it" button (one link per channel).
    * @returns {{ people: number, teams: object|null, email: object|null }} never throws.
    */
   async tellPeople({ workspaceId, technicianIds, title, lines = [], ticket = null, refKey = null, channels = CHANNELS, link = null, ack = null } = {}) {
@@ -113,7 +113,7 @@ class UrgentResponseNotifier {
       const ackId = ack?.url ? Number(ack.technicianId) : null;
       const groups = [
         { people: people.filter((p) => p.id !== ackId), ack: null },
-        { people: people.filter((p) => p.id === ackId), ack: ackId ? { url: ack.url } : null },
+        { people: people.filter((p) => p.id === ackId), ack: ackId ? { url: ack.url, teamsUrl: ack.teamsUrl || ack.url } : null },
       ].filter((g) => g.people.length);
 
       for (const group of groups) {
@@ -148,7 +148,7 @@ class UrgentResponseNotifier {
         ticketRef: ticket?.id ? ticketDisplayRef(ticket) : null,
         includeTicketLink: Boolean(ticket?.id),
         refKey,
-        ...(ack ? { extraActions: [{ title: ACK_LABEL, url: ack.url }] } : {}),
+        ...(ack ? { extraActions: [{ title: ACK_LABEL, url: ack.teamsUrl || ack.url }] } : {}),
       });
       return {
         sent: result?.sent || 0, skipped: result?.skipped || 0, failed: result?.failed || 0, off: result?.off || null,

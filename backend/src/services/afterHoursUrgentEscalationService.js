@@ -49,6 +49,12 @@ const DEFAULT_AFTER_HOURS_RESPONSE_TABLE = Object.freeze({
   ],
 });
 const URGENT_PRIORITY_ID = 4;
+/** Who a requester's after-hours press pages; the AI's after-hours Urgent page uses the same (QA 12-21 review). */
+export const SELF_SERVICE_SCOPES = Object.freeze(['base', 'self_extra']);
+/** Intake channels that are machines, never a person asking for help (TICKET_SOURCE: API, webhook, security agent, office check-in, monitoring alert). */
+const MACHINE_SOURCES = Object.freeze([100, 101, 104, 105, 106]);
+/** Tickets being paged right now (one page per ticket even when two runs finish together). */
+const AUTO_PAGE_LOCKS = new Set();
 const URGENT_PRIORITY_LABEL = PRIORITY_ID_TO_LABEL[URGENT_PRIORITY_ID] || 'Urgent';
 
 function safeJson(value) {
@@ -891,12 +897,14 @@ class AfterHoursUrgentEscalationService {
     };
   }
 
-  async _selectedRecipientRows({ workspaceId, source }) {
-    const scopes = source === 'self_service'
-      ? ['base', 'self_extra']
+  async _selectedRecipientRows({ workspaceId, source, scopes: givenScopes = null }) {
+    // QA 12-21 review: the AI's after-hours Urgent page goes to the same people
+    // as the requester's press (its caller passes SELF_SERVICE_SCOPES).
+    const scopes = Array.isArray(givenScopes) && givenScopes.length ? givenScopes : (source === 'self_service' || source === 'ai_assessed'
+      ? SELF_SERVICE_SCOPES
       : source === 'business_urgency'
         ? ['business_supervisor']
-        : ['base'];
+        : ['base']);
     const rows = await prisma.urgentEscalationRecipient.findMany({
       where: { workspaceId, scope: { in: scopes } },
       include: {
@@ -964,11 +972,14 @@ class AfterHoursUrgentEscalationService {
     source,
     pipelineRunId = null,
     includeLegacy = true,
+    scopes = null,
+    ackFor = null,
   }) {
     const providerStatus = await getNotificationProviderStatus();
     const selectedRows = await this._selectedRecipientRows({
       workspaceId: event.workspaceId,
       source,
+      scopes,
     });
     // The callers' ticket objects carry different fields (a public link's include, a pipeline
     // run's select); read the numbers the reference and the short link need, once.
@@ -1023,7 +1034,10 @@ class AfterHoursUrgentEscalationService {
           provider: readiness.provider,
           dedupeKey: `urgent-escalation:${event.id}:${ticket.id}:${row.technicianId}:${channel}`,
           payload: {
-            message,
+            // QA 12-21 review: the on-call person's text carries "I'm on it" (their own short-lived link).
+            message: ackFor?.smsText && channel === 'sms' && Number(row.technicianId) === Number(ackFor.technicianId)
+              ? `${message}${ackFor.smsText}`
+              : message,
             voiceMessage,
             whatsappVariables,
             providerConfigured: readiness.configured,
@@ -1201,79 +1215,115 @@ class AfterHoursUrgentEscalationService {
 
   /**
    * QA 12-21 (Q1): should this Urgent after-hours assessment page on-call by
-   * itself? Urgent response must be Live (Shadow: record only) with "Page
-   * on-call automatically after hours" on, the support window after-hours or
-   * late night, the ticket not paged before, not from an automated sender, not
-   * noise, and not waiting behind held mail. Never throws.
-   * @returns {Promise<{ page: boolean, shadow?: boolean, reason?: string, window?: string }>}
+   * itself? Urgent response must not be off, "Page on-call automatically after
+   * hours" on, and the support window after-hours or late night. Then the
+   * guards (review round 1): not closed, not noise, not from an automated
+   * sender or an alert/integration intake, not behind held mail, not paged
+   * before. Never throws.
+   * @returns {Promise<{ page: boolean, settingOn: boolean, shadow?: boolean, guard?: boolean, reason?: string, window?: string }>}
+   *   `guard: true` = the switch is on and the ticket must not be paged at all.
    */
   async _autoPageDecision(workspaceId, ticket, at = new Date()) {
+    let settingOn = false;
+    let shadow = false;
     try {
       const { default: urgentSettings } = await import('./urgentResponse/settingsService.js');
       const settings = await urgentSettings.getSettings(workspaceId, { suggest: false });
-      if (settings.unreadable || settings.mode === 'off' || settings.afterHoursAutoPage !== true) return { page: false, reason: 'setting_off' };
+      if (settings.unreadable || settings.mode === 'off' || settings.afterHoursAutoPage !== true) return { page: false, settingOn: false, reason: 'setting_off' };
+      settingOn = true;
+      shadow = settings.mode !== 'live';
       const window = await this.supportWindowAt(workspaceId, at);
-      if (window !== 'after_hours' && window !== 'late_night') return { page: false, reason: 'not_after_hours', window };
+      if (window !== 'after_hours' && window !== 'late_night') return { page: false, settingOn, shadow, reason: 'not_after_hours', window };
+      const no = (reason, extra = {}) => ({ page: false, settingOn, shadow, guard: true, reason, ...extra });
       const row = await prisma.ticket.findUnique({
         where: { id: Number(ticket.id) },
-        select: { id: true, isNoise: true, status: true, requester: { select: { email: true } } },
+        select: {
+          id: true, isNoise: true, status: true, origin: true, source: true, externalRef: true, requester: { select: { email: true } },
+        },
       });
-      if (!row || row.isNoise) return { page: false, reason: 'noise' };
-      if (isTerminalTicket(row)) return { page: false, reason: 'closed' };
+      if (!row || row.isNoise) return no('noise');
+      if (isTerminalTicket(row)) return no('closed');
       const { looksAutomated } = await import('./ticketGrouping/rules.js');
-      if (looksAutomated(row.requester?.email)) return { page: false, reason: 'automated_sender' };
+      if (looksAutomated(row.requester?.email)) return no('automated_sender');
+      // Alert occurrences and integration intake (API, webhook, security, monitoring) are machines too.
+      if (row.externalRef || (row.origin === 'ticketpulse' && MACHINE_SOURCES.includes(Number(row.source)))) return no('automated_source');
       const held = await prisma.mailboxHeldMessage.findFirst({ where: { bestGuessTicketId: row.id, status: 'held' }, select: { id: true } }).catch(() => null);
-      if (held) return { page: false, reason: 'held_mail' };
+      if (held) return no('held_mail');
       const before = await prisma.urgentEscalationEvent.findFirst({
-        where: { ticketId: row.id, OR: [{ source: 'ai_assessed' }, { status: { in: ['completed', 'completed_with_writeback_error'] } }] },
+        where: { ticketId: row.id, OR: [{ source: 'ai_assessed' }, { status: { in: ['running', 'completed', 'completed_with_writeback_error'] } }] },
         select: { id: true },
       });
-      if (before) return { page: false, reason: 'already_paged', previousEventId: before.id };
-      return { page: true, shadow: settings.mode !== 'live', window };
+      if (before) return no('already_paged', { previousEventId: before.id });
+      return {
+        page: true, settingOn, shadow, window,
+      };
     } catch (err) {
       logger.warn(`Urgent escalation: after-hours auto page not decided for ticket ${ticket?.id}: ${err.message}`);
-      return { page: false, reason: 'error' };
+      return { page: false, settingOn, shadow, reason: 'error' };
     }
   }
 
-  /** Page the after-hours contacts for an AI-rated Urgent ticket and give it to on-call (Shadow: the log row only). */
+  /**
+   * Page the after-hours contacts for an AI-rated Urgent ticket (the same people
+   * as the requester's press) and give it to on-call. One page per ticket: an
+   * in-process lock and the "paged before" re-check inside it.
+   */
   async _autoPage({ run, ticket, policy, auto }) {
     const { default: urgentResponseService } = await import('./urgentResponse/urgentResponseService.js');
-    if (auto.shadow) {
-      await urgentResponseService.assignOnCallAfterHours({ workspaceId: run.workspaceId, ticketId: ticket.id, shadow: true });
-      return { queued: 0, skipped: 'shadow', shadow: true };
-    }
-    const event = await prisma.urgentEscalationEvent.create({
-      data: {
-        workspaceId: run.workspaceId,
-        policyId: policy.id,
-        ticketId: ticket.id,
-        pipelineRunId: run.id,
+    if (AUTO_PAGE_LOCKS.has(ticket.id)) return { queued: 0, skipped: 'already_paging' };
+    AUTO_PAGE_LOCKS.add(ticket.id);
+    try {
+      const again = await prisma.urgentEscalationEvent.findFirst({
+        where: { ticketId: ticket.id, OR: [{ source: 'ai_assessed' }, { status: { in: ['running', 'completed', 'completed_with_writeback_error'] } }] },
+        select: { id: true },
+      });
+      if (again) return { queued: 0, skipped: 'already_paged', previousEventId: again.id };
+      const event = await prisma.urgentEscalationEvent.create({
+        data: {
+          workspaceId: run.workspaceId,
+          policyId: policy.id,
+          ticketId: ticket.id,
+          pipelineRunId: run.id,
+          source: 'ai_assessed',
+          status: 'running',
+          triggeredBy: 'priority_assessment',
+          payload: safeJson({ priority: URGENT_PRIORITY_LABEL, runId: run.id, rationale: ticket.priorityRationale, window: auto.window }),
+        },
+      });
+      // On-call first, so the page can carry their "I'm on it" link.
+      const onCall = await urgentResponseService.assignOnCallAfterHours({ workspaceId: run.workspaceId, ticketId: ticket.id, eventId: event.id });
+      const notificationSummary = await this._queueDeliveries({
+        event,
+        policy,
+        ticket,
         source: 'ai_assessed',
-        status: 'running',
-        triggeredBy: 'priority_assessment',
-        payload: safeJson({ priority: URGENT_PRIORITY_LABEL, runId: run.id, rationale: ticket.priorityRationale, window: auto.window }),
-      },
-    });
-    const notificationSummary = await this._queueDeliveries({
-      event, policy, ticket, source: 'ai_assessed', pipelineRunId: run.id,
-    });
-    const onCall = await urgentResponseService.assignOnCallAfterHours({ workspaceId: run.workspaceId, ticketId: ticket.id, eventId: event.id });
-    await prisma.urgentEscalationEvent.update({
-      where: { id: event.id },
-      data: {
-        status: notificationSummary.queued > 0 ? 'completed' : 'no_recipients',
-        notificationSummary: safeJson({ ...notificationSummary, onCall: { assigned: onCall.assigned === true, technicianId: onCall.to?.id ?? null, error: onCall.error || null } }),
-      },
-    });
-    return {
-      eventId: event.id,
-      queued: notificationSummary.queued,
-      channels: notificationSummary.channels,
-      assignedTo: onCall.to?.id ?? null,
-      skipped: notificationSummary.queued > 0 ? undefined : 'no_ready_recipient',
-      notificationSummary,
-    };
+        pipelineRunId: run.id,
+        scopes: SELF_SERVICE_SCOPES,
+        ackFor: onCall.assigned && onCall.to?.id && onCall.ackSms ? { technicianId: onCall.to.id, smsText: onCall.ackSms } : null,
+      });
+      await prisma.urgentEscalationEvent.update({
+        where: { id: event.id },
+        data: {
+          status: notificationSummary.queued > 0 ? 'completed' : 'no_recipients',
+          notificationSummary: safeJson({
+            ...notificationSummary,
+            onCall: {
+              assigned: onCall.assigned === true, technicianId: onCall.to?.id ?? null, keptWithTechnicianId: onCall.keptWith?.id ?? null, error: onCall.error || null,
+            },
+          }),
+        },
+      });
+      return {
+        eventId: event.id,
+        queued: notificationSummary.queued,
+        channels: notificationSummary.channels,
+        assignedTo: onCall.assigned ? (onCall.to?.id ?? null) : null,
+        skipped: notificationSummary.queued > 0 ? undefined : 'no_ready_recipient',
+        notificationSummary,
+      };
+    } finally {
+      AUTO_PAGE_LOCKS.delete(ticket.id);
+    }
   }
 
   /**
@@ -1305,9 +1355,19 @@ class AfterHoursUrgentEscalationService {
     const policy = await this.getPolicy(hydratedRun.workspaceId);
     // QA 12-21 (Q1): Urgent response → "Page on-call automatically after hours".
     const auto = await this._autoPageDecision(hydratedRun.workspaceId, ticket);
-    if (auto.page) return this._autoPage({ run: hydratedRun, ticket, policy, auto });
+    if (auto.page && !auto.shadow) return this._autoPage({ run: hydratedRun, ticket, policy, auto });
+    if (auto.page && auto.shadow) {
+      // Shadow logs the page it would send, then the older path runs unchanged
+      // (a Live older page is never suppressed by a Shadow switch).
+      const { default: urgentResponseService } = await import('./urgentResponse/urgentResponseService.js');
+      await urgentResponseService.assignOnCallAfterHours({ workspaceId: hydratedRun.workspaceId, ticketId: ticket.id, shadow: true });
+    } else if (auto.guard && !auto.shadow) {
+      // Live with the switch on: a ticket that must not page (noise, a machine, held mail,
+      // paged before) never falls through to the older "automatic" setting.
+      return { queued: 0, skipped: auto.reason };
+    }
     if (!policy.automaticEnabled) {
-      return { queued: 0, skipped: auto.reason && auto.reason !== 'setting_off' ? auto.reason : 'disabled' };
+      return { queued: 0, skipped: auto.page && auto.shadow ? 'shadow' : (auto.reason && auto.reason !== 'setting_off' ? auto.reason : 'disabled'), ...(auto.page && auto.shadow ? { shadow: true } : {}) };
     }
     // One incident pages once (16 Nov 2026, with the on-call person now always
     // texted): a ticket that already paged within the cooldown — a re-run after
@@ -1405,7 +1465,9 @@ class AfterHoursUrgentEscalationService {
     const cooldownUntil = lastEvent?.cooldownUntil ? new Date(lastEvent.cooldownUntil) : null;
     const cooldownActive = Boolean(cooldownUntil && cooldownUntil.getTime() > now.getTime());
     const alreadyUrgent = isUrgentTicket(ticket);
-    const alreadyEscalated = isCompletedSelfServiceEscalation(lastEvent);
+    // A page the AI's rating is sending right now counts too ("already paged").
+    const alreadyEscalated = isCompletedSelfServiceEscalation(lastEvent)
+      || (lastEvent?.source === 'ai_assessed' && String(lastEvent.status || '').toLowerCase() === 'running');
     const terminal = isTerminalTicket(ticket);
     const reasons = [];
     if (!policy.selfServiceEnabled) reasons.push('self_service_disabled');
