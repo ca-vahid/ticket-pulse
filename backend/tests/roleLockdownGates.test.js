@@ -83,6 +83,8 @@ jest.unstable_mockModule('../src/middleware/auth.js', () => ({
   requireWorkspaceAccess: requireWorkspaceAccessMock,
   requireWorkspaceMemberOrAgent: requireWorkspaceMemberOrAgentMock,
   sessionUser: (req) => req.session?.user ?? req.user ?? null,
+  // QA 12-21: the public "I'm on it" router reads the signed-in person before requireAuth.
+  identityBeforeAuth: (req) => req.session?.user ?? req.user ?? null,
 }));
 jest.unstable_mockModule('../src/middleware/workspace.js', () => ({
   requireWorkspace: (req, _res, next) => { req.workspaceId = 1; next(); },
@@ -125,10 +127,12 @@ for (const mod of [
   'prisma', 'technicianRepository', 'groupRepository', 'approvalCategoryService', 'azureAdService',
   'scheduledSyncService', 'emailHealthService', 'afterHoursUrgentEscalationService', 'userSignatureService',
   // urgentResponse.routes.js (real router): its two services; the engine is imported lazily.
-  'urgentResponse/settingsService', 'urgentResponse/onCallService',
+  'urgentResponse/onCallService',
 ]) {
   jest.unstable_mockModule(`../src/services/${mod}.js`, stub);
 }
+// QA 12-21: the owner's ack / viewing routes look the signed-in person up (nobody here is a technician).
+jest.unstable_mockModule('../src/services/urgentResponse/settingsService.js', () => ({ default: { technicianForEmail: jest.fn(async () => null) } }));
 jest.unstable_mockModule('../src/services/emailPollingService.js', () => ({ default: {}, emailPollingService: {} }));
 jest.unstable_mockModule('../src/services/aiProviders/providerGateway.js', () => ({ default: {}, providerGateway: {} }));
 // Knowledge routes (Auto-help P1 backtests) import the model resolver for cost estimates.
@@ -247,6 +251,27 @@ describe('A. index.js mounts — viewers keep the ticket surface, lose the admin
     const nobody = await as('none', request(apiApp).get('/api/urgent-response/status'));
     expect(nobody.status).toBe(403);
     expect(nobody.body.code).toBe('workspace_access_denied');
+  });
+
+  // QA 12-21: the owner's "I'm on it" and view heartbeat sit on the same agent tier,
+  // above the admin gate; the public link router sits above requireAuth.
+  test('/urgent-response/tickets/:id/ack and /viewing pass the agent tier, never the admin gate', async () => {
+    const ack = await as('agent', request(apiApp).post('/api/urgent-response/tickets/5/ack'));
+    expect(ack.status).toBe(403);
+    expect(ack.body.code).not.toBe('admin_required');
+    const viewing = await as('agent', request(apiApp).post('/api/urgent-response/tickets/5/viewing'));
+    expect(viewing.status).toBe(200);
+    expect(viewing.body.data).toEqual({ paused: false, reason: 'not_owner' });
+    expect(requireWorkspaceMemberOrAgentMock).toHaveBeenCalled();
+    expect(requireAdminMock).not.toHaveBeenCalled();
+  });
+
+  test('/urgent-ack/public is mounted above the auth and workspace gates (the signed token is the credential)', async () => {
+    const res = await as('none', request(apiApp).get('/api/urgent-ack/public/not-a-token'));
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({ state: 'invalid' });
+    expect(requireWorkspaceMemberOrAgentMock).not.toHaveBeenCalled();
+    expect(requireWorkspaceAccessMock).not.toHaveBeenCalled();
   });
   // QA 11-19 item 2: the Dashboard sits ABOVE the strict gate on its own tier.
   test('a listed agent (no access row) reads the Dashboard, never writes, and nothing else opens', async () => {

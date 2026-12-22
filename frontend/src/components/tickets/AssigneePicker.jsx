@@ -217,7 +217,8 @@ function AssigneePickerControl({
   const write = (techId, extra) => {
     let base = familyOkRef.current ? { ...(extra || {}), confirmFamilyParent: true } : extra;
     // QA 12-21: "Assign anyway" on the away question also answers the server's on-leave question.
-    if (awayOkRef.current === techId) base = { ...(base || {}), confirmOnLeave: true };
+    // Clearing (null) never asks and never carries it (CI 12-21: null === null matched the unset ref).
+    if (techId != null && awayOkRef.current != null && awayOkRef.current === techId) base = { ...(base || {}), confirmOnLeave: true };
     return family.guard((x) => rawWrite(techId, x), base);
   };
   // QA 12-18 #4: a family parent moving away from its owner asks first. True =
