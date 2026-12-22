@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import ApprovalLaptop from './ApprovalLaptop';
+import CancelApprovalDialog from './CancelApprovalDialog';
+import { assetTitle } from './LaptopPicker';
 import {
   Activity, ArrowUpRight, Ban, CheckCircle2, ChevronDown, ChevronRight, CircleMinus, Clock, Forward, Hourglass, MessageCircleQuestion, Minimize2, RefreshCw, Reply, Trash2, XCircle,
 } from 'lucide-react';
@@ -205,6 +207,8 @@ export default function ApprovalTimeline({
   const actorIsAdmin = meta?.actor?.kind === 'admin' || meta?.actor?.workspaceRole === 'admin';
   // Rows an admin chose to hand on (the forward composer stays folded until asked for).
   const [forwardOpen, setForwardOpen] = useState(() => new Set());
+  // The request "Cancel request" was pressed on, until confirmed or kept.
+  const [cancelTarget, setCancelTarget] = useState(null);
   // Requests the viewer opened or folded against their default (open ones start open).
   const [flipped, setFlipped] = useState(() => new Set());
   // Requester replies to a needs-info question, keyed per approval row (QA 07-14 #1).
@@ -840,7 +844,11 @@ export default function ApprovalTimeline({
                         {canRequesterManage && (
                           <div className="flex items-center gap-1.5 mt-3 pt-3 border-t border-border/60">
                             <button
-                              onClick={() => onCancel(head.id)}
+                              onClick={() => setCancelTarget({
+                                id: head.id, category,
+                                approvers: [...new Set(rows.filter((r) => ['pending', 'info_requested'].includes(r.status)).map((r) => nameOf(r.approverEmail)))],
+                                laptops: [holds[head.requestGroupId] || []].flat().filter((h) => h.state === 'reserved').map((h) => `${assetTitle(h.asset)}${h.asset?.serialNumber ? ` (S/N ${h.asset.serialNumber})` : ''}`),
+                              })}
                               disabled={groupBusy}
                               className="tp-focus-ring inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-lg text-muted-foreground border border-border hover:bg-muted disabled:opacity-50"
                             >
@@ -864,6 +872,13 @@ export default function ApprovalTimeline({
           );
         })}
       </ul>
+      {cancelTarget && (
+        <CancelApprovalDialog
+          category={cancelTarget.category} approvers={cancelTarget.approvers} laptops={cancelTarget.laptops}
+          onKeep={() => setCancelTarget(null)}
+          onConfirm={async () => { try { await onCancel(cancelTarget.id); } finally { setCancelTarget(null); } }}
+        />
+      )}
     </div>
   );
 }
