@@ -107,6 +107,15 @@ describe('the public page', () => {
     expect(engineMock.acknowledge).toHaveBeenCalledWith({ ticketId: 501, technicianId: 11, via: 'teams', jti: token.slice(-16), userAgent: null });
   });
 
+  // Phones (iMessage, Android Messages, WhatsApp) and Safe Links fetch a link the moment it arrives:
+  // a GET must never mark the ticket, however many times it happens.
+  test('a link preview or scanner GET (text link, signed out) leaves the ticket un-acknowledged', async () => {
+    const token = createAckToken(501, 11, { channel: 'sms' });
+    await request(app()).get(`/api/urgent-ack/public/${token}`).set('User-Agent', 'facebookexternalhit/1.1');
+    await request(app()).get(`/api/urgent-ack/public/${token}`).set('User-Agent', 'Microsoft Office/16.0 (SafeLinks)');
+    expect(engineMock.acknowledge).not.toHaveBeenCalled();
+  });
+
   test('text link, signed out: works, and the Log gets "from a text link" with the browser', async () => {
     const token = createAckToken(501, 11, { channel: 'sms' });
     expect((await request(app()).get(`/api/urgent-ack/public/${token}`)).body.data).toMatchObject({ state: 'ready', channel: 'sms' });

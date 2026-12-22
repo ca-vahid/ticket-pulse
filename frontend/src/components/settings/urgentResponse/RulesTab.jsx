@@ -742,16 +742,17 @@ export default function RulesTab({
                 caption="When no agent touches it"
                 sentence={(
                   <span className="flex flex-wrap items-center gap-x-2 gap-y-2">
-                    <span>Notify after</span>
-                    <NumberStepper label="Notify after" value={draft.clockNotifyMinutes} onChange={(v) => set({ clockNotifyMinutes: v })} field="clockNotifyMinutes" invalid={badFields.includes('clockNotifyMinutes')} unit="min," {...NUMBER_LIMITS.clockNotifyMinutes} />
-                    <span>move it after</span>
-                    <NumberStepper label="Move it after" value={draft.clockMoveMinutes} onChange={(v) => set({ clockMoveMinutes: v })} field="clockMoveMinutes" invalid={badFields.includes('clockMoveMinutes')} unit="min." {...NUMBER_LIMITS.clockMoveMinutes} />
+                    {/* In the order they happen when move comes first (UI Design, 21 Dec). */}
+                    <span>Move it after</span>
+                    <NumberStepper label="Move it after" value={draft.clockMoveMinutes} onChange={(v) => set({ clockMoveMinutes: v })} field="clockMoveMinutes" invalid={badFields.includes('clockMoveMinutes')} unit="min;" {...NUMBER_LIMITS.clockMoveMinutes} />
+                    <span>tell the people notified after</span>
+                    <NumberStepper label="Notify after" value={draft.clockNotifyMinutes} onChange={(v) => set({ clockNotifyMinutes: v })} field="clockNotifyMinutes" invalid={badFields.includes('clockNotifyMinutes')} unit="min." {...NUMBER_LIMITS.clockNotifyMinutes} />
                   </span>
                 )}
                 offSentence="Off: nobody is chased about an untouched urgent ticket, and it never moves on its own."
                 toggle={{ checked: draft.clockEnabled, onChange: (v) => set({ clockEnabled: v }) }}
                 holdOpen={badFields.some((k) => k === 'clockNotifyMinutes' || k === 'clockMoveMinutes')}
-                note={`Business minutes only. Any reply, note or change by an agent resets the clock. ${words.clock}`}
+                note={`Business minutes. Any reply, note or change by an agent resets the clock. ${words.clock}`}
                 testId="urgent-q-clock"
               >
                 {(has('ackEnabled') || has('ownerViewAcks')) && (
