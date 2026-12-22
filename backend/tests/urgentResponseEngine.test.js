@@ -1,5 +1,8 @@
 import { jest } from '@jest/globals';
 
+// Review round 2: the "I'm on it" links are signed with this; never depend on the shell's environment.
+process.env.SESSION_SECRET = 'urgent-response-engine-test-secret-0123456789';
+
 /**
  * Urgent response — the engine (plans/URGENT_RESPONSE_PLAN.md): the baseline,
  * the three layers live and in Shadow, touch detection, the chain and the
@@ -1804,5 +1807,62 @@ describe('QA 12-21 review round 1', () => {
     const given = await engine.assignOnCallAfterHours({ workspaceId: 1, ticketId: 3, now: WED_NIGHT });
     expect(given).toMatchObject({ assigned: true, to: { id: 44 } });
     expect(given.ackSms).toMatch(/^ I'm on it: \S+\/ack\/[0-9a-z]+-[0-9a-z]+-[0-9a-z]+-s-[A-Za-z0-9_-]{16}$/);
+  });
+});
+describe('QA 12-21 review round 2', () => {
+  const take = (ticketId, techId, when, extra = {}) => {
+    Object.assign(ticketOf(ticketId), { assignedTechId: techId });
+    db.activities.push({
+      id: db.activities.length + 1, ticketId, activityType: 'assigned', performedAt: when, ...extra, details: { toTechId: techId, actorKind: 'human', ...(extra.details || {}) },
+    });
+  };
+
+  test('taking it yourself while away does not silence the rule: "notify" tells, "move" moves', async () => {
+    // David (33) starts at 13:00; at 10:00 he takes an Urgent ticket himself.
+    db.tickets = [ticketRow(1, { assignedTechId: 22, isSelfPicked: true })];
+    take(1, 33, minutes(WED_10, -1), { performedBy: 'David Zapata', details: { actorEmail: 'david@example.com' } });
+    await engine.sweep({ now: WED_10 });
+    expect(actionsOf('told_owner_away')).toEqual([expect.objectContaining({ fromTechnicianId: 33 })]);
+    expect(clockOf(1)).toMatchObject({ state: 'running', ownerTechnicianId: 33 });
+
+    db.actions = [];
+    db.clocks = [];
+    use({ raiseManualAction: 'move' });
+    await engine.sweep({ now: minutes(WED_10, 1) });
+    expect(actionsOf('moved')).toEqual([expect.objectContaining({ layer: 'raise', fromTechnicianId: 33 })]);
+  });
+
+  test('taking it yourself at work stops the clock; a "self_picked" row written by someone else does not', async () => {
+    db.tickets = [ticketRow(1, { assignedTechId: 22 })];
+    take(1, 11, minutes(WED_10, -1), { performedBy: 'Andrew Fong', details: { actorEmail: 'andrew@example.com' } });
+    await engine.sweep({ now: WED_10 });
+    expect(clockOf(1)).toMatchObject({ state: 'stopped', stopReason: 'touched', ownerTechnicianId: 11 });
+
+    db.clocks = [];
+    db.activities = [];
+    take(1, 11, minutes(WED_10, 1), { activityType: 'self_picked', performedBy: 'Maria Lee', details: { actorEmail: 'maria@example.com' } });
+    await engine.sweep({ now: minutes(WED_10, 2) });
+    expect(clockOf(1)).toMatchObject({ state: 'running', ownerTechnicianId: 11 });
+  });
+
+  test('an on-call text link has no real deadline yet: it lasts the 60-minute cap', async () => {
+    const { readAckToken } = await import('../src/services/urgentResponse/ackToken.js');
+    use({ nobodyMode: 'on_call', onCallOrder: [44], clockMoveMinutes: 15 });
+    onCallMock.current.mockResolvedValue({ configured: true, technician: { id: 44, name: 'Susan Xu' }, onLeaveNoCover: false });
+    db.tickets = [ticketRow(1, { assignedTechId: 11 })];
+    await engine.sweep({ now: WED_NIGHT });
+    const url = textOnCall.mock.calls[0][1].match(/\/ack\/(\S+)$/)[1];
+    const read = readAckToken(url, { now: WED_NIGHT });
+    expect(read).toMatchObject({ ok: true, channel: 'sms', technicianId: 44 });
+    expect(Math.round((read.expiresAt.getTime() - WED_NIGHT.getTime()) / 60000)).toBe(60);
+  });
+
+  test('the after-hours page logs Shadow and Live under their own keys', async () => {
+    onCallMock.current.mockResolvedValue({ configured: true, technician: { id: 44, name: 'Susan Xu' }, onLeaveNoCover: false });
+    db.tickets = [ticketRow(1, { assignedTechId: null })];
+    await engine.assignOnCallAfterHours({ workspaceId: 1, ticketId: 1, shadow: true, now: WED_NIGHT });
+    await engine.assignOnCallAfterHours({ workspaceId: 1, ticketId: 1, now: WED_NIGHT });
+    expect(actionsOf('after_hours_paged').map((a) => [a.shadow, a.dedupeKey])).toEqual([[true, 'after-hours-page:shadow:1'], [false, 'after-hours-page:1']]);
+    expect(ticketOf(1).assignedTechId).toBe(44);
   });
 });

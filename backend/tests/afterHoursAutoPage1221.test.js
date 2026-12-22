@@ -12,7 +12,22 @@ import { jest } from '@jest/globals';
 const policyRow = {
   id: 9, workspaceId: 1, automaticEnabled: false, selfServiceEnabled: true, cooldownMinutes: 60, legacyChannels: [], legacyEmails: [], legacyPhones: [], recipients: [],
 };
-const db = { ticket: null, previous: null, held: null };
+const db = {
+  ticket: null, previous: null, held: null, events: null,
+};
+/** Review round 2: with `db.events` set, findFirst filters them like Postgres would (ticket, createdAt, status / OR). */
+const cmpTime = (v) => (v instanceof Date ? v.getTime() : new Date(v).getTime());
+function eventMatches(e, where = {}) {
+  return Object.entries(where).every(([k, cond]) => {
+    if (k === 'OR') return cond.some((c) => eventMatches(e, c));
+    if (cond && typeof cond === 'object' && !(cond instanceof Date)) {
+      if (cond.in) return cond.in.includes(e[k]);
+      if (cond.gte) return cmpTime(e[k]) >= cmpTime(cond.gte);
+      return true;
+    }
+    return e[k] === cond;
+  });
+}
 
 const prismaMock = {
   urgentEscalationPolicy: { upsert: jest.fn(async () => policyRow), findUnique: jest.fn() },
@@ -34,7 +49,7 @@ const prismaMock = {
   urgentEscalationEvent: {
     create: jest.fn(async ({ data }) => ({ id: 83, createdAt: new Date('2026-12-20T04:20:00Z'), ...data })),
     update: jest.fn(async () => ({})),
-    findFirst: jest.fn(async () => db.previous),
+    findFirst: jest.fn(async ({ where } = {}) => (db.events ? (db.events.filter((e) => eventMatches(e, where)).at(-1) || null) : db.previous)),
   },
   assignmentPipelineRun: { findUnique: jest.fn() },
   notificationDelivery: { createMany: jest.fn(async ({ data }) => ({ count: data.length })) },
@@ -109,6 +124,7 @@ beforeEach(() => {
   db.ticket = ticketRow();
   db.previous = null;
   db.held = null;
+  db.events = null;
   urgentSettings.getSettings.mockResolvedValue({ mode: 'live', afterHoursAutoPage: true });
   assignOnCall.mockResolvedValue({ assigned: true, to: { id: 38, name: 'Nora Lind' }, shadow: false });
   writebackMock.mockResolvedValue({ success: true });
@@ -313,7 +329,7 @@ describe('QA 12-21 review round 1', () => {
 
   test('a requester press while the AI page is still running says it was already sent', async () => {
     prismaMock.publicTicketStatusLink.findUnique.mockResolvedValue(link());
-    db.previous = { id: 83, source: 'ai_assessed', status: 'running', createdAt: new Date('2026-12-20T04:20:00Z'), cooldownUntil: null };
+    db.previous = { id: 83, source: 'ai_assessed', status: 'running', createdAt: new Date(Date.now() - 60 * 1000), cooldownUntil: null };
     const out = await service.submitPublicSelfEscalation('token-1', { ip: '127.0.0.1', userAgent: 'jest' });
     expect(out.status).toBe('already_escalated');
     expect(prismaMock.urgentEscalationEvent.create).not.toHaveBeenCalled();
@@ -329,5 +345,35 @@ describe('QA 12-21 review round 1', () => {
     release();
     await first;
     expect(prismaMock.urgentEscalationEvent.create).toHaveBeenCalledTimes(1);
+  });
+});
+describe('QA 12-21 review round 2', () => {
+  const ago = (min) => new Date(Date.now() - min * 60000);
+
+  test('a ticket paged longer ago than the cooldown is paged again', async () => {
+    db.events = [{ id: 70, ticketId: 501, source: 'ai_assessed', status: 'completed', createdAt: ago(90) }];
+    expect(await service.queueForPriorityRun(run())).toMatchObject({ eventId: 83 });
+    db.events = [{ id: 71, ticketId: 501, source: 'ai_assessed', status: 'completed', createdAt: ago(30) }];
+    expect(await service.queueForPriorityRun(run())).toMatchObject({ queued: 0, skipped: 'already_paged' });
+  });
+
+  test('a page that reached nobody, or failed, never blocks; a running one only for 5 minutes', async () => {
+    db.events = [
+      { id: 72, ticketId: 501, source: 'ai_assessed', status: 'no_recipients', createdAt: ago(10) },
+      { id: 73, ticketId: 501, source: 'ai_assessed', status: 'failed', createdAt: ago(8) },
+      { id: 74, ticketId: 501, source: 'ai_assessed', status: 'running', createdAt: ago(7) },
+    ];
+    expect(await service.queueForPriorityRun(run())).toMatchObject({ eventId: 83 });
+    db.events = [{ id: 75, ticketId: 501, source: 'ai_assessed', status: 'running', createdAt: ago(2) }];
+    expect(await service.queueForPriorityRun(run())).toMatchObject({ skipped: 'already_paged' });
+  });
+
+  test('a page that throws half-way is marked failed and logged, never left running', async () => {
+    const { default: logger } = await import('../src/utils/logger.js');
+    assignOnCall.mockRejectedValueOnce(new Error('on-call lookup blew up'));
+    const out = await service.queueForPriorityRun(run());
+    expect(out).toMatchObject({ queued: 0, skipped: 'error', eventId: 83 });
+    expect(prismaMock.urgentEscalationEvent.update).toHaveBeenLastCalledWith(expect.objectContaining({ where: { id: 83 }, data: expect.objectContaining({ status: 'failed' }) }));
+    expect(logger.warn).toHaveBeenCalledWith('Urgent escalation: the after-hours auto page failed', expect.objectContaining({ eventId: 83 }));
   });
 });

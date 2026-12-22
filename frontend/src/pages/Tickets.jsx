@@ -1613,6 +1613,8 @@ export default function Tickets() {
   // 31 Oct 2026 (Vahid): assigning to someone who is off asks first, once per pick.
   const [bulkAwayAsk, setBulkAwayAsk] = useState(null); // { tech, handBackArg }
   const bulkAwayOk = useRef(null); // the technician id already confirmed
+  // Review round 2: the confirmation is for ONE run — a new target or action asks again.
+  useEffect(() => { bulkAwayOk.current = null; }, [bulkAction?.type, bulkAction?.value]);
   const runBulk = async (handBackArg = null) => {
     if (!bulkAction || bulkBusy) return;
     if (!queryScope && editableSelected.length === 0) return;
@@ -1653,6 +1655,7 @@ export default function Tickets() {
         setBulkResult({ ok: 0, failed: [{ ref: 'bulk', message: e.response?.data?.message || e.message }], skipped: 0, label: bulkAction.label });
       }
       setBulkBusy(false);
+      bulkAwayOk.current = null;
       setBulkAction(null);
       setQueryScope(null);
       setSelectedIds(new Set());
@@ -1709,6 +1712,7 @@ export default function Tickets() {
     }
     setBulkResult({ ok: targets.length - failed.length, failed, skipped: tagAction ? 0 : bulkSkipCount, familyKept, label: bulkAction.label });
     setBulkBusy(false);
+    bulkAwayOk.current = null;
     setBulkAction(null);
     setSelectedIds(new Set());
     setBulkPanelOpen(false);

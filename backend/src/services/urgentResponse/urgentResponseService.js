@@ -3,7 +3,7 @@ import logger from '../../utils/logger.js';
 import {
   AuthorizationError, ConflictError, NotFoundError, ValidationError,
 } from '../../utils/errors.js';
-import { SMS_MAX_MINUTES, ackUrl, smsExpiry } from './ackToken.js';
+import { ackUrl, smsExpiry } from './ackToken.js';
 import { ticketDisplayRef } from '../../utils/ticketOrigin.js';
 import businessCalendarService from '../businessCalendarService.js';
 import ticketActivityRepository from '../ticketActivityRepository.js';
@@ -643,10 +643,10 @@ class UrgentResponseService {
    * without signing in, so it expires at the next deadline (`deadlines`, else
    * the move minutes from now), never later than an hour.
    */
-  _ackSmsLine(ctx, ticket, technicianId, { deadlines = null } = {}) {
+  _ackSmsLine(ctx, ticket, technicianId, { deadlines = [] } = {}) {
     if (!this._ackLink(ctx, ticket, technicianId)) return '';
-    const fallback = [new Date(ctx.now.getTime() + (Number(ctx.settings?.clockMoveMinutes) || SMS_MAX_MINUTES) * MINUTE_MS)];
-    const expiresAt = smsExpiry({ now: ctx.now, deadlines: deadlines || fallback });
+    // Review round 2: no real deadline (an on-call text: the clock is not set yet) = the 60-minute cap.
+    const expiresAt = smsExpiry({ now: ctx.now, deadlines });
     const url = ackUrl(ticket.id, Number(technicianId), { now: ctx.now, channel: 'sms', expiresAt });
     return url ? ` I'm on it: ${url}` : '';
   }
@@ -1209,7 +1209,10 @@ class UrgentResponseService {
     // QA 12-21 defect 2 (review round 1): the owner took it themselves. That is
     // a touch — the clock stops. Somebody else assigning it starts a fresh
     // incident below, with raiseManualAction and the away checks as before.
-    if (await this._selfAssignedRecently(ctx, ticket)) {
+    // Review round 2: only while the owner is at work (or the raise layer does
+    // not cover the priority) — taking it while away does not silence the rule.
+    const selfCounts = ownerState.atWork || !raiseCovers(settings, ticket.priority);
+    if (selfCounts && await this._selfAssignedRecently(ctx, ticket)) {
       await this._setClock(ctx, ticket.id, this._stoppedData(ctx, { ownerId, reason: 'touched' }));
       out.stopped += 1;
       return;
@@ -1289,9 +1292,9 @@ class UrgentResponseService {
     if (latest && Number(latest.details?.toTechId) === ticket.assignedTechId) {
       const d = latest.details || {};
       const human = ['human', 'personal_key'].includes(d.actorKind) && !isOurs(latest.performedBy);
-      const byOwner = (owner?.email && lc(d.actorEmail) === lc(owner.email))
-        || (owner?.name && lc(latest.performedBy) === lc(owner.name))
-        || ['self_picked', 'picked'].includes(latest.activityType);
+      // Review round 2: the actor must be the owner, whatever the activity type says.
+      const byOwner = Boolean((owner?.email && d.actorEmail && lc(d.actorEmail) === lc(owner.email))
+        || (owner?.name && latest.performedBy && lc(latest.performedBy) === lc(owner.name)));
       if (human && byOwner) return { by: latest.performedBy || null, at: latest.performedAt };
       if (d.actorKind) return null;
     }
@@ -1411,8 +1414,10 @@ class UrgentResponseService {
     const owner = await this._person(ctx, ticket.assignedTechId);
     const ownerState = this._state(ctx, owner, now);
     const chain = clock.chainTechnicianIds || [];
-    // QA 12-21 defect 2: never move a ticket its owner took themselves within the last N minutes.
-    if (await this._selfAssignedRecently(ctx, ticket)) {
+    // QA 12-21 defect 2: never move a ticket its owner took themselves within the last N minutes
+    // — while they are at work (review round 2), or when the raise layer does not cover it.
+    const selfCounts = this._state(ctx, owner, now, settings.assignGraceMinutes).atWork || !raiseCovers(settings, ticket.priority);
+    if (selfCounts && await this._selfAssignedRecently(ctx, ticket)) {
       if (await this._claim(clock, { state: 'stopped', stoppedAt: now, stopReason: 'touched' })) out.stopped += 1;
       return null;
     }
@@ -2000,7 +2005,8 @@ class UrgentResponseService {
       const to = onCall ? who(onCall.id, onCall.name) : null;
       const from = ticket.assignedTechId && ticket.assignedTechId !== onCall?.id ? who(ticket.assignedTechId, nameOf(await this._person(ctx, ticket.assignedTechId), ticket.assignedTechId)) : null;
       const record = (ctxRow, extra) => this._record(ctxRow, {
-        ticket, layer: 'on_call', action: 'after_hours_paged', from, to, priority: 4, dedupeKey: `after-hours-page:${ticket.id}`, ...extra,
+        // Review round 2: Shadow and Live rows have their own keys (a Shadow row never blocks the Live one).
+        ticket, layer: 'on_call', action: 'after_hours_paged', from, to, priority: 4, dedupeKey: `after-hours-page:${ctxRow.shadow ? 'shadow:' : ''}${ticket.id}`, ...extra,
       });
       if (ctx.shadow) {
         await record(ctx, { sentence: sentenceFor('after_hours_paged', { shadow: true, to: to?.name }), details: { eventId, shadow: true } });

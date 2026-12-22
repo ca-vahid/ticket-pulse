@@ -55,6 +55,8 @@ export const SELF_SERVICE_SCOPES = Object.freeze(['base', 'self_extra']);
 const MACHINE_SOURCES = Object.freeze([100, 101, 104, 105, 106]);
 /** Tickets being paged right now (one page per ticket even when two runs finish together). */
 const AUTO_PAGE_LOCKS = new Set();
+/** A page still "running" blocks a second one only this long (review round 2). */
+const RUNNING_COUNTS_MINUTES = 5;
 const URGENT_PRIORITY_LABEL = PRIORITY_ID_TO_LABEL[URGENT_PRIORITY_ID] || 'Urgent';
 
 function safeJson(value) {
@@ -1223,7 +1225,7 @@ class AfterHoursUrgentEscalationService {
    * @returns {Promise<{ page: boolean, settingOn: boolean, shadow?: boolean, guard?: boolean, reason?: string, window?: string }>}
    *   `guard: true` = the switch is on and the ticket must not be paged at all.
    */
-  async _autoPageDecision(workspaceId, ticket, at = new Date()) {
+  async _autoPageDecision(workspaceId, ticket, at = new Date(), policy = null) {
     let settingOn = false;
     let shadow = false;
     try {
@@ -1249,10 +1251,7 @@ class AfterHoursUrgentEscalationService {
       if (row.externalRef || (row.origin === 'ticketpulse' && MACHINE_SOURCES.includes(Number(row.source)))) return no('automated_source');
       const held = await prisma.mailboxHeldMessage.findFirst({ where: { bestGuessTicketId: row.id, status: 'held' }, select: { id: true } }).catch(() => null);
       if (held) return no('held_mail');
-      const before = await prisma.urgentEscalationEvent.findFirst({
-        where: { ticketId: row.id, OR: [{ source: 'ai_assessed' }, { status: { in: ['running', 'completed', 'completed_with_writeback_error'] } }] },
-        select: { id: true },
-      });
+      const before = await this._pagedRecently(row.id, policy, at);
       if (before) return no('already_paged', { previousEventId: before.id });
       return {
         page: true, settingOn, shadow, window,
@@ -1272,13 +1271,11 @@ class AfterHoursUrgentEscalationService {
     const { default: urgentResponseService } = await import('./urgentResponse/urgentResponseService.js');
     if (AUTO_PAGE_LOCKS.has(ticket.id)) return { queued: 0, skipped: 'already_paging' };
     AUTO_PAGE_LOCKS.add(ticket.id);
+    let event = null;
     try {
-      const again = await prisma.urgentEscalationEvent.findFirst({
-        where: { ticketId: ticket.id, OR: [{ source: 'ai_assessed' }, { status: { in: ['running', 'completed', 'completed_with_writeback_error'] } }] },
-        select: { id: true },
-      });
+      const again = await this._pagedRecently(ticket.id, policy);
       if (again) return { queued: 0, skipped: 'already_paged', previousEventId: again.id };
-      const event = await prisma.urgentEscalationEvent.create({
+      event = await prisma.urgentEscalationEvent.create({
         data: {
           workspaceId: run.workspaceId,
           policyId: policy.id,
@@ -1321,9 +1318,43 @@ class AfterHoursUrgentEscalationService {
         skipped: notificationSummary.queued > 0 ? undefined : 'no_ready_recipient',
         notificationSummary,
       };
+    } catch (err) {
+      // Review round 2: never leave a "running" event behind (it would block the requester's button).
+      logger.warn('Urgent escalation: the after-hours auto page failed', { ticketId: ticket.id, workspaceId: run.workspaceId, eventId: event?.id ?? null, error: err.message });
+      if (event?.id) {
+        await prisma.urgentEscalationEvent.update({
+          where: { id: event.id },
+          data: { status: 'failed', notificationSummary: safeJson({ error: String(err.message || err).slice(0, 300) }) },
+        }).catch(() => {});
+      }
+      return { queued: 0, skipped: 'error', eventId: event?.id ?? null, error: err.message };
     } finally {
       AUTO_PAGE_LOCKS.delete(ticket.id);
     }
+  }
+
+  /**
+   * Review round 2: a page that counts as "already paged" for the auto page —
+   * within the policy's cooldown, completed (with or without a write-back
+   * error), or still running in its first RUNNING_COUNTS_MINUTES. Events that
+   * reached nobody (`no_recipients`) or failed never block.
+   */
+  async _pagedRecently(ticketId, policy = null, at = new Date()) {
+    const cooldown = normalizeCooldown(policy?.cooldownMinutes ?? 60);
+    const since = new Date(at.getTime() - cooldown * 60 * 1000);
+    const runningSince = new Date(at.getTime() - RUNNING_COUNTS_MINUTES * 60 * 1000);
+    return prisma.urgentEscalationEvent.findFirst({
+      where: {
+        ticketId: Number(ticketId),
+        createdAt: { gte: since },
+        OR: [
+          { status: { in: ['completed', 'completed_with_writeback_error'] } },
+          { status: 'running', createdAt: { gte: runningSince } },
+        ],
+      },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true, status: true, createdAt: true },
+    });
   }
 
   /**
@@ -1354,7 +1385,7 @@ class AfterHoursUrgentEscalationService {
 
     const policy = await this.getPolicy(hydratedRun.workspaceId);
     // QA 12-21 (Q1): Urgent response → "Page on-call automatically after hours".
-    const auto = await this._autoPageDecision(hydratedRun.workspaceId, ticket);
+    const auto = await this._autoPageDecision(hydratedRun.workspaceId, ticket, new Date(), policy);
     if (auto.page && !auto.shadow) return this._autoPage({ run: hydratedRun, ticket, policy, auto });
     if (auto.page && auto.shadow) {
       // Shadow logs the page it would send, then the older path runs unchanged
@@ -1467,7 +1498,8 @@ class AfterHoursUrgentEscalationService {
     const alreadyUrgent = isUrgentTicket(ticket);
     // A page the AI's rating is sending right now counts too ("already paged").
     const alreadyEscalated = isCompletedSelfServiceEscalation(lastEvent)
-      || (lastEvent?.source === 'ai_assessed' && String(lastEvent.status || '').toLowerCase() === 'running');
+      || (lastEvent?.source === 'ai_assessed' && String(lastEvent.status || '').toLowerCase() === 'running'
+        && lastEvent.createdAt && now.getTime() - new Date(lastEvent.createdAt).getTime() < RUNNING_COUNTS_MINUTES * 60 * 1000);
     const terminal = isTerminalTicket(ticket);
     const reasons = [];
     if (!policy.selfServiceEnabled) reasons.push('self_service_disabled');
