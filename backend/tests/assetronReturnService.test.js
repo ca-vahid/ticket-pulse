@@ -133,6 +133,16 @@ describe('upgrade', () => {
     expect(row().state).toBe('planned');
   });
 
+  test('every laptop cancelled, then one ticked again: only that one is sent (their case F8)', async () => {
+    await planUpgrade([L1.id, L2.id]); approve(); await svc.reconcile();
+    const id = row().ticketId;
+    await svc.decide(id, 1, [L1, L2].map((l) => ({ assetId: l.id, outcome: 'CANCEL' })), AGENT);
+    const view = await svc.start(id, 1, { assetIds: [L1.id] }, AGENT);
+    expect(posts().at(-1).body.assetIds).toEqual([L1.id]);
+    expect(view.items.map((i) => i.asset.id)).toEqual([L1.id]);
+    expect(row().returnId).toBe('ret-2');
+  });
+
   test('no owner on the upgrade ticket: the agent who asked for the approval', async () => {
     db.ticket[0].assignedTechId = null;
     await planUpgrade(); approve();

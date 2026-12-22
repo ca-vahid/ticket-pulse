@@ -231,10 +231,14 @@ class TicketResubmissionService {
         diff.ticketType = { from: ticket.ticketType, to: normalizedType };
       }
     }
+    let callerCategory = false;
     if (body?.category !== undefined || body?.subcategory !== undefined) {
       const resolved = await resolveCategoryNames(workspaceId, body.category, body.subcategory);
       const catChanged = (resolved.categoryId ?? null) !== (ticket.internalCategoryId ?? null);
-      const subChanged = (resolved.subcategoryId ?? null) !== (ticket.internalSubcategoryId ?? null);
+      callerCategory = Boolean(body.category && resolved.categoryId);
+      // The same category without a subcategory says nothing about the subcategory the ticket has.
+      const subSent = body.subcategory !== undefined || catChanged;
+      const subChanged = subSent && (resolved.subcategoryId ?? null) !== (ticket.internalSubcategoryId ?? null);
       if (catChanged || subChanged) {
         fields.internalCategoryId = resolved.categoryId ?? null;
         fields.internalSubcategoryId = resolved.subcategoryId ?? null;
@@ -332,6 +336,16 @@ class TicketResubmissionService {
       }
     }
 
+    // A category in this body is the caller's, also when it is the one the AI
+    // had picked: from now on the AI keeps it. Old doubts about the AI's pick go.
+    if (callerCategory && ticket.internalCategoryFit !== CALLER_CATEGORY_FIT) {
+      await prisma.ticket.update({
+        where: { id: ticket.id },
+        data: { internalCategoryFit: CALLER_CATEGORY_FIT, internalSubcategoryFit: null, taxonomyReviewNeeded: false, suggestedInternalCategoryName: null, suggestedInternalSubcategoryName: null },
+      }).catch((err) => logger.warn(`Caller category not marked on ticket ${ticket.id} (non-fatal): ${err.message}`));
+    }
+    const categoryFit = callerCategory ? CALLER_CATEGORY_FIT : ticket.internalCategoryFit;
+
     // The caller's own words (QA 09-16 #2: `addNote` / `note` on the same
     // POST) ride the diff note — one note, one event — or stand alone when the
     // record was identical.
@@ -383,9 +397,7 @@ class TicketResubmissionService {
     });
     // updateTicketFields doesn't touch lastRealActivityAt (only _audit does,
     // best-effort) — bump it explicitly so the ticket surfaces in queue sorts.
-    // A category in this body is the caller's again: the AI keeps it.
-    const callerCategory = Boolean(fields.internalCategoryId);
-    await prisma.ticket.update({ where: { id: ticket.id }, data: { lastRealActivityAt: new Date(), ...(callerCategory ? { internalCategoryFit: CALLER_CATEGORY_FIT } : {}) } }).catch(() => {});
+    await prisma.ticket.update({ where: { id: ticket.id }, data: { lastRealActivityAt: new Date() } }).catch(() => {});
 
     // ONE aggregated ticket.fields_updated (TU-5) with the full diff — status
     // is excluded (changeStatus above already fired ticket.status_changed).
@@ -400,7 +412,7 @@ class TicketResubmissionService {
     // ---- AI re-triage: classification only, and only when it can't bounce an agent
     let aiRetriage = { queued: false };
     const contentChanged = descriptionChanged || Boolean(fields.subject);
-    const categoryWasAiSet = !ticket.internalCategoryId || (Boolean(ticket.internalCategoryFit) && !KEPT_CATEGORY_FITS.includes(ticket.internalCategoryFit));
+    const categoryWasAiSet = !ticket.internalCategoryId || (Boolean(categoryFit) && !KEPT_CATEGORY_FITS.includes(categoryFit));
     if (body?.runAiTriage !== false && contentChanged && (!ticket.assignedTechId || categoryWasAiSet)) {
       aiRetriage = await ticketService._startAiTriage(ticket.id, workspaceId, 'classification_only');
     }

@@ -1,4 +1,4 @@
-import { KEPT_CATEGORY_FITS } from '../utils/ticketCategoryFit.js';
+import { CALLER_CATEGORY_FIT, KEPT_CATEGORY_FITS } from '../utils/ticketCategoryFit.js';
 import assignmentRepository from './assignmentRepository.js';
 import promptRepository from './promptRepository.js';
 import availabilityService from './availabilityService.js';
@@ -2969,7 +2969,12 @@ class AssignmentPipelineService {
       });
       // QA 11-05 #5: the onboarding/offboarding template set this category at
       // creation (fit 'template'); the AI run that picks the owner leaves it.
-      if (priorClassification?.internalCategoryId && KEPT_CATEGORY_FITS.includes(priorClassification.internalCategoryFit)) {
+      // An API caller's category (fit 'caller') is kept too; only a subcategory
+      // they left empty is filled in, when the AI agrees on the category.
+      const fillSubcategory = priorClassification?.internalCategoryFit === CALLER_CATEGORY_FIT
+        && !priorClassification.internalSubcategoryId && Boolean(safeSubcategoryId)
+        && safeCategoryId === priorClassification.internalCategoryId;
+      if (priorClassification?.internalCategoryId && !fillSubcategory && KEPT_CATEGORY_FITS.includes(priorClassification.internalCategoryFit)) {
         logger.info('Classification not written: category set by the onboarding/offboarding template or the API caller', { ticketId });
         return;
       }
@@ -2990,7 +2995,7 @@ class AssignmentPipelineService {
           internalSubcategoryId: safeSubcategoryId || null,
           internalCategoryConfidence: recommendation?.confidence || null,
           internalCategoryRationale: recommendation?.classificationRationale || recommendation?.ticketClassification || null,
-          internalCategoryFit: categoryFit,
+          internalCategoryFit: fillSubcategory ? CALLER_CATEGORY_FIT : categoryFit,
           internalSubcategoryFit: subcategoryFit,
           taxonomyReviewNeeded,
           suggestedInternalCategoryName: suggestedCategoryName,

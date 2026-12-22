@@ -501,7 +501,9 @@ class AssetronReturnService {
     let assets = list(row.plannedAssets);
     if (row.reason === 'UPGRADE') {
       const ticked = await this.checkTicked(assetIds, { email, name });
-      assets = moved ? ticked : [...assets, ...ticked.filter((t) => !assets.some((a) => a.id === t.id))];
+      // Everything cancelled = a fresh return: only what is ticked now, never the first choice again.
+      const fresh = moved || (list(row.items).length > 0 && list(row.items).every((i) => i.status === 'CANCELLED'));
+      assets = fresh ? ticked : [...assets, ...ticked.filter((t) => !assets.some((a) => a.id === t.id))];
       if (!assets.length) throw bad(`Tick the laptop ${name || email} is handing back`);
     }
     const changed = () => this._changed('This laptop return changed meanwhile. Reload the ticket.');

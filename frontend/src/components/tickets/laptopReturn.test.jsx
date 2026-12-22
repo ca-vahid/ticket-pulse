@@ -148,12 +148,17 @@ describe('the card on the ticket', () => {
     expect(screen.queryByRole('button', { name: 'Wrong person?' })).not.toBeInTheDocument();
   });
 
-  test('an upgrade: a cancelled laptop can be ticked again, a recorded one cannot', async () => {
-    ticketsAPI.currentLaptops.mockResolvedValue({ data: { available: true, laptops: [A, B] } });
-    card(ret({ state: 'completed', reason: 'UPGRADE', items: [item(A, 'CANCELLED'), item(B, 'SPARE')] }));
+  test('an upgrade: a cancelled laptop can be ticked again only once every laptop is cancelled', async () => {
+    const C = { ...B, id: 'c1', model: 'XPS 13' };
+    ticketsAPI.currentLaptops.mockResolvedValue({ data: { available: true, laptops: [A, C] } });
+    card(ret({ state: 'completed', reason: 'UPGRADE', items: [item(A, 'CANCELLED')] }));
     fireEvent.click(screen.getByRole('button', { name: 'Check for a missing laptop' }));
     expect(await screen.findByRole('checkbox', { name: /Latitude 7450/ })).toBeInTheDocument();
-    expect(screen.queryByRole('checkbox', { name: /Precision 5680/ })).not.toBeInTheDocument();
+    cleanup();
+    card(ret({ state: 'open', reason: 'UPGRADE', items: [item(A, 'CANCELLED'), item(B)] }));
+    fireEvent.click(screen.getByRole('button', { name: 'Check for a missing laptop' }));
+    expect(await screen.findByRole('checkbox', { name: /XPS 13/ })).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: /Latitude 7450/ })).not.toBeInTheDocument();
   });
 
   test('a closed ticket only shows what happened', () => {

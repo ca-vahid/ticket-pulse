@@ -39,8 +39,10 @@ export default function LaptopReturnCard({ ticketId, laptopReturn: r, closed = f
   const open = r.items.filter((i) => i.status === 'PENDING');
   const act = canWrite && !closed;
   const upgrade = r.reason === 'UPGRADE';
-  // Every laptop cancelled, or none found: nothing is recorded yet, so the ticket can still move to the right person.
-  const canMove = ['open', 'not_started'].includes(r.state) || (r.state === 'completed' && r.items.every((i) => i.status === 'CANCELLED'));
+  // Every laptop cancelled, or none found: nothing is recorded, so the ticket can still move to the right
+  // person or start again. With one still pending or recorded, Assetron never takes a cancelled one back.
+  const blank = r.items.every((i) => i.status === 'CANCELLED');
+  const canMove = ['open', 'not_started'].includes(r.state) || (r.state === 'completed' && blank);
   const reset = () => { setMode(null); setPerson(null); setPick(null); };
   const run = async (fn) => {
     setBusy(true); setError(null);
@@ -101,7 +103,7 @@ export default function LaptopReturnCard({ ticketId, laptopReturn: r, closed = f
 
           {mode === 'add' && (
             <div className="mt-2 space-y-2.5">
-              <OldLaptops person={r.person} pick={pick} onPick={setPick} hideIds={r.items.filter((i) => i.status !== 'CANCELLED').map((i) => i.asset.id)} title="Which other laptop comes back?" hint={null} emptyText="Assetron lists no other laptop for them. If one is missing, assign it to them in Assetron first." />
+              <OldLaptops person={r.person} pick={pick} onPick={setPick} hideIds={blank ? [] : r.items.map((i) => i.asset.id)} title="Which other laptop comes back?" hint={null} emptyText="Assetron lists no other laptop for them. If one is missing, assign it to them in Assetron first." />
               <div className="flex items-center gap-4">
                 <button type="button" className={BUTTON} disabled={busy || !ticked.length} onClick={() => start(r.person, ticked)}>{busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}Add to this return</button>
                 <button type="button" className={LINK} onClick={reset}>Cancel</button>

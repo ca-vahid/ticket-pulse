@@ -64,6 +64,17 @@ describe('the AI keeps a template category', () => {
     expect(prismaMock.ticket.update).not.toHaveBeenCalled();
   });
 
+  test('the caller left the subcategory empty: the AI fills it, and only when it agrees on the category', async () => {
+    const prior = (internalCategoryId) => prismaMock.ticket.findUnique.mockImplementation(async ({ select }) => (select?.triageMode
+      ? { triageMode: null } : { internalCategoryId, internalSubcategoryId: null, internalCategoryFit: 'caller' }));
+    prior(119);
+    await pipeline._persistInternalClassification(66990, 1, recommendation);
+    expect(prismaMock.ticket.update).not.toHaveBeenCalled();
+    prior(160);
+    await pipeline._persistInternalClassification(66990, 1, recommendation);
+    expect(prismaMock.ticket.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ internalCategoryId: 160, internalSubcategoryId: 161, internalCategoryFit: 'caller' }) }));
+  });
+
   test('any other ticket is classified as before (an AI or empty category is not protected)', async () => {
     prismaMock.ticket.findUnique.mockImplementation(async ({ select }) => (select?.triageMode
       ? { triageMode: null }
