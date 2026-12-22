@@ -1970,6 +1970,10 @@ export default function TicketDetail() {
     ownerId: ticket?.assignedTechId ?? null,
     onError: (message) => showToast('red', message),
   });
+  // On a phone the two badges make room for the clock, so the three stay on one line.
+  const phoneBadgeClass = urgentClock.button || urgentClock.badge
+    ? 'max-sm:gap-1 max-sm:px-2 max-sm:py-1 max-sm:text-xs max-sm:tracking-normal max-sm:[&_img]:h-5 max-sm:[&_img]:w-5'
+    : 'max-sm:gap-1.5 max-sm:px-2.5 max-sm:py-1 max-sm:text-xs';
   const ticketOpenLike = ticket ? ['Open', 'Pending'].includes(baseStatusOf(statusDefs, ticket.status)) : false;
   const ticketSlaPaused = ticket ? baseStatusOf(statusDefs, ticket.status) === 'Pending' : false;
   // Per-workspace type registry: sidebar Type options ('Case' for Accounting…).
@@ -3940,13 +3944,13 @@ export default function TicketDetail() {
                     <div className="order-2 flex flex-shrink-0 flex-row flex-wrap items-center gap-2 sm:order-3 sm:ml-2 sm:flex-col sm:flex-nowrap sm:items-end">
                       <div
                         onMouseEnter={() => { ackChange('status'); ackChange('priority'); }}
-                        className={`flex items-center gap-2 rounded-xl transition-all max-sm:flex-wrap max-sm:gap-1.5 ${
+                        className={`flex items-center gap-2 rounded-xl transition-all max-sm:flex-wrap max-sm:gap-1 ${
                           liveChanges.status || liveChanges.priority ? 'ring-2 ring-amber-300 dark:ring-amber-500/50 bg-amber-50 dark:bg-amber-500/15 p-1' : ''
                         }`}
                       >
-                        <PriorityBadge priority={ticket.priority} segment={urgentClock.badge} note={urgentClock.text || undefined} still={Boolean(urgentClock.button || urgentClock.badge?.tone === 'done')} className="max-sm:gap-1.5 max-sm:px-2.5 max-sm:py-1 max-sm:text-xs" />
+                        <PriorityBadge priority={ticket.priority} segment={urgentClock.badge} note={urgentClock.text || undefined} still={Boolean(urgentClock.button || urgentClock.badge?.tone === 'done')} className={phoneBadgeClass} />
                         {/* Parked reads "Parked" (FreshService still sees Pending). */}
-                        <StatusBadge status={ticket.parkedUntil ? 'Parked' : ticket.status} tone={ticket.parkedUntil ? 'slate' : statusToneFromDefs(statusDefs, ticket.status)} className="max-sm:gap-1.5 max-sm:px-2.5 max-sm:py-1 max-sm:text-xs" />
+                        <StatusBadge status={ticket.parkedUntil ? 'Parked' : ticket.status} tone={ticket.parkedUntil ? 'slate' : statusToneFromDefs(statusDefs, ticket.status)} className={phoneBadgeClass} />
                         {ticket.solutionVerifiedAt && <SolutionMark withLabel className="ml-1" />}
                         {/* 22 Dec 2026: the Urgent clock lives in this row, never on one of its own. */}
                         <UrgentClockSpoken text={urgentClock.text} done={urgentClock.badge?.tone === 'done'} />

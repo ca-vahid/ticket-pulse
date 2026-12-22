@@ -133,7 +133,7 @@ export function useUrgentClock({ clock = null, ticketId = null, ownerId = null, 
   if (!text) return { badge: null, text: null, button: null };
   if (!clock.canAck || !ticketId) {
     const words = urgentBadgeText(clock, now);
-    return { badge: words ? { text: words, tone: 'clock' } : null, text, button: null };
+    return { badge: words ? { text: words.replace(/^moves in /, ''), lead: words.startsWith('moves in ') ? 'moves in' : null, tone: 'clock' } : null, text, button: null };
   }
   const press = async () => {
     if (busy) return;
@@ -170,7 +170,7 @@ export function UrgentAckButton({ minutes = null, total = null, busy = false, pr
       aria-label={busy ? 'Marking…' : ring ? `I'm on it, ${minutes} min before it moves` : "I'm on it"}
       aria-describedby="urgent-clock-text"
       title={`Stops the clock, so the ticket stays with you and nobody else is told.\n${text}`}
-      className={`tp-focus-ring relative z-[1] inline-flex min-h-[34px] items-center gap-1.5 self-stretch whitespace-nowrap rounded-lg bg-red-600 px-2 text-[13px] sm:px-2.5 font-bold text-white hover:bg-red-700 disabled:opacity-70 sm:text-sm print-hide ${busy ? '' : 'tp-ack-pulse'}`}
+      className={`tp-focus-ring relative z-[1] inline-flex min-h-[34px] items-center gap-1.5 self-stretch whitespace-nowrap rounded-lg bg-red-600 px-1.5 text-[13px] max-sm:gap-1 max-sm:text-xs sm:px-2.5 font-bold text-white hover:bg-red-700 disabled:opacity-70 sm:text-sm print-hide ${busy ? '' : 'tp-ack-pulse'}`}
     >
       {ring ? (
         <span className="relative -ml-0.5 inline-flex h-[26px] w-[26px] items-center justify-center max-[379px]:hidden" aria-hidden="true" data-testid="urgent-ack-ring">
