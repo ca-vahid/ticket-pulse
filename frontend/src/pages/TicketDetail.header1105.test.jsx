@@ -179,7 +179,8 @@ describe('QA 11-05 #7: the creation date leads, the number is quieter', () => {
     expect(created).toHaveTextContent(formatPacificWhen('2026-10-20T16:14:00Z'));
     expect(formatPacificWhen('2026-10-20T16:14:00Z', new Date('2026-11-05T12:00:00Z'))).toBe('Tue 20 Oct, 9:14 AM');
     expect(created.getAttribute('title')).toMatch(/2026/);
-    expect(screen.getByTestId('ticket-dates')).toHaveTextContent(/days ago/);
+    // Real clock: the 20 Oct fixture became "2 months ago" on 19 Dec 2026 (agoWords switches at 60 days).
+    expect(screen.getByTestId('ticket-dates')).toHaveTextContent(/\d+ (days|months) ago/);
   });
 
   test('last activity shows once — a date, not "date · date"', async () => {

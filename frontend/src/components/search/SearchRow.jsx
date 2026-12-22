@@ -1,15 +1,17 @@
 import {
-  BookOpen, Building2, CheckSquare, Compass, ExternalLink, MessageSquareText,
+  BookOpen, Building2, CheckSquare, Compass, ExternalLink, Eye, MessageSquareText,
 } from 'lucide-react';
 import { PersonAvatar, formatDay, timeAgoShort } from '../tickets/ticketUi';
 import { highlightText, snippetText } from './highlight';
-import { isModifiedClick, rowClick } from './searchItems';
+import { rowClick } from './searchItems';
 
 /**
  * One row of the search results page. A real link (`href`) so middle-click,
- * Ctrl/⌘-click and "copy link" behave; a plain click runs `item.open()`
- * (ticket rows open the peek panel on the page). Rows from another
- * workspace always go through `open()`: it switches workspace first.
+ * Ctrl/⌘-click and "copy link" behave; a plain click runs `item.open()`.
+ * QA 12-21: a ticket row's click opens the full ticket at once (no wait for a
+ * possible double click); the preview (peek panel) is the row's eye button,
+ * Space or Shift+Enter. Rows from another workspace always go through
+ * `open()`: it switches workspace first.
  */
 
 const CLOSED = /^(resolved|closed|deleted|spam)$/i;
@@ -177,6 +179,8 @@ const BODIES = {
 export default function SearchRow({ item, index, q, active = false, showWorkspace = false, onFocusRow }) {
   const Body = BODIES[item.kind] || SimpleBody;
   const ticketLike = item.kind === 'ticket' || item.kind === 'similar' || item.kind === 'conversation';
+  const canPreview = ticketLike && !item.elsewhere && typeof item.preview === 'function';
+  const ref = item.row?.displayRef || 'the ticket';
   return (
     <div className="group relative flex items-stretch border-t border-border/60 first:border-t-0">
       <a
@@ -186,24 +190,33 @@ export default function SearchRow({ item, index, q, active = false, showWorkspac
         data-active={active ? 'true' : 'false'}
         onClick={rowClick(item)}
         onFocus={() => onFocusRow?.(index)}
-        title={ticketLike && !item.elsewhere ? 'Opens in the peek panel · Ctrl-click for a new tab' : undefined}
+        title={canPreview ? 'Opens the ticket · Space or the eye button previews it · Ctrl-click for a new tab' : undefined}
+        aria-keyshortcuts={canPreview ? 'Enter Space Shift+Enter' : undefined}
         className={`tp-focus-ring flex min-h-[44px] min-w-0 flex-1 flex-col gap-0.5 rounded-lg px-3 py-2.5 text-left no-underline sm:flex-row sm:items-start sm:gap-3 ${
           active ? 'bg-blue-50 shadow-[inset_3px_0_0_hsl(var(--primary))] dark:bg-blue-500/15' : 'hover:bg-muted/60'
         }`}
       >
         <Body item={item} q={q} showWorkspace={showWorkspace} />
       </a>
-      {ticketLike && !item.elsewhere && (
-        <a
-          href={item.href}
-          onClick={(e) => { if (isModifiedClick(e)) return; e.preventDefault(); item.openPage?.(); }}
+      {canPreview && (
+        // QA 12-21: a click opens the full ticket at once; the preview is this
+        // button (always shown on touch screens, on hover or focus elsewhere).
+        <button
+          type="button"
+          data-testid="search-row-preview"
+          onClick={(e) => { e.preventDefault(); e.stopPropagation(); item.preview(); }}
           tabIndex={-1}
-          aria-label={`Open ${item.row.displayRef || 'the ticket'} on its own page`}
-          title="Open the full page"
-          className="tp-focus-ring hidden shrink-0 items-center rounded-lg px-2 text-muted-foreground/60 opacity-0 hover:text-primary group-hover:opacity-100 sm:flex"
+          aria-label={`Preview ${ref}`}
+          title="Preview (Space)"
+          className="tp-focus-ring flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg text-muted-foreground/75 hover:bg-muted/60 hover:text-primary sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 sm:[@media(hover:none)]:opacity-100"
         >
-          <ExternalLink className="h-4 w-4" aria-hidden="true" />
-        </a>
+          <Eye className="h-4 w-4" aria-hidden="true" />
+        </button>
+      )}
+      {ticketLike && item.elsewhere && (
+        <span className="hidden shrink-0 items-center px-2 text-muted-foreground/50 sm:flex" title="Opens in its own workspace" aria-hidden="true">
+          <ExternalLink className="h-4 w-4" />
+        </span>
       )}
     </div>
   );

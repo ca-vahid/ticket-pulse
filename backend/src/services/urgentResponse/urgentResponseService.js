@@ -1,6 +1,9 @@
 import prisma from '../prisma.js';
 import logger from '../../utils/logger.js';
-import { ConflictError, NotFoundError, ValidationError } from '../../utils/errors.js';
+import {
+  AuthorizationError, ConflictError, NotFoundError, ValidationError,
+} from '../../utils/errors.js';
+import { ackUrl, smsExpiry } from './ackToken.js';
 import { ticketDisplayRef } from '../../utils/ticketOrigin.js';
 import businessCalendarService from '../businessCalendarService.js';
 import ticketActivityRepository from '../ticketActivityRepository.js';
@@ -10,7 +13,7 @@ import groupCoordinatorService from '../groupCoordinatorService.js';
 import workspaceCoordinatorService from '../workspaceCoordinatorService.js';
 import {
   LAYERS, PRIORITY_LABELS, UNDOABLE_ACTIONS,
-  atWork, awayPhrase, localParts, minutesToTime, nobodyAtWorkLine, normalizeSettings, rankResponders, responderPhrase, sentenceFor, validateSettings,
+  atWork, awayPhrase, leaveConfirmText, localParts, zoneCity, minutesToTime, nobodyAtWorkLine, normalizeSettings, rankResponders, responderPhrase, sentenceFor, validateSettings,
 } from './rules.js';
 
 /**
@@ -59,7 +62,16 @@ const PREVIEW_THREAD_CHUNK = 50;
 
 const ACTIVE_STATES = ['running', 'waiting'];
 /** A stopped clock with one of these reasons does not start again while the owner stays the same. */
-const NO_RESTART_REASONS = ['touched', 'undone', 'baseline', 'coordinator', 'shadow_done', 'moved', 'failed'];
+const NO_RESTART_REASONS = ['touched', 'undone', 'baseline', 'coordinator', 'shadow_done', 'moved', 'failed', 'acknowledged'];
+/** QA 12-21: activity types that put a ticket with somebody. */
+const ASSIGN_ACTIVITY_TYPES = ['assigned', 'reassigned', 'picked', 'self_picked', 'coordinator_assigned'];
+/** QA 12-21 optional sensor: the owner viewing for this long pauses the clock for VIEW_PAUSE_MINUTES. */
+export const VIEW_ACK_SECONDS = 60;
+export const VIEW_PAUSE_MINUTES = 30;
+/** Heartbeats further apart than this start the count again (the page was hidden or closed in between). */
+const VIEW_GAP_MS = 45 * 1000;
+/** At most one heartbeat per ticket and person is looked at in this window. */
+const VIEW_MIN_INTERVAL_MS = 15 * 1000;
 const AGENT_EVENT_TYPES = ['reply', 'note', 'forward', 'public_reply', 'private_note'];
 const FS_AGENT_EVENT_TYPES = ['public_reply', 'private_note', 'forward'];
 const HAND_METHODS = ['coordinator_assigned', 'self_picked'];
@@ -146,6 +158,8 @@ class UrgentResponseService {
     this._running = false;
     /** workspaceId → when the on-call cover check last ran (it dedupes durably itself). */
     this._coverCheckedAt = new Map();
+    /** `${ticketId}:${technicianId}` → { since, last } of the owner's view heartbeats (QA 12-21 sensor). */
+    this._views = new Map();
   }
 
   // ---- the worker ------------------------------------------------------------
@@ -310,6 +324,8 @@ class UrgentResponseService {
       isBusinessDay: ctx.isBusinessDay,
       graceMinutes,
       leaveTimezone: ctx.timezone,
+      // QA 12-21: a start in another zone is also told on the workspace's clock.
+      displayTimezone: ctx.timezone,
       minShiftLeftMinutes,
       shiftEndFallback: ctx.calendar?.byDay ? (_dateStr, dayOfWeek) => ctx.calendar.byDay.get(dayOfWeek)?.endTime || null : null,
     });
@@ -419,16 +435,37 @@ class UrgentResponseService {
 
   // ---- clock rows ------------------------------------------------------------
 
-  async _runningData(ctx, { ownerId, startedAt = ctx.now, moveCount = 0, chain = [] }) {
+  /**
+   * QA 12-21: one incident per ticket. A move restarts the owner's clock
+   * (startedAt, moveAt) but not the incident: the team is told once, at "tell
+   * after" minutes from the FIRST clock start, and a restart never tells them
+   * again. Clocks written before the columns existed read their own start.
+   */
+  _incidentOf(clock) {
+    if (!clock) return { incidentStartedAt: null, teamNotifiedAt: null };
+    return {
+      incidentStartedAt: clock.incidentStartedAt || clock.startedAt || null,
+      teamNotifiedAt: clock.teamNotifiedAt || clock.notifiedAt || null,
+    };
+  }
+
+  async _runningData(ctx, {
+    ownerId, startedAt = ctx.now, moveCount = 0, chain = [], incidentStartedAt = null, teamNotifiedAt = null,
+  }) {
     const { clockNotifyMinutes, clockMoveMinutes } = ctx.settings;
     const opts = { workspaceId: ctx.workspaceId, calendar: ctx.calendar };
+    const incident = incidentStartedAt || startedAt;
     return {
       ownerTechnicianId: ownerId,
       state: 'running',
       startedAt,
-      notifyAt: await businessCalendarService.addBusinessMinutes(startedAt, clockNotifyMinutes, opts),
+      // Already told in this incident: no second notice (the new owner gets their own assignment alert).
+      notifyAt: teamNotifiedAt ? null : await businessCalendarService.addBusinessMinutes(incident, clockNotifyMinutes, opts),
       moveAt: await businessCalendarService.addBusinessMinutes(startedAt, clockMoveMinutes, opts),
-      notifiedAt: null,
+      notifiedAt: teamNotifiedAt,
+      incidentStartedAt: incident,
+      teamNotifiedAt,
+      pausedUntil: null,
       moveCount,
       chainTechnicianIds: chain,
       stoppedAt: null,
@@ -437,22 +474,59 @@ class UrgentResponseService {
     };
   }
 
-  _waitingData(ctx, { ownerId, startedAt = ctx.now, notifyAt = null, moveAt = null, notifiedAt = null, moveCount = 0, chain = [] }) {
+  _waitingData(ctx, {
+    ownerId, startedAt = ctx.now, notifyAt = null, moveAt = null, notifiedAt = null, moveCount = 0, chain = [], incidentStartedAt = null, teamNotifiedAt = null,
+  }) {
     return {
-      ownerTechnicianId: ownerId, state: 'waiting', startedAt, notifyAt, moveAt, notifiedAt, moveCount, chainTechnicianIds: chain, stoppedAt: null, stopReason: null, shadow: ctx.shadow,
+      ownerTechnicianId: ownerId,
+      state: 'waiting',
+      startedAt,
+      notifyAt,
+      moveAt,
+      notifiedAt: notifiedAt || teamNotifiedAt,
+      incidentStartedAt: incidentStartedAt || startedAt,
+      teamNotifiedAt: teamNotifiedAt || notifiedAt,
+      pausedUntil: null,
+      moveCount,
+      chainTechnicianIds: chain,
+      stoppedAt: null,
+      stopReason: null,
+      shadow: ctx.shadow,
     };
   }
 
-  _stoppedData(ctx, { ownerId, reason, startedAt = ctx.now, moveCount = 0, chain = [] }) {
+  _stoppedData(ctx, {
+    ownerId, reason, startedAt = ctx.now, moveCount = 0, chain = [], incidentStartedAt = null, teamNotifiedAt = null,
+  }) {
     return {
-      ownerTechnicianId: ownerId, state: 'stopped', startedAt, notifyAt: null, moveAt: null, notifiedAt: null, moveCount, chainTechnicianIds: chain, stoppedAt: ctx.now, stopReason: reason, shadow: ctx.shadow,
+      ownerTechnicianId: ownerId,
+      state: 'stopped',
+      startedAt,
+      notifyAt: null,
+      moveAt: null,
+      notifiedAt: teamNotifiedAt,
+      incidentStartedAt,
+      teamNotifiedAt,
+      pausedUntil: null,
+      moveCount,
+      chainTechnicianIds: chain,
+      stoppedAt: ctx.now,
+      stopReason: reason,
+      shadow: ctx.shadow,
     };
   }
 
-  /** The clock after a new cycle or a move: running when layer 3 covers the priority, else a stopped marker. */
-  async _clockFor(ctx, ticket, { ownerId, moveCount = 0, chain = [], idleReason = 'baseline' }) {
-    if (clockCovers(ctx.settings, ticket.priority)) return this._runningData(ctx, { ownerId, moveCount, chain });
-    return this._stoppedData(ctx, { ownerId, reason: idleReason, moveCount, chain });
+  /**
+   * The clock after a new cycle or a move: running when layer 3 covers the
+   * priority, else a stopped marker. `incident` carries the incident over a
+   * move (omitted = a new incident starts now).
+   */
+  async _clockFor(ctx, ticket, {
+    ownerId, moveCount = 0, chain = [], idleReason = 'baseline', incident = null,
+  }) {
+    const carried = incident || { incidentStartedAt: null, teamNotifiedAt: null };
+    if (clockCovers(ctx.settings, ticket.priority)) return this._runningData(ctx, { ownerId, moveCount, chain, ...carried });
+    return this._stoppedData(ctx, { ownerId, reason: idleReason, moveCount, chain, ...carried });
   }
 
   async _setClock(ctx, ticketId, data) {
@@ -530,19 +604,51 @@ class UrgentResponseService {
   }
 
   /** Tell technicians on the workspace's channels. Shadow tells nobody. Never throws. */
-  async _tell(ctx, { technicianIds, title, lines, ticket = null, refKey }) {
+  async _tell(ctx, {
+    technicianIds, title, lines, ticket = null, refKey, ackFor = null,
+  }) {
     if (ctx.shadow) return null;
     const ids = uniq((technicianIds || []).filter(isPositiveId));
     if (!ids.length) return null;
     try {
       const notifier = await this._notifier();
+      // QA 12-21: the owner's copy carries "I'm on it" while the clock can be stopped that way.
+      const ack = this._ackLink(ctx, ticket, ackFor);
       return await notifier.tellPeople({
-        workspaceId: ctx.workspaceId, technicianIds: ids, title, lines, ticket, refKey, channels: [...ctx.settings.notifyChannels], link: null,
+        workspaceId: ctx.workspaceId, technicianIds: ids, title, lines, ticket, refKey, channels: [...ctx.settings.notifyChannels], link: null, ...(ack ? { ack } : {}),
       });
     } catch (err) {
       logger.warn(`Urgent response: notice failed (${refKey}): ${err.message}`);
       return null;
     }
+  }
+
+  /**
+   * The "I'm on it" link for the owner, or null: Live only, the setting on,
+   * the ticket covered by the clock (that is what it stops).
+   * @returns {{ technicianId: number, url: string } | null}
+   */
+  _ackLink(ctx, ticket, technicianId) {
+    if (ctx.shadow || !isPositiveId(Number(technicianId)) || !ticket?.id) return null;
+    if (!ctx.settings || ctx.settings.ackEnabled === false || !Array.isArray(ctx.settings.clockPriorities)) return null;
+    if (!clockCovers(ctx.settings, Number(ticket.priority))) return null;
+    // One link per channel (review round 1): e-mail and Teams links need the owner signed in.
+    const url = ackUrl(ticket.id, Number(technicianId), { now: ctx.now, channel: 'email' });
+    const teamsUrl = ackUrl(ticket.id, Number(technicianId), { now: ctx.now, channel: 'teams' });
+    return url ? { technicianId: Number(technicianId), url, teamsUrl: teamsUrl || url } : null;
+  }
+
+  /**
+   * " I'm on it: <link>" for a text to the owner, or ''. A text link works
+   * without signing in, so it expires at the next deadline (`deadlines`, else
+   * the move minutes from now), never later than an hour.
+   */
+  _ackSmsLine(ctx, ticket, technicianId, { deadlines = [] } = {}) {
+    if (!this._ackLink(ctx, ticket, technicianId)) return '';
+    // Review round 2: no real deadline (an on-call text: the clock is not set yet) = the 60-minute cap.
+    const expiresAt = smsExpiry({ now: ctx.now, deadlines });
+    const url = ackUrl(ticket.id, Number(technicianId), { now: ctx.now, channel: 'sms', expiresAt });
+    return url ? ` I'm on it: ${url}` : '';
   }
 
   _subjectLine(ticket) {
@@ -804,7 +910,9 @@ class UrgentResponseService {
    * Pulse ticket directly, a FreshService ticket through the confirmed
    * write-back. Throws when the write is refused (group membership, FS busy…).
    */
-  async moveTicket(ticket, toTech, { allowAssignableOnly = false, assignableOnlyFact = false, undo = false } = {}) {
+  async moveTicket(ticket, toTech, {
+    allowAssignableOnly = false, assignableOnlyFact = false, undo = false, onlyIfUnassigned = false,
+  } = {}) {
     // QA 12-18 #4: a family parent stays with the Comings & Goings owner; the
     // rule never moves it away (an undo restores a fact, so it may).
     if (!undo) {
@@ -814,13 +922,19 @@ class UrgentResponseService {
     }
     const { default: ticketService } = await import('../ticketService.js');
     // The undo restores a fact: it may put a family parent back where it was.
-    const options = { allowAssignableOnly, ...(assignableOnlyFact ? { assignableOnlyFact: true } : {}), ...(undo ? { familyOwnerBypass: true } : {}) };
+    const options = {
+      allowAssignableOnly,
+      ...(assignableOnlyFact ? { assignableOnlyFact: true } : {}),
+      ...(undo ? { familyOwnerBypass: true } : {}),
+      // QA 12-21 review: one conditional write — a ticket somebody took meanwhile stays with them.
+      ...(onlyIfUnassigned ? { onlyIfUnassigned: true } : {}),
+    };
     if (ticket.origin === 'ticketpulse') {
-      await ticketService.assignTicket(ticket.id, ticket.workspaceId, toTech.id, { ...ACTOR }, options);
-      return { via: 'ticketpulse' };
+      const res = await ticketService.assignTicket(ticket.id, ticket.workspaceId, toTech.id, { ...ACTOR }, options);
+      return { via: 'ticketpulse', raced: res?.raced === true };
     }
-    await ticketService.updateFsTicket(ticket.id, ticket.workspaceId, { assignedTechId: toTech.id }, { ...ACTOR }, options);
-    return { via: 'freshservice_writeback' };
+    const res = await ticketService.updateFsTicket(ticket.id, ticket.workspaceId, { assignedTechId: toTech.id }, { ...ACTOR }, options);
+    return { via: 'freshservice_writeback', raced: res?.raced === true };
   }
 
   /** Try the people at work, best first, at most three. */
@@ -843,7 +957,7 @@ class UrgentResponseService {
    * claimed by the caller). Shadow logs "would have moved" and ends the clock.
    */
   async _move(ctx, ticket, {
-    layer, owner, ownerState, pick, moveCount = 0, chain = [], startedAt = ctx.now, minutes = null, becameAt = null, out,
+    layer, owner, ownerState, pick, moveCount = 0, chain = [], startedAt = ctx.now, minutes = null, becameAt = null, out, incident = null,
   }) {
     const from = who(ticket.assignedTechId, nameOf(owner, ticket.assignedTechId));
     // The layer is part of the key: a raise move and the first clock move of the new owner share a start instant.
@@ -867,6 +981,23 @@ class UrgentResponseService {
       await this._record(ctx, {
         ticket, layer, action: 'moved', from, to: who(to.id, to.name), sentence: words(to), details: { why: to.why, considered }, dedupeKey: key,
       });
+      // QA 12-21 review: a Shadow clock ends at its first "would have moved". When the
+      // move comes before the tell, log the team notice the incident would still have
+      // sent (once), so Shadow shows the same notices Live would.
+      const notice = incident || { incidentStartedAt: startedAt, teamNotifiedAt: null };
+      const tellLater = layer === 'clock' && !notice.teamNotifiedAt && Number(ctx.settings?.clockNotifyMinutes) > Number(ctx.settings?.clockMoveMinutes);
+      if (tellLater) {
+        const notifyAt = await businessCalendarService.addBusinessMinutes(notice.incidentStartedAt || startedAt, ctx.settings.clockNotifyMinutes, { workspaceId: ctx.workspaceId, calendar: ctx.calendar });
+        await this._record(ctx, {
+          ticket,
+          layer: 'clock',
+          action: 'team_told',
+          from: who(to.id, to.name),
+          sentence: sentenceFor('team_told', { shadow: true, priority: ticket.priority, minutes: ctx.settings.clockNotifyMinutes }),
+          details: { wouldBeAt: notifyAt, afterMove: true, incidentStartedAt: notice.incidentStartedAt || startedAt },
+          dedupeKey: `clock:${ticket.id}:${new Date(notice.incidentStartedAt || startedAt).toISOString()}:team_told`,
+        });
+      }
       await this._setClock(ctx, ticket.id, this._stoppedData(ctx, { ownerId: ticket.assignedTechId, reason: 'shadow_done', startedAt, moveCount, chain }));
       out.moved += 1;
       return { moved: false, shadow: true };
@@ -883,7 +1014,7 @@ class UrgentResponseService {
       ticket, layer, action: 'moved', from, to: who(to.id, to.name), sentence, details: { why: to.why, via: result.via, considered, failedAttempts: result.attempts }, dedupeKey: key,
     });
     await this._setClock(ctx, ticket.id, await this._clockFor(ctx, ticket, {
-      ownerId: to.id, moveCount: moveCount + 1, chain: uniq([...chain, ticket.assignedTechId]), idleReason: 'moved',
+      ownerId: to.id, moveCount: moveCount + 1, chain: uniq([...chain, ticket.assignedTechId]), idleReason: 'moved', incident,
     }));
     out.moved += 1;
     await this._tell(ctx, {
@@ -892,6 +1023,7 @@ class UrgentResponseService {
       lines: [this._subjectLine(ticket), sentence],
       ticket,
       refKey: `urgent-moved:${ticket.id}:${row?.id || new Date(startedAt).getTime()}`,
+      ackFor: to.id,
     });
     return { moved: true, to };
   }
@@ -926,7 +1058,7 @@ class UrgentResponseService {
    * — every sweep looks again until somebody is at work.
    */
   async _nobodyAtWork(ctx, ticket, {
-    layer, owner, startedAt = ctx.now, notifyAt = null, moveAt = null, notifiedAt = null, moveCount = 0, chain = [], shortShift = [], out,
+    layer, owner, startedAt = ctx.now, notifyAt = null, moveAt = null, notifiedAt = null, moveCount = 0, chain = [], shortShift = [], out, incident = null,
   }) {
     const { settings, now } = ctx;
     const from = who(ticket.assignedTechId, nameOf(owner, ticket.assignedTechId));
@@ -934,8 +1066,9 @@ class UrgentResponseService {
     const short = Array.isArray(shortShift) && shortShift.length ? { shortShift } : {};
     const shortDetails = short.shortShift ? { shortShift, minShiftLeftMinutes: this._minShiftLeft(settings) } : {};
     const iso = new Date(startedAt).toISOString();
+    const carried = incident || { incidentStartedAt: startedAt, teamNotifiedAt: notifiedAt };
     const waiting = () => this._setClock(ctx, ticket.id, this._waitingData(ctx, {
-      ownerId: ticket.assignedTechId, startedAt, notifyAt, moveAt, notifiedAt, moveCount, chain,
+      ownerId: ticket.assignedTechId, startedAt, notifyAt, moveAt, notifiedAt, moveCount, chain, ...carried,
     }));
 
     let onCall = null;
@@ -973,15 +1106,16 @@ class UrgentResponseService {
       }
       if (moved) {
         const notifier = await soft(() => this._notifier(), null);
+        const ackText = this._ackSmsLine(ctx, ticket, onCall.id);
         const sms = notifier
-          ? await notifier.textOnCall(onCall, `Ticket Pulse: ${priorityWord(ticket.priority)} ticket ${this._subjectLine(ticket)} is yours as the on-call person. ${nobodyAtWorkLine(shortShift)}`)
+          ? await notifier.textOnCall(onCall, `Ticket Pulse: ${priorityWord(ticket.priority)} ticket ${this._subjectLine(ticket)} is yours as the on-call person. ${nobodyAtWorkLine(shortShift)}${ackText}`)
           : { sent: false, reason: 'send_failed' };
         const sentence = sentenceFor('on_call_assigned', { to: to.name, priority: ticket.priority, texted: sms?.sent === true, ...short });
         const row = await this._record(ctx, {
           ticket, layer, action: 'on_call_assigned', from, to, sentence, details: { sms: { sent: sms?.sent === true, reason: sms?.reason || null }, ...shortDetails }, dedupeKey: key,
         });
         await this._setClock(ctx, ticket.id, await this._clockFor(ctx, ticket, {
-          ownerId: onCall.id, moveCount: moveCount + 1, chain: uniq([...chain, ticket.assignedTechId]), idleReason: 'moved',
+          ownerId: onCall.id, moveCount: moveCount + 1, chain: uniq([...chain, ticket.assignedTechId]), idleReason: 'moved', incident: carried,
         }));
         out.moved += 1;
         await this._tell(ctx, {
@@ -990,6 +1124,7 @@ class UrgentResponseService {
           lines: [this._subjectLine(ticket), sentence],
           ticket,
           refKey: `urgent-on-call:${ticket.id}:${row?.id || iso}`,
+          ackFor: onCall.id,
         });
         return { outcome: 'on_call' };
       }
@@ -1071,6 +1206,18 @@ class UrgentResponseService {
     // "Starts within the grace minutes" is at work for the owner in every layer.
     const ownerState = this._state(ctx, owner, now, settings.assignGraceMinutes);
 
+    // QA 12-21 defect 2 (review round 1): the owner took it themselves. That is
+    // a touch — the clock stops. Somebody else assigning it starts a fresh
+    // incident below, with raiseManualAction and the away checks as before.
+    // Review round 2: only while the owner is at work (or the raise layer does
+    // not cover the priority) — taking it while away does not silence the rule.
+    const selfCounts = ownerState.atWork || !raiseCovers(settings, ticket.priority);
+    if (selfCounts && await this._selfAssignedRecently(ctx, ticket)) {
+      await this._setClock(ctx, ticket.id, this._stoppedData(ctx, { ownerId, reason: 'touched' }));
+      out.stopped += 1;
+      return;
+    }
+
     if (ownerState.atWork || !raiseCovers(settings, ticket.priority)) {
       const data = await this._clockFor(ctx, ticket, { ownerId });
       await this._setClock(ctx, ticket.id, data);
@@ -1116,6 +1263,50 @@ class UrgentResponseService {
       return;
     }
     await this._nobodyAtWork(ctx, ticket, { layer: 'raise', owner, shortShift: pick.shortShift, out });
+  }
+
+  /**
+   * QA 12-21 defect 2 (review round 1): did the current owner take the ticket
+   * THEMSELVES within the last N minutes (N = the larger of the tell and move
+   * minutes)? Positive evidence only: the newest assignment activity naming
+   * this owner was a self-pick or was made by the owner (a human, or their
+   * personal key), or the open episode is a self-pick. Anybody else assigning
+   * it — a coordinator, a Teams assign, a teammate, a FreshService echo — is
+   * not a touch: that starts a fresh incident.
+   * @returns {Promise<{ by: string|null, at: Date }|null>}
+   */
+  async _selfAssignedRecently(ctx, ticket, { now = ctx.now } = {}) {
+    if (!ticket?.id || !ticket.assignedTechId) return null;
+    const minutes = Math.max(Number(ctx.settings?.clockNotifyMinutes) || 0, Number(ctx.settings?.clockMoveMinutes) || 0, 15);
+    const since = new Date(now.getTime() - minutes * MINUTE_MS);
+    const owner = await this._person(ctx, ticket.assignedTechId);
+    const isOurs = await this._isOurs(ctx);
+    const acts = await soft(() => prisma.ticketActivity.findMany({
+      where: { ticketId: ticket.id, performedAt: { gte: since }, activityType: { in: ASSIGN_ACTIVITY_TYPES } },
+      select: { activityType: true, performedBy: true, performedAt: true, details: true },
+      orderBy: { performedAt: 'desc' },
+      take: 10,
+    }), []);
+    // The newest assignment decides.
+    const latest = acts[0] || null;
+    if (latest && Number(latest.details?.toTechId) === ticket.assignedTechId) {
+      const d = latest.details || {};
+      const human = ['human', 'personal_key'].includes(d.actorKind) && !isOurs(latest.performedBy);
+      // Review round 2: the actor must be the owner, whatever the activity type says.
+      const byOwner = Boolean((owner?.email && d.actorEmail && lc(d.actorEmail) === lc(owner.email))
+        || (owner?.name && latest.performedBy && lc(latest.performedBy) === lc(owner.name)));
+      if (human && byOwner) return { by: latest.performedBy || null, at: latest.performedAt };
+      if (d.actorKind) return null;
+    }
+    // FreshService tickets picked up in FreshService: the open episode says so.
+    const episode = await soft(() => prisma.ticketAssignmentEpisode.findFirst({
+      where: { ticketId: ticket.id, endedAt: null },
+      orderBy: { startedAt: 'desc' },
+      select: { technicianId: true, startMethod: true, startAssignedByName: true, startedAt: true },
+    }), null);
+    if (!episode || episode.technicianId !== ticket.assignedTechId || new Date(episode.startedAt).getTime() < since.getTime()) return null;
+    if (episode.startMethod !== 'self_picked') return null;
+    return { by: episode.startAssignedByName || owner?.name || null, at: episode.startedAt };
   }
 
   // ---- layer 3: the clock ----------------------------------------------------
@@ -1166,38 +1357,54 @@ class UrgentResponseService {
     const left = this._leftScope(ctx, clock, ticket);
     if (left) return stop(left);
     if ((await this._touchedSince(ctx, ticket, clock.startedAt)).touched) return stop('touched');
+    // QA 12-21: "I opened it" holds the clock until the pause runs out.
+    if (clock.pausedUntil && now.getTime() < new Date(clock.pausedUntil).getTime()) return null;
 
     if (clock.state === 'waiting') return this._evaluateWaiting(ctx, clock, ticket, out);
+    // The move first (QA 12-21: it may come before the notice). A notice that is
+    // due as well goes out on the next pass, about the new owner — once per incident.
     if (clock.moveAt && now.getTime() >= new Date(clock.moveAt).getTime()) return this._clockMove(ctx, clock, ticket, out);
-    if (clock.notifyAt && !clock.notifiedAt && now.getTime() >= new Date(clock.notifyAt).getTime()) return this._clockNotify(ctx, clock, ticket, out);
+    const { teamNotifiedAt } = this._incidentOf(clock);
+    if (clock.notifyAt && !teamNotifiedAt && now.getTime() >= new Date(clock.notifyAt).getTime()) return this._clockNotify(ctx, clock, ticket, out);
     return null;
   }
 
-  /** The notify deadline: the people at work are told, once. */
+  /** The notify deadline: the people at work are told, once per incident (QA 12-21). */
   async _clockNotify(ctx, clock, ticket, out) {
     const { settings, now } = ctx;
-    if (!(await this._claim(clock, { notifiedAt: now }, { notifiedAt: null }))) return;
+    if (!(await this._claim(clock, { notifiedAt: now, teamNotifiedAt: now }, { notifiedAt: null, teamNotifiedAt: null }))) return;
     const owner = await this._person(ctx, ticket.assignedTechId);
     const from = who(ticket.assignedTechId, nameOf(owner, ticket.assignedTechId));
+    const { incidentStartedAt } = this._incidentOf(clock);
     const sentence = sentenceFor('team_told', { shadow: ctx.shadow, priority: ticket.priority, minutes: settings.clockNotifyMinutes });
     const row = await this._record(ctx, {
-      ticket, layer: 'clock', action: 'team_told', from, sentence, dedupeKey: `clock:${ticket.id}:${new Date(clock.startedAt).toISOString()}:team_told`,
+      ticket,
+      layer: 'clock',
+      action: 'team_told',
+      from,
+      sentence,
+      details: { incidentStartedAt, moves: clock.moveCount || 0 },
+      dedupeKey: `clock:${ticket.id}:${new Date(incidentStartedAt).toISOString()}:team_told`,
     });
     if (!row || row === 'duplicate') return;
     out.told += 1;
+    const moveAtWords = clock.moveAt && new Date(clock.moveAt).getTime() > now.getTime()
+      ? `at ${minutesToTime(localParts(new Date(clock.moveAt), ctx.timezone).minutes)} ${zoneCity(ctx.timezone)} time`
+      : `after ${settings.clockMoveMinutes} minutes`;
     await this._tell(ctx, {
       technicianIds: await this._audience(ctx, ticket),
       title: `${priorityWord(ticket.priority)} ticket ${ticketDisplayRef(ticket)} has not been touched for ${settings.clockNotifyMinutes} minutes`,
       lines: [
         this._subjectLine(ticket),
         sentence,
-        `It is with ${from.name}.`,
+        `It is with ${from.name}${clock.moveCount ? ` (moved ${clock.moveCount} time${clock.moveCount === 1 ? '' : 's'} so far)` : ''}.`,
         settings.maxMoves > clock.moveCount
-          ? `If nobody touches it, it moves to someone at work after ${settings.clockMoveMinutes} minutes.`
-          : `If nobody touches it, it goes to the coordinator after ${settings.clockMoveMinutes} minutes.`,
+          ? `If nobody touches it, it moves to someone at work ${moveAtWords}.`
+          : `If nobody touches it, it goes to the coordinator ${moveAtWords}.`,
       ],
       ticket,
       refKey: `urgent-team-told:${ticket.id}:${row.id}`,
+      ackFor: ticket.assignedTechId,
     });
   }
 
@@ -1207,17 +1414,25 @@ class UrgentResponseService {
     const owner = await this._person(ctx, ticket.assignedTechId);
     const ownerState = this._state(ctx, owner, now);
     const chain = clock.chainTechnicianIds || [];
+    // QA 12-21 defect 2: never move a ticket its owner took themselves within the last N minutes
+    // — while they are at work (review round 2), or when the raise layer does not cover it.
+    const selfCounts = this._state(ctx, owner, now, settings.assignGraceMinutes).atWork || !raiseCovers(settings, ticket.priority);
+    if (selfCounts && await this._selfAssignedRecently(ctx, ticket)) {
+      if (await this._claim(clock, { state: 'stopped', stoppedAt: now, stopReason: 'touched' })) out.stopped += 1;
+      return null;
+    }
     if (clock.moveCount >= settings.maxMoves) return this._toCoordinator(ctx, clock, ticket, owner, out);
 
+    const incident = this._incidentOf(clock);
     const pick = await this.pickResponder(ctx.workspaceId, ticket, { exclude: [...chain, ticket.assignedTechId], now, ctx });
     if (!pick.chosen) {
       return this._nobodyAtWork(ctx, ticket, {
-        layer: 'clock', owner, startedAt: clock.startedAt, notifyAt: clock.notifyAt, moveAt: clock.moveAt, notifiedAt: clock.notifiedAt, moveCount: clock.moveCount, chain, out,
+        layer: 'clock', owner, startedAt: clock.startedAt, notifyAt: clock.notifyAt, moveAt: clock.moveAt, notifiedAt: clock.notifiedAt, moveCount: clock.moveCount, chain, out, incident,
       });
     }
     if (!(await this._claim(clock, { state: 'stopped', stoppedAt: now, stopReason: 'moved' }, { moveCount: clock.moveCount }))) return null;
     return this._move(ctx, ticket, {
-      layer: 'clock', owner, ownerState, pick, moveCount: clock.moveCount, chain, startedAt: clock.startedAt, minutes: settings.clockMoveMinutes, out,
+      layer: 'clock', owner, ownerState, pick, moveCount: clock.moveCount, chain, startedAt: clock.startedAt, minutes: settings.clockMoveMinutes, out, incident,
     });
   }
 
@@ -1234,8 +1449,12 @@ class UrgentResponseService {
     const chain = clock.chainTechnicianIds || [];
     const layer = clock.moveAt ? 'clock' : 'raise';
 
+    const incident = this._incidentOf(clock);
     const restart = async () => {
-      const data = await this._clockFor(ctx, ticket, { ownerId: ticket.assignedTechId, moveCount: clock.moveCount, chain });
+      // A raise that waited all night for its owner starts its incident when they arrive (nothing ran before).
+      const data = await this._clockFor(ctx, ticket, {
+        ownerId: ticket.assignedTechId, moveCount: clock.moveCount, chain, incident: layer === 'raise' ? null : incident,
+      });
       if (await this._claim(clock, data) && data.state === 'running') out.started += 1;
     };
     if (layer === 'raise' && ownerState.atWork) return restart();
@@ -1257,6 +1476,7 @@ class UrgentResponseService {
       minutes: layer === 'clock' ? settings.clockMoveMinutes : null,
       becameAt: layer === 'raise' ? minutesToTime(localParts(new Date(clock.startedAt), ctx.timezone).minutes) : null,
       out,
+      incident,
     });
   }
 
@@ -1616,20 +1836,268 @@ class UrgentResponseService {
    * runs or waits.
    * @returns {{ state, startedAt, notifyAt, moveAt, notifiedAt, notifyMinutes, moveMinutes } | null}
    */
-  async clockView(ticketId) {
+  async clockView(ticketId, { viewerTechnicianId = null, assignedTechId = null } = {}) {
     const row = await soft(() => prisma.urgentResponseClock.findUnique({ where: { ticketId: Number(ticketId) || 0 } }), null);
     if (!row || !ACTIVE_STATES.includes(row.state) || row.shadow) return null;
     const settings = await soft(() => settingsService.getSettings(row.workspaceId, { suggest: false }), null);
     if (settings?.mode !== 'live') return null;
+    // QA 12-21: only the person it is with sees "I'm on it" and sends the view heartbeat.
+    const viewerIsOwner = isPositiveId(Number(viewerTechnicianId)) && Number(viewerTechnicianId) === row.ownerTechnicianId
+      && (assignedTechId === null || Number(assignedTechId) === row.ownerTechnicianId);
+    const { incidentStartedAt, teamNotifiedAt } = this._incidentOf(row);
     return {
       state: row.state,
       startedAt: row.startedAt,
       notifyAt: row.notifyAt || null,
       moveAt: row.moveAt || null,
-      notifiedAt: row.notifiedAt || null,
+      notifiedAt: teamNotifiedAt || null,
+      incidentStartedAt: incidentStartedAt || null,
+      pausedUntil: row.pausedUntil && new Date(row.pausedUntil).getTime() > Date.now() ? row.pausedUntil : null,
       notifyMinutes: settings.clockNotifyMinutes,
       moveMinutes: settings.clockMoveMinutes,
+      canAck: viewerIsOwner && settings.ackEnabled !== false,
+      watchView: viewerIsOwner && settings.ownerViewAcks === true && row.state === 'running',
+      viewAckSeconds: VIEW_ACK_SECONDS,
     };
+  }
+
+  // ---- "I'm on it" (QA 12-21) -------------------------------------------------
+
+  /**
+   * The owner says "I'm on it": the clock stops (stop_reason 'acknowledged'),
+   * the Log says "<name> is on it (how)", and nobody is told.
+   * @param {{ ticketId: number, technicianId: number, via?: 'page'|'email'|'teams'|'sms', jti?: string|null,
+   *   userAgent?: string|null, workspaceId?: number|null, now?: Date }} input
+   *   `workspaceId` (the ticket page) must match the ticket's; a link has none.
+   *   `jti`: a link's token id. A link used before still marks a NEWER clock of the
+   *   same owner while it is valid; otherwise "This link was already used".
+   * @returns {{ acknowledged: boolean, already?: boolean, reason?: string, message: string, ticket: object|null, at?: Date }}
+   * @throws AuthorizationError when the ticket is not with that person.
+   */
+  async acknowledge({
+    ticketId, technicianId, via = 'page', jti = null, userAgent = null, workspaceId = null, now = new Date(),
+  } = {}) {
+    const ticket = await soft(() => prisma.ticket.findUnique({ where: { id: Number(ticketId) || 0 }, select: TICKET_SELECT }), null);
+    if (!ticket || (workspaceId !== null && Number(workspaceId) !== ticket.workspaceId)) throw new NotFoundError('That ticket was not found');
+    const view = { id: ticket.id, displayRef: ticketDisplayRef(ticket), subject: ticket.subject || null };
+    if (!isPositiveId(Number(technicianId)) || ticket.assignedTechId !== Number(technicianId)) {
+      throw new AuthorizationError("Only the person it's assigned to can mark this", 'not_owner');
+    }
+    const settings = await settingsService.getSettings(ticket.workspaceId, { suggest: false });
+    if (settings.unreadable) throw new Error('The urgent response settings could not be read just now. Try again in a moment.');
+    if (settings.ackEnabled === false) {
+      return { acknowledged: false, reason: 'off', message: '"I\'m on it" is switched off in this workspace.', ticket: view };
+    }
+    const clock = await soft(() => prisma.urgentResponseClock.findUnique({ where: { ticketId: ticket.id } }), null);
+    const live = settings.mode === 'live' && clock && !clock.shadow && clock.ownerTechnicianId === ticket.assignedTechId;
+    if (!live || !ACTIVE_STATES.includes(clock.state)) {
+      const already = clock?.stopReason === 'acknowledged' && clock.ownerTechnicianId === ticket.assignedTechId;
+      if (already) return { acknowledged: true, already: true, reason: 'already', message: 'Already marked: you are on it.', ticket: view };
+      if (jti) {
+        const used = await soft(() => prisma.urgentResponseAction.findFirst({
+          where: { ticketId: ticket.id, action: 'acknowledged', dedupeKey: { startsWith: `ack-token:${jti}:` } },
+          select: { id: true },
+        }), null);
+        if (used) return { acknowledged: false, reason: 'used', message: 'This link was already used. Open the ticket.', ticket: view };
+      }
+      return { acknowledged: false, reason: 'no_clock', message: 'Nothing to stop: the clock is not running on this ticket.', ticket: view };
+    }
+    const claimed = await this._claim(clock, { state: 'stopped', stoppedAt: now, stopReason: 'acknowledged', pausedUntil: null });
+    if (!claimed) return { acknowledged: false, reason: 'changed', message: 'The ticket changed just now. Open it to see where it stands.', ticket: view };
+    const ctx = { workspaceId: ticket.workspaceId, now, shadow: false, settings };
+    const owner = await soft(() => prisma.technician.findFirst({ where: { id: ticket.assignedTechId, workspaceId: ticket.workspaceId }, select: { id: true, name: true } }), null);
+    const to = who(ticket.assignedTechId, nameOf(owner, ticket.assignedTechId));
+    const startedIso = new Date(clock.startedAt).toISOString();
+    // Nobody is told: the row and the ticket activity only. How it was marked rides along (review round 1).
+    await this._record(ctx, {
+      ticket,
+      layer: 'clock',
+      action: 'acknowledged',
+      to,
+      sentence: sentenceFor('acknowledged', { to: to.name, via }),
+      details: {
+        via,
+        ...(via === 'sms' ? { note: 'marked from a text link', userAgent: String(userAgent || '').slice(0, 300) || null } : {}),
+        incidentStartedAt: this._incidentOf(clock).incidentStartedAt,
+      },
+      dedupeKey: jti ? `ack-token:${jti}:${startedIso}` : `ack:${ticket.id}:${startedIso}`,
+    });
+    return { acknowledged: true, message: 'Thanks. The clock has stopped and nobody else was told.', ticket: view, at: now };
+  }
+
+  /**
+   * QA 12-21 optional sensor ("Owner viewing counts", off by default): the
+   * owner's ticket page sends a heartbeat every ~20 s while it is visible and
+   * focused. Heartbeats less than VIEW_GAP_MS apart add up; after
+   * VIEW_ACK_SECONDS in a row the clock pauses VIEW_PAUSE_MINUTES (once per
+   * clock), logged "<name> opened it". It lapses unless they act. Never for
+   * anyone but the owner. Never throws.
+   * @returns {{ paused: boolean, reason?: string, pausedUntil?: Date, seconds?: number }}
+   */
+  async ownerViewing({ ticketId, technicianId, workspaceId = null, now = new Date() } = {}) {
+    try {
+      const key = `${Number(ticketId)}:${Number(technicianId)}`;
+      const seen = this._views.get(key);
+      if (seen && now.getTime() - seen.last < VIEW_MIN_INTERVAL_MS) return { paused: false, reason: 'too_soon' };
+      const since = seen && now.getTime() - seen.last <= VIEW_GAP_MS ? seen.since : now.getTime();
+      this._views.set(key, { since, last: now.getTime() });
+      if (this._views.size > 5000) this._views.delete(this._views.keys().next().value);
+      const seconds = Math.floor((now.getTime() - since) / 1000);
+      if (seconds < VIEW_ACK_SECONDS) return { paused: false, reason: 'counting', seconds };
+
+      const clock = await soft(() => prisma.urgentResponseClock.findUnique({ where: { ticketId: Number(ticketId) || 0 } }), null);
+      if (!clock || clock.state !== 'running' || clock.shadow || clock.ownerTechnicianId !== Number(technicianId)) return { paused: false, reason: 'no_clock' };
+      if (workspaceId !== null && Number(workspaceId) !== clock.workspaceId) return { paused: false, reason: 'no_clock' };
+      if (clock.pausedUntil) return { paused: false, reason: 'already' };
+      const settings = await settingsService.getSettings(clock.workspaceId, { suggest: false });
+      if (settings.unreadable || settings.mode !== 'live' || settings.ownerViewAcks !== true) return { paused: false, reason: 'off' };
+      const ticket = await soft(() => prisma.ticket.findUnique({ where: { id: clock.ticketId }, select: TICKET_SELECT }), null);
+      if (!ticket || ticket.assignedTechId !== clock.ownerTechnicianId) return { paused: false, reason: 'no_clock' };
+
+      const pausedUntil = new Date(now.getTime() + VIEW_PAUSE_MINUTES * MINUTE_MS);
+      const later = (at) => (at && new Date(at).getTime() > pausedUntil.getTime() ? at : pausedUntil);
+      const { teamNotifiedAt } = this._incidentOf(clock);
+      const claimed = await this._claim(clock, {
+        pausedUntil,
+        moveAt: later(clock.moveAt),
+        ...(clock.notifyAt && !teamNotifiedAt ? { notifyAt: later(clock.notifyAt) } : {}),
+      }, { pausedUntil: null });
+      if (!claimed) return { paused: false, reason: 'changed' };
+      const owner = await soft(() => prisma.technician.findFirst({ where: { id: clock.ownerTechnicianId }, select: { id: true, name: true } }), null);
+      const to = who(clock.ownerTechnicianId, nameOf(owner, clock.ownerTechnicianId));
+      await this._record({ workspaceId: clock.workspaceId, now, shadow: false }, {
+        ticket,
+        layer: 'clock',
+        action: 'viewed',
+        to,
+        sentence: sentenceFor('viewed', { to: to.name, minutes: VIEW_PAUSE_MINUTES }),
+        details: { seconds, pausedUntil },
+        dedupeKey: `viewed:${clock.ticketId}:${new Date(clock.startedAt).toISOString()}`,
+      });
+      return { paused: true, pausedUntil, seconds };
+    } catch (err) {
+      logger.warn(`Urgent response: the owner-view heartbeat failed: ${err.message}`);
+      return { paused: false, reason: 'error' };
+    }
+  }
+
+  // ---- after-hours auto page (QA 12-21 Q1) -----------------------------------
+
+  /**
+   * The after-hours page went out for a ticket the AI rated Urgent: give it to
+   * the on-call person (as `nobodyMode: on_call` does in the assign layer) and
+   * log "Urgent after hours: paged and assigned to the on-call person." Shadow
+   * logs what it would have done. Once per ticket (dedupe key). Never throws.
+   * @returns {Promise<{ assigned: boolean, to: object|null, shadow: boolean, error?: string }>}
+   */
+  async assignOnCallAfterHours({ workspaceId, ticketId, shadow = false, eventId = null, now = new Date() } = {}) {
+    const out = { assigned: false, to: null, shadow };
+    try {
+      const ws = Number(workspaceId);
+      const settings = await settingsService.getSettings(ws, { suggest: false });
+      if (settings.unreadable) return { ...out, error: 'settings_unreadable' };
+      const ctx = await this._context(ws, now, { mode: shadow ? 'observe' : 'live', settings });
+      const ticket = await soft(() => prisma.ticket.findFirst({ where: { id: Number(ticketId) || 0, workspaceId: ws }, select: TICKET_SELECT }), null);
+      if (!ticket) return { ...out, error: 'ticket_not_found' };
+      const current = await soft(() => onCallService.current(ws, now), null);
+      const fits = current?.technician && !current.onLeaveNoCover ? await this._person(ctx, current.technician.id) : null;
+      const onCall = fits?.isActive && (ticket.origin === 'ticketpulse' || (fits.freshserviceId && fits.origin !== 'local')) ? fits : null;
+      const to = onCall ? who(onCall.id, onCall.name) : null;
+      const from = ticket.assignedTechId && ticket.assignedTechId !== onCall?.id ? who(ticket.assignedTechId, nameOf(await this._person(ctx, ticket.assignedTechId), ticket.assignedTechId)) : null;
+      const record = (ctxRow, extra) => this._record(ctxRow, {
+        // Review round 2: Shadow and Live rows have their own keys (a Shadow row never blocks the Live one).
+        ticket, layer: 'on_call', action: 'after_hours_paged', from, to, priority: 4, dedupeKey: `after-hours-page:${ctxRow.shadow ? 'shadow:' : ''}${ticket.id}`, ...extra,
+      });
+      if (ctx.shadow) {
+        await record(ctx, { sentence: sentenceFor('after_hours_paged', { shadow: true, to: to?.name }), details: { eventId, shadow: true } });
+        return { ...out, to };
+      }
+      if (!onCall) {
+        await record(ctx, { sentence: sentenceFor('after_hours_paged', { to: null }), details: { eventId, reason: 'no_on_call' } });
+        return out;
+      }
+      // Review round 1: only a ticket that is still unassigned at write time goes to on-call
+      // (one conditional write); somebody who has it keeps it.
+      let error = null;
+      let keptWith = ticket.assignedTechId && ticket.assignedTechId !== onCall.id ? from : null;
+      if (!keptWith && ticket.assignedTechId !== onCall.id) {
+        try {
+          const res = await this.moveTicket(ticket, onCall, { onlyIfUnassigned: true });
+          if (res?.raced) {
+            const fresh = await soft(() => prisma.ticket.findFirst({ where: { id: ticket.id }, select: { assignedTechId: true } }), null);
+            const holder = fresh?.assignedTechId ? await this._person(ctx, fresh.assignedTechId) : null;
+            keptWith = who(fresh?.assignedTechId ?? null, nameOf(holder, fresh?.assignedTechId)) || { id: null, name: 'someone else' };
+          }
+        } catch (err) {
+          error = String(err.message || err).slice(0, 300);
+        }
+      }
+      const assigned = !error && !keptWith;
+      await record(ctx, {
+        sentence: sentenceFor('after_hours_paged', {
+          to: to.name, assigned, error, keptWith: keptWith?.name || null,
+        }),
+        details: { eventId, ...(error ? { error } : {}), ...(keptWith ? { keptWithTechnicianId: keptWith.id ?? null } : {}) },
+      });
+      // The on-call person's text carries "I'm on it" (a short-lived link).
+      const ackSms = assigned ? this._ackSmsLine(ctx, { ...ticket, priority: 4 }, onCall.id) : '';
+      return {
+        ...out, assigned, to, ackSms, ...(keptWith ? { keptWith } : {}), ...(error ? { error } : {}),
+      };
+    } catch (err) {
+      logger.warn('Urgent response: after-hours on-call assignment failed', { ticketId, workspaceId, error: err.message });
+      return { ...out, error: err.message };
+    }
+  }
+
+  // ---- hand-assigning to someone on leave (QA 12-21 Q3) ------------------------
+
+  /**
+   * Before a person assigns an Urgent or High ticket to someone on a full day
+   * of leave (Live only): without `confirm` this throws a 409 with the
+   * question; confirmed, it returns `{ onLeave: true, phrase }` and the
+   * assignment goes ahead. The next sweep treats it like any hand-assignment
+   * to someone away: `raiseManualAction` decides (default: it stays with them
+   * and the people at work are told; "move" moves it). Any read failure lets
+   * the assignment through unchanged. Unassigning or keeping the same person
+   * never asks.
+   * @returns {Promise<{ onLeave: boolean, phrase?: string, leaveUntil?: string|null }>}
+   */
+  async checkHandAssign({
+    workspaceId, ticketId, technicianId, confirm = false, now = new Date(),
+  } = {}) {
+    const none = { onLeave: false };
+    const id = Number(technicianId);
+    if (!isPositiveId(id)) return none;
+    let question = null;
+    let result = none;
+    try {
+      const ws = Number(workspaceId);
+      const ticket = await soft(() => prisma.ticket.findFirst({ where: { id: Number(ticketId) || 0, workspaceId: ws }, select: TICKET_SELECT }), null);
+      if (!ticket || ticket.assignedTechId === id) return none;
+      const priority = assignPriorityOf(ticket, null);
+      if (![3, 4].includes(priority)) return none;
+      if ((await settingsService.getMode(ws)) !== 'live') return none;
+      const settings = await settingsService.getSettings(ws, { suggest: false });
+      if (settings.unreadable) return none;
+      const ctx = await this._context(ws, now, { mode: 'live', settings });
+      const person = await this._person(ctx, id);
+      if (!person) return none;
+      const state = this._state(ctx, person, now);
+      if (state.reason !== 'on_leave') return none;
+      result = { onLeave: true, phrase: awayPhrase(person.name, state), leaveUntil: state.leaveUntil || null };
+      if (!confirm) question = leaveConfirmText(state, priority);
+    } catch (err) {
+      logger.warn('Urgent response: the on-leave check before a hand-assignment failed; it goes ahead', { ticketId, workspaceId, error: err.message });
+      return none;
+    }
+    if (question) {
+      const err = new ConflictError(question);
+      err.code = 'assignee_on_leave';
+      err.details = { leaveUntil: result.leaveUntil };
+      throw err;
+    }
+    return result;
   }
 
   /**

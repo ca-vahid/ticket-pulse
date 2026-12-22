@@ -8,7 +8,8 @@ const EDITABLE = 'input, textarea, select, [contenteditable="true"], [contentedi
  *    the header's own "/" so the page box wins on this page.
  *  - `↓` in the box moves into the results; `↑` / `↓` walk every row of the
  *    view (Go to band first); `↑` on the first row returns to the box.
- *  - `Enter` opens the row, `Ctrl/⌘+Enter` opens it in a new tab.
+ *  - `Enter` opens the row (a ticket: its full page), `Ctrl/⌘+Enter` opens it
+ *    in a new tab; `Space` or `Shift+Enter` previews a ticket in the peek panel.
  *  - `Esc` returns to the box. `[` / `]` switch to the previous / next area.
  *
  * The highlight follows its ROW (kept by key), so an area that lands late and
@@ -70,6 +71,14 @@ export default function useResultsKeyboard({ items, inputRef, containerRef, onAr
     const i = Number(raw);
     if (e.key === 'ArrowDown') { e.preventDefault(); focusRow(Math.min(i + 1, itemsRef.current.length - 1)); return; }
     if (e.key === 'ArrowUp') { e.preventDefault(); if (i <= 0) toBox(); else focusRow(i - 1); return; }
+    // QA 12-21: Space or Shift+Enter previews a ticket row (the peek panel); other rows open.
+    if (e.key === ' ' || e.key === 'Spacebar' || (e.key === 'Enter' && e.shiftKey)) {
+      e.preventDefault();
+      const item = itemsRef.current[i];
+      if (item?.preview) item.preview();
+      else item?.open({ newTab: false });
+      return;
+    }
     if (e.key === 'Enter') {
       e.preventDefault();
       itemsRef.current[i]?.open({ newTab: Boolean(e.ctrlKey || e.metaKey) });

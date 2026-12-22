@@ -58,6 +58,8 @@ describe('resolvePage', () => {
       '/:ref', '/:wsSlug/:ref',
       '/summit/vote/:token', '/summit/report/:token', '/ticket-status/:token', '/ticket-escalation/:token',
       '/ticket-urgency/:token', '/feedback/:token', '/approval/:token', '/approval-reply/:token',
+      // QA 12-21: the "I'm on it" link page; its URL holds a signed token, so it is never tracked.
+      '/ack/:token',
     ]);
     const sample = (path) => path.replace(/\/:[A-Za-z]+\?/g, '').replace(/:[A-Za-z]+/g, 'x1');
     const missing = paths.filter((p) => !untracked.has(p) && !resolvePage({ pathname: sample(p) }));

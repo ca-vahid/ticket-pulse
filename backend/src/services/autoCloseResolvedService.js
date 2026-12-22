@@ -45,6 +45,17 @@ const SWEEP_INTERVAL_MS = Number(process.env.AUTO_CLOSE_RESOLVED_INTERVAL_MS) ||
 const SWEEP_BATCH = 25;
 // A ticket that cannot close (a parent with an open child) is left alone this long.
 const RETRY_AFTER_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * QA 12-21 (Q4): FreshService answered 404 for the close write-back — the
+ * ticket was deleted there (old Accounting tickets), so asking again every six
+ * hours only fails again. updateFsTicket turns a 404 into a NotFoundError.
+ */
+export function isGoneInFreshService(err) {
+  if (!err) return false;
+  if (err.freshserviceStatus === 404 || err.originalError?.response?.status === 404) return true;
+  return err.name === 'NotFoundError' && /no longer exists in FreshService/i.test(String(err.message || ''));
+}
 const CACHE_TTL_MS = 30 * 1000;
 const cache = new Map(); // workspaceId -> { value, at }
 
@@ -82,6 +93,7 @@ class AutoCloseResolvedService {
     this._timer = null;
     this._running = false;
     this._failedAt = new Map(); // ticketId -> ms of the last failed close
+    this._goneInFs = new Set(); // ticketIds FreshService answered 404 for (QA 12-21 Q4)
   }
 
   async getSettings(workspaceId) {
@@ -199,6 +211,8 @@ class AutoCloseResolvedService {
     let failed = 0;
     for (const t of due) {
       if (closed + failed >= SWEEP_BATCH) break;
+      // QA 12-21 (Q4): FreshService answered 404 — the ticket is gone there; never try again.
+      if (this._goneInFs.has(t.id)) continue;
       const lastFail = this._failedAt.get(t.id);
       if (lastFail && now.getTime() - lastFail < RETRY_AFTER_MS) continue;
       try {
@@ -209,6 +223,12 @@ class AutoCloseResolvedService {
         this._failedAt.delete(t.id);
       } catch (err) {
         failed += 1;
+        if (isGoneInFreshService(err)) {
+          this._goneInFs.add(t.id);
+          this._failedAt.delete(t.id);
+          logger.info(`Auto-close: ${ticketDisplayRef(t)} no longer exists in FreshService; it is not tried again`);
+          continue;
+        }
         this._failedAt.set(t.id, now.getTime());
         logger.info(`Auto-close: ${ticketDisplayRef(t)} stays Resolved for now: ${err.message}`);
       }

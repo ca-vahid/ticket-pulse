@@ -223,6 +223,7 @@ export function shouldDispatchUnauthorized(status, requestUrl, config = {}) {
   if (status !== 401) return false;
   if (requestUrl.startsWith('/summit/public/')) return false;
   if (requestUrl.startsWith('/ticket-status/public/')) return false;
+  if (requestUrl.startsWith('/urgent-ack/public/')) return false;
   if (['/auth/session', '/auth/logout', '/auth/sso', '/auth/dev-login'].includes(requestUrl)) return false;
   if (config._speculative) return false;
   return true;
@@ -1449,8 +1450,9 @@ export const ticketsAPI = {
     return await api.get('/tickets/scheduled');
   },
 
-  scheduleCreate: async (payload, scheduledForAt, { recurrence = 'none', endAt = null } = {}) => {
-    return await api.post('/tickets/scheduled', { payload, scheduledForAt, recurrence, endAt });
+  // QA 12-21 #3: recurrenceWeek (1-4 or 'last') makes a monthly repeat "the Nth weekday".
+  scheduleCreate: async (payload, scheduledForAt, { recurrence = 'none', endAt = null, recurrenceWeek = null } = {}) => {
+    return await api.post('/tickets/scheduled', { payload, scheduledForAt, recurrence, endAt, ...(recurrenceWeek !== null ? { recurrenceWeek } : {}) });
   },
 
   activateScheduled: async (scheduledId) => {
@@ -2590,6 +2592,12 @@ export const publicTicketEscalationAPI = {
   submit: (token) => api.post(`/ticket-status/public/${encodeURIComponent(token)}/escalation`),
 };
 
+// QA 12-21: the "I'm on it" link from an urgent alert (the signed token is the credential).
+export const publicUrgentAckAPI = {
+  get: (token) => api.get(`/urgent-ack/public/${encodeURIComponent(token)}`),
+  submit: (token) => api.post(`/urgent-ack/public/${encodeURIComponent(token)}`),
+};
+
 export const publicTicketUrgencyAPI = {
   get: (token) => api.get(`/ticket-status/public/${encodeURIComponent(token)}/urgency`),
   submit: (token) => api.post(`/ticket-status/public/${encodeURIComponent(token)}/urgency`),
@@ -2754,6 +2762,9 @@ export const urgentResponseAPI = {
   getActions: (params = {}) => api.get('/urgent-response/actions', { params }),
   getStats: (days = 30) => api.get('/urgent-response/stats', { params: { days } }),
   undoAction: (id) => api.post(`/urgent-response/actions/${id}/undo`),
+  // QA 12-21: the owner of an urgent ticket says "I'm on it"; the optional view heartbeat.
+  acknowledge: (ticketId) => api.post(`/urgent-response/tickets/${ticketId}/ack`),
+  viewing: (ticketId) => api.post(`/urgent-response/tickets/${ticketId}/viewing`),
   // The page asks for the default (12 weeks); Settings shows 8.
   getOnCall: (weeks = null) => api.get('/urgent-response/on-call', weeks ? { params: { weeks } } : undefined),
   createCover: (body) => api.post('/urgent-response/on-call/covers', body),

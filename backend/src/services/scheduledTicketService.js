@@ -7,20 +7,73 @@ import ticketService from './ticketService.js';
 const TICK_MS = 60 * 1000;
 const MAX_ACTIVATIONS_PER_TICK = 20;
 const RECURRENCES = new Set(['none', 'weekly', 'monthly', 'yearly']);
+// QA 12-21 #3: "monthly on the 3rd Thursday" / "the last Friday". Stored as
+// recurrence 'monthly' plus recurrence_week (1-4, or -1 for the last) and
+// recurrence_weekday (0 = Sunday … 6 = Saturday). An older build reading such a
+// row falls back to the plain day-of-month monthly repeat.
+export const LAST_WEEK = -1;
+const NTH_WEEKS = new Set([1, 2, 3, 4, LAST_WEEK]);
+
+/** The recurrenceWeek the API takes: 1-4, -1, or 'last'. null when not given or not valid. */
+export function parseRecurrenceWeek(value) {
+  if (value === undefined || value === null || value === '') return null;
+  if (String(value).toLowerCase() === 'last') return LAST_WEEK;
+  const n = Number(value);
+  return NTH_WEEKS.has(n) ? n : null;
+}
+
+/**
+ * The day of the month of the `week`th `weekday` of a month (`monthIdx`
+ * 0-11), or of the last one for week -1. A month always has at least four of
+ * every weekday, so 1-4 always exist.
+ */
+export function nthWeekdayOfMonth(year, monthIdx, weekday, week) {
+  if (week === LAST_WEEK) {
+    const lastDay = new Date(year, monthIdx + 1, 0).getDate();
+    const lastDow = new Date(year, monthIdx, lastDay).getDay();
+    return lastDay - ((lastDow - weekday + 7) % 7);
+  }
+  const firstDow = new Date(year, monthIdx, 1).getDay();
+  return 1 + ((weekday - firstDow + 7) % 7) + (week - 1) * 7;
+}
+
+/** Which week of its month a date's weekday falls in: { week: 1-5, isLast }. */
+export function weekOfMonth(year, monthIdx, day) {
+  const lastDay = new Date(year, monthIdx + 1, 0).getDate();
+  return { week: Math.ceil(day / 7), isLast: day + 7 > lastDay };
+}
 
 /**
  * Next fire after `from` for a recurring schedule, computed on the wall clock
  * in `tz` (a 5:00 AM monthly check stays 5:00 AM across DST). Day 29-31
- * clamps to the target month's last day.
+ * clamps to the target month's last day. With `recurrenceWeek` set, a monthly
+ * schedule fires on that weekday of the month instead (the first one after
+ * `from`, possibly later in the same month).
  */
-export function nextOccurrence(from, { recurrence, recurrenceDay, recurrenceMonth }, tz) {
+export function nextOccurrence(from, {
+  recurrence, recurrenceDay, recurrenceMonth, recurrenceWeek = null, recurrenceWeekday = null,
+}, tz) {
   if (!RECURRENCES.has(recurrence) || recurrence === 'none') return null;
   const local = toZonedTime(from, tz);
   const H = local.getHours();
   const Mi = local.getMinutes();
   const clampDay = (y, monthIdx, d) => Math.min(d, new Date(y, monthIdx + 1, 0).getDate());
   let next;
-  if (recurrence === 'weekly') {
+  const week = parseRecurrenceWeek(recurrenceWeek);
+  // Review: Number(null) is 0 (Sunday); a missing weekday is no Nth-weekday rule.
+  const weekday = recurrenceWeekday === null || recurrenceWeekday === undefined || recurrenceWeekday === '' ? NaN : Number(recurrenceWeekday);
+  if (recurrence === 'monthly' && week !== null && Number.isInteger(weekday) && weekday >= 0 && weekday <= 6) {
+    const y = local.getFullYear();
+    const m = local.getMonth();
+    const inThisMonth = nthWeekdayOfMonth(y, m, weekday, week);
+    if (inThisMonth > local.getDate()) {
+      next = new Date(y, m, inThisMonth, H, Mi, 0, 0);
+    } else {
+      const ny = m === 11 ? y + 1 : y;
+      const nm = (m + 1) % 12;
+      next = new Date(ny, nm, nthWeekdayOfMonth(ny, nm, weekday, week), H, Mi, 0, 0);
+    }
+  } else if (recurrence === 'weekly') {
     next = new Date(local);
     next.setDate(local.getDate() + 7);
   } else if (recurrence === 'monthly') {
@@ -67,13 +120,19 @@ class ScheduledTicketService {
     this._timer = null;
   }
 
-  async schedule(workspaceId, { payload, scheduledForAt, recurrence = 'none', endAt = null }, actor) {
+  async schedule(workspaceId, {
+    payload, scheduledForAt, recurrence = 'none', endAt = null, recurrenceWeek = null,
+  }, actor) {
     const when = new Date(scheduledForAt);
     if (Number.isNaN(when.getTime())) throw new ValidationError('scheduledForAt must be a valid date');
     if (when.getTime() <= Date.now() + 60 * 1000) {
       throw new ValidationError('Schedule at least a minute into the future');
     }
     if (!RECURRENCES.has(recurrence)) throw new ValidationError('recurrence must be none, weekly, monthly, or yearly');
+    const week = parseRecurrenceWeek(recurrenceWeek);
+    const wantsWeek = recurrenceWeek !== undefined && recurrenceWeek !== null && recurrenceWeek !== '';
+    if (wantsWeek && week === null) throw new ValidationError('recurrenceWeek must be 1, 2, 3, 4 or last');
+    if (wantsWeek && recurrence !== 'monthly') throw new ValidationError('recurrenceWeek is only for a monthly repeat');
     const end = endAt ? new Date(endAt) : null;
     if (end && (Number.isNaN(end.getTime()) || end <= when)) {
       throw new ValidationError('End date must be after the first occurrence');
@@ -88,12 +147,24 @@ class ScheduledTicketService {
       const workspace = await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { defaultTimezone: true } });
       const tz = workspace?.defaultTimezone || 'America/Vancouver';
       const local = toZonedTime(when, tz);
+      // QA 12-21 review: the first fire is the pattern, read in the workspace
+      // zone — "3rd Thursday" must be what that date is (17 Dec 2026 is the
+      // 3rd Thursday; the 31st is the last, the 25th both 4th and last Friday).
+      if (week !== null) {
+        const pos = weekOfMonth(local.getFullYear(), local.getMonth(), local.getDate());
+        const fits = week === LAST_WEEK ? pos.isLast : pos.week === week;
+        if (!fits) {
+          throw new ValidationError(`The first date is not the ${week === LAST_WEEK ? 'last' : ['1st', '2nd', '3rd', '4th'][week - 1]} ${['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][local.getDay()]} of its month; pick that week or another first date`);
+        }
+      }
       recurrenceFields = {
         recurrence,
         timezone: tz,
         recurrenceDay: recurrence === 'weekly' ? null : local.getDate(),
         recurrenceMonth: recurrence === 'yearly' ? local.getMonth() + 1 : null,
         endAt: end,
+        // QA 12-21 #3: the weekday comes from the first fire, like the rest of the pattern.
+        ...(week !== null ? { recurrenceWeek: week, recurrenceWeekday: local.getDay() } : {}),
       };
     }
 
@@ -107,7 +178,7 @@ class ScheduledTicketService {
         ...recurrenceFields,
       },
     });
-    logger.info(`Ticket scheduled for ${when.toISOString()}${recurrence !== 'none' ? ` (repeats ${recurrence})` : ''} (id ${row.id}, ws ${workspaceId}) by ${actor?.email || 'unknown'}`);
+    logger.info(`Ticket scheduled for ${when.toISOString()}${recurrence !== 'none' ? ` (repeats ${recurrence}${week !== null ? `, week ${week}` : ''})` : ''} (id ${row.id}, ws ${workspaceId}) by ${actor?.email || 'unknown'}`);
     return row;
   }
 

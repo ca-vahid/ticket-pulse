@@ -72,10 +72,26 @@ describe('Settings → Import: Shared calendar', () => {
     expect(toast).toHaveBeenCalledWith('Shared calendar import for Accounting Team: Live');
   });
 
-  test('says so when no workspace has a calendar', async () => {
+  test('says so when this workspace has no calendar', async () => {
     api.calendarImportStatus.mockResolvedValue({ data: { workspaces: [] } });
     render(<MemoryRouter><SharedCalendarImport toast={vi.fn()} /></MemoryRouter>);
-    expect(await screen.findByText('No workspace you administer has a shared calendar set up.')).toBeInTheDocument();
+    expect(await screen.findByText('This workspace has no shared calendar set up.')).toBeInTheDocument();
+  });
+
+  // QA 12-21 #4: IT's settings listed the Accounting Team's import.
+  test('only the workspace on screen is shown, even if an older server sends others', async () => {
+    api.calendarImportStatus.mockResolvedValue({ data: { workspaces: [{ ...STATUS.workspaces[0], workspaceId: 7, name: 'Field Team' }, STATUS.workspaces[0]] } });
+    render(<MemoryRouter><SharedCalendarImport toast={vi.fn()} /></MemoryRouter>);
+    expect(await screen.findByTestId('cal-import-2')).toBeInTheDocument();
+    expect(screen.queryByTestId('cal-import-7')).toBeNull();
+    expect(screen.queryByText('Field Team')).toBeNull();
+  });
+
+  test('in a workspace without its own calendar, another workspace\'s import is not shown', async () => {
+    api.calendarImportStatus.mockResolvedValue({ data: { workspaces: [{ ...STATUS.workspaces[0], workspaceId: 7, name: 'Field Team' }] } });
+    render(<MemoryRouter><SharedCalendarImport toast={vi.fn()} /></MemoryRouter>);
+    expect(await screen.findByTestId('cal-import-none')).toHaveTextContent('This workspace has no shared calendar set up.');
+    expect(screen.queryByText('Field Team')).toBeNull();
   });
 
   test('a failed run says so; no skips line', async () => {

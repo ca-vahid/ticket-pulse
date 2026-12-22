@@ -15,8 +15,9 @@ import statusService from './statusService.js';
 import { countsForAgentMetrics, withAgentMetricTickets } from '../utils/autoHelpMetrics.js';
 import { requesterTitle } from '../utils/requesterTitle.js';
 import { countAssignedToday } from './assignmentTodayCount.js';
-import { isSiteVisitLeave } from '../utils/leaveKinds.js';
-import { collapseLeaveRows } from './availability/siteVisit.js';
+import { isAwayLeave, isSiteVisitLeave } from '../utils/leaveKinds.js';
+import { awayNowOrSoon } from './assignmentShares/rules.js';
+import { collapseLeaveRows, TRAVEL_LEAVE_NAME } from './availability/siteVisit.js';
 import { fsGate, isFreshServiceOff } from './fsModeService.js';
 import {
   RISK_REASON_PATTERN,
@@ -608,6 +609,22 @@ function groupCount(row) {
   return first || 0;
 }
 
+/** Minutes since local midnight now in a zone. */
+function minutesNowIn(tz, now = new Date()) {
+  try {
+    const [h, m] = now.toLocaleTimeString('en-US', { timeZone: tz, hour12: false, hour: '2-digit', minute: '2-digit' }).split(':').map(Number);
+    return (h % 24) * 60 + m;
+  } catch {
+    return now.getHours() * 60 + now.getMinutes();
+  }
+}
+
+/** "Vancouver time" for "America/Vancouver". */
+function zoneTimeName(tz) {
+  const city = String(tz || '').split('/').pop().replace(/_/g, ' ');
+  return city ? `${city} time` : 'workspace time';
+}
+
 function getAgentShiftStatus(tech, hqTimezone) {
   const tz = tech.timezone || hqTimezone;
   const now = new Date();
@@ -701,12 +718,14 @@ function formatMinutes(min) {
  * `leave` carries halfDayPart, startMinute, endMinute.
  * `nowMinutes` is the current workspace-local time in minutes from midnight.
  */
-function buildHalfDayAvailabilityNote(category, leave, nowMinutes) {
-  const window = `${formatMinutes(leave.startMinute)}–${formatMinutes(leave.endMinute)}`;
+function buildHalfDayAvailabilityNote(category, leave, nowMinutes, label = null, zoneName = null) {
+  // Review round 2: the window is in the workspace zone; name it ("06:00–07:30 Vancouver time").
+  const window = `${formatMinutes(leave.startMinute)}–${formatMinutes(leave.endMinute)}${zoneName ? ` ${zoneName}` : ''}`;
   const isAM = leave.halfDayPart === 'AM';
-  const verb = category === 'WFH'
+  // QA 12-21: a site visit's travel window reads "Travelling", not "Off".
+  const verb = label || (category === 'WFH'
     ? (isAM ? 'WFH this morning' : 'WFH this afternoon')
-    : (isAM ? 'Off this morning' : 'Off this afternoon');
+    : (isAM ? 'Off this morning' : 'Off this afternoon'));
 
   // Position vs leave window
   const beforeWindow = nowMinutes < (leave.startMinute ?? 0);
@@ -793,6 +812,10 @@ async function getAgentAvailability(workspaceId) {
   });
   const hqTimezone = workspace?.defaultTimezone || 'America/Vancouver';
   const { start: dateStart, end: dateEnd, dateStr: todayStr } = getLocalDateBounds(hqTimezone);
+  // Review round 2: leave windows are minutes in the workspace zone, so the
+  // notes compare them with the workspace clock and name that zone.
+  const wsNowMinutes = minutesNowIn(hqTimezone);
+  const zoneName = zoneTimeName(hqTimezone);
 
   const [techs, leaves] = await Promise.all([
     prisma.technician.findMany({
@@ -886,26 +909,40 @@ async function getAgentAvailability(workspaceId) {
         // 25 Nov 2026: a visit that names one of our offices puts the person
         // there for the day (location, time zone, local time and shift).
         const site = siteOfficeOf(siteVisitLeave);
+        // QA 12-21 review: the visit's travel (its "Travel" rows) is not assignable
+        // time. The windows are in the workspace's zone, and say so.
+        const travel = partialLeaves.filter((l) => l.leaveType === TRAVEL_LEAVE_NAME);
+        const travelWindows = travel.map((l) => `${formatMinutes(l.startMinute)}–${formatMinutes(l.endMinute)} ${zoneName}`);
+        const travelText = travel.length ? `; travelling ${travelWindows.join(' and ')}, no tickets then; on site otherwise` : '';
+        const travelFields = travel.length ? {
+          travelWindows,
+          availabilityNote: travel.map((l) => buildHalfDayAvailabilityNote(l.category, l, wsNowMinutes, 'Travelling', zoneName)).join(' '),
+        } : {};
         inOffice.push(site ? {
           ...atSiteOffice(t, hqTimezone, agentInfo, site),
           siteVisit: true,
           leaveType: siteVisitLeave.leaveType,
-          note: `On a site visit in ${site.location} today — in the office there; good for on-site work in ${site.location}`,
+          note: `On a site visit in ${site.location} today — in the office there; good for on-site work in ${site.location}${travelText}`,
+          ...travelFields,
         } : {
           ...agentInfo,
           siteVisit: true,
           leaveType: siteVisitLeave.leaveType,
           ...(siteVisitLeave.siteLocation ? { siteLocation: siteVisitLeave.siteLocation } : {}),
-          note: 'On a site visit today — working, available for assignment (may be at another office)',
+          note: `On a site visit today — working, available for assignment (may be at another office)${travelText}`,
+          ...travelFields,
         });
       } else if (ignored) {
         inOffice.push(agentInfo);
       }
-      continue;
+      // Review round 2: on a site-visit day, any other part-day leave (a half
+      // day off) is still listed as leave below; the Travel rows are done above.
+      if (!(siteVisitLeave && !offLeave && !wfhLeave && !otherLeave)) continue;
     }
 
-    // Only half-day leaves remain.
-    for (const leave of partialLeaves) {
+    // Only half-day leaves remain (or a site-visit day's other part-day leaves).
+    const restLeaves = fullDayLeaves.length ? partialLeaves.filter((l) => l.leaveType !== TRAVEL_LEAVE_NAME && !l.siteVisit) : partialLeaves;
+    for (const leave of restLeaves) {
       const window = `${formatMinutes(leave.startMinute)}-${formatMinutes(leave.endMinute)}`;
       if (leave.siteVisit) {
         // A site-visit half day is not a half day off: working, available.
@@ -923,7 +960,8 @@ async function getAgentAvailability(workspaceId) {
         });
         continue;
       }
-      const note = buildHalfDayAvailabilityNote(leave.category, leave, shift.nowMinutes);
+      // Review round 2: the windows are workspace minutes, so "now" is the workspace clock.
+      const note = buildHalfDayAvailabilityNote(leave.category, leave, wsNowMinutes, leave.leaveType === TRAVEL_LEAVE_NAME ? 'Travelling' : null, zoneName);
       const enriched = {
         ...agentInfo,
         leaveType: leave.leaveType,
@@ -2055,12 +2093,17 @@ async function findMatchingAgents(workspaceId, criteria, ticketId = null) {
     }).catch(() => null),
   ]);
 
-  const leaveMap = {};
+  // A site visit is work at another site, not leave: the person stays a candidate.
+  // QA 12-21 review: every row is kept per person, so a part-day away row (a
+  // site visit's Travel window, a half day off) only excludes them while it
+  // lasts or when it starts within 30 minutes; otherwise they are annotated.
+  const leavesByTech = new Map();
   for (const l of leaves) {
-    // A site visit is work at another site, not leave: the person stays a candidate.
     if (isSiteVisitLeave(l)) continue;
-    leaveMap[l.technicianId] = l.category;
+    if (!leavesByTech.has(l.technicianId)) leavesByTech.set(l.technicianId, []);
+    leavesByTech.get(l.technicianId).push(l);
   }
+  const nowAt = new Date();
   // 25 Nov 2026: on a site visit to one of our offices, the person is in that
   // office today: location matching and their local time use it.
   const siteByTech = siteOfficesByTech(leaves);
@@ -2087,13 +2130,28 @@ async function findMatchingAgents(workspaceId, criteria, ticketId = null) {
   const excluded = [];
 
   for (const t of techs) {
-    const leaveCategory = leaveMap[t.id];
+    const techLeaves = leavesByTech.get(t.id) || [];
+    const leaveCategory = techLeaves.some((l) => String(l.category || '').toUpperCase() === 'WFH') ? 'WFH' : null;
+    const awayState = awayNowOrSoon(techLeaves, nowAt, timezone);
 
-    // Exclude fully unavailable agents
-    if (leaveCategory === 'OFF' || (leaveCategory && leaveCategory !== 'WFH' && leaveCategory !== 'IGNORED')) {
-      excluded.push({ techId: t.id, techName: t.name, reason: `On leave (${leaveCategory})` });
+    // Exclude fully unavailable agents (all day), and part-day leave while it lasts or about to start.
+    if (awayState.reason === 'full_day') {
+      const row = techLeaves.find((l) => isAwayLeave(l) && l.isFullDay !== false);
+      excluded.push({ techId: t.id, techName: t.name, reason: `On leave (${row?.category || 'OFF'})` });
       continue;
     }
+    if (awayState.away) {
+      const w = awayState.window;
+      excluded.push({
+        techId: t.id,
+        techName: t.name,
+        reason: `${w?.leaveTypeName === TRAVEL_LEAVE_NAME ? 'Travelling' : 'On leave'} ${w?.label || ''} ${zoneTimeName(timezone)} (${awayState.reason === 'in_window' ? 'now' : 'starts within 30 minutes'})`.replace(/\s+/g, ' '),
+      });
+      continue;
+    }
+    const partDayNote = awayState.windows.length
+      ? `${awayState.windows.map((w) => `${w.leaveTypeName === TRAVEL_LEAVE_NAME ? 'travelling' : 'away'} ${w.label} ${zoneTimeName(timezone)}`).join(', ')}, no tickets then`
+      : null;
 
     // Exclude WFH agents if physical presence required
     if (requires_physical_presence && leaveCategory === 'WFH') {
@@ -2134,6 +2192,8 @@ async function findMatchingAgents(workspaceId, criteria, ticketId = null) {
       onShift: shift.onShift,
       shiftStatus: shift.shiftNote,
       availability: leaveCategory === 'WFH' ? 'WFH (remote only)' : 'In office',
+      // QA 12-21 review: a part-day leave later (or earlier) today, e.g. "travelling 15:30–17:00, no tickets then".
+      ...(partDayNote ? { partDayAway: awayState.windows.map((w) => `${w.label} ${zoneTimeName(timezone)}`), partDayNote } : {}),
       competencyMatch: matchingSkill ? {
         categoryId: matchingSkill.id,
         category: matchingSkill.category,

@@ -87,7 +87,7 @@ describe('GET /api/tickets/:id — the urgent clock', () => {
     const res = await get().expect(200);
     expect(res.body.data.urgentClock).toEqual(CLOCK);
     expect(engineMock.clockView).toHaveBeenCalledTimes(1);
-    expect(engineMock.clockView).toHaveBeenCalledWith(42);
+    expect(engineMock.clockView).toHaveBeenCalledWith(42, expect.objectContaining({ assignedTechId: 11 }));
   });
 
   test('no active clock (Shadow, off, stopped): the field is absent, not null', async () => {

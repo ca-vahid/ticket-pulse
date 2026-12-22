@@ -53,7 +53,7 @@ export default function SearchBar({
       <p className="mt-3 flex flex-wrap items-center gap-x-1.5 px-1 text-[13px] text-muted-foreground">
         {ready && !settled && <Activity className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
         {ready && <span>About <b className="font-semibold text-foreground">{totalText} results</b> across {areaCount} areas{elapsed !== null ? ` · ${elapsed.toFixed(1)} s` : ''}</span>}
-        {desktop && <span className="text-muted-foreground/75">· ↑↓ move · Enter open · Ctrl+Enter new tab · [ ] switch area · / search</span>}
+        {desktop && <span className="text-muted-foreground/75">· ↑↓ move · Enter open · Space preview · Ctrl+Enter new tab · [ ] switch area · / search</span>}
       </p>
       <p data-testid="search-live" className="sr-only" role="status" aria-live="polite">{settled ? `${totalText} result${totalText === '1' ? '' : 's'}` : ''}</p>
     </>

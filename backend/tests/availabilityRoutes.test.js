@@ -19,6 +19,7 @@ const svc = {
   balances: jest.fn().mockResolvedValue([]),
   isAdmin: jest.fn().mockResolvedValue(false),
   listPendingFor: jest.fn().mockResolvedValue([{ id: 9 }]),
+  personWorkday: jest.fn().mockResolvedValue({ timezone: 'America/Toronto', workStartTime: '08:00', workEndTime: '16:00' }),
   preview: jest.fn().mockResolvedValue({ outcome: 'approved', reason: 'ok' }),
   submit: jest.fn().mockResolvedValue({ id: 5, status: 'approved' }),
   decideRequest: jest.fn().mockResolvedValue({ id: 5, status: 'approved' }),
@@ -51,6 +52,8 @@ test('GET /me works for an agent (no workspace needed) and seeds once', async ()
   const res = await request(app()).get('/api/availability/me');
   expect(res.status).toBe(200);
   expect(res.body.data).toMatchObject({ person: { email: 'ana@bgc.ca', dailyHours: 8 }, isAdmin: false, pendingApprovals: 1 });
+  // QA 12-21 review: the person's own zone and shift, for a site visit's travel times.
+  expect(res.body.data.person).toMatchObject({ timezone: 'America/Toronto', workStartTime: '08:00', workEndTime: '16:00' });
   await request(app()).get('/api/availability/me');
   expect(svc.ensureSeed).toHaveBeenCalledTimes(1);
   // the roster is filled from Ticket Pulse users on first use, not again within 6 h

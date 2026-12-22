@@ -87,3 +87,41 @@ describe('AssigneePicker on a family parent', () => {
     expect(assign).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('QA 12-21 (Q3): an Urgent ticket to someone on leave', () => {
+  test('the server asks "On leave until …"; Assign anyway retries once with confirmOnLeave', async () => {
+    const question = 'On leave until Thu 24 Dec. This is an Urgent ticket. Assign anyway?';
+    assign.mockRejectedValueOnce(Object.assign(new Error(question), { code: 'assignee_on_leave', status: 409 })).mockResolvedValueOnce({});
+    render(<AssigneePicker ticketId={102} value={null} technicians={[owner, pat]} />);
+    fireEvent.click(screen.getByRole('button', { name: /Unassigned — assign a member/ }));
+    fireEvent.click(screen.getByRole('option', { name: /Pat Example/ }));
+    const dialog = await screen.findByTestId('family-parent-confirm');
+    expect(dialog).toHaveTextContent('On leave');
+    expect(dialog).toHaveTextContent(question);
+    expect(dialog).not.toHaveTextContent('Family ticket');
+    fireEvent.click(screen.getByRole('button', { name: 'Assign anyway' }));
+    await waitFor(() => expect(assign).toHaveBeenLastCalledWith(102, 7, { confirmOnLeave: true }));
+    expect(assign).toHaveBeenCalledTimes(2);
+  });
+
+  test('Cancel leaves it where it was', async () => {
+    assign.mockRejectedValueOnce(Object.assign(new Error('On leave until Thu 24 Dec. This is a High ticket. Assign anyway?'), { code: 'assignee_on_leave', status: 409 }));
+    render(<AssigneePicker ticketId={103} value={null} technicians={[owner, pat]} />);
+    fireEvent.click(screen.getByRole('button', { name: /Unassigned — assign a member/ }));
+    fireEvent.click(screen.getByRole('option', { name: /Pat Example/ }));
+    await screen.findByTestId('family-parent-confirm');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByTestId('family-parent-confirm')).toBeNull());
+    expect(assign).toHaveBeenCalledTimes(1);
+  });
+
+  test('"Assign anyway" on the picker\'s own away question answers the server too (asked once)', async () => {
+    const away = { firstDay: '2026-12-21', lastDay: '2026-12-24', backOn: '2026-12-29', workingDaysAway: 4, fromToday: true };
+    render(<AssigneePicker ticketId={104} value={null} technicians={[owner, { ...pat, away }]} />);
+    fireEvent.click(screen.getByRole('button', { name: /Unassigned — assign a member/ }));
+    fireEvent.click(screen.getByRole('option', { name: /Pat Example/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Assign anyway' }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(104, 7, { confirmOnLeave: true }));
+    expect(screen.queryByTestId('family-parent-confirm')).toBeNull();
+  });
+});

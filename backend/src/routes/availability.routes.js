@@ -51,7 +51,7 @@ router.use(asyncHandler(async (_req, _res, next) => {
 router.get('/me', asyncHandler(async (req, res) => {
   const user = me(req);
   const person = await availabilityService.ensurePerson(user);
-  const [settings, types, offices, balances, isAdmin, pending, adminHere] = await Promise.all([
+  const [settings, types, offices, balances, isAdmin, pending, adminHere, workday] = await Promise.all([
     availabilityService.getSettings(),
     // 26 Nov 2026: each type says whether this person can book it (bookable),
     // after the per-workspace switches; the form offers only those.
@@ -62,9 +62,11 @@ router.get('/me', asyncHandler(async (req, res) => {
     availabilityService.listPendingFor(user),
     // Dec 2026: "Booking for" someone else is offered to the admins of the workspace on screen.
     wsOf(req) ? availabilityService.canAdministerWorkspace(user, wsOf(req)) : false,
+    // QA 12-21 review: a site visit's travel times are in the person's own zone; the day bar uses their shift.
+    availabilityService.personWorkday(person.email, wsOf(req)),
   ]);
   ok(res, {
-    person: { ...person, dailyHours: Number(person.dailyHours) },
+    person: { ...person, dailyHours: Number(person.dailyHours), ...workday },
     settings: {
       yearStartMonth: settings.yearStartMonth,
       outlookEventsEnabled: settings.outlookEventsEnabled,
@@ -211,8 +213,9 @@ router.post('/admin/balances/import', asyncHandler(async (req, res) => ok(res, a
 router.get('/admin/import/vacation-tracker/status', asyncHandler(async (req, res) => ok(res, await availabilityService.vtImportStatus(me(req)))));
 router.post('/admin/import/vacation-tracker', asyncHandler(async (req, res) => ok(res, await availabilityService.importFromVacationTracker(me(req), req.body || {}))));
 // QA 11-16: Accounting's shared calendar → Vacation Pulse (Off / Shadow / Live).
-router.get('/admin/import/shared-calendar/status', asyncHandler(async (req, res) => ok(res, await availabilityService.calendarImportStatus(me(req)))));
-router.put('/admin/import/shared-calendar/mode', asyncHandler(async (req, res) => ok(res, await availabilityService.setCalendarImportMode(me(req), req.body || {}))));
+// QA 12-21 #4: the workspace on screen only (super admins too).
+router.get('/admin/import/shared-calendar/status', asyncHandler(async (req, res) => ok(res, await availabilityService.calendarImportStatus(me(req), { workspaceId: wsOf(req) }))));
+router.put('/admin/import/shared-calendar/mode', asyncHandler(async (req, res) => ok(res, await availabilityService.setCalendarImportMode(me(req), req.body || {}, { currentWorkspaceId: wsOf(req) }))));
 // 26 Nov 2026: retire Vacation Tracker. The status is for Vacation Pulse
 // admins; the switch (which also runs the one-time handover) is super admins
 // only. Both checked in the service.

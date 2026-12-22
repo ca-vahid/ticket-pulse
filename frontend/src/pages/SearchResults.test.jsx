@@ -219,7 +219,7 @@ describe('SearchResults page', () => {
     expect(screen.getByText(/Showing 50 of 60/)).toBeInTheDocument();
   });
 
-  test('Enter on a highlighted ticket opens peek', async () => {
+  test('QA 12-21: Space on a highlighted ticket previews it (peek); Enter opens the full ticket', async () => {
     answer({ tickets: section('tickets', [ticket(101, 'Printer jam on floor 3'), ticket(102, 'Printer offline')]) });
     renderPage('/search?q=printer');
     await screen.findByText(/jam on floor 3/);
@@ -230,10 +230,49 @@ describe('SearchResults page', () => {
     expect(rows[0]).toHaveAttribute('data-active', 'true');
     fireEvent.keyDown(rows[0], { key: 'ArrowDown' });
     await waitFor(() => expect(rows[1]).toHaveFocus());
-    fireEvent.keyDown(rows[1], { key: 'Enter' });
+    fireEvent.keyDown(rows[1], { key: ' ' });
     await waitFor(() => expect(params().get('peek')).toBe('102'));
     expect(await screen.findByTestId('ticket-preview')).toHaveTextContent('Preview 102');
     expect(apiMock.ticketsAPI.meta).toHaveBeenCalledTimes(1);
+  });
+
+  test('QA 12-21: Enter opens the full ticket; Shift+Enter previews', async () => {
+    answer({ tickets: section('tickets', [ticket(101, 'Printer jam on floor 3'), ticket(102, 'Printer offline')]) });
+    renderPage('/search?q=printer');
+    await screen.findByText(/jam on floor 3/);
+    fireEvent.keyDown(screen.getByRole('searchbox', { name: 'Search' }), { key: 'ArrowDown' });
+    const rows = screen.getAllByTestId('search-row');
+    await waitFor(() => expect(rows[0]).toHaveFocus());
+    fireEvent.keyDown(rows[0], { key: 'Enter', shiftKey: true });
+    await waitFor(() => expect(params().get('peek')).toBe('101'));
+    cleanup();
+
+    renderPage('/search?q=printer');
+    await screen.findByText(/jam on floor 3/);
+    fireEvent.keyDown(screen.getByRole('searchbox', { name: 'Search' }), { key: 'ArrowDown' });
+    const again = screen.getAllByTestId('search-row');
+    await waitFor(() => expect(again[0]).toHaveFocus());
+    fireEvent.keyDown(again[0], { key: 'Enter' });
+    await waitFor(() => expect(locationText()).toBe('/tickets/101'));
+  });
+
+  test('QA 12-21: a single click opens the full ticket at once (no double-click wait); the eye button previews', async () => {
+    answer({ tickets: section('tickets', [ticket(101, 'Printer jam on floor 3'), ticket(102, 'Printer offline')]) });
+    renderPage('/search?q=printer');
+    const row = await findRow(/jam on floor 3/);
+    expect(row).toHaveAttribute('href', '/tickets/101');
+    fireEvent.click(row);
+    // Checked straight after the click, without waiting: nothing holds it back for a possible second click.
+    expect(locationText()).toBe('/tickets/101');
+    expect(screen.queryByTestId('ticket-preview')).toBeNull();
+    cleanup();
+
+    answer({ tickets: section('tickets', [ticket(101, 'Printer jam on floor 3')]) });
+    renderPage('/search?q=printer');
+    const eye = await screen.findByRole('button', { name: 'Preview TP-101' });
+    fireEvent.click(eye);
+    await waitFor(() => expect(params().get('peek')).toBe('101'));
+    expect(await screen.findByTestId('ticket-preview')).toHaveTextContent('Preview 101');
   });
 
   test('agent sees agent rows as plain rows', async () => {
@@ -553,7 +592,7 @@ describe('SearchResults page', () => {
     const rows = screen.getAllByTestId('search-row');
     fireEvent.keyDown(rows[0], { key: 'ArrowDown' });
     await waitFor(() => expect(rows[1]).toHaveFocus());
-    fireEvent.keyDown(rows[1], { key: 'Enter' });
+    fireEvent.keyDown(rows[1], { key: ' ' });
     await screen.findByTestId('ticket-preview');
     const close = screen.getByRole('button', { name: 'Close preview' });
     close.focus();
@@ -566,10 +605,10 @@ describe('SearchResults page', () => {
     await waitFor(() => expect(locationText()).toBe('/dashboard'));
   });
 
-  test('the open-full-page icon navigates without a reload', async () => {
+  test('a row click navigates without a reload', async () => {
     answer({ tickets: section('tickets', [ticket(101, 'Printer jam')]) });
     renderPage('/search?q=printer');
-    const icon = await screen.findByRole('link', { name: 'Open TP-101 on its own page' });
+    const icon = await findRow(/Printer jam/);
     fireEvent.click(icon);
     await waitFor(() => expect(locationText()).toBe('/tickets/101'));
   });

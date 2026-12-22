@@ -12,6 +12,7 @@
  *     wallchart / overview), sameLeaveKind + collapseLeaveRows (the rows the
  *     assigner reads).
  */
+import { formatInTimeZone, fromZonedTime } from 'date-fns-tz';
 import { ValidationError } from '../../utils/errors.js';
 import { isSiteVisitLeave } from '../../utils/leaveKinds.js';
 import { toDay, dayKey } from './availabilityRules.js';
@@ -95,6 +96,122 @@ export function projectionSiteFields(request, type, office = null) {
   const text = String(request.siteLocation || '').trim();
   return { siteLocation: text ? text.slice(0, SITE_LOCATION_MAX) : null, siteTimezone: null };
 }
+
+// ---------------------------------------------------------------- travel time (QA 12-21 #5)
+
+/** The leave type name the travel windows carry on the dashboard rows. Never matches the site-visit pattern, so it reads as away. */
+export const TRAVEL_LEAVE_NAME = 'Travel';
+export const TRAVEL_MAX_MINUTES = 12 * 60;
+const NO_TRAVEL = Object.freeze({ travelOutStartMinute: null, travelOutMinutes: null, travelBackStartMinute: null, travelBackMinutes: null });
+export const TRAVEL_KEYS = Object.keys(NO_TRAVEL);
+
+/** One leg: { start, minutes } or null when not asked for. Throws on a leg that is asked for but wrong. */
+function travelLeg(startRaw, minutesRaw, words) {
+  if (blank(startRaw) && blank(minutesRaw)) return null;
+  const start = Number(startRaw);
+  const minutes = Number(minutesRaw);
+  if (!Number.isInteger(start) || start < 0 || start >= 24 * 60) throw new ValidationError(`Pick when you ${words.leave}`);
+  if (!Number.isInteger(minutes) || minutes < 5 || minutes > TRAVEL_MAX_MINUTES) throw new ValidationError(`Travel ${words.leg} takes 5 minutes to 12 hours`);
+  if (start + minutes > 24 * 60) throw new ValidationError(`Travel ${words.leg} has to end by midnight`);
+  return { start, minutes };
+}
+
+/**
+ * The travel time a booking carries: { travelOutStartMinute, travelOutMinutes,
+ * travelBackStartMinute, travelBackMinutes }, minutes from midnight in the
+ * booking's local time (as an hours booking's start and end). All null for a
+ * type that is not a site visit, or when no travel is given. Getting there
+ * (out) is on the first day, coming back on the last; on a one-day visit both
+ * are that day, and coming back must start after getting there ends.
+ */
+export function travelFieldsFor({ leaveType, input = {}, existing = null }) {
+  if (!isSiteVisitType(leaveType)) return { ...NO_TRAVEL };
+  // QA 12-21 review: a change that sends no travel field at all keeps what the
+  // booking had (null sent = no travel that way).
+  if (existing && TRAVEL_KEYS.every((k) => input[k] === undefined)) {
+    return Object.fromEntries(TRAVEL_KEYS.map((k) => [k, existing[k] ?? null]));
+  }
+  const out = travelLeg(input.travelOutStartMinute, input.travelOutMinutes, { leave: 'leave for the site', leg: 'there' });
+  const back = travelLeg(input.travelBackStartMinute, input.travelBackMinutes, { leave: 'leave the site', leg: 'back' });
+  const key = (v) => toDay(v)?.toISOString().slice(0, 10) ?? null;
+  const oneDay = key(input.startDate) === key(input.endDate || input.startDate);
+  if (out && back && oneDay && back.start < out.start + out.minutes) throw new ValidationError('Coming back starts after getting there ends');
+  return {
+    travelOutStartMinute: out ? out.start : null,
+    travelOutMinutes: out ? out.minutes : null,
+    travelBackStartMinute: back ? back.start : null,
+    travelBackMinutes: back ? back.minutes : null,
+  };
+}
+
+/** Total travel minutes of a booking (0 when none). */
+export function travelMinutesOf(request) {
+  return (Number(request?.travelOutMinutes) || 0) + (Number(request?.travelBackMinutes) || 0);
+}
+
+/**
+ * "3 h travel, no tickets" / "1.5 h travel, no tickets"; '' when none.
+ * Review round 2: with `dates` (the booking's working days) only the legs
+ * that are written count; a leg on a non-working day holds back no tickets,
+ * and the words say so.
+ */
+export function travelWords(request, dates = null) {
+  const asked = travelMinutesOf(request);
+  if (!asked) return '';
+  const legs = Array.isArray(dates) ? travelWindows(request, dates) : null;
+  const total = legs ? legs.reduce((sum, w) => sum + (w.endMinute - w.startMinute), 0) : asked;
+  const skipped = legs ? legs.length < [request?.travelOutMinutes, request?.travelBackMinutes].filter((m) => Number(m) > 0).length : false;
+  if (!total) return 'Travel on a non-working day only: no tickets held back';
+  const hours = Math.round((total / 60) * 10) / 10;
+  return `${hours} h travel, no tickets${skipped ? ' (travel on a non-working day is not counted)' : ''}`;
+}
+
+/**
+ * The away windows the travel makes, for the dashboard rows: getting there on
+ * the booking's first day, coming back on its last. QA 12-21 review: a leg on
+ * a day that is not a working day (a Sun–Wed visit travelling on Sunday) is
+ * not written: travel then blocks no tickets. `dates` are the booking's
+ * working days. [{ date, leg: 'out'|'back', startMinute, endMinute }] in the
+ * booking person's own minutes.
+ */
+export function travelWindows(request, dates = []) {
+  if (!dates.length) return [];
+  const out = [];
+  const key = (v) => toDay(v)?.toISOString().slice(0, 10) ?? null;
+  const first = dates[0];
+  const last = dates[dates.length - 1];
+  if (Number.isInteger(request?.travelOutStartMinute) && Number(request?.travelOutMinutes) > 0 && key(first) === key(request.startDate)) {
+    out.push({ date: first, leg: 'out', startMinute: request.travelOutStartMinute, endMinute: Math.min(1440, request.travelOutStartMinute + Number(request.travelOutMinutes)) });
+  }
+  if (Number.isInteger(request?.travelBackStartMinute) && Number(request?.travelBackMinutes) > 0 && key(last) === key(request.endDate || request.startDate)) {
+    out.push({ date: last, leg: 'back', startMinute: request.travelBackStartMinute, endMinute: Math.min(1440, request.travelBackStartMinute + Number(request.travelBackMinutes)) });
+  }
+  return out;
+}
+
+const hhmmOf = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+
+/**
+ * QA 12-21 review: travel times are entered in the person's own time zone;
+ * the dashboard rows are in the workspace zone. One window moved from
+ * `fromTz` to `toTz` (same instant). A window that would run past midnight
+ * there ends at midnight. Unknown zones leave it as it is.
+ */
+export function travelInZone(w, fromTz, toTz) {
+  if (!w || !fromTz || !toTz || fromTz === toTz) return w;
+  try {
+    const startAt = fromZonedTime(`${key10(w.date)}T${hhmmOf(w.startMinute)}:00`, fromTz);
+    const endAt = new Date(startAt.getTime() + (w.endMinute - w.startMinute) * 60000);
+    const [day, sh, sm] = formatInTimeZone(startAt, toTz, 'yyyy-MM-dd HH mm').split(' ');
+    const [endDay, eh, em] = formatInTimeZone(endAt, toTz, 'yyyy-MM-dd HH mm').split(' ');
+    const startMinute = Number(sh) * 60 + Number(sm);
+    const endMinute = endDay === day ? Number(eh) * 60 + Number(em) : 1440;
+    return { ...w, date: toDay(day), startMinute, endMinute: Math.max(endMinute, startMinute + 1) };
+  } catch {
+    return w;
+  }
+}
+const key10 = (v) => toDay(v).toISOString().slice(0, 10);
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -255,5 +372,6 @@ export function collapseLeaveRows(rows = []) {
 
 export default {
   isSiteVisitType, siteFieldsFor, editTouchesTypeOrDates, sitePlaceOf, siteLabel, projectionSiteFields, officeFromNote,
+  travelFieldsFor, travelMinutesOf, travelWords, travelWindows, travelInZone,
   coversPartOfDay, findAppTwin, collapseCalendarEntries, avTypeForVtName, sameLeaveKind, rowPartOfDay, sameLeaveRow, duplicateLeavePairs, collapseLeaveRows,
 };

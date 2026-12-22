@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Users } from 'lucide-react';
+import { Palmtree, Users } from 'lucide-react';
 
 /**
  * Family parent tickets stay with the Comings & Goings owner (QA 12-18 #4).
@@ -52,7 +52,14 @@ export function needsFamilyConfirm(familyParent, currentId, targetId) {
   return to !== Number(familyParent.ownerTechId);
 }
 
-export function FamilyParentConfirm({ open, message, onConfirm, onCancel }) {
+/**
+ * QA 12-21 (Q3): hand-assigning an Urgent or High ticket to someone on leave —
+ * the server asks "On leave until Thu 24 Dec. This is an Urgent ticket. Assign
+ * anyway?" with this code; confirmed, the write carries `confirmOnLeave: true`.
+ */
+export const ON_LEAVE_CODE = 'assignee_on_leave';
+
+export function FamilyParentConfirm({ open, message, title = 'Family ticket', onConfirm, onCancel }) {
   const confirmRef = useRef(null);
   useEffect(() => {
     if (!open) return undefined;
@@ -77,8 +84,10 @@ export function FamilyParentConfirm({ open, message, onConfirm, onCancel }) {
         data-testid="family-parent-confirm"
       >
         <h3 id="family-parent-title" className="flex items-center gap-2 text-base font-semibold text-foreground">
-          <Users className="h-5 w-5 text-primary" aria-hidden="true" />
-          Family ticket
+          {title === 'On leave'
+            ? <Palmtree className="h-5 w-5 text-amber-700 dark:text-amber-300" aria-hidden="true" />
+            : <Users className="h-5 w-5 text-primary" aria-hidden="true" />}
+          {title}
         </h3>
         <p id="family-parent-body" className="mt-2 text-sm text-muted-foreground">{message}</p>
         <div className="mt-5 flex justify-end gap-2">
@@ -110,22 +119,33 @@ export function FamilyParentConfirm({ open, message, onConfirm, onCancel }) {
  * `confirmFamilyParent: true` (a "no" rejects with Error('cancelled')).
  */
 export function useFamilyParentConfirm() {
-  const [ask, setAsk] = useState(null); // { message, resolve }
-  const confirm = useCallback((message) => new Promise((resolve) => setAsk({ message, resolve })), []);
+  const [ask, setAsk] = useState(null); // { message, title, resolve }
+  const confirm = useCallback((message, { title = 'Family ticket' } = {}) => new Promise((resolve) => setAsk({ message, title, resolve })), []);
+  // Each question is asked at most once per write; a confirmed one rides every retry.
   const guard = useCallback(async (run, extra) => {
-    try {
-      return await run(extra);
-    } catch (err) {
-      const code = err?.response?.data?.code || err?.code;
-      if (code !== FAMILY_PARENT_CODE || extra?.confirmFamilyParent) throw err;
-      const ok = await confirm(err?.response?.data?.message || err?.message || familyConfirmText());
-      if (!ok) throw new Error('cancelled');
-      return run({ ...(extra || {}), confirmFamilyParent: true });
+    let current = extra;
+    for (let round = 0; round < 3; round += 1) {
+      try {
+        return await run(current);
+      } catch (err) {
+        const code = err?.response?.data?.code || err?.code;
+        const message = err?.response?.data?.message || err?.message;
+        if (code === FAMILY_PARENT_CODE && !current?.confirmFamilyParent) {
+          if (!(await confirm(message || familyConfirmText()))) throw new Error('cancelled');
+          current = { ...(current || {}), confirmFamilyParent: true };
+        } else if (code === ON_LEAVE_CODE && !current?.confirmOnLeave) {
+          if (!(await confirm(message || 'On leave. Assign anyway?', { title: 'On leave' }))) throw new Error('cancelled');
+          current = { ...(current || {}), confirmOnLeave: true };
+        } else {
+          throw err;
+        }
+      }
     }
+    return run(current);
   }, [confirm]);
   const close = (answer) => { ask?.resolve(answer); setAsk(null); };
   const dialog = (
-    <FamilyParentConfirm open={Boolean(ask)} message={ask?.message} onConfirm={() => close(true)} onCancel={() => close(false)} />
+    <FamilyParentConfirm open={Boolean(ask)} message={ask?.message} title={ask?.title} onConfirm={() => close(true)} onCancel={() => close(false)} />
   );
   return { confirm, guard, dialog };
 }

@@ -331,10 +331,10 @@ describe('workspace admins only', () => {
     await request(app(ADMIN)).put('/api/urgent-response/settings').send({ onCallOrder: [11, 22], onCallCurrentTechnicianId: 22 });
     expect(settingsSvc.updateSettings).toHaveBeenLastCalledWith(1, { onCallOrder: [11, 22], onCallCurrentTechnicianId: 22 }, ADMIN);
     const { ValidationError } = await import('../src/utils/errors.js');
-    settingsSvc.updateSettings.mockRejectedValue(new ValidationError('"Move after" cannot be shorter than "Tell the team after"'));
-    const bad = await request(app(ADMIN)).put('/api/urgent-response/settings').send({ clockMoveMinutes: 1 });
+    settingsSvc.updateSettings.mockRejectedValue(new ValidationError('"Move after" must be a whole number of minutes between 1 and 480'));
+    const bad = await request(app(ADMIN)).put('/api/urgent-response/settings').send({ clockMoveMinutes: 0 });
     expect(bad.status).toBe(400);
-    expect(bad.body.message).toContain('cannot be shorter');
+    expect(bad.body.message).toContain('between 1 and 480');
   });
 
   test('GET /settings/changes passes the limit', async () => {
@@ -454,7 +454,7 @@ describe('the log (real service, mocked Prisma)', () => {
     expect(preview.body.data).toEqual({
       days: 30, estimate: true, assign: { redirected: 0, held: 0 }, raise: { moved: 0, told: 0 }, clock: { teamTold: 0, moved: 0, coordinator: 0 }, inScopeTickets: 0,
     });
-    const bad = await request(app(ADMIN)).post('/api/urgent-response/preview').send({ clockNotifyMinutes: 60, clockMoveMinutes: 10 });
+    const bad = await request(app(ADMIN)).post('/api/urgent-response/preview').send({ clockNotifyMinutes: 0, clockMoveMinutes: 10 });
     expect(bad.status).toBe(400);
 
     prismaMock.urgentResponseAction.findFirst.mockResolvedValue(actionRow(5, { shadow: true }));

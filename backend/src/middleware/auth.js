@@ -7,7 +7,8 @@ import { runWithViewAs, viewAsRoleOverride } from '../services/viewAsContext.js'
 // "View as a person": nothing is ever changed in somebody else's name. A few
 // calls are reads sent as POST, and a few are background beacons that should
 // fail silently instead of raising an error on every page.
-const VIEW_AS_QUIET = /\/(usage\/batch|presence|sse\/telemetry)(\/|$|\?)/;
+// QA 12-21 review: the urgent ticket's view heartbeat is a beacon too (no 403 loop while viewing as).
+const VIEW_AS_QUIET = /\/(usage\/batch|presence|sse\/telemetry|urgent-response\/tickets\/\d+\/viewing)(\/|$|\?)/;
 // people/resolve (QA 12-18 Q1): the To / Cc names on the ticket page, a read.
 const VIEW_AS_READS_BY_POST = /\/(preview|search|query|validate|dry-run|people\/resolve)(\/|$|\?)/;
 
@@ -327,7 +328,15 @@ const READONLY_WRITE_ALLOWLIST = [
   /\/approvals\/\d+\/(decide|clarify)$/,
   // Revoking your own personal API key (4.4.05) is always allowed.
   /^\/me\/api-keys\/\d+$/,
+  // QA 12-21: the owner of an urgent ticket saying "I'm on it" (and the view heartbeat).
+  /^\/urgent-response\/tickets\/\d+\/(ack|viewing)$/,
+  /^\/urgent-ack\/public\//,
 ];
+
+/** The signed-in person on a route that runs before requireAuth (cookie session, else a Bearer JWT). */
+export function identityBeforeAuth(req) {
+  return sessionUser(req) || bearerIdentity(req);
+}
 
 function bearerIdentity(req) {
   const header = req.headers?.authorization;

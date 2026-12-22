@@ -1397,7 +1397,7 @@ export default function Tickets() {
           ...(groupMoveFor(tech, ticket.groupId, meta?.groups) ? [groupMoveFor(tech, ticket.groupId, meta?.groups)] : []),
           { field: 'Assignee', from: ticket.assignedTech?.name || 'Unassigned', to: tech?.name || 'Unassigned' },
         ],
-        payload: { assignedTechId: techId, ...(extra?.handBack ? { handBack: extra.handBack } : {}), ...(extra?.confirmFamilyParent ? { confirmFamilyParent: true } : {}) },
+        payload: { assignedTechId: techId, ...(extra?.handBack ? { handBack: extra.handBack } : {}), ...(extra?.confirmFamilyParent ? { confirmFamilyParent: true } : {}), ...(extra?.confirmOnLeave ? { confirmOnLeave: true } : {}) },
         resolve,
         reject,
       });
@@ -1613,6 +1613,8 @@ export default function Tickets() {
   // 31 Oct 2026 (Vahid): assigning to someone who is off asks first, once per pick.
   const [bulkAwayAsk, setBulkAwayAsk] = useState(null); // { tech, handBackArg }
   const bulkAwayOk = useRef(null); // the technician id already confirmed
+  // Review round 2: the confirmation is for ONE run — a new target or action asks again.
+  useEffect(() => { bulkAwayOk.current = null; }, [bulkAction?.type, bulkAction?.value]);
   const runBulk = async (handBackArg = null) => {
     if (!bulkAction || bulkBusy) return;
     if (!queryScope && editableSelected.length === 0) return;
@@ -1653,6 +1655,7 @@ export default function Tickets() {
         setBulkResult({ ok: 0, failed: [{ ref: 'bulk', message: e.response?.data?.message || e.message }], skipped: 0, label: bulkAction.label });
       }
       setBulkBusy(false);
+      bulkAwayOk.current = null;
       setBulkAction(null);
       setQueryScope(null);
       setSelectedIds(new Set());
@@ -1672,9 +1675,11 @@ export default function Tickets() {
     const targets = tagAction ? selectedTickets : editableSelected.filter((t) => !familyHeld(t));
     const results = await Promise.allSettled(targets.map((t) => {
       if (bulkAction.type === 'assign') {
+        // QA 12-21 review: the bulk away question, once answered, also answers the server's on-leave one.
+        const leaveOk = bulkAwayOk.current !== null && bulkAwayOk.current === Number(bulkAction.value) ? { confirmOnLeave: true } : {};
         return (releasing || moving) && handBack && t.assignedTechId && Number(t.assignedTechId) !== Number(bulkAction.value)
-          ? ticketsAPI.assign(t.id, bulkAction.value, { handBack })
-          : ticketsAPI.assign(t.id, bulkAction.value);
+          ? ticketsAPI.assign(t.id, bulkAction.value, { handBack, ...leaveOk })
+          : (leaveOk.confirmOnLeave ? ticketsAPI.assign(t.id, bulkAction.value, leaveOk) : ticketsAPI.assign(t.id, bulkAction.value));
       }
       if (bulkAction.type === 'status') return ticketsAPI.setStatus(t.id, bulkAction.value);
       if (tagAction) {
@@ -1707,6 +1712,7 @@ export default function Tickets() {
     }
     setBulkResult({ ok: targets.length - failed.length, failed, skipped: tagAction ? 0 : bulkSkipCount, familyKept, label: bulkAction.label });
     setBulkBusy(false);
+    bulkAwayOk.current = null;
     setBulkAction(null);
     setSelectedIds(new Set());
     setBulkPanelOpen(false);

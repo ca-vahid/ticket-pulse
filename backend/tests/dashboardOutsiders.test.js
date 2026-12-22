@@ -77,10 +77,12 @@ for (const name of [
   'availability', 'autoresponse', 'llmAdmin', 'aiUsage', 'visuals', 'noise', 'alertCorrelation', 'vacationTracker',
   'calendarLeave', 'notifications', 'notificationWorkflow', 'assignment', 'aiProvider', 'analytics', 'agent',
   'statuses', 'search', 'backup', 'knowledge', 'tone', 'handBacks', 'teamRoutingSettings', 'hrLifecycle',
-  'urgentResponse', 'ticketGrouping', 'assignmentSpread', 'assignmentLevelMatch', 'assignmentShares', 'usage', 'siteStats',
+  'ticketGrouping', 'assignmentSpread', 'assignmentLevelMatch', 'assignmentShares', 'usage', 'siteStats',
 ]) {
   jest.unstable_mockModule(`../src/routes/${name}.routes.js`, () => ({ default: stubRouter(name) }));
 }
+// QA 12-21: the urgent response routes also export the public "I'm on it" router.
+jest.unstable_mockModule('../src/routes/urgentResponse.routes.js', () => ({ default: stubRouter('urgentResponse'), urgentAckPublicRouter: stubRouter('urgent-ack-public') }));
 jest.unstable_mockModule('../src/routes/teams.routes.js', () => ({ teamsBotRouter: stubRouter('teams-bot'), teamsAdminRouter: stubRouter('teams-admin') }));
 jest.unstable_mockModule('../src/routes/summit.routes.js', () => ({ default: stubRouter('summit'), summitPublicRouter: stubRouter('summit-public') }));
 jest.unstable_mockModule('../src/routes/publicTicketStatus.routes.js', () => ({ publicTicketStatusPublicRouter: stubRouter('ticket-status-public') }));

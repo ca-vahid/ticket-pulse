@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
-import { availabilityAPI } from '../../../services/api';
+import { availabilityAPI, getWorkspaceId } from '../../../services/api';
 import { BTN_PRIMARY, BTN_QUIET, ErrorNote, Field, INPUT, SectionTitle, addDaysKey, todayKey } from '../availabilityUi';
 import { Segmented } from '../teamViews';
 import { SharedNote, canEditShared } from './adminUi';
@@ -31,6 +31,15 @@ export function AutoImportLine({ status, workspaceId }) {
     text = `The automatic import could not run ${when}: ${auto.error || 'unknown error'}. It tries again every ${status.everyMinutes || 15} minutes.`;
   }
   return <p className={`mb-3 text-xs ${when && !auto.ok ? 'text-amber-700 dark:text-amber-300' : 'text-muted-foreground'}`} data-testid="vt-auto-import">{text}</p>;
+}
+
+/** The workspace on screen, or null when it is not known (never throws). */
+function currentWorkspaceId() {
+  try {
+    return Number(getWorkspaceId()) || null;
+  } catch {
+    return null;
+  }
 }
 
 const MODE_OPTIONS = [
@@ -107,14 +116,18 @@ function CalendarImportRow({ ws, onMode, saving }) {
 }
 
 /**
- * QA 11-16: Accounting's shared calendar → Vacation Pulse. Per workspace with
- * a calendar set up: Off, Shadow (records what it would do) or Live, and what
- * the last run did. Imported entries can be cancelled here, not changed.
+ * QA 11-16: Accounting's shared calendar → Vacation Pulse: Off, Shadow
+ * (records what it would do) or Live, and what the last run did. Imported
+ * entries can be cancelled here, not changed.
+ *
+ * QA 12-21 #4: the workspace on screen only. The server answers for that
+ * workspace alone; a row for any other one is dropped here as well.
  */
 export function SharedCalendarImport({ toast }) {
   const [data, setData] = useState(null);
   const [saving, setSaving] = useState(null);
   const [error, setError] = useState(null);
+  const workspaceId = currentWorkspaceId();
 
   const load = useCallback(() => {
     Promise.resolve()
@@ -122,7 +135,8 @@ export function SharedCalendarImport({ toast }) {
       .then((res) => setData(res?.data || { workspaces: [] }))
       .catch((err) => { setData({ workspaces: [] }); setError(err?.message || 'Could not load the shared calendar import'); });
   }, []);
-  useEffect(() => { load(); }, [load]);
+  // A switch of workspace loads that workspace's import.
+  useEffect(() => { load(); }, [load, workspaceId]);
 
   const onMode = async (ws, mode) => {
     if (mode === ws.mode) return;
@@ -139,14 +153,14 @@ export function SharedCalendarImport({ toast }) {
     }
   };
 
-  const list = data?.workspaces || [];
+  const list = (data?.workspaces || []).filter((w) => !workspaceId || Number(w.workspaceId) === workspaceId);
   return (
     <section aria-label="Shared calendar" className="border-t border-border pt-5">
       <SectionTitle hint="Adds the entries the hourly shared calendar sync reads as approved requests, matched to people by their alias. Shadow only records what it would do. Imported entries can be cancelled here but not changed; change them in the calendar.">
         Shared calendar
       </SectionTitle>
       {data === null && <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />Loading…</p>}
-      {data !== null && !list.length && !error && <p className="text-sm text-muted-foreground">No workspace you administer has a shared calendar set up.</p>}
+      {data !== null && !list.length && !error && <p className="text-sm text-muted-foreground" data-testid="cal-import-none">This workspace has no shared calendar set up.</p>}
       {list.length > 0 && (
         <div className="divide-y divide-border">
           {list.map((ws) => <CalendarImportRow key={ws.workspaceId} ws={ws} onMode={onMode} saving={saving === ws.workspaceId} />)}

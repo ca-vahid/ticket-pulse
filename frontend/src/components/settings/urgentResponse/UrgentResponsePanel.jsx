@@ -32,21 +32,34 @@ const TABS = [
 ];
 const tabOrDefault = (id) => (TABS.some((t) => t.id === id) ? id : 'rules');
 
+/**
+ * QA 12-21 (the mockup): Off / Shadow / Live as one quiet segmented control at
+ * the top right, and under it the picked mode's meaning in one line. Still
+ * three radios in a fieldset, so arrow keys move between them.
+ */
 function ModeControl({ mode, onPick, disabled }) {
+  const info = MODE_INFO[mode] || MODE_INFO.off;
   return (
-    <fieldset className="w-full min-w-0 lg:w-auto lg:max-w-[42rem]" disabled={disabled}>
-      <legend className="mb-1.5 text-xs font-medium text-muted-foreground">Mode for this workspace</legend>
-      <div className="grid gap-2 sm:grid-cols-3">
-        {MODES.map((m) => (
-          <label key={m} className={`flex cursor-pointer gap-2.5 rounded-lg border p-3 ${mode === m ? 'border-primary bg-primary/[0.05] dark:bg-primary/10' : 'border-border hover:bg-muted/50'}`}>
-            <input type="radio" name="urgent-response-mode" value={m} checked={mode === m} onChange={() => onPick(m)} className="mt-0.5 accent-[hsl(var(--primary))]" />
-            <span>
-              <StatusDot tone={MODE_INFO[m].tone} label={MODE_INFO[m].label} className="text-sm font-medium" />
-              <span className="mt-0.5 block text-xs text-muted-foreground">{MODE_INFO[m].hint}</span>
-            </span>
-          </label>
-        ))}
+    <fieldset className="min-w-0 sm:max-w-[20rem]" disabled={disabled}>
+      <legend className="sr-only">Mode for this workspace</legend>
+      <div className="inline-flex rounded-lg border border-border bg-muted/60 p-1" data-testid="urgent-mode-control">
+        {MODES.map((m) => {
+          const on = mode === m;
+          return (
+            <label
+              key={m}
+              className={`cursor-pointer rounded-md px-3.5 py-1.5 text-sm font-medium has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring ${on ? 'bg-card text-foreground shadow-subtle' : 'text-muted-foreground hover:text-foreground'}`}
+            >
+              <input type="radio" name="urgent-response-mode" value={m} checked={on} onChange={() => onPick(m)} className="sr-only" />
+              <span className="inline-flex items-center gap-1.5">
+                {on && <StatusDot tone={MODE_INFO[m].tone} label="" className="text-sm" />}
+                {MODE_INFO[m].label}
+              </span>
+            </label>
+          );
+        })}
       </div>
+      <p className="mt-1.5 text-xs text-muted-foreground" data-testid="urgent-mode-meaning">{info.label}: {info.hint.charAt(0).toLowerCase()}{info.hint.slice(1)}</p>
     </fieldset>
   );
 }
@@ -140,9 +153,9 @@ export default function UrgentResponsePanel({ initialTab = 'rules', previewDelay
       <div className="space-y-4 px-4 pt-4 sm:px-6 sm:pt-6">
         <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-4">
           <div className="min-w-[14rem] flex-1">
-            <h2 className="text-lg font-semibold text-foreground">Urgent response</h2>
+            <h2 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">Urgent response</h2>
             <p className="mt-1 max-w-xl text-sm text-muted-foreground">
-              An urgent ticket always has an owner who is at work, and somebody touches it within a set time. Every step is a fixed rule, written to the Log, and can be undone.
+              Urgent tickets always have an owner who is at work, and get touched on time.
             </p>
           </div>
           {data && <ModeControl mode={mode} onPick={pickMode} disabled={modeSaving} />}
@@ -181,6 +194,7 @@ export default function UrgentResponsePanel({ initialTab = 'rules', previewDelay
                   previewDelayMs={previewDelayMs}
                   onSaved={onSaved}
                   onOpenOnCall={() => selectTab('oncall')}
+                  onOpenLog={() => selectTab('log')}
                   groupCoordinators={data.groupCoordinators || []}
                   workspaceCoordinators={data.workspaceCoordinators || null}
                 />

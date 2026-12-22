@@ -558,7 +558,7 @@ class TeamsNotificationService {
    * notifications a person tunes; an alert an admin configured is delivered.
    * @returns {{ sent, skipped, failed, firstError?, off? }}
    */
-  async sendWorkflowMessage({ workspaceId, emails = [], title, body, ticketId = null, ticketRef = null, includeTicketLink = true, refKey = null } = {}) {
+  async sendWorkflowMessage({ workspaceId, emails = [], title, body, ticketId = null, ticketRef = null, includeTicketLink = true, refKey = null, extraActions = [] } = {}) {
     const out = { sent: 0, skipped: 0, failed: 0, firstError: null, off: null };
     if (!bot.isTeamsConfigured()) { out.off = 'The Teams bot is not configured on this server'; return out; }
     const settings = await this.workspaceSettings(workspaceId);
@@ -573,6 +573,10 @@ class TeamsNotificationService {
     const heading = String(title || 'Ticket Pulse').slice(0, 150);
     const lines = textToCardMarkdown(String(body || '')).split(/\n{2,}/).map((l) => l.trim()).filter(Boolean).slice(0, 12);
     const actions = includeTicketLink && ticketId ? [{ type: 'Action.OpenUrl', title: ticketRef ? `Open ${ticketRef}` : 'Open the ticket', url: this._ticketUrl(ticketId) }] : [];
+    // QA 12-21: an urgent alert to the owner carries "I'm on it" (a link, first).
+    for (const a of (Array.isArray(extraActions) ? extraActions : []).slice(0, 2).reverse()) {
+      if (a?.url && a?.title) actions.unshift({ type: 'Action.OpenUrl', title: String(a.title).slice(0, 40), url: String(a.url) });
+    }
     const card = textCard(heading, lines.length ? lines : [String(body || '').slice(0, 1000)], actions, { icon: '🔔', word: 'Workflow' });
     const preview = String(body || '').replace(/[*_#[\]()]/g, '').replace(/\s+/g, ' ').slice(0, 150);
     for (const email of wanted) {
@@ -770,15 +774,25 @@ class TeamsNotificationService {
   async _awayReason(tech, workspaceId) {
     const tz = tech.timezone || 'America/Vancouver';
     const day = localDay(tz);
-    const leave = await prisma.technicianLeave.findFirst({
-      where: { workspaceId, technicianId: tech.id, leaveDate: new Date(`${day}T00:00:00Z`) },
-    }).catch(() => null);
-    // WFH, IGNORED and site visits (work at another site) are not on_leave.
-    if (leave && isAwayLeave(leave)) {
-      if (leave.isFullDay !== false) return 'on_leave';
-      const [h, m] = localHHMM(tz).split(':').map(Number);
+    // QA 12-21 review: every row of the day counts (a site visit plus its
+    // Travel windows is three rows); the first one alone could be the visit.
+    // Read soft (house rule): a read that fails or answers nothing means "not away".
+    const leaves = await Promise.resolve()
+      .then(() => prisma.technicianLeave.findMany({
+        where: { workspaceId, technicianId: tech.id, leaveDate: new Date(`${day}T00:00:00Z`) },
+      }))
+      .catch(() => []);
+    // Part-day windows are written in the workspace's zone.
+    const away = (leaves || []).filter((l) => l && isAwayLeave(l));
+    if (away.length) {
+      if (away.some((l) => l.isFullDay !== false)) return 'on_leave';
+      const ws = await Promise.resolve()
+        .then(() => prisma.workspace?.findUnique?.({ where: { id: workspaceId }, select: { defaultTimezone: true } }))
+        .catch(() => null);
+      const [h, m] = localHHMM(ws?.defaultTimezone || tz).split(':').map(Number);
       const minute = h * 60 + m;
-      if (Number.isFinite(leave.startMinute) && Number.isFinite(leave.endMinute) && minute >= leave.startMinute && minute < leave.endMinute) return 'on_leave';
+      // WFH, IGNORED and site visits (work at another site) are not on_leave.
+      if (away.some((l) => Number.isFinite(l.startMinute) && Number.isFinite(l.endMinute) && minute >= l.startMinute && minute < l.endMinute)) return 'on_leave';
     }
     if (tech.workStartTime && tech.workEndTime) {
       if (['Sat', 'Sun'].includes(localWeekday(tz))) return 'off_shift';

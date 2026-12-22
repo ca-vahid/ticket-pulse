@@ -274,7 +274,7 @@ export default function TicketPreview({ ticketId, meta, metaPending = false, pul
     const tech = techId ? (meta?.technicians || []).find((t) => t.id === techId) : null;
     return requestFsSync(
       [{ field: 'Assignee', from: ticket?.assignedTech?.name || 'Unassigned', to: tech?.name || 'Unassigned' }],
-      { assignedTechId: techId, ...(extra?.handBack ? { handBack: extra.handBack } : {}), ...(extra?.confirmFamilyParent ? { confirmFamilyParent: true } : {}) },
+      { assignedTechId: techId, ...(extra?.handBack ? { handBack: extra.handBack } : {}), ...(extra?.confirmFamilyParent ? { confirmFamilyParent: true } : {}), ...(extra?.confirmOnLeave ? { confirmOnLeave: true } : {}) },
     );
   }, [requestFsSync, meta?.technicians, ticket?.assignedTech?.name]);
 
