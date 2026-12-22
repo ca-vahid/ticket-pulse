@@ -12,7 +12,7 @@ const prismaMock = {
   teamsDelivery: { create: jest.fn().mockResolvedValue({}), findFirst: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
   teamsConversation: { findUnique: jest.fn(), findFirst: jest.fn(), upsert: jest.fn(), update: jest.fn() },
   technician: { findFirst: jest.fn(), findMany: jest.fn(), findUnique: jest.fn() },
-  technicianLeave: { findFirst: jest.fn().mockResolvedValue(null) },
+  technicianLeave: { findMany: jest.fn().mockResolvedValue([]) },
   technicianNotificationPreference: { findUnique: jest.fn().mockResolvedValue(null) },
   ticket: { findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn() },
   ticketThreadEntry: { findUnique: jest.fn() },
@@ -166,20 +166,33 @@ describe('rules before a card is sent', () => {
     expect(svc.pending.size).toBe(0);
   });
   test('on leave = silent, but an SLA breach still comes through', async () => {
-    prismaMock.technicianLeave.findFirst.mockResolvedValue({ category: 'OFF', isFullDay: true });
+    prismaMock.technicianLeave.findMany.mockResolvedValue([{ category: 'OFF', isFullDay: true }]);
     await svc._onTicketEvent(ctx('ticket.reply_received', {}));
     expect(prismaMock.teamsDelivery.create).toHaveBeenLastCalledWith(expect.objectContaining({ data: expect.objectContaining({ reason: 'on_leave' }) }));
     await svc._onTicketEvent(ctx('ticket.sla_breach', {}));
     expect(svc.pending.size).toBe(1);
-    prismaMock.technicianLeave.findFirst.mockResolvedValue(null);
+    prismaMock.technicianLeave.findMany.mockResolvedValue([]);
     for (const v of svc.pending.values()) clearTimeout(v.timer);
   });
   test('_awayReason: a site visit is not on_leave; physio is (25 Nov 2026)', async () => {
     const tech = { id: 7, timezone: 'America/Vancouver' }; // no hours set: shift check skipped
-    prismaMock.technicianLeave.findFirst.mockResolvedValueOnce({ category: 'OTHER', leaveTypeName: 'Site visit', isFullDay: true });
+    prismaMock.technicianLeave.findMany.mockResolvedValueOnce([{ category: 'OTHER', leaveTypeName: 'Site visit', isFullDay: true }]);
     expect(await svc._awayReason(tech, 1)).toBeNull();
-    prismaMock.technicianLeave.findFirst.mockResolvedValueOnce({ category: 'OTHER', leaveTypeName: 'Physio', isFullDay: true });
+    prismaMock.technicianLeave.findMany.mockResolvedValueOnce([{ category: 'OTHER', leaveTypeName: 'Physio', isFullDay: true }]);
     expect(await svc._awayReason(tech, 1)).toBe('on_leave');
+  });
+  test('_awayReason: every row of the day counts (QA 12-21: a site visit and its Travel window)', async () => {
+    const tech = { id: 7, timezone: 'America/Vancouver' };
+    prismaMock.technicianLeave.findMany.mockResolvedValueOnce([
+      { category: 'OTHER', leaveTypeName: 'Site visit', isFullDay: true },
+      { category: 'OTHER', leaveTypeName: 'Travel', isFullDay: false, startMinute: 0, endMinute: 1440 },
+    ]);
+    expect(await svc._awayReason(tech, 1)).toBe('on_leave');
+    prismaMock.technicianLeave.findMany.mockResolvedValueOnce([
+      { category: 'OTHER', leaveTypeName: 'Site visit', isFullDay: true },
+      { category: 'OTHER', leaveTypeName: 'Travel', isFullDay: false, startMinute: 0, endMinute: 0 },
+    ]);
+    expect(await svc._awayReason(tech, 1)).toBeNull();
   });
   test('workspace switch off = nothing', async () => {
     prismaMock.notificationWorkspaceSetting.findUnique.mockResolvedValue({ workspaceId: 1, teamsEnabled: false });

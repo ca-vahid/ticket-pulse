@@ -728,6 +728,8 @@ router.post('/scheduled', requireNativeTicketing, asyncHandler(async (req, res) 
       scheduledForAt: req.body?.scheduledForAt,
       recurrence: req.body?.recurrence || 'none',
       endAt: req.body?.endAt || null,
+      // QA 12-21 #3: "monthly on the 3rd Thursday" — 1-4 or 'last'.
+      recurrenceWeek: req.body?.recurrenceWeek ?? null,
     },
     req.ticketActor,
   );

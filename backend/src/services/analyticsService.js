@@ -1929,6 +1929,8 @@ export async function getTeamBalance(workspaceId, query = {}, options = {}) {
           workspaceId,
           status: 'APPROVED',
           leaveDate: { gte: dbDateRange(rangeInfo).start, lte: dbDateRange(rangeInfo).end },
+          // QA 12-21 review: a site visit's travel window is not time off for Team Balance.
+          NOT: { leaveTypeName: 'Travel' },
         },
         select: {
           technicianId: true,

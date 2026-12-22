@@ -65,10 +65,23 @@ export const RULE_KEYS = [
   'ackEnabled', 'ownerViewAcks', 'afterHoursAutoPage',
 ];
 
+/**
+ * QA 12-21: settings a newer server sends. The Rules tab shows their switches
+ * only when the settings carry them, and the draft only holds them then, so an
+ * older server is never sent a field it does not know.
+ */
+export const OPTIONAL_RULE_DEFAULTS = { ackEnabled: true, ownerViewAcks: false, afterHoursAutoPage: false };
+const has = (s, key) => Boolean(s) && Object.prototype.hasOwnProperty.call(s, key) && s[key] !== undefined && s[key] !== null;
+
 const sortedPriorities = (list) => [...new Set((Array.isArray(list) ? list : []).map(Number))].filter((p) => PRIORITY_LABEL[p]).sort((a, b) => b - a);
 
 /** The part of the settings the Rules tab edits, in a stable shape so drafts compare cleanly. */
 export function pickRules(s = {}) {
+  s = s || {};
+  const optional = {};
+  Object.entries(OPTIONAL_RULE_DEFAULTS).forEach(([key, fallback]) => {
+    if (has(s, key)) optional[key] = fallback ? s[key] !== false : s[key] === true;
+  });
   return {
     assignEnabled: s.assignEnabled !== false,
     assignPriorities: sortedPriorities(s.assignPriorities ?? [4, 3]),
@@ -88,9 +101,7 @@ export function pickRules(s = {}) {
     nobodyContactTechnicianId: s.nobodyContactTechnicianId ?? null,
     coordinatorTechnicianId: s.coordinatorTechnicianId ?? null,
     maxMoves: s.maxMoves ?? 2,
-    ackEnabled: s.ackEnabled !== false,
-    ownerViewAcks: s.ownerViewAcks === true,
-    afterHoursAutoPage: s.afterHoursAutoPage === true,
+    ...optional,
   };
 }
 
@@ -148,27 +159,44 @@ export const NUMBER_LIMITS = {
   maxMoves: { min: 0, max: 10 },
 };
 
-/**
- * The priorities shared by all three steps: { 4: true|false|'mixed', 3: … }.
- * 'mixed' = some steps act on it and some do not.
- */
-export function sharedPriorities(d) {
-  const out = {};
-  [4, 3].forEach((p) => {
-    const on = RULE_STEPS.filter(({ key }) => (d[`${key}Priorities`] || []).includes(p)).length;
-    out[p] = on === RULE_STEPS.length ? true : on === 0 ? false : 'mixed';
-  });
-  return out;
-}
-
-/** Tick or untick a priority for every step at once. */
-export function setPriorityEverywhere(d, priority, on) {
-  const patch = {};
-  RULE_STEPS.forEach(({ key }) => { patch[`${key}Priorities`] = togglePriority(d[`${key}Priorities`] || [], priority, on); });
-  return patch;
-}
-
 export const stepsDiffer = (d) => new Set(RULE_STEPS.map(({ key }) => JSON.stringify(d[`${key}Priorities`] || []))).size > 1;
+
+/**
+ * QA 12-21 (the mockup's "Applies to"): Urgent always, and High by one
+ * choice. Each choice is a fixed set of the three per-step lists, so the save
+ * payload is the same per-step priorities as before:
+ *   assign: High when assigning only (assign [4,3], raise [4], clock [4]);
+ *   all:    High in every step ([4,3] × 3);
+ *   none:   High never ([4] × 3).
+ * Lists saved some other way (by an older page, or the API) read 'custom' and
+ * are kept as they are until one of the three is picked.
+ */
+export const HIGH_SCOPES = [
+  { value: 'assign', label: 'when assigning only' },
+  { value: 'all', label: 'always' },
+  { value: 'none', label: 'never' },
+];
+
+export function highScope(d) {
+  const has4 = RULE_STEPS.every(({ key }) => (d[`${key}Priorities`] || []).includes(4));
+  if (!has4) return 'custom';
+  const high = RULE_STEPS.map(({ key }) => (d[`${key}Priorities`] || []).includes(3));
+  if (high.every(Boolean)) return 'all';
+  if (high.every((h) => !h)) return 'none';
+  if (high[0] && !high[1] && !high[2]) return 'assign';
+  return 'custom';
+}
+
+/** The three per-step lists for a High choice (Urgent stays in every step). */
+export function setHighScope(scope) {
+  if (!HIGH_SCOPES.some((s) => s.value === scope)) return {};
+  const withHigh = (on) => (on ? [4, 3] : [4]);
+  return {
+    assignPriorities: withHigh(scope !== 'none'),
+    raisePriorities: withHigh(scope === 'all'),
+    clockPriorities: withHigh(scope === 'all'),
+  };
+}
 
 // ---------------------------------------------------------------- "In plain words"
 
@@ -201,7 +229,7 @@ export function rulesInPlainWords(d, { techById = new Map(), teamsEnabled = true
 
   // Which tickets
   const lists = RULE_STEPS.map(({ key }) => sortedPriorities(d[`${key}Priorities`]));
-  if (lists.every((l) => !l.length)) out.priorities = 'No ticket counts as urgent yet: tick Urgent or High.';
+  if (lists.every((l) => !l.length)) out.priorities = 'No ticket counts as urgent yet: pick one of the High choices.';
   else if (!stepsDiffer(d)) out.priorities = `Every step acts on ${priorityWords(lists[0])} tickets${lists[0].length === 1 ? ' only' : ''}.`;
   else {
     out.priorities = [4, 3].map((p) => {
@@ -303,8 +331,9 @@ export function validateRules(d) {
   const moveOk = whole(d.clockMoveMinutes, 1, 480);
   if (!notifyOk) problems.push('The minutes before people are told need a whole number from 1 to 480.');
   if (!moveOk) problems.push('The minutes before the ticket moves need a whole number from 1 to 480.');
+  // QA 12-21: "move after" may now be shorter than "tell after" (the server allows it too).
   RULE_STEPS.forEach(({ key, label }) => {
-    if (d[`${key}Enabled`] && !d[`${key}Priorities`].length) problems.push(`“${label}” is on but applies to nothing: tick Urgent or High for it, or switch it off.`);
+    if (d[`${key}Enabled`] && !d[`${key}Priorities`].length) problems.push(`“${label}” is on but applies to nothing: pick one of the High choices, or switch the step off.`);
   });
   if (d.notifyAudience === 'named' && !d.notifyTechnicianIds.length) problems.push('“Named people” needs at least one person.');
   if (!whole(d.maxMoves, 0, 10)) problems.push('The number of moves needs a whole number from 0 to 10.');

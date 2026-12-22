@@ -774,15 +774,22 @@ class TeamsNotificationService {
   async _awayReason(tech, workspaceId) {
     const tz = tech.timezone || 'America/Vancouver';
     const day = localDay(tz);
-    const leave = await prisma.technicianLeave.findFirst({
+    // QA 12-21 review: every row of the day counts (a site visit plus its
+    // Travel windows is three rows); the first one alone could be the visit.
+    const leaves = await prisma.technicianLeave.findMany({
       where: { workspaceId, technicianId: tech.id, leaveDate: new Date(`${day}T00:00:00Z`) },
-    }).catch(() => null);
-    // WFH, IGNORED and site visits (work at another site) are not on_leave.
-    if (leave && isAwayLeave(leave)) {
-      if (leave.isFullDay !== false) return 'on_leave';
-      const [h, m] = localHHMM(tz).split(':').map(Number);
+    }).catch(() => []);
+    // Part-day windows are written in the workspace's zone.
+    const away = (leaves || []).filter((l) => l && isAwayLeave(l));
+    if (away.length) {
+      if (away.some((l) => l.isFullDay !== false)) return 'on_leave';
+      const ws = await Promise.resolve()
+        .then(() => prisma.workspace?.findUnique?.({ where: { id: workspaceId }, select: { defaultTimezone: true } }))
+        .catch(() => null);
+      const [h, m] = localHHMM(ws?.defaultTimezone || tz).split(':').map(Number);
       const minute = h * 60 + m;
-      if (Number.isFinite(leave.startMinute) && Number.isFinite(leave.endMinute) && minute >= leave.startMinute && minute < leave.endMinute) return 'on_leave';
+      // WFH, IGNORED and site visits (work at another site) are not on_leave.
+      if (away.some((l) => Number.isFinite(l.startMinute) && Number.isFinite(l.endMinute) && minute >= l.startMinute && minute < l.endMinute)) return 'on_leave';
     }
     if (tech.workStartTime && tech.workEndTime) {
       if (['Sat', 'Sun'].includes(localWeekday(tz))) return 'off_shift';

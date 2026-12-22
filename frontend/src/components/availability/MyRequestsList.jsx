@@ -4,6 +4,7 @@ import {
   BTN_QUIET, ColorSwatch, REQUEST_STATUS, SectionTitle, StatusDot, fmtAmount, fmtRange, leaveLabel, sitePlace, todayKey,
 } from './availabilityUi';
 import { pastRequests, upcomingRequests } from './bookingModel';
+import { travelFromRequest, travelSummary, workdayCheck } from './TravelTimeStep';
 
 /**
  * (My time no longer shows this list since QA 11-25 #1 — see ComingUpCard;
@@ -18,7 +19,7 @@ import { pastRequests, upcomingRequests } from './bookingModel';
  * the cancelled row says to cancel it there as well.
  */
 
-function RequestRow({ r, type, onCancel, onEdit, isEditing, offices = [] }) {
+function RequestRow({ r, type, onCancel, onEdit, isEditing, offices = [], workdays = null }) {
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -59,6 +60,10 @@ function RequestRow({ r, type, onCancel, onEdit, isEditing, offices = [] }) {
             {fmtRange(r)}
             {fromCal && <span className="text-xs text-muted-foreground" title="Added from the shared calendar; change it there or cancel it here"> · From the shared calendar</span>}
           </span>
+          {/* QA 12-21 review: a site visit's travel, after booking too. */}
+          {travelSummary(travelFromRequest(r), { startDate: r.startDate, endDate: r.endDate, isWorkday: workdayCheck(workdays) }) && (
+            <span className="block text-xs text-muted-foreground" data-testid={`my-request-travel-${r.id}`}>{travelSummary(travelFromRequest(r), { startDate: r.startDate, endDate: r.endDate, isWorkday: workdayCheck(workdays) })}</span>
+          )}
           {waitingOn.length > 0 && <span className="block truncate text-xs text-muted-foreground">Waiting for {waitingOn.join(' or ')}</span>}
           {stillInVt && <span className="block text-xs text-amber-700 dark:text-amber-300" data-testid={`still-in-vt-${r.id}`}>Cancelled in Ticket Pulse. Cancel it in Vacation Tracker too.</span>}
         </span>
@@ -112,7 +117,7 @@ function RequestRow({ r, type, onCancel, onEdit, isEditing, offices = [] }) {
   );
 }
 
-export default function MyRequestsList({ requests, typeById, onCancel, onEdit = null, editingId = null, offices = [] }) {
+export default function MyRequestsList({ requests, typeById, onCancel, onEdit = null, editingId = null, offices = [], workdays = null }) {
   if (requests === null) {
     return <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />Loading your requests…</p>;
   }
@@ -124,7 +129,7 @@ export default function MyRequestsList({ requests, typeById, onCancel, onEdit = 
 
   const list = (rows) => (
     <ul className="divide-y divide-border">
-      {rows.map((r) => <RequestRow key={r.id} r={r} type={typeById.get(r.leaveTypeId)} onCancel={onCancel} onEdit={onEdit} isEditing={editingId === r.id} offices={offices} />)}
+      {rows.map((r) => <RequestRow key={r.id} r={r} type={typeById.get(r.leaveTypeId)} onCancel={onCancel} onEdit={onEdit} isEditing={editingId === r.id} offices={offices} workdays={workdays} />)}
     </ul>
   );
 

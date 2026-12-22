@@ -18,6 +18,8 @@ const api = vi.hoisted(() => ({
   cancelRequest: vi.fn(),
   upcomingHolidays: vi.fn(),
 }));
+// QA 12-21 #5: the site visit's travel switch (Radix) measures itself inside the form; jsdom has no ResizeObserver.
+globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
 vi.mock('../../services/api', () => ({ availabilityAPI: api }));
 vi.mock('../../hooks/useAvailabilityApprovalCount', () => ({ notifyAvailabilityChanged: vi.fn() }));
 

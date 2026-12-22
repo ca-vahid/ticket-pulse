@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { SETTINGS, TECHS } from './urgentResponse.fixtures';
-import { pickRules, rulesInPlainWords, setPriorityEverywhere, sharedPriorities, validateRules } from './urgentResponseFormat';
+import { highScope, pickRules, rulesInPlainWords, setHighScope, validateRules } from './urgentResponseFormat';
 
 // QA 12-18 #2: "In plain words" is a pure read of the Rules draft, using the
 // same numbers as the form, and never describes something that won't happen
@@ -89,11 +89,15 @@ describe('rulesInPlainWords', () => {
 
   test('which tickets count: the same everywhere, or per step', () => {
     expect(say(draft()).priorities).toBe('Urgent tickets: every step. High tickets: when assigning only.');
-    const all = draft(setPriorityEverywhere(draft(), 3, true));
-    expect(sharedPriorities(all)).toEqual({ 4: true, 3: true });
+    const all = draft(setHighScope('all'));
+    expect(highScope(all)).toBe('all');
     expect(say(all).priorities).toBe('Every step acts on Urgent and High tickets.');
-    const none = draft(setPriorityEverywhere(draft(setPriorityEverywhere(draft(), 4, false)), 3, false));
-    expect(say(none).priorities).toBe('No ticket counts as urgent yet: tick Urgent or High.');
+    expect(highScope(draft(setHighScope('none')))).toBe('none');
+    expect(highScope(draft())).toBe('assign');
+    const none = draft({ assignPriorities: [], raisePriorities: [], clockPriorities: [] });
+    expect(highScope(none)).toBe('custom');
+    expect(say(none).priorities).toBe('No ticket counts as urgent yet: pick one of the High choices.');
     expect(validateRules(none)).toHaveLength(3);
+    expect(validateRules(none)[0]).toBe('“When assigning” is on but applies to nothing: pick one of the High choices, or switch the step off.');
   });
 });
