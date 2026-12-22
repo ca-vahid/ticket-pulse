@@ -52,6 +52,7 @@ export default function MobileAssignSheet({
   const familyParent = familyParentProp || ticket?.familyParent || null;
   const family = useFamilyParentConfirm();
   const familyOkRef = useRef(false);
+  const awayOkRef = useRef(null);
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
   const [selectedAiTechId, setSelectedAiTechId] = useState(null);
@@ -128,7 +129,9 @@ export default function MobileAssignSheet({
   // A write that says when a family-parent move was confirmed, and asks when
   // the server refuses one the sheet did not see coming.
   const writeFor = (fn, tid, target, extra) => {
-    const base = familyOkRef.current ? { ...(extra || {}), confirmFamilyParent: true } : extra;
+    let base = familyOkRef.current ? { ...(extra || {}), confirmFamilyParent: true } : extra;
+    // QA 12-21: "Assign anyway" on the away question also answers the server's on-leave question.
+    if (awayOkRef.current !== null && awayOkRef.current === target) base = { ...(base || {}), confirmOnLeave: true };
     return family.guard((x) => (fn ? (x ? fn(target, x) : fn(target)) : (x ? ticketsAPI.assign(tid, target, x) : ticketsAPI.assign(tid, target))), base);
   };
   // QA 12-18 #4: true = asked first (the pick continues from `then` once confirmed).
@@ -235,7 +238,7 @@ export default function MobileAssignSheet({
       <AwayAssignConfirm
         open={Boolean(awayAsk)}
         people={awayAsk ? [{ name: awayAsk.tech.name, away: awayAsk.tech.away }] : []}
-        onConfirm={() => { const id = awayAsk?.techId; setAwayAsk(null); assignNow(id); }}
+        onConfirm={() => { const id = awayAsk?.techId; awayOkRef.current = id; setAwayAsk(null); assignNow(id); }}
         onCancel={() => setAwayAsk(null)}
       />
       <HandBackReasonDialog

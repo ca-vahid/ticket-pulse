@@ -2195,7 +2195,7 @@ export default function TicketDetail() {
         ...(groupMove ? [groupMove] : []),
         { field: 'Assignee', from: ticket?.assignedTech?.name || 'Unassigned', to: tech?.name || 'Unassigned' },
       ],
-      { assignedTechId: techId, ...(extra?.handBack ? { handBack: extra.handBack } : {}), ...(extra?.confirmFamilyParent ? { confirmFamilyParent: true } : {}) },
+      { assignedTechId: techId, ...(extra?.handBack ? { handBack: extra.handBack } : {}), ...(extra?.confirmFamilyParent ? { confirmFamilyParent: true } : {}), ...(extra?.confirmOnLeave ? { confirmOnLeave: true } : {}) },
     );
   }, [requestFsSync, meta?.technicians, meta?.groups, ticket?.assignedTech?.name, ticket?.groupId]);
 
@@ -3910,7 +3910,7 @@ export default function TicketDetail() {
                         adopting={adopting}
                         error={adoptError}
                       />}
-                      {ticket.urgentClock && <UrgentClockLine clock={ticket.urgentClock} />}
+                      {ticket.urgentClock && <UrgentClockLine clock={ticket.urgentClock} ticketId={ticket.id} />}
                       {ticket.parkedUntil ? (
                         <ParkLine
                           park={ticket.park}

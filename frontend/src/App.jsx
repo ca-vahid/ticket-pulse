@@ -11,7 +11,7 @@ import UsageTracker from './components/UsageTracker';
 import {
   Login, WorkspacePicker, Dashboard, TechnicianDetailNew, Settings, Visuals, TimelineExplorer,
   AssignmentReview, Analytics, WorkflowsPage, SummitTaxonomyWorkshop, SummitVote, SummitReport,
-  PublicTicketStatus, PublicTicketEscalation, PublicTicketUrgency, PublicTicketFeedback,
+  PublicTicketStatus, PublicTicketEscalation, PublicTicketUrgency, PublicTicketFeedback, PublicUrgentAck,
   MyCompetencies, Notifications, ProfilePage, Tickets, TicketCreate, MailReview,
   TicketDetail, TicketAiRunView, TicketShortLink, ApprovalsInbox, Knowledge, Onboarding, Availability, OnCall,
   PublicApprovalDecision, PublicApprovalReply, RequesterDetail, SearchResults,
@@ -212,6 +212,11 @@ function App() {
                       <Route
                         path="/ticket-urgency/:token"
                         element={<PublicTicketUrgency />}
+                      />
+
+                      <Route
+                        path="/ack/:token"
+                        element={<PublicUrgentAck />}
                       />
 
                       <Route

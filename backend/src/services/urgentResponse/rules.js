@@ -24,7 +24,7 @@ export const PRIORITY_LABELS = Object.freeze({ 1: 'Low', 2: 'Medium', 3: 'High',
 export const LAYERS = Object.freeze(['assign', 'raise', 'clock', 'on_call', 'undo']);
 export const ACTIONS = Object.freeze([
   'redirected', 'held', 'moved', 'told_owner_away', 'team_told', 'coordinator', 'on_call_assigned',
-  'undone', 'cover_needed', 'cover_requested', 'cover_set', 'failed',
+  'undone', 'cover_needed', 'cover_requested', 'cover_set', 'failed', 'acknowledged', 'viewed', 'after_hours_paged',
 ]);
 /** Live rows of these actions can be undone while the ticket is still with the "to" person. */
 export const UNDOABLE_ACTIONS = Object.freeze(['moved', 'redirected', 'on_call_assigned', 'coordinator']);
@@ -157,7 +157,7 @@ function workingAt(tech, at, away, isBusinessDay, leaveTimezone) {
     inShift = minutes >= start && minutes < end;
     if (minutes < start) outside = 'before_shift';
   }
-  if (away.some((l) => l.isFullDay !== false && l.dateStr === shiftDate)) return { working: false, reason: 'on_leave' };
+  if (away.some((l) => l.isFullDay !== false && l.dateStr === shiftDate)) return { working: false, reason: 'on_leave', shiftDate };
   if (!isBusinessDay(shiftDate, dayOfWeekOf(shiftDate))) return { working: false, reason: 'not_business_day' };
   if (!inShift) return { working: false, reason: outside };
   const t = at.getTime();
@@ -229,7 +229,7 @@ function stretchEnd(tech, at, away, leaveTimezone, shiftEndFallback) {
  *   they are next at work (null when at work now, or nothing in the next 14 days).
  */
 export function atWork(tech, at, {
-  leaves = [], isBusinessDay = defaultIsBusinessDay, graceMinutes = 0, leaveTimezone = null, minShiftLeftMinutes = 0, shiftEndFallback = null,
+  leaves = [], isBusinessDay = defaultIsBusinessDay, graceMinutes = 0, leaveTimezone = null, minShiftLeftMinutes = 0, shiftEndFallback = null, displayTimezone = null,
 } = {}) {
   const tz = safeZone(tech?.timezone);
   const away = awayLeaves(leaves);
@@ -263,6 +263,15 @@ export function atWork(tech, at, {
     nextStartAt: next,
     nextStartLocal: next ? formatInTimeZone(next, tz, 'HH:mm') : null,
   };
+  // QA 12-21: "on leave until Thu 24 Dec" — the last day of the run of leave days (weekends and holidays inside it bridged).
+  if (now.reason === 'on_leave' && now.shiftDate) out.leaveUntil = lastLeaveDay(now.shiftDate, away, isBusinessDay);
+  // QA 12-21: "starts at 09:00 Toronto time (07:00 Vancouver time)" when the workspace reads another clock.
+  const display = displayTimezone ? safeZone(displayTimezone) : null;
+  if (next && display && display !== tz && formatInTimeZone(next, display, 'HH:mm') !== out.nextStartLocal) {
+    out.nextStartDisplay = formatInTimeZone(next, display, 'HH:mm');
+    out.techZone = tz;
+    out.displayZone = display;
+  }
   const grace = Math.max(0, Number(graceMinutes) || 0);
   if (grace > 0 && startsInMinutes !== null && startsInMinutes <= grace) {
     // Starting soon counts as at work — as long as the shift they start is long enough.
@@ -274,7 +283,33 @@ export function atWork(tech, at, {
 
 const minutesWord = (n) => `${n} minute${Number(n) === 1 ? '' : 's'}`;
 
-/** "David starts at 09:00" / "David is on leave" — the half-sentence about why the owner is away. */
+/**
+ * The last day of the run of full-day leave that `fromDateStr` is in: the next
+ * days are followed while they are leave, and days that are not business days
+ * (a weekend, a holiday) are bridged when leave carries on after them.
+ */
+function lastLeaveDay(fromDateStr, away, isBusinessDay) {
+  const fullDays = new Set(away.filter((l) => l.isFullDay !== false).map((l) => l.dateStr));
+  let last = fromDateStr;
+  let day = fromDateStr;
+  for (let i = 0; i < 60; i += 1) {
+    day = addDaysStr(day, 1);
+    if (fullDays.has(day)) { last = day; continue; }
+    if (!isBusinessDay(day, dayOfWeekOf(day))) continue;
+    break;
+  }
+  return last;
+}
+
+/** 'America/Toronto' → 'Toronto', 'America/Argentina/Buenos_Aires' → 'Buenos Aires'. */
+const zoneCity = (zone) => String(zone || '').split('/').pop().replace(/_/g, ' ');
+
+/**
+ * "David starts at 09:00" / "David is on leave until Thu 24 Dec" — the
+ * half-sentence about why the owner is away. A start in another zone than the
+ * workspace's says both clocks: "Ari starts at 09:00 Toronto time (07:00
+ * Vancouver time)" (QA 12-21: "starts at 09:00" read as Pacific).
+ */
 export function awayPhrase(name, state) {
   const who = firstName(name);
   if (state?.reason === 'shift_ending') {
@@ -282,10 +317,22 @@ export function awayPhrase(name, state) {
     return left > 0 ? `${who} has only ${minutesWord(left)} of shift left` : `${who} has finished for the day`;
   }
   if (!state || state.atWork) return `${who} is at work`;
-  if (state.reason === 'on_leave') return `${who} is on leave`;
+  if (state.reason === 'on_leave') return state.leaveUntil ? `${who} is on leave until ${dayWord(state.leaveUntil)}` : `${who} is on leave`;
   if (state.reason === 'half_day_leave') return state.nextStartLocal ? `${who} is on leave until ${state.nextStartLocal}` : `${who} is on leave`;
-  if (state.nextStartLocal) return `${who} starts at ${state.nextStartLocal}`;
+  if (state.nextStartLocal) {
+    if (state.nextStartDisplay && state.techZone && state.displayZone) {
+      return `${who} starts at ${state.nextStartLocal} ${zoneCity(state.techZone)} time (${state.nextStartDisplay} ${zoneCity(state.displayZone)} time)`;
+    }
+    return `${who} starts at ${state.nextStartLocal}`;
+  }
   return `${who} is not at work`;
+}
+
+/** "On leave until Thu 24 Dec. This is an Urgent ticket. Assign anyway?" — the question before a hand-assignment (QA 12-21). */
+export function leaveConfirmText(state, priority) {
+  const word = PRIORITY_LABELS[Number(priority)] || 'Urgent';
+  const leave = state?.leaveUntil ? `On leave until ${dayWord(state.leaveUntil)}.` : 'On leave today.';
+  return `${leave} This is ${word === 'Urgent' ? 'an' : 'a'} ${word} ticket. Assign anyway?`;
 }
 
 // ---------------------------------------------------------------------------
@@ -737,6 +784,19 @@ export function sentenceFor(action, ctx = {}) {
   }
   case 'undone':
     return endStop(`Moved back to ${to} by ${person(ctx.actor)} (undo)`);
+  case 'acknowledged':
+    // QA 12-21: "I'm on it" — the clock stops; nobody is told.
+    return endStop(`${person(ctx.to, 'The owner')} is on it${ctx.via ? ` (${ctx.via})` : ''}`);
+  case 'viewed':
+    // QA 12-21 optional sensor: a soft acknowledgement that lapses unless they act.
+    return endStop(`${person(ctx.to, 'The owner')} opened it; the clock waits ${minutesText(ctx.minutes ?? 30)}`);
+  case 'after_hours_paged': {
+    // QA 12-21 Q1: the AI rated it Urgent after hours.
+    if (shadow) return endStop(`Shadow: Urgent after hours: would have paged and assigned to the on-call person${ctx.to ? `, ${to}` : ''}`);
+    if (!ctx.to) return endStop('Urgent after hours: paged; there is no on-call person to assign it to');
+    if (ctx.assigned === false) return endStop(`Urgent after hours: paged; it could not be assigned to the on-call person, ${to}${ctx.error ? `: ${ctx.error}` : ''}`);
+    return endStop(`Urgent after hours: paged and assigned to the on-call person, ${to}`);
+  }
   case 'cover_needed': {
     const days = Array.isArray(ctx.days) && ctx.days.length ? ` on ${listWords(ctx.days.map(dayWord))}` : '';
     return join(`${from} is on call${ctx.range ? ` ${ctx.range}` : ''} and has leave${days}`, 'The week needs cover');
@@ -797,6 +857,12 @@ export const DEFAULT_SETTINGS = Object.freeze({
   onCallHandoverDay: 1,
   onCallHandoverTime: '17:00',
   onCallAnchorDate: null,
+  /** QA 12-21: the owner can say "I'm on it" (ticket page, alert e-mail, Teams card, text): the clock stops, nobody is told. */
+  ackEnabled: true,
+  /** QA 12-21: the owner having the ticket open and focused for 60 s pauses the clock 30 minutes (off by default). */
+  ownerViewAcks: false,
+  /** QA 12-21 (Q1): a ticket the AI rates Urgent after hours pages the after-hours contacts and goes to on-call. */
+  afterHoursAutoPage: false,
 });
 
 /** The writable settings, in the order they are shown and audited. */
@@ -848,6 +914,9 @@ export function normalizeSettings(input = {}) {
     onCallHandoverTime: pick('onCallHandoverTime', text),
     // An unreadable date is kept as typed so validation can refuse it.
     onCallAnchorDate: pick('onCallAnchorDate', (v) => (v === null || v === '' ? null : (toDateStr(v) ?? String(v)))),
+    ackEnabled: pick('ackEnabled', toBool),
+    ownerViewAcks: pick('ownerViewAcks', toBool),
+    afterHoursAutoPage: pick('afterHoursAutoPage', toBool),
   };
 }
 
@@ -877,7 +946,10 @@ export function validateSettings(s) {
   const moveOk = whole(s.clockMoveMinutes, 1, MAX_MINUTES);
   if (!notifyOk) errors.push(`"Tell the team after" must be a whole number of minutes between 1 and ${MAX_MINUTES}`);
   if (!moveOk) errors.push(`"Move after" must be a whole number of minutes between 1 and ${MAX_MINUTES}`);
-  if (notifyOk && moveOk && s.clockMoveMinutes < s.clockNotifyMinutes) errors.push('"Move after" cannot be shorter than "Tell the team after"');
+  // QA 12-21: "Move after" may be shorter than "Tell the team after" (move at 15, tell at 30 from the first clock start).
+  for (const [key, label] of [['ackEnabled', '"I\'m on it"'], ['ownerViewAcks', '"Owner viewing counts"'], ['afterHoursAutoPage', '"Page on-call after hours"']]) {
+    if (typeof s[key] !== 'boolean') errors.push(`${label} must be on or off`);
+  }
   if (!NOTIFY_AUDIENCES.includes(s.notifyAudience)) errors.push('Who is told: choose the people at work, the group, or named people');
   if (!Array.isArray(s.notifyTechnicianIds) || s.notifyTechnicianIds.some((id) => !isId(id))) errors.push('Who is told: the named people are not valid');
   else if (s.notifyTechnicianIds.length > MAX_PEOPLE) errors.push(`Who is told: at most ${MAX_PEOPLE} named people`);
@@ -922,7 +994,7 @@ export function widensScope(before, next) {
 
 export default {
   DEFAULT_SETTINGS, SETTINGS_FIELDS, PEOPLE_FIELDS, URGENT_RESPONSE_MODES, UNDOABLE_ACTIONS,
-  atWork, awayPhrase, rankResponders, responderPhrase,
+  atWork, awayPhrase, leaveConfirmText, rankResponders, responderPhrase,
   handoverInstant, onCallWeek, onCallWeekByIndex, upcomingWeeks, alignedAnchorDate, anchorDateFor,
   resolveOnCall, onCallUntil, coversInWindow, leaveDaysInWindow, uncoveredLeaveDays, weekSegments, onCallDays,
   sentenceFor, rangeLabel, normalizeSettings, validateSettings, rowToSettings, settingsToRow, widensScope,

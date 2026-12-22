@@ -327,6 +327,9 @@ const READONLY_WRITE_ALLOWLIST = [
   /\/approvals\/\d+\/(decide|clarify)$/,
   // Revoking your own personal API key (4.4.05) is always allowed.
   /^\/me\/api-keys\/\d+$/,
+  // QA 12-21: the owner of an urgent ticket saying "I'm on it" (and the view heartbeat).
+  /^\/urgent-response\/tickets\/\d+\/(ack|viewing)$/,
+  /^\/urgent-ack\/public\//,
 ];
 
 function bearerIdentity(req) {

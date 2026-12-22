@@ -84,6 +84,24 @@ describe('tellPeople', () => {
     expect(html).toMatch(/<a href="https:\/\/tp\.example\.com\/tickets\/500" style="[^"]*color:#ffffff;/);
   });
 
+  test('QA 12-21: the owner\'s copy carries "I\'m on it" (Teams button, e-mail button and line); nobody else\'s does', async () => {
+    const ack = { technicianId: 22, url: 'https://tp.example.com/ack/abc-b-c-ABCDEFGHIJKLMNOP' };
+    const out = await notifier.tellPeople({ ...base, technicianIds: [11, 22], ack });
+    expect(out.people).toBe(2);
+    expect(out.email).toEqual({ sent: 2, failed: 0 });
+    expect(sendWorkflowMessage).toHaveBeenCalledTimes(2);
+    const [others, owner] = sendWorkflowMessage.mock.calls.map((c) => c[0]);
+    expect(others.emails).toEqual(['afong@example.com']);
+    expect(others.extraActions).toBeUndefined();
+    expect(owner.emails).toEqual(['mlee@example.com']);
+    expect(owner.extraActions).toEqual([{ title: "I'm on it", url: ack.url }]);
+    const mails = Object.fromEntries(sendTransactionalEmail.mock.calls.map((c) => [c[0].to, c[0]]));
+    expect(mails['afong@example.com'].html).not.toContain('/ack/');
+    expect(mails['mlee@example.com'].html).toContain(`href="${ack.url}"`);
+    expect(mails['mlee@example.com'].html).toContain('<td bgcolor="#15803d"');
+    expect(mails['mlee@example.com'].text).toContain(`I'm on it: ${ack.url}`);
+  });
+
   test('text is escaped in the e-mail', async () => {
     await notifier.tellPeople({ ...base, channels: ['email'], technicianIds: [11], lines: ['<script>alert(1)</script> & co'] });
     const { html } = sendTransactionalEmail.mock.calls[0][0];

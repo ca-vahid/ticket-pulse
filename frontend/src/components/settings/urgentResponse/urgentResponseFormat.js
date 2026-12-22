@@ -61,6 +61,8 @@ export const RULE_KEYS = [
   'notifyAudience', 'notifyTechnicianIds', 'notifyChannels',
   'nobodyMode', 'nobodyContactTechnicianId',
   'coordinatorTechnicianId', 'maxMoves',
+  // QA 12-21: "I'm on it", the owner-view sensor and the after-hours on-call page.
+  'ackEnabled', 'ownerViewAcks', 'afterHoursAutoPage',
 ];
 
 const sortedPriorities = (list) => [...new Set((Array.isArray(list) ? list : []).map(Number))].filter((p) => PRIORITY_LABEL[p]).sort((a, b) => b - a);
@@ -86,6 +88,9 @@ export function pickRules(s = {}) {
     nobodyContactTechnicianId: s.nobodyContactTechnicianId ?? null,
     coordinatorTechnicianId: s.coordinatorTechnicianId ?? null,
     maxMoves: s.maxMoves ?? 2,
+    ackEnabled: s.ackEnabled !== false,
+    ownerViewAcks: s.ownerViewAcks === true,
+    afterHoursAutoPage: s.afterHoursAutoPage === true,
   };
 }
 
@@ -258,7 +263,11 @@ export function rulesInPlainWords(d, { techById = new Map(), teamsEnabled = true
   // Nobody touches it
   if (clockOn) {
     const words = priorityWords(d.clockPriorities, 'or');
-    out.clock = `If ${/^[AEIOU]/.test(words) ? 'an' : 'a'} ${words} ticket sits untouched ${shown(d.clockNotifyMinutes)} business minutes, ${told(aud.who, aud.verb)}; after ${shown(d.clockMoveMinutes)} business minutes it moves.`;
+    const an = /^[AEIOU]/.test(words) ? 'an' : 'a';
+    // QA 12-21: the move may come first; the team is told once per ticket, from the first clock start.
+    out.clock = d.clockMoveMinutes < d.clockNotifyMinutes
+      ? `If ${an} ${words} ticket sits untouched ${shown(d.clockMoveMinutes)} business minutes, it moves to someone at work; if it is still untouched ${shown(d.clockNotifyMinutes)} business minutes after it first became urgent, ${told(aud.who, aud.verb)}, once.`
+      : `If ${an} ${words} ticket sits untouched ${shown(d.clockNotifyMinutes)} business minutes, ${told(aud.who, aud.verb)}; after ${shown(d.clockMoveMinutes)} business minutes it moves.`;
     out.moves = d.maxMoves === 0
       ? 'Its first move goes straight to the coordinator.'
       : `After ${shown(d.maxMoves)} ${d.maxMoves === 1 ? 'move' : 'moves'}, it goes to the coordinator, and the clock stops.`;
@@ -281,7 +290,6 @@ export function rulesInPlainWords(d, { techById = new Map(), teamsEnabled = true
  */
 export function invalidFields(d) {
   const bad = Object.entries(NUMBER_LIMITS).filter(([key, { min, max }]) => !whole(d[key], min, max)).map(([key]) => key);
-  if (!bad.includes('clockNotifyMinutes') && !bad.includes('clockMoveMinutes') && d.clockMoveMinutes < d.clockNotifyMinutes) bad.push('clockMoveMinutes');
   const order = ['assignGraceMinutes', 'assignMinShiftLeftMinutes', 'clockNotifyMinutes', 'clockMoveMinutes', 'maxMoves'];
   return order.filter((key) => bad.includes(key));
 }
@@ -295,9 +303,6 @@ export function validateRules(d) {
   const moveOk = whole(d.clockMoveMinutes, 1, 480);
   if (!notifyOk) problems.push('The minutes before people are told need a whole number from 1 to 480.');
   if (!moveOk) problems.push('The minutes before the ticket moves need a whole number from 1 to 480.');
-  if (notifyOk && moveOk && d.clockMoveMinutes < d.clockNotifyMinutes) {
-    problems.push('The ticket cannot move before people are told: make the move minutes the same as or more than the tell minutes.');
-  }
   RULE_STEPS.forEach(({ key, label }) => {
     if (d[`${key}Enabled`] && !d[`${key}Priorities`].length) problems.push(`“${label}” is on but applies to nothing: tick Urgent or High for it, or switch it off.`);
   });
@@ -422,6 +427,9 @@ const FIELD_LABEL = {
   coordinatorTechnicianId: 'Workspace coordinator',
   coordinators: 'Coordinators',
   maxMoves: 'Most moves',
+  ackEnabled: '"I\'m on it"',
+  ownerViewAcks: 'Owner viewing counts',
+  afterHoursAutoPage: 'Page on-call after hours',
   onCallOrder: 'On-call order',
   onCallHandoverDay: 'On-call handover day',
   onCallHandoverTime: 'On-call handover time',

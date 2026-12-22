@@ -25,6 +25,8 @@ export const SummitReport = lazyRoute(() => import('../pages/SummitReport'));
 export const PublicTicketStatus = lazyRoute(() => import('../pages/PublicTicketStatus'));
 export const PublicTicketEscalation = lazyRoute(() => import('../pages/PublicTicketEscalation'));
 export const PublicTicketUrgency = lazyRoute(() => import('../pages/PublicTicketUrgency'));
+// QA 12-21: the "I'm on it" link of an urgent alert.
+export const PublicUrgentAck = lazyRoute(() => import('../pages/PublicUrgentAck'));
 export const PublicTicketFeedback = lazyRoute(() => import('../pages/PublicTicketFeedback'));
 export const PublicApprovalDecision = lazyRoute(() => import('../pages/PublicApprovalDecision'));
 export const PublicApprovalReply = lazyRoute(() => import('../pages/PublicApprovalReply'));
@@ -69,6 +71,7 @@ const ROUTE_PAGES = [
   ['/ticket-status/:token', PublicTicketStatus],
   ['/ticket-escalation/:token', PublicTicketEscalation],
   ['/ticket-urgency/:token', PublicTicketUrgency],
+  ['/ack/:token', PublicUrgentAck],
   ['/feedback/:token', PublicTicketFeedback],
   ['/approval/:token', PublicApprovalDecision],
   ['/approval-reply/:token', PublicApprovalReply],

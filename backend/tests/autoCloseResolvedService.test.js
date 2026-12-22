@@ -36,6 +36,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   store.clear();
   service._failedAt = new Map();
+  service._goneInFs = new Set();
   changeStatus.mockResolvedValue({ changed: true });
 });
 
@@ -135,5 +136,26 @@ describe('QA 10-30 #2: Resolved retired (IT, Project Accounting)', () => {
     expect(where.OR[0].resolvedAt.lte.getTime()).toBe(NOW.getTime());
     expect(changeStatus).toHaveBeenCalledWith(1, 54, 'Closed', ACTOR);
     expect(updateFsTicket).toHaveBeenCalledWith(2, 54, { status: 'Closed' }, RETIRED_ACTOR);
+  });
+});
+
+describe('QA 12-21 (Q4): FreshService says the ticket is gone', () => {
+  test('a 404 on the close write-back is never retried; other failures still are after six hours', async () => {
+    const { NotFoundError } = await import('../src/utils/errors.js');
+    store.set(settingKey(55), JSON.stringify({ enabled: false, retireResolved: true }));
+    const rows = [
+      { id: 3, nativeNumber: null, origin: 'freshservice', freshserviceTicketId: 900001n },
+      { id: 4, nativeNumber: null, origin: 'freshservice', freshserviceTicketId: 900002n },
+    ];
+    prismaMock.ticket.findMany.mockResolvedValue(rows);
+    updateFsTicket.mockImplementation(async (id) => {
+      if (id === 3) throw new NotFoundError('This ticket no longer exists in FreshService. Nothing was changed in Ticket Pulse.');
+      throw new Error('FreshService is busy');
+    });
+    expect(await service.closeDue(55, NOW)).toEqual({ closed: 0, failed: 2 });
+    updateFsTicket.mockClear();
+    // Seven hours later: the busy one is tried again, the gone one never.
+    await service.closeDue(55, new Date(NOW.getTime() + 7 * 3600e3));
+    expect(updateFsTicket.mock.calls.map((c) => c[0])).toEqual([4]);
   });
 });

@@ -176,7 +176,7 @@ describe('updateSettings', () => {
   });
 
   test('an invalid save is refused before anything is read or written about people', async () => {
-    await expect(settings.updateSettings(1, { clockNotifyMinutes: 40 }, ACTOR)).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('cannot be shorter') });
+    await expect(settings.updateSettings(1, { clockNotifyMinutes: 0 }, ACTOR)).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('between 1 and 480') });
     await expect(settings.updateSettings(1, { mode: 'loud' }, ACTOR)).rejects.toMatchObject({ statusCode: 400 });
     await expect(settings.updateSettings(1, { nobodyMode: 'on_call' }, ACTOR)).rejects.toMatchObject({ message: expect.stringContaining('on-call order') });
     expect(prismaMock.$transaction).not.toHaveBeenCalled();

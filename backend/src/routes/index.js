@@ -40,7 +40,7 @@ import handBacksRoutes from './handBacks.routes.js';
 import teamRoutingSettingsRoutes from './teamRoutingSettings.routes.js';
 import workspaceContactsRoutes from './workspaceContacts.routes.js';
 import hrLifecycleRoutes from './hrLifecycle.routes.js';
-import urgentResponseRoutes from './urgentResponse.routes.js';
+import urgentResponseRoutes, { urgentAckPublicRouter } from './urgentResponse.routes.js';
 import peopleRoutes from './people.routes.js';
 import ticketGroupingRoutes from './ticketGrouping.routes.js';
 import assignmentSpreadRoutes from './assignmentSpread.routes.js';
@@ -94,6 +94,9 @@ router.use('/ticket-status', staffLinkRouter);
 // Approval magic links bypass app auth — the per-approval token is the credential.
 router.use('/ticket-approvals/public', ticketApprovalPublicRouter);
 router.use('/ticket-approvals/reply', approvalReplyPublicRouter);
+
+// QA 12-21: "I'm on it" links in urgent alerts — the signed per-person token is the credential.
+router.use('/urgent-ack/public', urgentAckPublicRouter);
 
 // Public integration API: its own key auth (Authorization: Bearer tpk_…),
 // workspace scoping comes from the key. Must stay before requireAuth.

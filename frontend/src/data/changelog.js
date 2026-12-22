@@ -1,7 +1,21 @@
-export const APP_VERSION = '4.4.88-preview';
+export const APP_VERSION = '4.4.89-preview';
 
 export const changelog = [
   {
+    version: '4.4.89-preview',
+    date: 'December 21, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>One urgent notice per ticket, not one every 15 minutes</strong> &mdash; the people the Urgent rule tells hear about an untouched ticket once, counted from when its clock first started. When the ticket moves to someone else, its new owner gets their own alert and the team is not told again. The coordinator still hears when a ticket has moved as many times as allowed.' },
+      { type: 'improved', html: '<strong>&ldquo;Move after&rdquo; can now come before &ldquo;Tell after&rdquo;</strong> &mdash; for example, move an untouched Urgent ticket after 15 minutes, and tell the team only if it is still untouched 30 minutes after it started.' },
+      { type: 'new', html: '<strong>&ldquo;I&rsquo;m on it&rdquo;</strong> &mdash; the person an Urgent ticket is with can press &ldquo;I&rsquo;m on it&rdquo; on the ticket page, in the alert e-mail, on the Teams card, or from the link in the text. The clock stops, the Log says they are on it, and nobody else is told. The link only works for that person; anyone else sees &ldquo;Only the person it&rsquo;s assigned to can mark this&rdquo;.' },
+      { type: 'new', html: '<strong>Optional: owner viewing counts</strong> &mdash; Settings &rarr; Urgent response &rarr; Rules has a switch (off unless you turn it on): when the person the ticket is with has it open and in front of them for a minute, the clock waits 30 minutes. It never counts for anyone else.' },
+      { type: 'new', html: '<strong>After hours, an Urgent ticket pages on-call by itself</strong> &mdash; when the after-hours check rates a ticket Urgent, the after-hours contacts are paged once (as the requester&rsquo;s button does) and the ticket goes to the on-call person. If the requester presses the button later, the page says it was already sent. Not for automatic senders or noise. On for IT; a switch in Rules for everyone else.' },
+      { type: 'fixed', html: '<strong>The Urgent rule no longer takes back a ticket a person just assigned</strong> &mdash; assigning an urgent ticket by hand now counts as touching it, so the rule stops moving it back and forth.' },
+      { type: 'fixed', html: '<strong>&ldquo;On leave until Thu 24 Dec&rdquo;</strong> &mdash; the Urgent rule says how long someone is on leave instead of &ldquo;starts at 09:00&rdquo;, and a start time in another office says both clocks (&ldquo;09:00 Toronto time (07:00 Vancouver time)&rdquo;). Hand-assigning an Urgent or High ticket to someone on leave asks once; if you say yes, it stays with them and the people at work are told.' },
+      { type: 'fixed', html: '<strong>Raising urgency where FreshService is off no longer reports a write-back error</strong>, and resolved tickets FreshService has deleted are no longer retried when they are closed.' },
+      { type: 'improved', html: '<strong>Search: one click opens the ticket</strong> &mdash; on the search results page a click (or Enter) opens the full ticket straight away. To preview it instead, use the eye button on the row, or press Space or Shift+Enter.' },
+    ],
+  },  {
     version: '4.4.88-preview',
     date: 'December 18, 2026',
     entries: [

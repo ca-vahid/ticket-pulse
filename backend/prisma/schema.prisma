@@ -5121,6 +5121,12 @@ model UrgentResponseSettings {
   nobodyContactTechnicianId Int?      @map("nobody_contact_technician_id")
   coordinatorTechnicianId   Int?      @map("coordinator_technician_id")
   maxMoves                  Int       @default(2) @map("max_moves")
+  /// QA 12-21: the owner can say "I'm on it" (stops the clock, tells nobody).
+  ackEnabled                Boolean   @default(true) @map("ack_enabled")
+  /// QA 12-21: the owner having the ticket open and focused for 60 s pauses the clock 30 minutes.
+  ownerViewAcks             Boolean   @default(false) @map("owner_view_acks")
+  /// QA 12-21 (Q1): a ticket the AI rates Urgent after hours pages on-call and goes to them.
+  afterHoursAutoPage        Boolean   @default(false) @map("after_hours_auto_page")
   onCallOrder               Int[]     @default([]) @map("on_call_order")
   onCallHandoverDay         Int       @default(1) @map("on_call_handover_day") // 0 = Sunday
   onCallHandoverTime        String    @default("17:00") @map("on_call_handover_time") @db.VarChar(5)
@@ -5195,6 +5201,12 @@ model UrgentResponseClock {
   /// touched | priority_lowered | closed | parked | unassigned | owner_changed | moved |
   /// coordinator | undone | baseline | shadow_done | mode_off
   stopReason         String?   @map("stop_reason") @db.VarChar(24)
+  /// QA 12-21: the first clock start of this incident (a move restarts the owner's clock, not the incident).
+  incidentStartedAt  DateTime? @map("incident_started_at") @db.Timestamptz(6)
+  /// QA 12-21: the team is told once per incident.
+  teamNotifiedAt     DateTime? @map("team_notified_at") @db.Timestamptz(6)
+  /// QA 12-21: the owner opened it (soft acknowledgement): the clock holds until then.
+  pausedUntil        DateTime? @map("paused_until") @db.Timestamptz(6)
   shadow             Boolean   @default(false)
   updatedAt          DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
 

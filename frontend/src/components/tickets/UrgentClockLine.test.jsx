@@ -1,8 +1,11 @@
 /** @vitest-environment jsdom */
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { act, cleanup, render, screen } from '@testing-library/react';
-import UrgentClockLine, { URGENT_CLOCK_TICK_MS, urgentClockText } from './UrgentClockLine';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { urgentResponseAPI } from '../../services/api';
+
+vi.mock('../../services/api', () => ({ urgentResponseAPI: { acknowledge: vi.fn(), viewing: vi.fn() } }));
+import UrgentClockLine, { URGENT_CLOCK_TICK_MS, VIEW_HEARTBEAT_MS, urgentClockText } from './UrgentClockLine';
 
 // Ticket page line for the Urgent "untouched" clock: plain words, a red dot,
 // never a pill; refreshed every 30 seconds.
@@ -71,5 +74,58 @@ describe('UrgentClockLine', () => {
       .toBe('Urgent: untouched for about 0 min. The team is told at 15 min; it moves at 30 min.');
     expect(urgentClockText({ state: 'running', startedAt: minutesAgo(4) }, NOW))
       .toBe('Urgent: untouched for about 4 min. It moves if nobody touches it.');
+  });
+});
+
+describe('QA 12-21', () => {
+  test('"move after" before "tell after": the line says the move first', () => {
+    const text = urgentClockText(running({ notifyMinutes: 30, moveMinutes: 15, notifyAt: minutesAgo(-18) }), NOW);
+    expect(text).toMatch(/^Urgent: untouched for about 12 min\. It moves at 15 min; the team is told at \d\d:\d\d if it is still untouched\.$/);
+  });
+
+  test('a paused clock says the owner opened it', () => {
+    expect(urgentClockText(running({ pausedUntil: minutesAgo(-20) }), NOW)).toMatch(/^Urgent: the owner opened it, so the clock waits until \d\d:\d\d unless they act\.$/);
+  });
+
+  test('"I\'m on it" is only for the owner, stops the clock and says so', async () => {
+    vi.useRealTimers();
+    urgentResponseAPI.acknowledge.mockResolvedValue({ success: true, data: { acknowledged: true } });
+    const { rerender } = render(<UrgentClockLine clock={running()} ticketId={42} />);
+    expect(screen.queryByTestId('urgent-ack-button')).toBeNull();
+    rerender(<UrgentClockLine clock={running({ canAck: true })} ticketId={42} />);
+    fireEvent.click(screen.getByRole('button', { name: "I'm on it" }));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent("You're on it. The clock has stopped and nobody else was told."));
+    expect(urgentResponseAPI.acknowledge).toHaveBeenCalledWith(42);
+  });
+
+  test('a refusal is said in words, the button stays', async () => {
+    vi.useRealTimers();
+    urgentResponseAPI.acknowledge.mockRejectedValue(new Error("Only the person it's assigned to can mark this"));
+    render(<UrgentClockLine clock={running({ canAck: true })} ticketId={42} />);
+    fireEvent.click(screen.getByRole('button', { name: "I'm on it" }));
+    expect(await screen.findByRole('alert')).toHaveTextContent("Only the person it's assigned to can mark this");
+    expect(screen.getByRole('button', { name: "I'm on it" })).toBeInTheDocument();
+  });
+
+  test('the owner-view heartbeat runs only when switched on, visible and focused, and stops once paused', async () => {
+    urgentResponseAPI.viewing.mockResolvedValue({ success: true, data: { paused: false, reason: 'counting' } });
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const { unmount } = render(<UrgentClockLine clock={running({ canAck: true })} ticketId={42} />);
+    await act(async () => { vi.advanceTimersByTime(VIEW_HEARTBEAT_MS * 3); });
+    expect(urgentResponseAPI.viewing).not.toHaveBeenCalled();
+    unmount();
+
+    render(<UrgentClockLine clock={running({ canAck: true, watchView: true })} ticketId={42} />);
+    expect(urgentResponseAPI.viewing).toHaveBeenCalledTimes(1);
+    hasFocus.mockReturnValue(false);
+    await act(async () => { vi.advanceTimersByTime(VIEW_HEARTBEAT_MS); });
+    expect(urgentResponseAPI.viewing).toHaveBeenCalledTimes(1);
+    hasFocus.mockReturnValue(true);
+    urgentResponseAPI.viewing.mockResolvedValue({ success: true, data: { paused: true } });
+    await act(async () => { vi.advanceTimersByTime(VIEW_HEARTBEAT_MS); });
+    expect(urgentResponseAPI.viewing).toHaveBeenCalledTimes(2);
+    await act(async () => { vi.advanceTimersByTime(VIEW_HEARTBEAT_MS * 3); });
+    expect(urgentResponseAPI.viewing).toHaveBeenCalledTimes(2);
+    hasFocus.mockRestore();
   });
 });

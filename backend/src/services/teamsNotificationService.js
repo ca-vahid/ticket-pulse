@@ -558,7 +558,7 @@ class TeamsNotificationService {
    * notifications a person tunes; an alert an admin configured is delivered.
    * @returns {{ sent, skipped, failed, firstError?, off? }}
    */
-  async sendWorkflowMessage({ workspaceId, emails = [], title, body, ticketId = null, ticketRef = null, includeTicketLink = true, refKey = null } = {}) {
+  async sendWorkflowMessage({ workspaceId, emails = [], title, body, ticketId = null, ticketRef = null, includeTicketLink = true, refKey = null, extraActions = [] } = {}) {
     const out = { sent: 0, skipped: 0, failed: 0, firstError: null, off: null };
     if (!bot.isTeamsConfigured()) { out.off = 'The Teams bot is not configured on this server'; return out; }
     const settings = await this.workspaceSettings(workspaceId);
@@ -573,6 +573,10 @@ class TeamsNotificationService {
     const heading = String(title || 'Ticket Pulse').slice(0, 150);
     const lines = textToCardMarkdown(String(body || '')).split(/\n{2,}/).map((l) => l.trim()).filter(Boolean).slice(0, 12);
     const actions = includeTicketLink && ticketId ? [{ type: 'Action.OpenUrl', title: ticketRef ? `Open ${ticketRef}` : 'Open the ticket', url: this._ticketUrl(ticketId) }] : [];
+    // QA 12-21: an urgent alert to the owner carries "I'm on it" (a link, first).
+    for (const a of (Array.isArray(extraActions) ? extraActions : []).slice(0, 2).reverse()) {
+      if (a?.url && a?.title) actions.unshift({ type: 'Action.OpenUrl', title: String(a.title).slice(0, 40), url: String(a.url) });
+    }
     const card = textCard(heading, lines.length ? lines : [String(body || '').slice(0, 1000)], actions, { icon: '🔔', word: 'Workflow' });
     const preview = String(body || '').replace(/[*_#[\]()]/g, '').replace(/\s+/g, ' ').slice(0, 150);
     for (const email of wanted) {

@@ -1397,7 +1397,7 @@ export default function Tickets() {
           ...(groupMoveFor(tech, ticket.groupId, meta?.groups) ? [groupMoveFor(tech, ticket.groupId, meta?.groups)] : []),
           { field: 'Assignee', from: ticket.assignedTech?.name || 'Unassigned', to: tech?.name || 'Unassigned' },
         ],
-        payload: { assignedTechId: techId, ...(extra?.handBack ? { handBack: extra.handBack } : {}), ...(extra?.confirmFamilyParent ? { confirmFamilyParent: true } : {}) },
+        payload: { assignedTechId: techId, ...(extra?.handBack ? { handBack: extra.handBack } : {}), ...(extra?.confirmFamilyParent ? { confirmFamilyParent: true } : {}), ...(extra?.confirmOnLeave ? { confirmOnLeave: true } : {}) },
         resolve,
         reject,
       });

@@ -1,6 +1,7 @@
 /**
  * Search results page: every row becomes an "item" with the address it leads
- * to (`href`, a real link) and `open({ newTab })` for the keyboard. Where a
+ * to (`href`, a real link) and `open({ newTab })` for the keyboard; ticket
+ * rows also have `preview()` (the peek panel, QA 12-21). Where a
  * row goes depends on who is looking (agents never get a technician page they
  * would be bounced from) and on the row's workspace (another workspace
  * switches first, then opens the ticket).
@@ -27,13 +28,18 @@ function ticketItem(kind, row, ticketId, ctx, keyPrefix) {
     row,
     href,
     elsewhere,
+    // QA 12-21: a click (or Enter) opens the full ticket at once — client-side, no reload.
     open: ({ newTab = false } = {}) => {
       if (elsewhere) { ctx.switchWorkspace(Number(row.workspaceId), { landOn: href }); return; }
       if (newTab) { openNewTab(href); return; }
+      ctx.navigate(href);
+    },
+    // The preview (peek) panel: the row's eye button, Space or Shift+Enter.
+    // A row from another workspace has no peek here: it switches and opens.
+    preview: () => {
+      if (elsewhere) { ctx.switchWorkspace(Number(row.workspaceId), { landOn: href }); return; }
       ctx.peek(ticketId);
     },
-    // The row's "open full page" icon: client-side, no document reload.
-    openPage: () => ctx.navigate(href),
   };
 }
 

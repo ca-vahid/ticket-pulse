@@ -78,6 +78,7 @@ function AssigneePickerControl({
   const [open, setOpen] = useState(false);
   const family = useFamilyParentConfirm();
   const familyOkRef = useRef(false);
+  const awayOkRef = useRef(null);
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
   const [aiState, setAiState] = useState(null); // 'queued' | null
@@ -214,7 +215,9 @@ function AssigneePickerControl({
   // A confirmed family-parent move says so; a refusal the picker did not see
   // coming (no familyParent on the row) asks then and retries once.
   const write = (techId, extra) => {
-    const base = familyOkRef.current ? { ...(extra || {}), confirmFamilyParent: true } : extra;
+    let base = familyOkRef.current ? { ...(extra || {}), confirmFamilyParent: true } : extra;
+    // QA 12-21: "Assign anyway" on the away question also answers the server's on-leave question.
+    if (awayOkRef.current === techId) base = { ...(base || {}), confirmOnLeave: true };
     return family.guard((x) => rawWrite(techId, x), base);
   };
   // QA 12-18 #4: a family parent moving away from its owner asks first. True =
@@ -736,7 +739,7 @@ function AssigneePickerControl({
       <AwayAssignConfirm
         open={Boolean(awayAsk)}
         people={awayAsk ? [{ name: awayAsk.tech.name, away: awayAsk.tech.away }] : []}
-        onConfirm={() => { const id = awayAsk?.techId; setAwayAsk(null); assignNow(id); }}
+        onConfirm={() => { const id = awayAsk?.techId; awayOkRef.current = id; setAwayAsk(null); assignNow(id); }}
         onCancel={() => { setAwayAsk(null); setOpen(true); }}
       />
 

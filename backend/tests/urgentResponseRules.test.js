@@ -132,8 +132,68 @@ describe('atWork', () => {
 
   test('awayPhrase gives the half-sentence used in notices', () => {
     expect(awayPhrase('David Zapata', atWork(DAVID, local('2026-10-12', '07:10')))).toBe('David starts at 09:00');
-    expect(awayPhrase('David Zapata', atWork(DAVID, local('2026-10-12', '10:00'), { leaves: [leaveDay('2026-10-12')] }))).toBe('David is on leave');
+    // QA 12-21: the leave says until when (a one-day leave ends the same day).
+    expect(awayPhrase('David Zapata', atWork(DAVID, local('2026-10-12', '10:00'), { leaves: [leaveDay('2026-10-12')] }))).toBe('David is on leave until Mon 12 Oct');
     expect(awayPhrase('David Zapata', atWork(DAVID, local('2026-10-12', '10:00')))).toBe('David is at work');
+  });
+});
+
+describe('QA 12-21: "on leave until", the other zone, and WFH', () => {
+  test('full-day leave over several days says the last day, not "starts at 09:00"', () => {
+    const leaves = ['2026-10-12', '2026-10-13', '2026-10-14', '2026-10-15'].map((d) => leaveDay(d));
+    const state = atWork(DAVID, local('2026-10-12', '07:00'), { leaves });
+    expect(state).toMatchObject({ atWork: false, reason: 'on_leave', leaveUntil: '2026-10-15' });
+    expect(awayPhrase('David Zapata', state)).toBe('David is on leave until Thu 15 Oct');
+  });
+
+  test('a weekend inside the leave is bridged; a weekend after it is not part of it', () => {
+    const across = ['2026-10-15', '2026-10-16', '2026-10-19'].map((d) => leaveDay(d));
+    expect(atWork(DAVID, local('2026-10-15', '10:00'), { leaves: across }).leaveUntil).toBe('2026-10-19');
+    const toFriday = ['2026-10-15', '2026-10-16'].map((d) => leaveDay(d));
+    const state = atWork(DAVID, local('2026-10-15', '10:00'), { leaves: toFriday });
+    expect(state.leaveUntil).toBe('2026-10-16');
+    expect(awayPhrase('David Zapata', state)).toBe('David is on leave until Fri 16 Oct');
+  });
+
+  test('part-day leave still says the time it ends', () => {
+    const half = leaveDay('2026-10-12', { isFullDay: false, startMinute: 540, endMinute: 780 });
+    const state = atWork(DAVID, local('2026-10-12', '10:00', LA), { leaves: [half], leaveTimezone: LA });
+    expect(awayPhrase('David Zapata', state)).toBe('David is on leave until 13:00');
+  });
+
+  test('a start in another zone is told on both clocks (the 09:00 that was 07:00 in Vancouver)', () => {
+    const toronto = { id: 7, name: 'Ari Tamm', timezone: 'America/Toronto', workStartTime: null, workEndTime: null };
+    // 21 Dec 2026, 06:09 in Vancouver (UTC-7 since 1 Nov) = 08:09 in Toronto.
+    const at = new Date('2026-12-21T13:09:00Z');
+    const state = atWork(toronto, at, { displayTimezone: VANCOUVER });
+    expect(state).toMatchObject({ atWork: false, reason: 'before_shift', nextStartLocal: '09:00', nextStartDisplay: '07:00' });
+    expect(awayPhrase('Ari Tamm', state)).toBe('Ari starts at 09:00 Toronto time (07:00 Vancouver time)');
+    // Same zone: unchanged wording.
+    expect(awayPhrase('David Zapata', atWork(DAVID, local('2026-10-12', '07:10'), { displayTimezone: LA }))).toBe('David starts at 09:00');
+  });
+
+  test('working from home is at work (the 21 Dec "leave" was a WFH booking)', () => {
+    const wfh = ['2026-10-12', '2026-10-13'].map((d) => leaveDay(d, { category: 'WFH', leaveTypeName: 'Working from home' }));
+    expect(atWork(DAVID, local('2026-10-12', '10:00'), { leaves: wfh }).atWork).toBe(true);
+  });
+
+  test('the hand-assign question names the day and the priority', async () => {
+    const { leaveConfirmText } = await import('../src/services/urgentResponse/rules.js');
+    expect(leaveConfirmText({ leaveUntil: '2026-12-24' }, 4)).toBe('On leave until Thu 24 Dec. This is an Urgent ticket. Assign anyway?');
+    expect(leaveConfirmText({ leaveUntil: '2026-12-24' }, 3)).toBe('On leave until Thu 24 Dec. This is a High ticket. Assign anyway?');
+  });
+
+  test('"Move after" may now be shorter than "Tell the team after"; the new switches have defaults', () => {
+    expect(validateSettings(normalizeSettings({ clockNotifyMinutes: 30, clockMoveMinutes: 15 }))).toEqual([]);
+    expect(normalizeSettings({})).toMatchObject({ ackEnabled: true, ownerViewAcks: false, afterHoursAutoPage: false });
+    expect(SETTINGS_FIELDS).toEqual(expect.arrayContaining(['ackEnabled', 'ownerViewAcks', 'afterHoursAutoPage']));
+  });
+
+  test('the new sentences', () => {
+    expect(sentenceFor('acknowledged', { to: 'Rowan Tate' })).toBe('Rowan Tate is on it.');
+    expect(sentenceFor('viewed', { to: 'Rowan Tate', minutes: 30 })).toBe('Rowan Tate opened it; the clock waits 30 minutes.');
+    expect(sentenceFor('after_hours_paged', { to: 'Nora Lind' })).toBe('Urgent after hours: paged and assigned to the on-call person, Nora Lind.');
+    expect(sentenceFor('after_hours_paged', { shadow: true, to: 'Nora Lind' })).toBe('Shadow: Urgent after hours: would have paged and assigned to the on-call person, Nora Lind.');
   });
 });
 
@@ -481,7 +541,6 @@ describe('settings', () => {
     [{ clockNotifyMinutes: 0 }, 'between 1 and 480'],
     [{ clockMoveMinutes: 481 }, 'between 1 and 480'],
     [{ clockNotifyMinutes: 1.5 }, 'whole number'],
-    [{ clockNotifyMinutes: 30, clockMoveMinutes: 20 }, 'cannot be shorter'],
     [{ assignGraceMinutes: -1 }, 'Grace'],
     [{ assignPriorities: [4, 2] }, 'When assigning: priorities can only be Urgent or High'],
     [{ raisePriorities: [] }, 'When it becomes urgent: pick at least one priority'],

@@ -46,7 +46,8 @@ describe('assigning to someone who is away', () => {
     expect(dialog.textContent).toMatch(/Sam is away from Mon 2 Nov to Fri 13 Nov/);
     expect(ticketsAPI.assign).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Assign anyway' }));
-    await waitFor(() => expect(ticketsAPI.assign).toHaveBeenCalledWith(321, 1));
+    // QA 12-21: the confirmed away question also answers the server's on-leave question.
+    await waitFor(() => expect(ticketsAPI.assign).toHaveBeenCalledWith(321, 1, { confirmOnLeave: true }));
   });
 
   it('"Pick someone else" assigns nothing', async () => {

@@ -146,7 +146,7 @@ describe('Urgent response: Rules', () => {
 
   test('review 2: a step switched off while its number is wrong stays open, and "Show what to fix" focuses that number', () => {
     setup();
-    fireEvent.change(num(MOVE), { target: { value: '5' } });
+    fireEvent.change(num(MOVE), { target: { value: '0' } });
     const clock = () => screen.getByRole('region', { name: 'What if nobody touches it?' });
     fireEvent.click(within(clock()).getByRole('switch', { name: 'If nobody touches it: on or off' }));
     // Off, but held open with the field to fix, marked invalid.
@@ -211,9 +211,9 @@ describe('Urgent response: Rules', () => {
 
   test('problems are said in plain words and block Save', async () => {
     setup();
-    fireEvent.change(num(MOVE), { target: { value: '5' } });
+    fireEvent.change(num(MOVE), { target: { value: '0' } });
     const problems = () => screen.getByTestId('urgent-rule-problems');
-    expect(problems()).toHaveTextContent('The ticket cannot move before people are told');
+    expect(problems()).toHaveTextContent('The minutes before the ticket moves need a whole number from 1 to 480.');
     expect(saveButton()).toBeDisabled();
     fireEvent.change(num(MOVE), { target: { value: '30' } });
     expect(screen.queryByTestId('urgent-rule-problems')).not.toBeInTheDocument();
@@ -234,6 +234,32 @@ describe('Urgent response: Rules', () => {
     await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({
       raisePriorities: [], raiseEnabled: false, notifyAudience: 'named', notifyTechnicianIds: [3],
     }));
+  });
+
+  test('QA 12-21: "move after" may be shorter than "tell after"; the plain words say the move comes first', async () => {
+    setup();
+    fireEvent.change(num(MOVE), { target: { value: '15' } });
+    fireEvent.change(num(TELL), { target: { value: '30' } });
+    expect(screen.queryByTestId('urgent-rule-problems')).not.toBeInTheDocument();
+    expect(screen.getByTestId('urgent-plain-words')).toHaveTextContent('If an Urgent ticket sits untouched 15 business minutes, it moves to someone at work; if it is still untouched 30 business minutes after it first became urgent, the people at work are told, once.');
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ clockNotifyMinutes: 30, clockMoveMinutes: 15 }));
+  });
+
+  test('QA 12-21: "I\'m on it", owner viewing and the after-hours page are switches that save', async () => {
+    setup();
+    const ack = within(screen.getByTestId('urgent-ack-enabled')).getByRole('switch');
+    const view = within(screen.getByTestId('urgent-owner-view-acks')).getByRole('switch');
+    const page = within(screen.getByTestId('urgent-after-hours-auto-page')).getByRole('switch');
+    expect(ack).toHaveAttribute('aria-checked', 'true');
+    expect(view).toHaveAttribute('aria-checked', 'false');
+    expect(page).toHaveAttribute('aria-checked', 'false');
+    expect(ack).toHaveAccessibleName(/I’m on it/);
+    fireEvent.click(ack);
+    fireEvent.click(view);
+    fireEvent.click(page);
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ ackEnabled: false, ownerViewAcks: true, afterHoursAutoPage: true }));
   });
 
   test('the grace minutes go from 0 (strictly at work) to 480', async () => {

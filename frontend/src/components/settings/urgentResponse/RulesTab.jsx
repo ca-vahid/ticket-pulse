@@ -94,6 +94,20 @@ function NumberRow({ label, hint = null, testId = undefined, bad = [], ...steppe
   );
 }
 
+/** A setting that is on or off: words on the left, its switch on the right (QA 12-21). */
+function SwitchRow({ label, hint = null, checked, onChange, testId = undefined }) {
+  const id = useId();
+  return (
+    <div className="flex items-start justify-between gap-x-6 gap-y-2" data-testid={testId}>
+      <div className="min-w-0 flex-1">
+        <span id={id} className="text-sm font-medium text-foreground">{label}</span>
+        {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
+      </div>
+      <Switch checked={checked} onCheckedChange={onChange} aria-labelledby={id} className="mt-0.5 shrink-0" />
+    </div>
+  );
+}
+
 /** A checkbox that can show "some" (the steps differ). */
 function MixedCheckbox({ checked, onChange, label }) {
   const ref = useRef(null);
@@ -547,6 +561,13 @@ export default function RulesTab({
                 aria-label="Person told when nobody is at work"
               />
             </div>
+            <SwitchRow
+              label="Page on-call automatically for tickets the AI rates Urgent after hours"
+              hint="The after-hours contacts are paged once (as the requester's button does) and the ticket goes to the on-call person. Shadow only records it."
+              checked={draft.afterHoursAutoPage}
+              onChange={(v) => set({ afterHoursAutoPage: v })}
+              testId="urgent-after-hours-auto-page"
+            />
           </Question>
 
           <Question
@@ -588,12 +609,26 @@ export default function RulesTab({
             />
             <NumberRow
               label="Move it to someone at work after"
-              hint="The same as the tell minutes or more."
+              hint="It may move before the team is told. The team is told once per ticket, counted from when it first became untouched."
               value={draft.clockMoveMinutes}
               onChange={(v) => set({ clockMoveMinutes: v })}
               field="clockMoveMinutes"
               bad={badFields}
               {...NUMBER_LIMITS.clockMoveMinutes}
+            />
+            <SwitchRow
+              label={'“I’m on it” stops the clock'}
+              hint="The person it is with can press it on the ticket page or in the alert (e-mail, Teams, text). Nobody else is told."
+              checked={draft.ackEnabled}
+              onChange={(v) => set({ ackEnabled: v })}
+              testId="urgent-ack-enabled"
+            />
+            <SwitchRow
+              label="Owner viewing counts"
+              hint="When the person it is with has the ticket open and in front of them for a minute, the clock waits 30 minutes. It lapses unless they act. Never for anyone else."
+              checked={draft.ownerViewAcks}
+              onChange={(v) => set({ ownerViewAcks: v })}
+              testId="urgent-owner-view-acks"
             />
           </Question>
 

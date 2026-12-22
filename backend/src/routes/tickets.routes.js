@@ -2408,7 +2408,10 @@ router.get('/:id', asyncHandler(async (req, res) => {
     if (ticket && Number(ticket.priority) >= 3 && ticket.assignedTechId && !ticket.parkedUntil) {
       try {
         const { default: urgentResponseService } = await import('../services/urgentResponse/urgentResponseService.js');
-        const clock = await urgentResponseService.clockView(ticketId);
+        // QA 12-21: the owner sees "I'm on it" (and, when switched on, sends the view heartbeat).
+        const clock = await urgentResponseService.clockView(ticketId, {
+          viewerTechnicianId: req.ticketActor?.technicianId ?? null, assignedTechId: ticket.assignedTechId,
+        });
         if (clock) ticket.urgentClock = clock;
       } catch (error) {
         logger.debug?.(`Urgent clock not attached to ticket ${ticketId}: ${error.message}`);
@@ -2560,10 +2563,26 @@ async function familyParentCheck(req, ticketId, toTechId) {
   });
 }
 
+/**
+ * QA 12-21 Q3: hand-assigning an Urgent or High ticket to someone on a full day
+ * of leave asks once ("On leave until Thu 24 Dec. This is an Urgent ticket.
+ * Assign anyway?"): without `confirmOnLeave: true` a 409 with code
+ * `assignee_on_leave`. Confirmed, the urgent rule keeps it with them and tells
+ * the people at work. Live mode only; any failure lets the assignment through.
+ */
+async function onLeaveCheck(req, ticketId, toTechId) {
+  if (toTechId === null || toTechId === undefined || toTechId === '') return null;
+  const { default: urgentResponseService } = await import('../services/urgentResponse/urgentResponseService.js');
+  return urgentResponseService.checkHandAssign({
+    workspaceId: req.workspaceId, ticketId, technicianId: Number(toTechId), confirm: req.body?.confirmOnLeave === true,
+  });
+}
+
 router.post('/:id/assign', requireNativeTicketing, asyncHandler(async (req, res) => {
   const technicianId = req.body?.technicianId ?? null;
   const ticketId = parseTicketId(req);
   const familyParentOverride = await familyParentCheck(req, ticketId, technicianId);
+  await onLeaveCheck(req, ticketId, technicianId);
   const ticket = await ticketService.assignTicket(
     ticketId, req.workspaceId, technicianId, req.ticketActor,
     // Review N1: the manual picker may choose assignable-only people.
@@ -2579,9 +2598,11 @@ router.post('/:id/fs-update', asyncHandler(async (req, res) => {
   const ticketId = parseTicketId(req);
   const input = { ...(req.body || {}) };
   delete input.confirmFamilyParent;
+  delete input.confirmOnLeave;
   const familyParentOverride = input.assignedTechId !== undefined
     ? await familyParentCheck(req, ticketId, input.assignedTechId)
     : null;
+  if (input.assignedTechId !== undefined) await onLeaveCheck(req, ticketId, input.assignedTechId);
   const ticket = await ticketService.updateFsTicket(
     ticketId, req.workspaceId, input, req.ticketActor,
     { allowAssignableOnly: true, ...(familyParentOverride ? { familyParentOverride } : {}) },

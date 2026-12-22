@@ -338,7 +338,7 @@ export default function SearchResults() {
 
         {q.length < 2 ? (
           <div className="mt-6 max-w-3xl">
-            <ShortQuery recent={getRecentSearches()} recentTickets={getRecentTickets()} onSearch={commit} onOpenTicket={ctx.peek} />
+            <ShortQuery recent={getRecentSearches()} recentTickets={getRecentTickets()} onSearch={commit} onOpenTicket={(id) => navigate(`/tickets/${id}`)} />
           </div>
         ) : !settings ? (
           <div className="mt-10 flex justify-center text-muted-foreground"><Activity className="h-6 w-6 animate-spin" aria-label="Loading search" /></div>
