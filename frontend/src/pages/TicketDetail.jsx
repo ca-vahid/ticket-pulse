@@ -6679,6 +6679,7 @@ export default function TicketDetail() {
 
       {requestApprovalOpen && (
         <RequestApprovalModal
+          ticketId={ticketId}
           categories={requestableApprovalCategories}
           technicians={meta?.technicians || []}
           members={meta?.members || []}
@@ -6687,12 +6688,12 @@ export default function TicketDetail() {
           busy={savingField === 'approval-request'}
           allowFiles={ticketingOn}
           onClose={() => setRequestApprovalOpen(false)}
-          onSubmit={({ approvalCategoryId, note, noteHtml, notifyApprover, amount, files, hardware }) => {
+          onSubmit={({ approvalCategoryId, note, noteHtml, notifyApprover, amount, files, hardware, requestedFor }) => {
             applyChange('approval-request', async () => {
               // Approvals v2: pasted / dropped files land on the ticket first so
               // the approver can open them; the note keeps its [Image: …] markers.
               if (files?.length) await ticketsAPI.uploadAttachments(ticketId, files);
-              await ticketsAPI.requestApproval(ticketId, { approvalCategoryId, note, noteHtml, notifyApprover, amount, ...(hardware ? { hardware } : {}) });
+              await ticketsAPI.requestApproval(ticketId, { approvalCategoryId, note, noteHtml, notifyApprover, amount, ...(hardware ? { hardware } : {}), ...(requestedFor ? { requestedFor } : {}) });
               setRequestApprovalOpen(false);
             });
           }}

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, ArrowUpDown, Check, ChevronDown, ChevronLeft, ChevronRight, Loader2, Search, UserRound, X } from 'lucide-react';
+import { AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, Check, ChevronDown, ChevronLeft, ChevronRight, Loader2, Search, UserRound, X } from 'lucide-react';
 import { ticketsAPI } from '../../services/api';
 
 /**
@@ -72,12 +72,20 @@ export function uniqueDevices(items) {
   });
 }
 
-export function RecipientField({ recipient, onRecipient }) {
+/**
+ * Who the device is for. `warning` (22 Dec 2026) turns the line amber and opens
+ * the search: the ticket came from HR or a shared mailbox, so a person has to be
+ * chosen. `suggestions` are people the ticket's name could mean. `hint` says
+ * where a filled-in name came from.
+ */
+export function RecipientField({ recipient, onRecipient, warning = null, suggestions = [], hint = null, checking = false }) {
   const [editing, setEditing] = useState(false);
+  const needsPerson = Boolean(warning);
+  const pick = (p) => { onRecipient({ email: String(p.email).toLowerCase(), name: p.name || p.displayName || null }); setEditing(false); setQ(''); };
   const [q, setQ] = useState('');
   const [results, setResults] = useState([]);
   useEffect(() => {
-    if (!editing || q.trim().length < 2) { setResults([]); return undefined; }
+    if (!(editing || needsPerson) || q.trim().length < 2) { setResults([]); return undefined; }
     let alive = true;
     const t = setTimeout(() => {
       ticketsAPI.requesterSearch(q.trim()).then((res) => {
@@ -93,33 +101,56 @@ export function RecipientField({ recipient, onRecipient }) {
       }).catch(() => { if (alive) setResults([]); });
     }, 250);
     return () => { alive = false; clearTimeout(t); };
-  }, [q, editing]);
+  }, [q, editing, needsPerson]);
 
   return (
-    <div className="min-w-0">
-      {!editing ? (
+    <div className="min-w-0" data-testid="recipient-field">
+      {needsPerson && (
+        <div className="mb-2 flex items-start gap-2 text-sm text-amber-900 dark:text-amber-100" role="status">
+          <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-600 dark:text-amber-300" aria-hidden="true" />
+          <div className="min-w-0">
+            <p className="font-semibold">{warning.title}</p>
+            {warning.detail && <p className="text-[13px]">{warning.detail}</p>}
+            {suggestions.length > 0 && (
+              <ul className="mt-1.5 space-y-1" aria-label="Possible people">
+                {suggestions.map((p) => (
+                  <li key={p.email}>
+                    <button type="button" onClick={() => pick(p)}
+                      className="tp-focus-ring rounded-lg border border-input bg-card px-2.5 py-1 text-left text-[13px] text-foreground hover:bg-muted/50">
+                      <span className="font-medium">{p.name}</span>
+                      <span className="text-muted-foreground"> · {p.email}{p.jobTitle ? ` · ${p.jobTitle}` : ''}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
+      {!editing && !needsPerson ? (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
           <UserRound className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
           <span className="text-muted-foreground">For</span>
           {recipient?.email ? (
             <span className="text-foreground"><span className="font-medium">{recipient.name || recipient.email}</span>{recipient.name ? <span className="text-muted-foreground"> · {recipient.email}</span> : null}</span>
-          ) : <span className="text-muted-foreground">nobody picked yet</span>}
+          ) : <span className="text-muted-foreground">{checking ? 'finding who this is for…' : 'nobody picked yet'}</span>}
+          {hint && <span className="text-xs text-emerald-700 dark:text-emerald-300">{hint}</span>}
           <button type="button" onClick={() => { setEditing(true); setQ(''); }} className="tp-focus-ring text-xs font-medium text-primary hover:underline">Change</button>
         </div>
       ) : (
         <div className="relative max-w-md">
           <input
-            autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Type a name or e-mail…" aria-label="Who is the device for"
+            autoFocus={editing} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Type a name or e-mail…" aria-label="Who is the device for"
             className="tp-focus-ring w-full rounded-lg border border-input bg-card px-2.5 py-1.5 text-sm"
           />
-          <button type="button" onClick={() => setEditing(false)} aria-label="Stop changing" className="tp-focus-ring absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground"><X className="h-3.5 w-3.5" aria-hidden="true" /></button>
+          {editing && !needsPerson && <button type="button" onClick={() => setEditing(false)} aria-label="Stop changing" className="tp-focus-ring absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground"><X className="h-3.5 w-3.5" aria-hidden="true" /></button>}
           {results.length > 0 && (
             <ul className="absolute z-20 mt-1 w-full rounded-lg border border-border bg-card p-1 shadow-soft" role="listbox" aria-label="People">
               {results.map((p) => (
                 <li key={p.email}>
                   <button
                     type="button"
-                    onClick={() => { onRecipient({ email: String(p.email).toLowerCase(), name: p.name || p.displayName || null }); setEditing(false); }}
+                    onClick={() => pick(p)}
                     className="tp-focus-ring w-full rounded px-2 py-1.5 text-left text-sm hover:bg-muted/50"
                   >
                     <span className="font-medium text-foreground">{p.name || p.displayName || p.email}</span>

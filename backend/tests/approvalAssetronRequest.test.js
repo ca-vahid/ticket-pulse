@@ -129,3 +129,21 @@ test('cancel tells the reconciler', async () => {
   await ticketApprovalService.cancel(501, 1, 101, { email: 'agent@x.io' });
   expect(assetronMock.touch).toHaveBeenCalledWith('g1');
 });
+
+test('HR\'s own address can never be the owner: refused before anything is reserved', async () => {
+  prismaMock.approvalCategory.findFirst.mockResolvedValue(HW_CATEGORY);
+  const hr = { ...HW, recipient: { email: 'notifications@app.bamboohr.com', name: 'HR Notices' } };
+  await expect(ticketApprovalService.request(501, 1, { approvalCategoryId: 4, hardware: hr }, { email: 'agent@x.io' })).rejects.toThrow(/not a person\. Choose who the laptop is for/);
+  expect(assetronMock.reserve).not.toHaveBeenCalled();
+  expect(prismaMock.ticketApproval.create).not.toHaveBeenCalled();
+});
+
+test('hand-entered hardware records who it is for; another category ignores it', async () => {
+  prismaMock.approvalCategory.findFirst.mockResolvedValue(HW_CATEGORY);
+  await ticketApprovalService.request(501, 1, { approvalCategoryId: 4, note: 'dock', requestedFor: { email: null, name: ' Zoe  Tremblay ' } }, { email: 'agent@x.io' });
+  expect(prismaMock.ticketApproval.create.mock.calls[0][0].data).toMatchObject({ requestedForEmail: null, requestedForName: 'Zoe Tremblay' });
+  prismaMock.ticketApproval.create.mockClear();
+  prismaMock.approvalCategory.findFirst.mockResolvedValue(PLAIN_CATEGORY);
+  await ticketApprovalService.request(501, 1, { approvalCategoryId: 9, note: 'x', requestedFor: { name: 'Zoe Tremblay' } }, { email: 'agent@x.io' });
+  expect(prismaMock.ticketApproval.create.mock.calls[0][0].data).not.toHaveProperty('requestedForName');
+});

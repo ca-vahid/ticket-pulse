@@ -3342,6 +3342,17 @@ router.get('/assetron/devices', asyncHandler(async (req, res) => {
   } catch (err) { throw assetronFail(err); }
 }));
 
+// Who a new laptop on this ticket is for: read off the ticket, found in the directory (22 Dec 2026).
+router.get('/:id/hardware-owner', asyncHandler(async (req, res) => {
+  const ticket = await prisma.ticket.findFirst({
+    where: { id: parseTicketId(req), workspaceId: req.workspaceId },
+    select: { id: true, workspaceId: true, subject: true, createdAt: true, requester: { select: { name: true, email: true } } },
+  });
+  if (!ticket) throw new NotFoundError('Ticket not found in this workspace');
+  const { ownerForTicket } = await import('../services/hardwareOwnerService.js');
+  res.json({ success: true, data: await ownerForTicket(ticket) });
+}));
+
 router.get('/:id/assetron-holds', asyncHandler(async (req, res) => {
   const { default: svc } = await import('../services/assetronReservationService.js');
   res.json({ success: true, data: await svc.forTicket(parseTicketId(req), req.workspaceId) });

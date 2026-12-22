@@ -241,6 +241,13 @@ describe('reserve / change', () => {
     expect(holds[0]).toMatchObject({ reservationId: 'res-2', assetId: hw.assetId, recipientEmail: 'other@bgc.ca', state: 'reserved' });
   });
 
+  test('change: an HR address is refused before anything is reserved or released', async () => {
+    const hw = { assetId: '4c1e9d2a-0000-4000-8000-000000000002', recipient: { email: 'humanresources@example.com', name: 'HR' } };
+    await expect(svc.change(10, 1, 5, hw, { email: 'agent@bgc.ca', role: 'agent' })).rejects.toThrow(/not a person/);
+    expect(clientMock.createReservation).not.toHaveBeenCalled();
+    expect(clientMock.decideReservation).not.toHaveBeenCalled();
+  });
+
   test('change: same laptop, new person — the old reservation is closed FIRST (Assetron would return it unchanged)', async () => {
     const order = [];
     clientMock.decideReservation.mockImplementation(async () => { order.push('cancel'); return {}; });

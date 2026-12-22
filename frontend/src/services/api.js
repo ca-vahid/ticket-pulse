@@ -1583,6 +1583,8 @@ export const ticketsAPI = {
   assetronAssets: async (params) => await api.get('/tickets/assetron/assets', { params }),
   // Device finder (approval redesign, 29 Sep 2026): every NEW device in one load.
   assetronDevices: async () => await api.get('/tickets/assetron/devices'),
+  // Who a new laptop on this ticket is for, read off the ticket (22 Dec 2026).
+  hardwareOwner: async (id) => await api.get(`/tickets/${id}/hardware-owner`),
   assetronHolds: async (id) => await api.get(`/tickets/${id}/assetron-holds`),
   changeApprovalHardware: async (id, approvalId, hardware) => await api.put(`/tickets/${id}/approvals/${approvalId}/hardware`, hardware),
 
