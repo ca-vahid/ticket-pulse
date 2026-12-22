@@ -845,7 +845,8 @@ export default function ApprovalTimeline({
                           <div className="flex items-center gap-1.5 mt-3 pt-3 border-t border-border/60">
                             <button
                               onClick={() => setCancelTarget({
-                                id: head.id, category,
+                                // An open row: after a hand-off the oldest one is closed, and the server refuses it.
+                                id: (rows.find((r) => ['pending', 'info_requested'].includes(r.status)) || head).id, category,
                                 approvers: [...new Set(rows.filter((r) => ['pending', 'info_requested'].includes(r.status)).map((r) => nameOf(r.approverEmail)))],
                                 laptops: [holds[head.requestGroupId] || []].flat().filter((h) => h.state === 'reserved').map((h) => `${assetTitle(h.asset)}${h.asset?.serialNumber ? ` (S/N ${h.asset.serialNumber})` : ''}`),
                               })}

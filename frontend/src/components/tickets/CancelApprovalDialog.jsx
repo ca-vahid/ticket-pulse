@@ -32,14 +32,14 @@ export default function CancelApprovalDialog({ category = null, approvers = [], 
   return createPortal(
     <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 animate-fadeIn" role="alertdialog" aria-modal="true" aria-labelledby="cancel-approval-title" aria-describedby="cancel-approval-text" onKeyDown={onKeyDown}>
       <div className="absolute inset-0 bg-slate-900/50 backdrop-blur-[2px]" onClick={() => { if (!busy) onKeep(); }} aria-hidden="true" />
-      <div ref={boxRef} className="relative tp-card rounded-2xl shadow-soft w-full max-w-md p-5 animate-scaleIn">
+      <div ref={boxRef} tabIndex={-1} className="outline-none relative tp-card rounded-2xl shadow-soft w-full max-w-md p-5 animate-scaleIn">
         <h2 id="cancel-approval-title" className="text-base font-bold text-foreground">Cancel this approval request?</h2>
         <div id="cancel-approval-text" className="mt-1 space-y-2 text-sm leading-relaxed text-muted-foreground">
           <p>
             {category ? <span className="font-semibold text-foreground">{category}</span> : 'The request'} will no longer wait for {approvers.length ? andList(approvers) : 'a decision'}.
             {' '}It stays on the ticket as cancelled. To ask again, you send a new request.
           </p>
-          {laptops.length > 0 && <p><span className="font-semibold text-foreground">{andList(laptops)}</span> {laptops.length === 1 ? 'is' : 'are'} released in Assetron, so others can reserve {laptops.length === 1 ? 'it' : 'them'}.</p>}
+          {laptops.length > 0 && <p><span className="font-semibold text-foreground">{andList(laptops)}</span> {laptops.length === 1 ? 'goes' : 'go'} back to Assetron’s stock, so others can reserve {laptops.length === 1 ? 'it' : 'them'}.</p>}
         </div>
         <div className="mt-4 flex items-center justify-end gap-2">
           <button ref={keepRef} type="button" onClick={onKeep} disabled={busy} className="tp-focus-ring rounded-lg px-3.5 py-2 text-sm font-medium text-muted-foreground hover:bg-muted">Keep it</button>

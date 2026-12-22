@@ -12,8 +12,8 @@ import ApprovalTimeline from './ApprovalTimeline';
 
 afterEach(() => { cleanup(); h.holds = {}; });
 const row = (id, email, name) => ({ id, requestGroupId: 'g1', status: 'pending', tier: 1, approverEmail: email, approverName: name, requestedBy: 'theo@x.io', requestedByName: 'Theo Tech', approvalCategory: { name: 'New Computer Upgrade', tiers: [{ name: 'Tier 1', managerEmails: ['vera@x.io', 'omar@x.io'] }] }, clarificationLog: [], escalationLog: [], createdAt: '2026-12-22T15:00:00Z' });
-const mount = (onCancel = vi.fn(async () => true)) => {
-  render(<ApprovalTimeline approvals={[row(1, 'vera@x.io', 'Vera Lead'), row(2, 'omar@x.io', 'Omar Bell')]} ticketId={65} requester={{ name: 'Rita', email: 'rita@x.io' }}
+const mount = (onCancel = vi.fn(async () => true), rows = [row(1, 'vera@x.io', 'Vera Lead'), row(2, 'omar@x.io', 'Omar Bell')]) => {
+  render(<ApprovalTimeline approvals={rows} ticketId={65} requester={{ name: 'Rita', email: 'rita@x.io' }}
     meta={{ actor: { email: 'theo@x.io', name: 'Theo Tech', kind: 'agent', workspaceRole: 'technician' }, technicians: [], members: [] }}
     onDecide={vi.fn()} onResubmit={vi.fn()} onCancel={onCancel} onDeleteRequest={vi.fn()} onAsk={vi.fn()} onAnswer={vi.fn()} />);
   return onCancel;
@@ -29,7 +29,7 @@ describe('cancelling an approval request', () => {
     const box = screen.getByRole('alertdialog', { name: 'Cancel this approval request?' });
     expect(onCancel).not.toHaveBeenCalled();
     expect(box).toHaveTextContent(/New Computer Upgrade will no longer wait for Vera Lead and Omar Bell/);
-    expect(box).toHaveTextContent('Dell Pro 16 (S/N SN1) is released in Assetron');
+    expect(box).toHaveTextContent('Dell Pro 16 (S/N SN1) goes back to Assetron’s stock');
     expect(box).not.toHaveTextContent('Old hold');
     expect(screen.getByRole('button', { name: 'Keep it' })).toHaveFocus();
   });
@@ -41,6 +41,15 @@ describe('cancelling an approval request', () => {
     leave();
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(onCancel).not.toHaveBeenCalled();
+  });
+
+  test('a forwarded request: names the person it waits on now, and cancels that row', async () => {
+    const onCancel = mount(undefined, [{ ...row(1, 'vera@x.io', 'Vera Lead'), status: 'forwarded' }, row(2, 'omar@x.io', 'Omar Bell')]);
+    press();
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(/will no longer wait for Omar Bell\./);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Cancel request' }).at(-1));
+    await waitFor(() => expect(onCancel).toHaveBeenCalledWith(2));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   });
 
   test('confirming cancels once and closes, also while it is being saved', async () => {

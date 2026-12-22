@@ -5,7 +5,7 @@ export const changelog = [
     version: '4.4.95-preview',
     date: 'December 22, 2026',
     entries: [
-      { type: 'improved', html: '<strong>Cancelling an approval request asks first</strong> &mdash; a popup says who the request was waiting on and which laptop is released, with &ldquo;Keep it&rdquo; preselected. After you confirm, a message says the request was cancelled.' },
+      { type: 'improved', html: '<strong>Cancelling an approval request asks first</strong> &mdash; a popup says who the request was waiting on and which laptop is released, with &ldquo;Keep it&rdquo; preselected. After you confirm, a message says the request was cancelled. Cancelling also works again on a request that was forwarded or moved up a tier.' },
     ],
   },
   {
