@@ -129,6 +129,7 @@ class AssetronReturnService {
         laptops: assets.map((a) => ({ ...shapeAsset(a), waitingIn: a.openReturn ? (a.openReturn.ticketRef || 'another ticket') : null })),
       };
     } catch (err) {
+      if (returnsUnavailable(err)) logger.info(`Assetron does not share a person's laptops: ${err.status ?? '-'} ${err.code} ${err.reason || 'no reason given'}`);
       // Somebody Assetron does not know has no laptop to hand back.
       if (returnsUnavailable(err) || err.reason === 'USER_NOT_FOUND') return { available: false, laptops: [], ...(err.reason === 'USER_NOT_FOUND' ? { unknown: true } : {}) };
       throw err;

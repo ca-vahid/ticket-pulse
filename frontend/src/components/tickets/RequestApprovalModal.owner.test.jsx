@@ -11,7 +11,7 @@ vi.mock('./RichTextEditor', () => ({
 vi.mock('./StagedFileChip', () => ({ default: () => null }));
 vi.mock('../../services/api', () => ({
   ticketsAPI: {
-    hardwareOwner: vi.fn(), requesterSearch: vi.fn(), assetronStatus: vi.fn(async () => ({ data: { configured: true } })),
+    hardwareOwner: vi.fn(), currentLaptops: vi.fn(async () => ({ data: { available: true, laptops: [] } })), requesterSearch: vi.fn(), assetronStatus: vi.fn(async () => ({ data: { configured: true } })),
     assetronDevices: vi.fn(async () => ({ data: { items: [{ id: 'asset-1', make: 'Dell', model: 'Pro 16', serialNumber: 'SN1', location: 'Calgary' }], total: 1 } })),
   },
 }));
@@ -53,7 +53,7 @@ describe('who the hardware is for', () => {
     expect(screen.getByRole('button', { name: /^Next(?! page)/ })).toBeDisabled();
     fireEvent.click(within(field()).getByRole('button', { name: /Zoe A Tremblay/ }));
     expect(within(field()).queryByRole('status')).toBeNull();
-    expect(screen.getByRole('button', { name: /^Next(?! page)/ })).toBeEnabled();
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Next(?! page)/ })).toBeEnabled());
   });
 
   test('no account yet: hand-entered hardware goes under the name read from the ticket', async () => {

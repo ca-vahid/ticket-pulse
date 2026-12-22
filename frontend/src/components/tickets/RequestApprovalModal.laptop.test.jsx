@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 // Approval redesign (29 Sep 2026): a hardware category adds a Hardware step
 // with up to 5 items — each "Reserve from Assetron" (device finder) or
@@ -11,6 +11,7 @@ vi.mock('./RichTextEditor', () => ({
   isRichContent: (h) => typeof h === 'string' && h.includes('<'),
 }));
 vi.mock('./StagedFileChip', () => ({ default: ({ file }) => <li>{file.name}</li> }));
+vi.mock('../../services/api', () => ({ ticketsAPI: { currentLaptops: vi.fn(async () => ({ data: { available: true, laptops: [] } })) } }));
 let pickSeq = 0;
 vi.mock('./LaptopPicker', () => ({
   assetTitle: (a) => [a?.make, a?.model].filter(Boolean).join(' '),
@@ -24,6 +25,7 @@ vi.mock('./LaptopPicker', () => ({
   ),
 }));
 
+import { ticketsAPI } from '../../services/api';
 import RequestApprovalModal from './RequestApprovalModal';
 
 const categories = [
@@ -51,7 +53,7 @@ describe('RequestApprovalModal — steps and hardware items', () => {
     expect(items()).toHaveLength(1);
   });
 
-  test('Next stays off until every item is complete; the recipient shows once for Assetron items', () => {
+  test('Next stays off until every item is complete; the recipient shows once for Assetron items', async () => {
     openHw();
     expect(next()).toBeDisabled();
     fireEvent.click(within(items()[0]).getByRole('radio', { name: /Reserve from Assetron/ }));
@@ -59,13 +61,13 @@ describe('RequestApprovalModal — steps and hardware items', () => {
     fireEvent.click(screen.getByText('stub loaded'));
     expect(within(items()[0]).getByRole('radio', { name: /Reserve from Assetron/ })).toHaveTextContent('12 new devices available');
     fireEvent.click(screen.getByText('stub pick'));
-    expect(next()).toBeEnabled();
+    await waitFor(() => expect(next()).toBeEnabled());
     fireEvent.click(screen.getByTestId('add-hardware'));
     expect(items()).toHaveLength(2);
     expect(next()).toBeDisabled();
   });
 
-  test('a device and a manual item together: the device is reserved, the manual item leads the note', () => {
+  test('a device and a manual item together: the device is reserved, the manual item leads the note', async () => {
     const onSubmit = vi.fn();
     openHw(onSubmit);
     fireEvent.click(within(items()[0]).getByRole('radio', { name: /Reserve from Assetron/ }));
@@ -74,6 +76,7 @@ describe('RequestApprovalModal — steps and hardware items', () => {
     const second = items()[1];
     fireEvent.click(within(second).getByRole('radio', { name: /Manual entry/ }));
     fireEvent.change(within(second).getByRole('textbox', { name: 'Hardware item 2' }), { target: { value: 'USB-C dock and two 27-inch monitors' } });
+    await waitFor(() => expect(next()).toBeEnabled());
     fireEvent.click(next());
     expect(screen.getByTestId('hardware-summary')).toHaveTextContent(/1\..*Dell Pro 16.*SN1.*held in Assetron for Rita.*2\..*Manual entry: USB-C dock and two 27-inch monitors/);
     fireEvent.change(screen.getByRole('textbox', { name: 'Approval context' }), { target: { value: 'New hire in Calgary' } });
@@ -87,7 +90,7 @@ describe('RequestApprovalModal — steps and hardware items', () => {
     expect(payload.noteHtml).toContain('<p>USB-C dock and two 27-inch monitors</p>');
   });
 
-  test('two devices: each item hides the device picked on the other; both are sent', () => {
+  test('two devices: each item hides the device picked on the other; both are sent', async () => {
     const onSubmit = vi.fn();
     openHw(onSubmit);
     fireEvent.click(within(items()[0]).getByRole('radio', { name: /Reserve from Assetron/ }));
@@ -96,6 +99,7 @@ describe('RequestApprovalModal — steps and hardware items', () => {
     fireEvent.click(within(items()[1]).getByRole('radio', { name: /Reserve from Assetron/ }));
     expect(within(items()[1]).getByTestId('excluded')).toHaveTextContent('asset-1');
     fireEvent.click(within(items()[1]).getByText('stub pick'));
+    await waitFor(() => expect(next()).toBeEnabled());
     fireEvent.click(next());
     fireEvent.click(send());
     expect(onSubmit.mock.calls[0][0].hardware.map((h) => h.assetId)).toEqual(['asset-1', 'asset-2']);
@@ -110,5 +114,70 @@ describe('RequestApprovalModal — steps and hardware items', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove item 3' }));
     expect(items()).toHaveLength(4);
     expect(screen.getByTestId('add-hardware')).toBeInTheDocument();
+  });
+
+  describe('the old laptop', () => {
+    const OLD = { id: 'old-1', make: 'Dell', model: 'Latitude 7450', serialNumber: 'OLD1', location: 'Calgary' };
+    const pickDevice = () => {
+      fireEvent.click(within(items()[0]).getByRole('radio', { name: /Reserve from Assetron/ }));
+      fireEvent.click(screen.getByText('stub pick'));
+    };
+
+    test('laptops found: Next waits for an answer, and the last step repeats it', async () => {
+      ticketsAPI.currentLaptops.mockResolvedValue({ data: { available: true, laptops: [OLD] } });
+      const onSubmit = vi.fn();
+      openHw(onSubmit);
+      pickDevice();
+      const old = await screen.findByRole('checkbox', { name: /Latitude 7450/ });
+      expect(next()).toBeDisabled();
+      expect(screen.getByText('Say which laptop comes back first')).toBeInTheDocument();
+      fireEvent.click(old);
+      fireEvent.click(next());
+      expect(screen.getByTestId('coming-back')).toHaveTextContent('Dell Latitude 7450 · S/N OLD1 comes back once this is approved');
+      fireEvent.click(send());
+      expect(onSubmit.mock.calls[0][0].returnAssetIds).toEqual(['old-1']);
+    });
+
+    test('"Nothing comes back" is an answer too, and a tick replaces it', async () => {
+      ticketsAPI.currentLaptops.mockResolvedValue({ data: { available: true, laptops: [OLD] } });
+      const onSubmit = vi.fn();
+      openHw(onSubmit);
+      pickDevice();
+      const none = await screen.findByRole('checkbox', { name: /Nothing comes back/ });
+      fireEvent.click(none);
+      expect(next()).toBeEnabled();
+      fireEvent.click(screen.getByRole('checkbox', { name: /Latitude 7450/ }));
+      expect(none).not.toBeChecked();
+      fireEvent.click(none);
+      expect(screen.getByRole('checkbox', { name: /Latitude 7450/ })).not.toBeChecked();
+      fireEvent.click(next());
+      expect(screen.getByTestId('coming-back')).toHaveTextContent('No old laptop comes back');
+      fireEvent.click(send());
+      expect(onSubmit.mock.calls[0][0].returnAssetIds).toBeNull();
+    });
+
+    test.each([
+      ['none', { available: true, laptops: [] }, 'No laptops found for Rita in Assetron. Nothing to collect.', 'No old laptop to collect'],
+      ['unknown person', { available: false, unknown: true, laptops: [] }, 'Assetron does not know Rita', 'No old laptop to collect'],
+      ['returns closed', { available: false, laptops: [] }, 'Assetron is not sharing the laptops Rita has now', 'Old laptop not checked'],
+    ])('%s: says so and does not hold anybody up', async (_n, data, line, summary) => {
+      ticketsAPI.currentLaptops.mockResolvedValue({ data });
+      openHw();
+      pickDevice();
+      await waitFor(() => expect(screen.getByTestId('old-laptops-status')).toHaveTextContent(line));
+      fireEvent.click(next());
+      expect(screen.getByTestId('coming-back')).toHaveTextContent(summary);
+    });
+
+    test('Assetron did not answer: Try again asks once more', async () => {
+      ticketsAPI.currentLaptops.mockRejectedValueOnce(new Error('down')).mockResolvedValue({ data: { available: true, laptops: [OLD] } });
+      openHw();
+      pickDevice();
+      await waitFor(() => expect(screen.getByTestId('old-laptops-status')).toHaveTextContent('could not be read'));
+      expect(next()).toBeEnabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      expect(await screen.findByRole('checkbox', { name: /Latitude 7450/ })).toBeInTheDocument();
+      expect(next()).toBeDisabled();
+    });
   });
 });
