@@ -180,6 +180,7 @@ export default function ApprovalTicketBrief({ approval: a, note: noteOverride = 
               <Fact label="Category">{category}</Fact>
               <Fact label="Priority · status">{[PRIORITY[ticket.priority], ticket.status].filter(Boolean).join(' · ')}</Fact>
               <Fact label="Agent">{ticket.assignedTech?.name || 'Unassigned'}</Fact>
+              <Fact label="For">{a.requestedForName || null}</Fact>
               <Fact label="Requester">{[requester?.name, requesterBits].filter(Boolean).join(' — ')}</Fact>
               <Fact label="Amount">{a.amountLabel || null}</Fact>
             </dl>

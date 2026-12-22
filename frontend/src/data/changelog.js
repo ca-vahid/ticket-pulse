@@ -1,6 +1,15 @@
-export const APP_VERSION = '4.4.90-preview';
+export const APP_VERSION = '4.4.91-preview';
 
 export const changelog = [
+  {
+    version: '4.4.91-preview',
+    date: 'December 22, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>A new hire&rsquo;s laptop starts with the new hire&rsquo;s name</strong> &mdash; when HR&rsquo;s notice opened the ticket, the approval form reads the person off the ticket, finds them in the company directory and fills them in as the owner, saying where the name came from. You can still change it.' },
+      { type: 'new', html: '<strong>It asks when it isn&rsquo;t sure</strong> &mdash; two people with the same name, no account yet, or a ticket from HR or a shared mailbox turns the owner line amber, shows the name it read and any likely people, and opens the search. A laptop can&rsquo;t be reserved for an HR address, a shared mailbox or an automated sender.' },
+      { type: 'fixed', html: '<strong>Approvals name the person the hardware is for</strong> &mdash; the Teams card, the approval e-mail, the approval page and the Approvals list show the laptop&rsquo;s owner instead of the HR address that opened the ticket. The card, e-mail and page also say who it was requested through. Hand-entered hardware records its owner too.' },
+    ],
+  },
   {
     version: '4.4.90-preview',
     date: 'December 22, 2026',

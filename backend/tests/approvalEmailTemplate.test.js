@@ -7,7 +7,7 @@
 import { describe, expect, test } from '@jest/globals';
 import {
   dropEmptyTableColumns, normalizeNoteHtmlForEmail, textExcerpt, initialsOf,
-  renderApproverRequestEmail, decisionIntentUrl, renderRequesterDecisionEmail, renderRequesterClarificationEmail,
+  renderApproverRequestEmail, renderApproverRequestCard, decisionIntentUrl, renderRequesterDecisionEmail, renderRequesterClarificationEmail,
   renderRequesterHandoffEmail, renderDecisionThreadEmail, renderApprovalMessageEmail, renderConditionsEmail,
 } from '../src/services/approvalEmailTemplate.js';
 
@@ -250,4 +250,14 @@ describe('renderApprovalMessageEmail — internal questions, notes and answers',
     const noMail = renderApprovalMessageEmail({ kind: 'question', authorName: 'Pat', bodyText: 'x', replyUrl: 'https://app/r', canReplyByEmail: false });
     expect(noMail).toContain('>Answer on the web</a>; this mailbox does not read replies.');
   });
+});
+
+test('the card names the laptop owner and says who it came through (22 Dec 2026)', () => {
+  const html = renderApproverRequestCard({
+    categoryName: 'New Computer Upgrade', ticket: { ref: 'TP-90001', subject: 'New Hire: Zoe Tremblay', description: '<p>New hire notice</p>' },
+    requester: { name: 'Zoe Tremblay', through: 'HR Notices' }, writtenBy: 'HR Notices', requestedByName: 'Ada Agent', decisionUrl: 'https://tp.example.com/approval/x',
+  });
+  expect(html).toContain('Zoe Tremblay');
+  expect(html).toContain('requested through HR Notices');
+  expect(html).toContain('What HR wrote');
 });

@@ -22,6 +22,8 @@ import { sseManager } from '../routes/sse.routes.js';
 
 import { resolvePublicBaseUrl } from '../utils/publicBaseUrl.js';
 import assetronReservationService from './assetronReservationService.js';
+import { assertOwnerIsPerson } from './hardwareOwnerService.js';
+import { requestedFor, withRequestedFor } from './approvalRequestedFor.js';
 import { ticketLinkUrl } from '../utils/ticketLink.js';
 import {
   findNoteImages, noteHtmlWithImages, noteImagePath, noteTextForPreview, tokenFromDecisionUrl, imagePixelWidth,
@@ -43,6 +45,14 @@ function closedByTicketError() {
 
 function newToken() {
   return crypto.randomBytes(32).toString('base64url');
+}
+
+/** The person the hardware is for, as the form sent it: a name, an address, or both. */
+function cleanOwner(raw) {
+  const email = String(raw?.email || '').trim().toLowerCase();
+  const name = String(raw?.name || '').replace(/\s+/g, ' ').trim().slice(0, 255);
+  const okEmail = email.length <= 255 && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) ? email : null;
+  return okEmail || name ? { email: okEmail, name: name || null } : null;
 }
 
 function hashToken(token) {
@@ -236,7 +246,7 @@ class TicketApprovalService {
    * (sharing requestGroupId) — any one can approve. Each manager gets a personal
    * magic link. TP-only (no FreshService involvement).
    */
-  async request(ticketId, workspaceId, { approvalCategoryId, note: rawNote = null, noteHtml = null, notifyApprover = true, amount = null, hardware: rawHardware = null }, actor) {
+  async request(ticketId, workspaceId, { approvalCategoryId, note: rawNote = null, noteHtml = null, notifyApprover = true, amount = null, hardware: rawHardware = null, requestedFor: rawOwner = null }, actor) {
     const note = cleanPlainNote(rawNote);
     const ticket = await prisma.ticket.findFirst({
       where: { id: ticketId, workspaceId },
@@ -305,6 +315,9 @@ class TicketApprovalService {
     // 29 Sep 2026: up to 5 devices per request, each its own hold.
     const hardwareItems = assetronReservationService.normalizeHardwareList(rawHardware);
     if (hardwareItems.length && category.gatesHardware !== true) throw new ValidationError(`"${category.name}" is not a hardware category — a device cannot be reserved with it`);
+    // 22 Dec 2026: HR's notice opens new-hire tickets; the laptop is never for HR's address.
+    for (const item of hardwareItems) await assertOwnerIsPerson(item.recipient, workspaceId);
+    const owner = category.gatesHardware === true ? cleanOwner(hardwareItems[0]?.recipient || rawOwner) : null;
     const reserved = hardwareItems.length ? await assetronReservationService.reserveAll({ ticket, requestGroupId, items: hardwareItems, actor }) : [];
     if (reserved.length) {
       try {
@@ -331,6 +344,7 @@ class TicketApprovalService {
             approverEmail: email,
             approverName: await this._resolvePersonName(email),
             requestedBy: actor?.email || 'unknown',
+            ...(owner ? { requestedForEmail: owner.email, requestedForName: owner.name } : {}),
             requestNote: note?.trim() || null,
             requestNoteHtml: noteHtml ? sanitizeNoteHtml(noteHtml) : null,
             tokenHash: hashToken(token),
@@ -721,6 +735,7 @@ class TicketApprovalService {
           const laptops = approval.requestGroupId ? await assetronReservationService.forGroup(approval.requestGroupId).catch(() => []) : [];
           return { laptops, laptop: laptops[0] || null };
         })()),
+        requestedFor: await requestedFor(approval, ticket.requester).then((o) => (o ? { name: o.name, title: o.title, location: o.location, through: o.through } : null)),
         clarificationLog,
         supersededBy,
         cancelledReason,
@@ -1495,7 +1510,7 @@ class TicketApprovalService {
       ticket: this._emailTicketFacts(ticket),
       approverName: state.setByName,
       technicianName,
-      requester: { name: ticket.requester?.name || null },
+      requester: { name: (await requestedFor(approval, ticket.requester))?.name || ticket.requester?.name || null },
       items: state.items,
       note: state.note,
       changed: state.round > 1,
@@ -1529,7 +1544,7 @@ class TicketApprovalService {
         ticket: { select: { id: true, subject: true, origin: true, nativeNumber: true, freshserviceTicketId: true, requester: { select: { name: true, email: true } } } },
       },
     });
-    return this._fillApproverNames(rows).then((list) => this._withEarlierConditions(list)).then((list) => this._withLatest(list.map((a) => this._inboxRow(a))));
+    return this._fillApproverNames(rows).then((list) => this._withEarlierConditions(list)).then((list) => this._withLatest(list.map((a) => this._inboxRow(a)))).then(withRequestedFor);
   }
 
   /**
@@ -1582,7 +1597,7 @@ class TicketApprovalService {
         ticket: { select: { id: true, subject: true, origin: true, nativeNumber: true, freshserviceTicketId: true, requester: { select: { name: true, email: true } } } },
       },
     });
-    return this._fillApproverNames(rows).then((list) => this._withLatest(list.map((a) => ({ ...this._inboxRow(a), waitingSince: a.updatedAt || null }))));
+    return this._fillApproverNames(rows).then((list) => this._withLatest(list.map((a) => ({ ...this._inboxRow(a), waitingSince: a.updatedAt || null })))).then(withRequestedFor);
   }
 
   /**
@@ -1615,7 +1630,7 @@ class TicketApprovalService {
         ticket: { select: { id: true, subject: true, origin: true, nativeNumber: true, freshserviceTicketId: true, requester: { select: { name: true, email: true } } } },
       },
     });
-    return this._fillApproverNames(rows).then((list) => this._withEarlierConditions(list)).then((list) => list.map((a) => this._inboxRow(a)));
+    return this._fillApproverNames(rows).then((list) => this._withEarlierConditions(list)).then((list) => withRequestedFor(list.map((a) => this._inboxRow(a))));
   }
 
   _inboxRow(a) {
@@ -1725,7 +1740,7 @@ class TicketApprovalService {
     // "Snasiri" for Soheil Nasiri (Vahid, 18 Sep 2026). One lookup per distinct
     // person per call.
     await this._fillApproverNames(items);
-    return { stats, items: await this._withLatest(items.map((a) => this._inboxRow(a))) };
+    return { stats, items: await withRequestedFor(await this._withLatest(items.map((a) => this._inboxRow(a)))) };
   }
 
   /**
@@ -2273,7 +2288,9 @@ class TicketApprovalService {
       return { sent: false, reason: 'suppressed' };
     }
     const ref = ticketDisplayRef(ticket);
-    const requesterName = ticket.requester?.name || null;
+    // A laptop's owner, when HR or a colleague filed the ticket for them (22 Dec 2026).
+    const owner = await requestedFor(approval, ticket.requester);
+    const requesterName = owner?.name || ticket.requester?.name || null;
     // Subject: what is asked, for whom, and the ref last (threading + inbox filters). Identical on a
     // re-request so it lands in the same conversation.
     // The subject leads with what is being approved (19 Oct 2026, Vahid); since
@@ -2337,7 +2354,7 @@ class TicketApprovalService {
     // client has to fetch (blocked by default in Outlook, and a public link would leak).
     const [requesterPhoto, requestedByPhoto] = firstRequest
       ? await Promise.all([
-        inlinePhotoAttachment(requester.email, 'requester-photo').catch(() => null),
+        inlinePhotoAttachment(owner ? owner.email : requester.email, 'requester-photo').catch(() => null),
         inlinePhotoAttachment(approval.requestedBy, 'requested-by-photo').catch(() => null),
       ])
       : [null, null];
@@ -2370,7 +2387,7 @@ class TicketApprovalService {
       ? noteImages.map((img) => ({ name: img.fileName, url: noteImagePath(decisionToken, img.id, { absolute: true }) })).filter((x) => x.url)
       : [];
 
-    const requesterFacts = {
+    const requesterFacts = owner || {
       name: requester.name || null,
       title: requesterTitle(requester),
       department: departmentOf(requester, currentDepartmentMap()),
@@ -2382,7 +2399,7 @@ class TicketApprovalService {
 
     // Teams (plans/TEAMS_NOTIFICATIONS_PLAN.md): the same request as a card the approver can decide from.
     import('./teamsNotificationService.js')
-      .then(({ default: teams }) => teams.notifyApproval({ approval, ticket, decisionUrl, categoryName, requestedByName, note: approval.requestNote || null, noteImages: cardImages }))
+      .then(({ default: teams }) => teams.notifyApproval({ approval, ticket, decisionUrl, categoryName, requestedByName, note: approval.requestNote || null, noteImages: cardImages, owner }))
       .catch(() => {});
     // And to the approver's own phone or browser, when they turned that on.
     import('./webPushService.js')
@@ -2400,6 +2417,7 @@ class TicketApprovalService {
         tierLabel,
         handoff,
         requester: { ...requesterFacts, photoCid: requesterPhoto?.contentId || null },
+        writtenBy: requester.name || null,
         requestedByName,
         requestedByPhotoCid: requestedByPhoto?.contentId || null,
         noteHtml,
@@ -2499,7 +2517,7 @@ class TicketApprovalService {
       note: note?.trim() || null,
       conditionNote: conditionNote || null,
       signatureHtml: signatureHtml || null,
-      requester: { name: ticket.requester?.name || null },
+      requester: { name: (await requestedFor(approval, ticket.requester))?.name || ticket.requester?.name || null },
     });
     const { sendTransactionalEmail } = await import('./transactionalEmailService.js');
     return sendTransactionalEmail({
@@ -2571,6 +2589,7 @@ class TicketApprovalService {
       }
       return histories.get(key);
     };
+    const owner = await requestedFor(approval, ticket.requester);
     let sent = 0;
     for (const r of recipients) {
       const history = await historyFor(r.audience);
@@ -2581,7 +2600,7 @@ class TicketApprovalService {
         closed: decision === 'closed', closeReason: decision === 'closed' ? closeReasonLabel(closeReason) : null,
         approverName,
         note: note?.trim() || null, conditionNote: conditionNote || null, signatureHtml: signatureHtml || null,
-        recipient: r, requester: { name: parts.requester?.name || ticket.requester?.name || null },
+        recipient: r, requester: { name: owner?.name || parts.requester?.name || ticket.requester?.name || null },
         requestedByName: parts.agent?.name || null,
       });
       const res = await sendTransactionalEmail({
@@ -2651,7 +2670,7 @@ class TicketApprovalService {
       categoryName: await this._approvalCategoryName(approval),
       ticket: { ref, subject: ticket.subject || null, appUrl: ticketUrl },
       kind, byName: byName || byEmail || 'The approver', toNames, toTierName, fromTierName,
-      requester: { name: ticket.requester?.name || null },
+      requester: { name: (await requestedFor(approval, ticket.requester))?.name || ticket.requester?.name || null },
       agentName,
     });
     const { sendTransactionalEmail } = await import('./transactionalEmailService.js');
@@ -2688,7 +2707,7 @@ class TicketApprovalService {
       ticket: { ref, subject: ticket.subject || null, appUrl: ticketUrl },
       approverName,
       question,
-      requester: { name: ticket.requester?.name || null },
+      requester: { name: (await requestedFor(approval, ticket.requester))?.name || ticket.requester?.name || null },
       agentName,
       signatureHtml,
     });

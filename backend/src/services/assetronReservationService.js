@@ -21,6 +21,7 @@
 import crypto from 'node:crypto';
 import prisma from './prisma.js';
 import logger from '../utils/logger.js';
+import { assertOwnerIsPerson } from './hardwareOwnerService.js';
 import assetronClient, { AssetronError, assetronConfig } from '../integrations/assetronClient.js';
 import { ticketDisplayRef } from '../utils/ticketOrigin.js';
 import { resolvePublicBaseUrl } from '../utils/publicBaseUrl.js';
@@ -375,6 +376,7 @@ class AssetronReservationService {
     if (!groupRows.some((r) => OPEN_STATUSES.includes(r.status))) throw bad('This approval is already decided — the laptop can no longer be changed');
     const hardware = this.normalizeHardware(rawHardware);
     if (!hardware) throw bad('Pick a laptop and who it is for');
+    await assertOwnerIsPerson(hardware.recipient, workspaceId);
     const ticket = await prisma.ticket.findFirst({ where: { id: ticketId, workspaceId }, select: { id: true, workspaceId: true, origin: true, nativeNumber: true, freshserviceTicketId: true } });
     const idx = Math.max(0, Math.min(MAX_ITEMS - 1, Number(itemIndex) || 0));
     const existing = await prisma.assetronReservation.findFirst({ where: { requestGroupId: approval.requestGroupId, itemIndex: idx } });

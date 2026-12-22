@@ -251,7 +251,7 @@ export const OUTCOMES = {
 
 /**
  * Approval card for the named approver.
- * a: { approvalId, ticketId, workspaceId, categoryName, ref, subject, requesterName, askedByName, noteMd, decisionUrl, tierLabel }
+ * a: { approvalId, ticketId, workspaceId, categoryName, ref, subject, requesterName, throughName, askedByName, noteMd, decisionUrl, tierLabel }
  * stage: 'ask' | { confirm: 'approved'|'rejected' } | { done: 'approved'|'rejected'|'closed', detail, headline?, word? }
  *   (headline/word: a card closed from somewhere else — 5 Oct 2026)
  */
@@ -286,7 +286,10 @@ export function approvalCard(a, stage = 'ask', { error = null } = {}) {
       items: [{
         type: 'ColumnSet',
         columns: [
-          { type: 'Column', width: 'stretch', items: [label('FOR'), text(`👤 ${a.requesterName || '—'}`, { spacing: 'None' })] },
+          { type: 'Column', width: 'stretch', items: [
+            label('FOR'), text(`👤 ${a.requesterName || '—'}`, { spacing: 'None' }),
+            ...(a.throughName ? [text(`Requested through ${a.throughName}`, { spacing: 'None', size: 'Small', isSubtle: true })] : []),
+          ] },
           { type: 'Column', width: 'stretch', items: [label('ASKED BY'), text(a.askedByName || '—', { spacing: 'None' })] },
           ...(a.tierLabel ? [{ type: 'Column', width: 'auto', items: [label('TIER'), text(a.tierLabel, { spacing: 'None', wrap: false })] }] : []),
         ],

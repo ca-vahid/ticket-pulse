@@ -378,7 +378,7 @@ export function renderApproverRequestEmail(ctx) {
     requester.department && requester.department !== requester.location ? requester.department : null,
   ].filter(Boolean)[0] || null;
   const detail = [requester.title, place].filter(Boolean).join(', ');
-  const forWhom = requester.name ? ` for ${escapeHtml(requester.name)}${detail ? ` (${escapeHtml(detail)})` : ''}` : '';
+  const forWhom = requester.name ? ` for ${escapeHtml(requester.name)}${detail ? ` (${escapeHtml(detail)})` : ''}${requester.through ? `, requested through ${escapeHtml(requester.through)},` : ''}` : '';
   const what = ctx.categoryName ? escapeHtml(ctx.categoryName) : (t.subject ? `&ldquo;${escapeHtml(t.subject)}&rdquo;` : 'a request');
   const ref = refHtml(t);
   const conditionItems = ctx.conditions && Array.isArray(ctx.conditions.items) ? ctx.conditions.items : [];
@@ -821,7 +821,7 @@ export function renderApproverRequestCard(ctx) {
   // People — side by side, stacked on a phone. A department that repeats the location is dropped.
   const place = [requester.location && !(requester.title || '').toLowerCase().includes(String(requester.location).toLowerCase()) ? requester.location : null,
     requester.department && requester.department !== requester.location ? requester.department : null].filter(Boolean).join(' · ');
-  const forSub = [requester.title, place].filter(Boolean).join(' · ');
+  const forSub = [requester.title, place, requester.through ? `requested through ${requester.through}` : null].filter(Boolean).join(' · ');
   rows.push(pad('<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;"><tr>'
     + `<td class="ap-stack" width="55%" valign="top" style="padding:0 12px 12px 0;">${apPerson({ label: 'Requested for', name: requester.name || 'Unknown requester', sub: forSub, photoCid: requester.photoCid || null, tint: 'amber' })}</td>`
     + `<td class="ap-stack" width="45%" valign="top" style="padding:0 0 12px 0;">${apPerson({ label: 'Asked by', name: ctx.requestedByName || 'Agent', sub: 'Service desk agent', photoCid: ctx.requestedByPhotoCid || null, tint: 'blue' })}</td>`
@@ -852,7 +852,7 @@ export function renderApproverRequestCard(ctx) {
   const desc = descriptionHtmlForEmail(t.description);
   const tail = [];
   if (desc.html) {
-    tail.push(apLabel(`What ${firstName(requester.name) || 'the requester'} wrote`));
+    tail.push(apLabel(`What ${firstName(ctx.writtenBy || requester.name) || 'the requester'} wrote`));
     tail.push(`<div class="ap-ink2 ap-rich" style="font-family:${AP_FONT};font-size:14px;line-height:21px;color:${AP.ink2};margin-top:4px;">${desc.html}</div>`);
     if (desc.truncated) tail.push(apText('ap-muted', `font-size:12px;line-height:18px;color:${AP.muted};margin-top:6px;`, '… the full description is on the approval page.'));
   }

@@ -7,6 +7,7 @@ import RichTextEditor, { isRichContent } from './RichTextEditor';
 import StagedFileChip from './StagedFileChip';
 import { formatMoney } from './ApprovalHandoff';
 import LaptopPicker, { RecipientField, assetTitle } from './LaptopPicker';
+import { useHardwareOwner } from './useHardwareOwner';
 
 const MAX_FILES = 5;
 const NL2 = String.fromCharCode(10, 10);
@@ -35,7 +36,7 @@ const itemDone = (it) => (it.source === 'assetron' ? Boolean(it.device) : it.sou
  */
 export default function RequestApprovalModal({
   categories = [], technicians = [], members = [], busy = false, onSubmit, onClose, allowFiles = true, actorEmail = null,
-  requester = null,
+  requester = null, ticketId = null,
 }) {
   const [categoryId, setCategoryId] = useState(categories.length === 1 ? categories[0].id : null);
   const [step, setStep] = useState(categories.length === 1 ? (categories[0].gatesHardware ? 'hardware' : 'details') : 'what');
@@ -51,7 +52,6 @@ export default function RequestApprovalModal({
   const [items, setItems] = useState(() => [newItem()]);
   const [activeKey, setActiveKey] = useState(null);
   const [deviceCount, setDeviceCount] = useState(null);
-  const [recipient, setRecipient] = useState(requester?.email ? { email: String(requester.email).toLowerCase(), name: requester.name || null } : null);
   const pasteCount = useRef(0);
   const fileInputRef = useRef(null);
 
@@ -79,6 +79,7 @@ export default function RequestApprovalModal({
   const tiers = selected ? (Array.isArray(selected.tiers) && selected.tiers.length ? selected.tiers : [{ name: 'Tier 1', managerEmails: selected.managerEmails || [], limit: null }]) : [];
   const monetary = Boolean(selected?.hasAmount);
   const hardwareOn = Boolean(selected?.gatesHardware);
+  const { recipient, setRecipient, field: ownerField, requestedFor } = useHardwareOwner({ ticketId, requester, enabled: hardwareOn });
   const steps = hardwareOn ? ['what', 'hardware', 'details'] : ['what', 'details'];
   const stepIdx = steps.indexOf(step);
   const currency = selected?.amountCurrency || 'CAD';
@@ -173,6 +174,7 @@ export default function RequestApprovalModal({
       amount: monetary ? Math.round(amountNumber * 100) / 100 : null,
       files,
       hardware: deviceItems.length && recipient?.email ? deviceItems.map((it) => ({ assetId: it.device.id, recipient })) : null,
+      requestedFor: hardwareOn ? requestedFor : null,
     });
   };
 
@@ -229,11 +231,9 @@ export default function RequestApprovalModal({
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Hardware</p>
                 <span className="text-[11px] tabular-nums text-muted-foreground">{items.length} of {MAX_ITEMS}</span>
               </div>
-              {anyDevice && (
-                <div className="rounded-lg bg-muted/40 px-3 py-1.5">
-                  <RecipientField recipient={recipient} onRecipient={setRecipient} />
-                </div>
-              )}
+              <div className={`rounded-lg px-3 ${ownerField.warning ? 'border border-amber-300 bg-amber-50 py-2.5 dark:border-amber-500/40 dark:bg-amber-500/10' : 'bg-muted/40 py-1.5'}`}>
+                <RecipientField recipient={recipient} onRecipient={setRecipient} {...ownerField} />
+              </div>
               {items.map((it, i) => (
                 <HardwareItem
                   key={it.key} index={i} item={it} count={items.length}
@@ -263,6 +263,7 @@ export default function RequestApprovalModal({
                 <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm" data-testid="hardware-summary">
                   <div className="flex items-start gap-2.5">
                     <ul className="min-w-0 flex-1 space-y-1">
+                      {!anyDevice && requestedFor?.name && <li className="text-muted-foreground">For <span className="font-medium text-foreground">{requestedFor.name}</span></li>}
                       {items.map((it, i) => (
                         <li key={it.key} className="flex items-start gap-2 text-foreground/85">
                           {it.source === 'assetron' ? <Laptop className="mt-0.5 h-4 w-4 flex-shrink-0 text-primary" aria-hidden="true" /> : <HardDrive className="mt-0.5 h-4 w-4 flex-shrink-0 text-primary" aria-hidden="true" />}

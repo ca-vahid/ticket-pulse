@@ -17,6 +17,7 @@
  */
 import { requesterTitle } from '../utils/requesterTitle.js';
 import { isAwayLeave } from '../utils/leaveKinds.js';
+import { requestedFor } from './approvalRequestedFor.js';
 import prisma from './prisma.js';
 import logger from '../utils/logger.js';
 import bot from '../integrations/teamsBotClient.js';
@@ -933,7 +934,7 @@ class TeamsNotificationService {
     this._notifyApproval(input).catch((err) => logger.warn(`Teams approval card to ${input?.approval?.approverEmail} skipped: ${err.message}`));
   }
 
-  async _notifyApproval({ approval, ticket, decisionUrl, categoryName, requestedByName, note, noteImages = [] }) {
+  async _notifyApproval({ approval, ticket, decisionUrl, categoryName, requestedByName, note, noteImages = [], owner = null }) {
     const ws = await this.workspaceSettings(ticket.workspaceId);
     if (!ws.teamsEnabled) return;
     const email = lc(approval.approverEmail);
@@ -944,7 +945,7 @@ class TeamsNotificationService {
     }
     const a = {
       approvalId: approval.id, ticketId: ticket.id, workspaceId: ticket.workspaceId, categoryName,
-      ref: ticketDisplayRef(ticket), subject: ticket.subject, requesterName: ticket.requester?.name || null,
+      ref: ticketDisplayRef(ticket), subject: ticket.subject, requesterName: owner?.name || ticket.requester?.name || null, throughName: owner?.through || null,
       askedByName: requestedByName, decisionUrl,
       // 19 Oct 2026: pasted pictures show as pictures, not as "[Image: name]".
       noteMd: textToCardMarkdown(noteImages.length ? noteTextWithoutMarkers(note) : note), noteImages,
@@ -1031,7 +1032,8 @@ class TeamsNotificationService {
   async _approvalModel(approvalId, ticketId, workspaceId, decisionUrl = null) {
     const ap = await prisma.ticketApproval.findFirst({ where: { id: Number(approvalId), ticketId: Number(ticketId), workspaceId: Number(workspaceId) } });
     if (!ap) return null;
-    const t = await prisma.ticket.findFirst({ where: { id: ap.ticketId }, select: { id: true, subject: true, freshserviceTicketId: true, nativeNumber: true, origin: true, requester: { select: { name: true } } } });
+    const t = await prisma.ticket.findFirst({ where: { id: ap.ticketId }, select: { id: true, subject: true, freshserviceTicketId: true, nativeNumber: true, origin: true, requester: { select: { name: true, email: true } } } });
+    const owner = await requestedFor(ap, t?.requester);
     const cat = ap.approvalCategoryId ? await prisma.approvalCategory.findUnique({ where: { id: ap.approvalCategoryId }, select: { name: true } }).catch(() => null) : null;
     const last = await prisma.teamsDelivery.findFirst({ where: { ticketId: ap.ticketId, eventKey: 'approval_waiting', email: lc(ap.approverEmail) }, orderBy: { id: 'desc' }, select: { id: true } });
     // The card's own link carries the token the pictures are served under.
@@ -1044,7 +1046,7 @@ class TeamsNotificationService {
       approval: ap,
       model: {
         approvalId: ap.id, ticketId: ap.ticketId, workspaceId: ap.workspaceId, categoryName: cat?.name || null,
-        ref: t ? ticketDisplayRef(t) : null, subject: t?.subject || null, requesterName: t?.requester?.name || null,
+        ref: t ? ticketDisplayRef(t) : null, subject: t?.subject || null, requesterName: owner?.name || t?.requester?.name || null, throughName: owner?.through || null,
         askedByName: null, noteMd: textToCardMarkdown(noteImages.length ? noteTextWithoutMarkers(ap.requestNote) : ap.requestNote), noteImages,
         tierLabel: ap.tier && ap.tier > 1 ? `Tier ${ap.tier}` : null,
         // The approver's own link rides in the card data (the token is stored hashed).

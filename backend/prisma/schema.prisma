@@ -840,6 +840,9 @@ model TicketApproval {
   approverEmail      String            @map("approver_email") @db.VarChar(255)
   approverName       String?           @map("approver_name") @db.VarChar(255)
   requestedBy        String            @map("requested_by") @db.VarChar(255)
+  // Who the hardware is for (22 Dec 2026); a laptop held in Assetron wins over it. See approvalRequestedFor.js.
+  requestedForEmail  String?           @map("requested_for_email") @db.VarChar(255)
+  requestedForName   String?           @map("requested_for_name") @db.VarChar(255)
   requestNote        String?           @map("request_note") @db.Text
   // Sanitized rich-text variants (gap plan P2.4); the plain columns stay the
   // canonical fallback for email/text surfaces.

@@ -613,7 +613,9 @@ export default function PublicApprovalDecision() {
 
   const open = isOpenForDecision(approval.status);
   const requester = ticket.requester || {};
-  const requesterMeta = [requester.title, requester.location].filter(Boolean).join(', ');
+  // A laptop's owner, when HR or a colleague filed the ticket for them.
+  const forPerson = approval.requestedFor || requester;
+  const requesterMeta = [forPerson.title, forPerson.location].filter(Boolean).join(', ');
 
   return (
     <Shell workspaceName={workspaceName} theme={theme} onToggleTheme={toggle} bottomPad={false}>
@@ -670,8 +672,9 @@ export default function PublicApprovalDecision() {
               );
             })()}
             <p className="text-[13px] text-muted-foreground">
-              Requested for <span className="font-semibold text-foreground">{requester.name || 'unknown requester'}</span>
+              Requested for <span className="font-semibold text-foreground">{forPerson.name || 'unknown requester'}</span>
               {requesterMeta ? ` · ${requesterMeta}` : ''}
+              {approval.requestedFor?.through ? ` · requested through ${approval.requestedFor.through}` : ''}
               {' · sent to you by '}
               <span className="font-semibold text-foreground">{approval.requestedByName || approval.requestedByEmail || 'an agent'}</span>
               {approval.createdAt ? ` on ${formatDayTime(approval.createdAt)}` : ''}

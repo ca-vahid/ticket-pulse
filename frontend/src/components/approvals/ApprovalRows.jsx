@@ -102,6 +102,16 @@ function Person({ name, email, muted = false }) {
   );
 }
 
+/** Who the request is for: a laptop's owner when HR or a colleague filed the ticket (22 Dec 2026). */
+function ForPerson({ a }) {
+  if (!a.requestedForName) return <Person name={a.requesterName} email={a.requesterEmail} />;
+  return (
+    <span className="block min-w-0" title={`Requested through ${a.requesterName || a.requesterEmail || 'someone else'}`}>
+      <Person name={a.requestedForName} email={a.requestedForEmail} />
+    </span>
+  );
+}
+
 export function StatusIcon({ status, withLabel = false }) {
   const s = STATUS_LOOK[status] || STATUS_LOOK.cancelled;
   return (
@@ -205,11 +215,11 @@ export function ForYouRow({ a, viewerEmail, isOpen, onToggle, actions = null, ba
         {/* phones: the age sits top right, the people and latest on a line under the subject */}
         <span className="text-right text-[12px] tabular-nums text-muted-foreground md:hidden">{ageText(a.createdAt)}</span>
         <div className="col-start-2 col-end-4 flex min-w-0 flex-wrap items-center gap-x-1.5 text-[12.5px] text-muted-foreground md:hidden">
-          <span className="truncate">{a.requesterName || prettyName(a.requesterEmail) || a.requestedByName}</span>
+          <span className="truncate">{a.requestedForName || a.requesterName || prettyName(a.requesterEmail) || a.requestedByName}</span>
           <span aria-hidden="true">·</span>
           <span className={TONE[latest.tone]}>{latest.text}{latest.at ? ` ${formatDayTime(latest.at)}` : ''}</span>
         </div>
-        <span className="hidden min-w-0 text-[13px] md:block"><Person name={a.requesterName} email={a.requesterEmail} /></span>
+        <span className="hidden min-w-0 text-[13px] md:block"><ForPerson a={a} /></span>
         <span className="hidden min-w-0 text-[13px] md:block">{self ? <span className="text-muted-foreground">same person</span> : <Person name={a.requestedByName} email={a.requestedBy} muted />}</span>
         <span className="hidden md:block"><LatestCell latest={latest} /></span>
         <span className="hidden text-[12.5px] tabular-nums text-muted-foreground md:block" title={`Asked ${formatDayTime(a.createdAt)}`}>{ageText(a.createdAt)}</span>
@@ -251,7 +261,7 @@ export function AllRow({ g, viewerEmail, isOpen, onToggle, backState, children =
         <span className="order-1 col-span-2 md:order-none md:col-span-1"><StatusIcon status={a.status} withLabel /></span>
         <div className="order-2 md:order-none"><RequestCell a={a} backState={backState} /></div>
         <span className="hidden min-w-0 text-[13px] md:block">
-          <Person name={a.requesterName} email={a.requesterEmail} />
+          <ForPerson a={a} />
           {showLatest && <span className={`mt-0.5 block truncate text-[12px] ${TONE[latest.tone]}`}>{latest.text.replace(/^\S+ /, '')}{latest.at ? ` ${formatDayTime(latest.at)}` : ''}</span>}
         </span>
         <span className="hidden min-w-0 text-[13px] md:block">
@@ -265,7 +275,7 @@ export function AllRow({ g, viewerEmail, isOpen, onToggle, backState, children =
         <span className="hidden text-[12.5px] tabular-nums md:block">{decided ? spanText(a.createdAt, a.decidedAt) : <span className="text-muted-foreground">{ageText(a.createdAt)} so far</span>}</span>
         <ChevronDown className={`order-2 h-4 w-4 flex-shrink-0 self-center text-muted-foreground transition-transform md:order-none ${isOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
         <div className="order-3 col-span-2 flex min-w-0 flex-wrap gap-x-1.5 text-[12.5px] text-muted-foreground md:hidden">
-          <span className="truncate">{a.requesterName || prettyName(a.requesterEmail)}</span>
+          <span className="truncate">{a.requestedForName || a.requesterName || prettyName(a.requesterEmail)}</span>
           <span aria-hidden="true">·</span>
           <span>{decided ? `${STATUS_LOOK[a.status]?.label || a.status} after ${spanText(a.createdAt, a.decidedAt)}` : `open ${ageText(a.createdAt)}`}</span>
         </div>
