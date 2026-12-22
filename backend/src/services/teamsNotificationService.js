@@ -776,9 +776,12 @@ class TeamsNotificationService {
     const day = localDay(tz);
     // QA 12-21 review: every row of the day counts (a site visit plus its
     // Travel windows is three rows); the first one alone could be the visit.
-    const leaves = await prisma.technicianLeave.findMany({
-      where: { workspaceId, technicianId: tech.id, leaveDate: new Date(`${day}T00:00:00Z`) },
-    }).catch(() => []);
+    // Read soft (house rule): a read that fails or answers nothing means "not away".
+    const leaves = await Promise.resolve()
+      .then(() => prisma.technicianLeave.findMany({
+        where: { workspaceId, technicianId: tech.id, leaveDate: new Date(`${day}T00:00:00Z`) },
+      }))
+      .catch(() => []);
     // Part-day windows are written in the workspace's zone.
     const away = (leaves || []).filter((l) => l && isAwayLeave(l));
     if (away.length) {
