@@ -61,7 +61,9 @@ function RequestRow({ r, type, onCancel, onEdit, isEditing, offices = [] }) {
             {fromCal && <span className="text-xs text-muted-foreground" title="Added from the shared calendar; change it there or cancel it here"> · From the shared calendar</span>}
           </span>
           {/* QA 12-21 review: a site visit's travel, after booking too. */}
-          {travelSummary(travelFromRequest(r)) && <span className="block text-xs text-muted-foreground" data-testid={`my-request-travel-${r.id}`}>{travelSummary(travelFromRequest(r))}</span>}
+          {travelSummary(travelFromRequest(r), { startDate: r.startDate, endDate: r.endDate }) && (
+            <span className="block text-xs text-muted-foreground" data-testid={`my-request-travel-${r.id}`}>{travelSummary(travelFromRequest(r), { startDate: r.startDate, endDate: r.endDate })}</span>
+          )}
           {waitingOn.length > 0 && <span className="block truncate text-xs text-muted-foreground">Waiting for {waitingOn.join(' or ')}</span>}
           {stillInVt && <span className="block text-xs text-amber-700 dark:text-amber-300" data-testid={`still-in-vt-${r.id}`}>Cancelled in Ticket Pulse. Cancel it in Vacation Tracker too.</span>}
         </span>

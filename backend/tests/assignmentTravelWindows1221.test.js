@@ -27,7 +27,7 @@ jest.unstable_mockModule('../src/integrations/graphMailClient.js', () => ({ defa
 jest.unstable_mockModule('../src/utils/logger.js', () => ({ default: { debug: jest.fn(), error: jest.fn(), info: jest.fn(), warn: jest.fn() } }));
 
 const { executeTool } = await import('../src/services/assignmentTools.js');
-const { awayNowOrSoon } = await import('../src/services/assignmentShares/rules.js');
+const { awayNowOrSoon, awayDays, shiftEndToday } = await import('../src/services/assignmentShares/rules.js');
 
 const people = [
   { id: 1, name: 'Ari Stone', email: 'ari@example.com', location: 'Vancouver', timezone: 'America/Vancouver', workStartTime: '08:00', workEndTime: '17:00', freshserviceId: BigInt(101) },
@@ -69,8 +69,8 @@ describe('find_matching_agents', () => {
     const out = await match();
     const ari = out.matches.find((m) => m.techName === 'Ari Stone');
     expect(ari).toBeDefined();
-    expect(ari.partDayAway).toEqual(['08:00–09:30', '15:30–17:00']);
-    expect(ari.partDayNote).toBe('travelling 08:00–09:30, travelling 15:30–17:00, no tickets then');
+    expect(ari.partDayAway).toEqual(['08:00–09:30 Vancouver time', '15:30–17:00 Vancouver time']);
+    expect(ari.partDayNote).toBe('travelling 08:00–09:30, travelling 15:30–17:00 Vancouver time, no tickets then');
     expect(out.excluded.map((e) => e.techName)).not.toContain('Ari Stone');
   });
 
@@ -79,14 +79,14 @@ describe('find_matching_agents', () => {
     prismaMock.technicianLeave.findMany.mockResolvedValue(VISIT_WITH_TRAVEL);
     const out = await match();
     expect(out.matches.map((m) => m.techName)).not.toContain('Ari Stone');
-    expect(out.excluded.find((e) => e.techName === 'Ari Stone').reason).toBe('Travelling 08:00–09:30 (now)');
+    expect(out.excluded.find((e) => e.techName === 'Ari Stone').reason).toBe('Travelling 08:00–09:30 Vancouver time (now)');
   });
 
   test('travel starting within 30 minutes: excluded', async () => {
     jest.setSystemTime(at('15:10'));
     prismaMock.technicianLeave.findMany.mockResolvedValue(VISIT_WITH_TRAVEL);
     const out = await match();
-    expect(out.excluded.find((e) => e.techName === 'Ari Stone').reason).toBe('Travelling 15:30–17:00 (starts within 30 minutes)');
+    expect(out.excluded.find((e) => e.techName === 'Ari Stone').reason).toBe('Travelling 15:30–17:00 Vancouver time (starts within 30 minutes)');
   });
 
   test('a full day off still excludes; a morning off is a candidate in the afternoon', async () => {
@@ -96,7 +96,7 @@ describe('find_matching_agents', () => {
     ]);
     const out = await match();
     expect(out.excluded.find((e) => e.techName === 'Ari Stone').reason).toBe('On leave (OFF)');
-    expect(out.matches.find((m) => m.techName === 'Bo Reyes')).toMatchObject({ partDayNote: 'away 00:00–12:00, no tickets then' });
+    expect(out.matches.find((m) => m.techName === 'Bo Reyes')).toMatchObject({ partDayNote: 'away 00:00–12:00 Vancouver time, no tickets then' });
   });
 });
 
@@ -107,13 +107,73 @@ describe('get_agent_availability', () => {
     const ari = out.inOffice.find((p) => p.techId === 1);
     expect(ari).toMatchObject({
       siteVisit: true,
-      travelWindows: ['08:00–09:30', '15:30–17:00'],
-      note: 'On a site visit today — working, available for assignment (may be at another office); travelling 08:00–09:30 and 15:30–17:00, no tickets then; on site otherwise',
+      travelWindows: ['08:00–09:30 Vancouver time', '15:30–17:00 Vancouver time'],
+      note: 'On a site visit today — working, available for assignment (may be at another office); travelling 08:00–09:30 Vancouver time and 15:30–17:00 Vancouver time, no tickets then; on site otherwise',
     });
     // The same wording as a part-day leave, labelled "Travelling".
-    expect(ari.availabilityNote).toContain('Travelling (off 15:30–17:00) — available now, but leaves at 15:30');
+    expect(ari.availabilityNote).toContain('Travelling (off 15:30–17:00 Vancouver time) — available now, but leaves at 15:30');
     expect(out.halfDayOff).toEqual([]);
     expect(out.off).toEqual([]);
+  });
+});
+
+describe('review round 2: workspace time everywhere', () => {
+  // Cy lives in Toronto; the workspace is Vancouver. Leaving Toronto at 08:00
+  // for 1.5 h is written 05:00–06:30 Vancouver time (May: 3 hours apart).
+  const CY = { id: 3, name: 'Cy Nolan', email: 'cy@example.com', location: 'Toronto', timezone: 'America/Toronto', workStartTime: '08:00', workEndTime: '16:00', freshserviceId: BigInt(103) };
+  const CY_ROWS = [
+    row(3, { vtLeaveId: 'av:9201:w1' }),
+    row(3, { vtLeaveId: 'av:9201:w1:out', leaveTypeName: 'Travel', isFullDay: false, halfDayPart: 'AM', startMinute: 300, endMinute: 390 }),
+  ];
+  const toronto = (hhmm) => new Date(`2026-05-22T${hhmm}:00-04:00`);
+
+  test('a Toronto person at 08:30 Toronto time (05:30 in Vancouver) is away in both tools', async () => {
+    jest.setSystemTime(toronto('08:30'));
+    prismaMock.technician.findMany.mockResolvedValue([...people, CY]);
+    prismaMock.technicianLeave.findMany.mockResolvedValue(CY_ROWS);
+    const out = await match();
+    expect(out.excluded.find((e) => e.techName === 'Cy Nolan').reason).toBe('Travelling 05:00–06:30 Vancouver time (now)');
+    const avail = await executeTool('get_agent_availability', {}, { workspaceId: 1 });
+    const cy = avail.inOffice.find((p) => p.techId === 3);
+    expect(cy.travelWindows).toEqual(['05:00–06:30 Vancouver time']);
+    // Compared with the workspace clock (05:30), not Cy's own (08:30): unavailable now.
+    expect(cy.availabilityNote).toBe('Travelling (off 05:00–06:30 Vancouver time) — unavailable until 06:30; OK to assign tickets that don\'t need a response before then.');
+  });
+
+  test('a half day off on a site-visit day stays listed as leave', async () => {
+    prismaMock.technicianLeave.findMany.mockResolvedValue([
+      row(1, { vtLeaveId: 'av:9301:w1' }),
+      row(1, { vtLeaveId: 'av:9302:w1', category: 'OFF', leaveTypeName: 'Vacation', isFullDay: false, halfDayPart: 'PM', startMinute: 780, endMinute: 1020 }),
+    ]);
+    const out = await executeTool('get_agent_availability', {}, { workspaceId: 1 });
+    expect(out.inOffice.find((p) => p.techId === 1).travelWindows).toBeUndefined();
+    expect(out.halfDayOff.find((p) => p.techId === 1)).toMatchObject({ leaveType: 'Vacation', leaveWindow: '13:00-17:00' });
+  });
+});
+
+describe('review round 2: deterministic pickers stay conservative', () => {
+  const TZ = 'America/Vancouver';
+  const BO = people[1]; // 08:00–17:00 Vancouver
+  const pm = [row(2, { category: 'OFF', leaveTypeName: 'Vacation', isFullDay: false, halfDayPart: 'PM', startMinute: 780, endMinute: 1440 })];
+  const am = [row(2, { category: 'OFF', leaveTypeName: 'Vacation', isFullDay: false, halfDayPart: 'AM', startMinute: 0, endMinute: 720 })];
+  const strict = (rows, hhmm) => awayNowOrSoon(rows, at(hhmm), TZ, { aheadUntil: shiftEndToday(BO, at(hhmm), TZ) });
+
+  test('afternoon off, asked at 10:00: away for level match and same-day repeats; the AI tool only notes it', () => {
+    expect(strict(pm, '10:00')).toMatchObject({ away: true, reason: 'later_today' });
+    expect(awayNowOrSoon(pm, at('10:00'), TZ).away).toBe(false);
+  });
+
+  test('morning off, asked at 14:00: available', () => {
+    expect(strict(am, '14:00')).toMatchObject({ away: false });
+  });
+
+  test('a window that starts after the shift ends does not count', () => {
+    const evening = [row(2, { category: 'OFF', leaveTypeName: 'Appointment', isFullDay: false, halfDayPart: 'PM', startMinute: 1050, endMinute: 1140 })];
+    expect(strict(evening, '10:00').away).toBe(false);
+  });
+
+  test('the shares report does not count Travel rows as days away', () => {
+    expect(awayDays(VISIT_WITH_TRAVEL, ['2026-05-22'])).toEqual({ days: 0, dates: [] });
   });
 });
 

@@ -34,7 +34,7 @@ import {
 import {
   isSiteVisitType, siteFieldsFor, editTouchesTypeOrDates, sitePlaceOf, projectionSiteFields,
   findAppTwin, collapseCalendarEntries, isVtRow, sameLeaveRow,
-  travelFieldsFor, travelWindows, travelWords, travelInZone, TRAVEL_LEAVE_NAME,
+  travelFieldsFor, travelWindows, travelWords, travelMinutesOf, travelInZone, TRAVEL_LEAVE_NAME,
 } from './siteVisit.js';
 
 const lc = (s) => String(s || '').trim().toLowerCase();
@@ -2001,6 +2001,21 @@ class AvailabilityService {
     return { written, keys };
   }
 
+  /**
+   * "3 h travel, no tickets" for the notices (review round 2): only the legs
+   * that are written count (none on a non-working day). Never throws.
+   */
+  async _travelWords(request) {
+    if (!travelMinutesOf(request)) return '';
+    try {
+      const person = await prisma.avPerson.findUnique({ where: { email: request.email } });
+      const isHoliday = holidayMatcher(await this._holidays());
+      return travelWords(request, workingDates({ startDate: request.startDate, endDate: request.endDate, workdays: person?.workdays, isHoliday }));
+    } catch {
+      return travelWords(request);
+    }
+  }
+
   /** Workspace id → its time zone (empty when it cannot be read: the travel then stays as entered). */
   async _workspaceZones(ids = []) {
     const list = [...new Set(ids.map(Number).filter(Number.isInteger))];
@@ -2081,7 +2096,7 @@ class AvailabilityService {
         was ? `Now: ${range}` : range,
         ...(place ? [`Where: ${place}`] : []),
         // QA 12-21 review: the site visit's travel ("3 h travel, no tickets").
-        travelWords(request) || null,
+        (await this._travelWords(request)) || null,
         was ? `Was: ${was}` : null,
         request.note ? `Note: ${request.note}` : null,
         request.decision?.reason ? `Why it needs you: ${request.decision.reason}` : null,
@@ -2116,7 +2131,7 @@ class AvailabilityService {
         : `${approved ? 'Booked' : 'Sent for approval'}: ${leaveType.name}`,
       lines: [
         range,
-        travelWords(request) || null,
+        (await this._travelWords(request)) || null,
         byOther ? `${changedTag ? 'Changed' : 'Booked'} for you by ${actor?.name || actor?.email}.` : null,
         waiting,
         request.decision?.exception ? `One-time exception: ${request.decision.reason}` : request.decision?.reason || null,
@@ -2130,7 +2145,7 @@ class AvailabilityService {
       for (const to of [...new Set(approvers.map(lc).filter(Boolean))]) {
         await availabilityTeams.notify(to, 'av_approval_waiting', {
           title: changedTag ? `${person.name} changed their ${leaveType.name.toLowerCase()} request` : `${person.name} asked for ${leaveType.name.toLowerCase()}`,
-          lines: [range, ...(place ? [`Where: ${place}`] : []), travelWords(request) || null, request.note ? `Note: ${request.note}` : null, request.decision?.reason ? `Why it needs you: ${request.decision.reason}` : null],
+          lines: [range, ...(place ? [`Where: ${place}`] : []), (await this._travelWords(request)) || null, request.note ? `Note: ${request.note}` : null, request.decision?.reason ? `Why it needs you: ${request.decision.reason}` : null],
           refKey: `av:${request.id}:approval${suffix}`,
           path: '/availability/approvals',
           button: 'Review the request',
@@ -2147,7 +2162,7 @@ class AvailabilityService {
       title: `${word}: ${type?.name || 'time away'}`,
       lines: [
         `${describeRange(request)} · ${describeAmount(request, type)}`,
-        travelWords(request) || null,
+        (await this._travelWords(request)) || null,
         `By ${actor?.name || actor?.email || 'an approver'}.`,
         request.decisionNote ? `Note: ${request.decisionNote}` : null,
       ],
@@ -2164,7 +2179,7 @@ class AvailabilityService {
     const verb = request.status === 'approved' ? 'approved' : request.status === 'denied' ? 'denied' : 'cancelled';
     const html = emailHtml({
       title: `Your ${type?.name?.toLowerCase() || 'request'} was ${verb}`,
-      lines: [describeRange(request), travelWords(request) || null, `By ${actor?.name || actor?.email || 'an approver'}`, request.decisionNote ? `Note: ${request.decisionNote}` : null],
+      lines: [describeRange(request), (await this._travelWords(request)) || null, `By ${actor?.name || actor?.email || 'an approver'}`, request.decisionNote ? `Note: ${request.decisionNote}` : null],
       button: { label: 'Open Vacation Pulse', url: `${base}/availability` },
     });
     await sendEmail({ to: [request.email], subject: `Vacation Pulse: ${type?.name || 'Request'} ${verb} — ${describeRange(request)}`, html, context: 'availability' });

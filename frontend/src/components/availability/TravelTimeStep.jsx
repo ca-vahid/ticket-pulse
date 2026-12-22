@@ -92,11 +92,25 @@ export function hoursWords(minutes) {
   return `${Math.round((m / 60) * 100) / 100} h`;
 }
 
-/** "3 h travel, no tickets" for the footer; '' when off. */
-export function travelSummary(travel) {
+/** Mon–Fri ('yyyy-MM-dd'), the default working week. */
+const weekdayKey = (key) => { const d = new Date(`${String(key).slice(0, 10)}T12:00:00Z`); return d.getUTCDay() >= 1 && d.getUTCDay() <= 5; };
+
+/**
+ * "3 h travel, no tickets" for the footer and My requests; '' when off.
+ * Review round 2: getting there counts only when the first day is a working
+ * day, coming back only when the last one is (the server writes no travel on
+ * a non-working day), and the words say when a leg was left out.
+ */
+export function travelSummary(travel, { startDate = null, endDate = null, isWorkday = weekdayKey } = {}) {
   if (!travel?.on) return '';
-  const total = (Number(travel.outMinutes) || 0) + (travel.backOn ? Number(travel.backMinutes) || 0 : 0);
-  return total ? `${hoursWords(total)} travel, no tickets` : '';
+  const outAsked = Number(travel.outMinutes) || 0;
+  const backAsked = travel.backOn ? Number(travel.backMinutes) || 0 : 0;
+  const last = endDate || startDate;
+  const out = !startDate || isWorkday(startDate) ? outAsked : 0;
+  const back = !last || isWorkday(last) ? backAsked : 0;
+  const total = out + back;
+  if (!total) return outAsked + backAsked ? 'Travel on a non-working day only: no tickets held back' : '';
+  return `${hoursWords(total)} travel, no tickets${total < outAsked + backAsked ? ' (travel on a non-working day is not counted)' : ''}`;
 }
 
 /** What is wrong with the travel, in plain words, or null. */

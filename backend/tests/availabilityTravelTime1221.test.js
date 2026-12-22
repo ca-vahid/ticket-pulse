@@ -76,6 +76,16 @@ describe('the travel fields', () => {
     expect(ask(TRAVEL, WFH)).toEqual({ travelOutStartMinute: null, travelOutMinutes: null, travelBackStartMinute: null, travelBackMinutes: null });
   });
 
+  test('review round 2: only the legs that are written count, and the words say so', () => {
+    // Sun 29 Nov – Wed 2 Dec 2099: getting there (Sunday) is not written.
+    const sunToWed = { ...TRAVEL, startDate: toDay('2099-11-29'), endDate: toDay('2099-12-02') };
+    const working = [toDay('2099-11-30'), toDay('2099-12-01'), toDay('2099-12-02')];
+    expect(site.travelWords(sunToWed, working)).toBe('1.5 h travel, no tickets (travel on a non-working day is not counted)');
+    // Sat 5 – Sun 6 Dec: no working day at either end.
+    expect(site.travelWords({ ...TRAVEL, startDate: toDay('2099-12-05'), endDate: toDay('2099-12-06') }, [])).toBe('Travel on a non-working day only: no tickets held back');
+    expect(site.travelWords({ ...TRAVEL, startDate: toDay(D), endDate: toDay(D) }, [toDay(D)])).toBe('3 h travel, no tickets');
+  });
+
   test('the summary words: "3 h travel, no tickets"', () => {
     expect(site.travelWords(TRAVEL)).toBe('3 h travel, no tickets');
     expect(site.travelWords({ travelOutMinutes: 45 })).toBe('0.8 h travel, no tickets');

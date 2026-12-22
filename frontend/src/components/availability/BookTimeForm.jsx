@@ -474,7 +474,11 @@ export default function BookTimeForm({
     });
   }, [travelPresetMinutes, shiftStart, shiftEnd]);
   const travelIssue = onSite && picked ? travelProblem(form.travel, { single: isHours || form.startDate === form.endDate }) : null;
-  const travelWords = onSite ? travelSummary(form.travel) : '';
+  const travelWords = onSite ? travelSummary(form.travel, {
+    startDate: form.startDate || null,
+    endDate: (isHours ? form.startDate : form.endDate) || null,
+    isWorkday: (key) => { const d = parseDay(key); return d.getDay() >= 1 && d.getDay() <= 5 && !holidaySet.has(key); },
+  }) : '';
   const travelPresetNote = onSite && form.travel?.on && !form.travel?.touched
     ? (travelPresetMinutes <= 30 ? `Suggested ${hoursWords(travelPresetMinutes)} each way: the site is your own office. Change it if your trip is different.` : `Suggested ${hoursWords(travelPresetMinutes)} each way. Change it if your trip is different.`)
     : null;

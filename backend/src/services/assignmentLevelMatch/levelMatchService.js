@@ -3,7 +3,7 @@ import settingsRepository from '../settingsRepository.js';
 import logger from '../../utils/logger.js';
 import { getLocalDateBounds } from '../../utils/timezone.js';
 import { countAssignedToday } from '../assignmentTodayCount.js';
-import { awayNowOrSoon } from '../assignmentShares/rules.js';
+import { awayNowOrSoon, shiftEndToday } from '../assignmentShares/rules.js';
 import {
   MODES, OUTCOMES, applyPatch, decide, normalizeLevel, normalizeSettings, onShiftAt, skillFor, toStored,
 } from './rules.js';
@@ -156,7 +156,11 @@ class LevelMatchService {
       if (!leavesBy.has(l.technicianId)) leavesBy.set(l.technicianId, []);
       leavesBy.get(l.technicianId).push(l);
     }
-    const away = new Set([...leavesBy].filter(([, rows]) => awayNowOrSoon(rows, now, timezone).away).map(([id]) => id));
+    // Review round 2: this picker stays conservative — a window still ahead
+    // today that starts before the person's shift ends counts too.
+    const away = new Set([...leavesBy].filter(([id, rows]) => awayNowOrSoon(rows, now, timezone, {
+      aheadUntil: shiftEndToday(techs.find((t) => t.id === id) || {}, now, timezone),
+    }).away).map(([id]) => id));
     const rejected = new Set(rejections.map((r) => r.technicianId));
 
     return unique

@@ -82,6 +82,20 @@ test('a site visit (OTHER, "Site visit") is not away; physio still is (25 Nov 20
   expect(prismaMock.technicianLeave.findMany.mock.calls[0][0].select).toMatchObject({ category: true, leaveTypeName: true });
 });
 
+// QA 12-21 review round 2: part-day leave in level match (conservative).
+test('afternoon off, asked at 10:00: away; morning off, asked at 14:00: available', async () => {
+  // Mon 23 Nov 2026; BC is UTC−7 from Nov 2026 (tzdata 2026e).
+  const day = new Date('2026-11-23T00:00:00.000Z');
+  prismaMock.technicianLeave.findMany.mockResolvedValue([
+    { technicianId: DANA, category: 'OFF', leaveTypeName: 'Vacation', leaveDate: day, status: 'APPROVED', isFullDay: false, halfDayPart: 'PM', startMinute: 780, endMinute: 1440 },
+    { technicianId: ELI, category: 'OFF', leaveTypeName: 'Vacation', leaveDate: day, status: 'APPROVED', isFullDay: false, halfDayPart: 'AM', startMinute: 0, endMinute: 720 },
+  ]);
+  const morning = await service.loadCandidates({ workspaceId: 1, ticketId: 900, recommendation: REC, now: new Date('2026-11-23T10:00:00-07:00') });
+  expect(new Map(morning.map((c) => [c.techId, c.onLeave]))).toEqual(new Map([[DANA, true], [ELI, true]]));
+  const afternoon = await service.loadCandidates({ workspaceId: 1, ticketId: 900, recommendation: REC, now: new Date('2026-11-23T14:00:00-07:00') });
+  expect(new Map(afternoon.map((c) => [c.techId, c.onLeave]))).toEqual(new Map([[DANA, true], [ELI, false]]));
+});
+
 test('the TP-1042 shape is kept with the AI pick and the run says why', async () => {
   settingsStore.set(settingsKey(1), JSON.stringify({ mode: 'live' }));
   const out = await service.guard({ workspaceId: 1, ticketId: 900, runId: 1, techId: DANA, decision: 'auto_assigned', recommendation: REC, now: NOW });

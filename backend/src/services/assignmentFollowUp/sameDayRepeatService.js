@@ -4,7 +4,7 @@ import logger from '../../utils/logger.js';
 import { getLocalDateBounds, getTodayRange } from '../../utils/timezone.js';
 import { onShiftAt } from '../assignmentLevelMatch/rules.js';
 import { machineSenderMatch } from '../machineSenderService.js';
-import { awayNowOrSoon } from '../assignmentShares/rules.js';
+import { awayNowOrSoon, shiftEndToday } from '../assignmentShares/rules.js';
 import {
   MAX_REQUESTER_TICKETS_PER_DAY, MODES, OUTCOMES, applyPatch, categoryNameWords, machineCreatedReason, mergeNote, normalizeSettings,
   notAPersonSentence, priorityId, raisedPriority, routingSentence, sameProblem, senderNotAPerson, ticketRef, toStored,
@@ -494,8 +494,9 @@ class SameDayRepeatService {
     // WFH, IGNORED and site visits (work at another site) are not away. A
     // part-day leave (a site visit's travel, a half day off) only while it
     // lasts or when it starts within 30 minutes (QA 12-21 review).
-    const awayState = awayNowOrSoon(leaves || [], now, timezone);
-    if (awayState.away) return { ok: false, reason: awayState.reason === 'full_day' ? 'away today' : 'away now' };
+    // Review round 2: conservative — a window still ahead today, before their shift ends, counts too.
+    const awayState = awayNowOrSoon(leaves || [], now, timezone, { aheadUntil: shiftEndToday(tech, now, timezone) });
+    if (awayState.away) return { ok: false, reason: awayState.reason === 'full_day' ? 'away today' : awayState.reason === 'later_today' ? 'away later today' : 'away now' };
     try {
       const { default: away } = await import('../assigneeAwayService.js');
       if (await away.forTechnician(ws, techId, { now })) return { ok: false, reason: 'away' };

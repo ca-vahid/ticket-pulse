@@ -55,6 +55,9 @@ describe('the helpers', () => {
     expect(travelBody({ ...t, backOn: false })).toEqual({ travelOutStartMinute: 480, travelOutMinutes: 90, travelBackStartMinute: null, travelBackMinutes: null });
     expect(travelBody({ ...t, on: false })).toEqual({ travelOutStartMinute: null, travelOutMinutes: null, travelBackStartMinute: null, travelBackMinutes: null });
     expect(travelSummary(t)).toBe('3 h travel, no tickets');
+    // Review round 2: a leg on a non-working day is not counted, and the words say so (Sun 29 Nov – Wed 2 Dec 2099).
+    expect(travelSummary(t, { startDate: '2099-11-29', endDate: '2099-12-02' })).toBe('1.5 h travel, no tickets (travel on a non-working day is not counted)');
+    expect(travelSummary(t, { startDate: '2099-12-05', endDate: '2099-12-06' })).toBe('Travel on a non-working day only: no tickets held back');
     expect(travelProblem({ ...t, backStart: '09:00' })).toMatch(/before you get there/);
     expect(travelProblem({ ...t, backStart: '09:00' }, { single: false })).toBeNull();
   });

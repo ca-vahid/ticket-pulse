@@ -149,12 +149,21 @@ export function travelMinutesOf(request) {
   return (Number(request?.travelOutMinutes) || 0) + (Number(request?.travelBackMinutes) || 0);
 }
 
-/** "3 h travel, no tickets" / "1.5 h travel, no tickets"; '' when none. */
-export function travelWords(request) {
-  const total = travelMinutesOf(request);
-  if (!total) return '';
+/**
+ * "3 h travel, no tickets" / "1.5 h travel, no tickets"; '' when none.
+ * Review round 2: with `dates` (the booking's working days) only the legs
+ * that are written count; a leg on a non-working day holds back no tickets,
+ * and the words say so.
+ */
+export function travelWords(request, dates = null) {
+  const asked = travelMinutesOf(request);
+  if (!asked) return '';
+  const legs = Array.isArray(dates) ? travelWindows(request, dates) : null;
+  const total = legs ? legs.reduce((sum, w) => sum + (w.endMinute - w.startMinute), 0) : asked;
+  const skipped = legs ? legs.length < [request?.travelOutMinutes, request?.travelBackMinutes].filter((m) => Number(m) > 0).length : false;
+  if (!total) return 'Travel on a non-working day only: no tickets held back';
   const hours = Math.round((total / 60) * 10) / 10;
-  return `${hours} h travel, no tickets`;
+  return `${hours} h travel, no tickets${skipped ? ' (travel on a non-working day is not counted)' : ''}`;
 }
 
 /**
