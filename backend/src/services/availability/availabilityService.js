@@ -34,6 +34,7 @@ import {
 import {
   isSiteVisitType, siteFieldsFor, editTouchesTypeOrDates, sitePlaceOf, projectionSiteFields,
   findAppTwin, collapseCalendarEntries, isVtRow, sameLeaveRow,
+  travelFieldsFor, travelWindows, TRAVEL_LEAVE_NAME,
 } from './siteVisit.js';
 
 const lc = (s) => String(s || '').trim().toLowerCase();
@@ -1256,7 +1257,11 @@ class AvailabilityService {
       if (exceptionReason.length > 500) throw new ValidationError('Keep the exception reason to 500 characters');
     }
     const shaped = await this._shape(person, input, { forName: this._otherName(user, person) });
-    const site = await this._siteFields(shaped.leaveType, input, { required: true });
+    // QA 12-21 #5: a site visit's travel time rides with its place.
+    const site = {
+      ...(await this._siteFields(shaped.leaveType, input, { required: true })),
+      ...travelFieldsFor({ leaveType: shaped.leaveType, input: { ...input, startDate: shaped.startDate, endDate: shaped.endDate } }),
+    };
     const overlap = await prisma.avRequest.findFirst({
       where: { email: person.email, status: { in: ACTIVE }, startDate: { lte: shaped.endDate }, endDate: { gte: shaped.startDate }, leaveTypeId: shaped.leaveType.id },
       select: { id: true },
@@ -1487,10 +1492,14 @@ class AvailabilityService {
     const shaped = await this._shape(person, input, { keepTypeId: r.leaveTypeId });
     // "Which office?" is asked again only when the type or the dates change;
     // a note-only change of an older site visit without one stays valid.
-    const site = await this._siteFields(shaped.leaveType, input, {
-      existing: r,
-      required: editTouchesTypeOrDates(r, { leaveTypeId: shaped.leaveType.id, startDate: shaped.startDate, endDate: shaped.endDate }),
-    });
+    const site = {
+      ...(await this._siteFields(shaped.leaveType, input, {
+        existing: r,
+        required: editTouchesTypeOrDates(r, { leaveTypeId: shaped.leaveType.id, startDate: shaped.startDate, endDate: shaped.endDate }),
+      })),
+      // QA 12-21 #5: the travel time is sent whole with every change (none = no travel).
+      ...travelFieldsFor({ leaveType: shaped.leaveType, input: { ...input, startDate: shaped.startDate, endDate: shaped.endDate } }),
+    };
     const overlap = await prisma.avRequest.findFirst({
       where: {
         email: person.email, status: { in: ACTIVE }, startDate: { lte: shaped.endDate }, endDate: { gte: shaped.startDate },
@@ -1509,11 +1518,15 @@ class AvailabilityService {
       leaveTypeId: r.leaveTypeId, startDate: dayKey(r.startDate), endDate: dayKey(r.endDate), dayPart: r.dayPart,
       startMinute: r.startMinute, endMinute: r.endMinute, days: num(r.days), hours: num(r.hours), note: r.note,
       siteOfficeId: r.siteOfficeId ?? null, siteLocation: r.siteLocation ?? null,
+      travelOutStartMinute: r.travelOutStartMinute ?? null, travelOutMinutes: r.travelOutMinutes ?? null,
+      travelBackStartMinute: r.travelBackStartMinute ?? null, travelBackMinutes: r.travelBackMinutes ?? null,
     };
     const after = {
       leaveTypeId: shaped.leaveType.id, startDate: dayKey(shaped.startDate), endDate: dayKey(shaped.endDate), dayPart: shaped.dayPart,
       startMinute: shaped.startMinute, endMinute: shaped.endMinute, days: shaped.days, hours: shaped.hours, note: shaped.note,
       siteOfficeId: site.siteOfficeId, siteLocation: site.siteLocation,
+      travelOutStartMinute: site.travelOutStartMinute, travelOutMinutes: site.travelOutMinutes,
+      travelBackStartMinute: site.travelBackStartMinute, travelBackMinutes: site.travelBackMinutes,
     };
     const changed = Object.keys(after).filter((k) => String(before[k] ?? '') !== String(after[k] ?? ''));
     if (!changed.length) return this.getRequest(r.id, user);
@@ -1923,15 +1936,21 @@ class AvailabilityService {
       : null;
     const site = projectionSiteFields(request, type, office);
     const siteData = site.siteLocation ? site : {};
+    // QA 12-21 #5: a site visit's travel (getting there on the first working
+    // day, coming back on the last) is written as part-day "Travel" rows of
+    // their own, so every reader treats it like a part-day leave: away for
+    // assignment inside the window, at work on site the rest of the day.
+    const travel = isSiteVisitType(type) ? travelWindows(request, dates) : [];
     let written = 0;
     const keys = [];
     for (const t of targets) {
       const key = `av:${request.id}:w${t.workspaceId}`;
-      keys.push(key);
+      const travelKey = (leg) => `${key}:${leg}`;
+      keys.push(key, travelKey('out'), travelKey('back'));
       // One transaction per workspace: a failure part-way never leaves the
       // person with their old rows gone and the new ones half written.
       written += await prisma.$transaction(async (tx) => {
-        await tx.technicianLeave.deleteMany({ where: { vtLeaveId: key } });
+        await tx.technicianLeave.deleteMany({ where: { vtLeaveId: { in: [key, travelKey('out'), travelKey('back')] } } });
         let n = 0;
         for (const date of dates) {
           if (handedOverOn && syncedBefore.has(Number(t.workspaceId)) && dayKey(date) < handedOverOn) continue;
@@ -1949,6 +1968,25 @@ class AvailabilityService {
               startMinute: request.dayPart === 'hours' ? request.startMinute : (half === 'AM' ? 0 : half === 'PM' ? 720 : null),
               endMinute: request.dayPart === 'hours' ? request.endMinute : (half === 'AM' ? 720 : half === 'PM' ? 1440 : null),
               ...siteData,
+            },
+          });
+          n += 1;
+        }
+        for (const w of travel) {
+          if (handedOverOn && syncedBefore.has(Number(t.workspaceId)) && dayKey(w.date) < handedOverOn) continue;
+          await tx.technicianLeave.create({
+            data: {
+              workspaceId: t.workspaceId,
+              technicianId: t.id,
+              vtLeaveId: travelKey(w.leg),
+              leaveDate: toDay(w.date),
+              leaveTypeName: TRAVEL_LEAVE_NAME,
+              category: 'OTHER',
+              status: 'APPROVED',
+              isFullDay: false,
+              halfDayPart: (w.startMinute + w.endMinute) / 2 < 720 ? 'AM' : 'PM',
+              startMinute: w.startMinute,
+              endMinute: w.endMinute,
             },
           });
           n += 1;
@@ -2213,14 +2251,22 @@ class AvailabilityService {
   }
 
   /**
-   * QA 11-16, Settings → Import: the shared calendar import per workspace the
-   * admin administers that has a calendar set up: its mode, window and last run.
+   * QA 11-16, Settings → Import: the shared calendar import of the workspace
+   * on screen, when it has a calendar set up: its mode, window and last run.
+   *
+   * QA 12-21 #4: only that workspace (it used to list every workspace the
+   * admin administers, so IT showed Accounting's import). Super admins too:
+   * this page is about the workspace on screen. No workspace on screen, or one
+   * the person does not administer → nothing.
    */
-  async calendarImportStatus(actor) {
+  async calendarImportStatus(actor, { workspaceId = null } = {}) {
     await this.assertAdmin(actor);
-    const ids = await this._adminWorkspaceIds(actor);
+    const ws = Number(workspaceId);
+    const empty = { modes: CAL_IMPORT_MODES, everyMinutes: 60, workspaces: [] };
+    if (!Number.isInteger(ws) || ws <= 0) return empty;
+    if (!(await this._privilegedIn(actor, ws))) return empty;
     const configs = await prisma.calendarLeaveSourceConfig.findMany({
-      where: ids === null ? {} : { workspaceId: { in: ids } },
+      where: { workspaceId: ws },
       select: { workspaceId: true, syncEnabled: true, lookbackDays: true, horizonDays: true, lastSyncAt: true, workspace: { select: { name: true } } },
       orderBy: { workspaceId: 'asc' },
       take: 50,
@@ -2242,11 +2288,19 @@ class AvailabilityService {
     return { modes: CAL_IMPORT_MODES, everyMinutes: 60, workspaces };
   }
 
-  /** Off / Shadow / Live for one workspace's shared calendar import (its admins). */
-  async setCalendarImportMode(actor, { workspaceId, mode } = {}) {
+  /**
+   * Off / Shadow / Live for one workspace's shared calendar import (its admins).
+   * QA 12-21 #4: from the workspace on screen only (`currentWorkspaceId`, when
+   * the request names one), as the status lists only that one.
+   */
+  async setCalendarImportMode(actor, { workspaceId, mode } = {}, { currentWorkspaceId = null } = {}) {
     await this.assertAdmin(actor);
     const ws = Number(workspaceId);
     if (!Number.isInteger(ws) || ws <= 0) throw new ValidationError('Pick a workspace');
+    const current = Number(currentWorkspaceId);
+    if (Number.isInteger(current) && current > 0 && current !== ws) {
+      throw new AuthorizationError('Change the shared calendar import from its own workspace', 'availability_admin');
+    }
     if (!CAL_IMPORT_MODES.includes(String(mode || '').toLowerCase())) throw new ValidationError('Pick Off, Shadow or Live');
     if (!(await this._privilegedIn(actor, ws))) throw new AuthorizationError('You can change this for the workspaces you administer', 'availability_admin');
     const config = await prisma.calendarLeaveSourceConfig.findUnique({ where: { workspaceId: ws }, select: { workspaceId: true } });
@@ -2821,6 +2875,11 @@ export function serializeRequest(r) {
     siteOfficeId: r.siteOfficeId ?? null,
     siteLocation: r.siteLocation ?? null,
     sitePlace: sitePlaceOf(r),
+    // Site-visit travel time (QA 12-21 #5): local minutes, null = none that way.
+    travelOutStartMinute: r.travelOutStartMinute ?? null,
+    travelOutMinutes: r.travelOutMinutes ?? null,
+    travelBackStartMinute: r.travelBackStartMinute ?? null,
+    travelBackMinutes: r.travelBackMinutes ?? null,
     status: r.status,
     decision: r.decision || null,
     decidedBy: r.decidedBy,

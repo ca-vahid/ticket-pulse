@@ -491,6 +491,11 @@ model ScheduledTicket {
   recurrence      String    @default("none") @db.VarChar(10)
   recurrenceDay   Int?      @map("recurrence_day")
   recurrenceMonth Int?      @map("recurrence_month")
+  // QA 12-21 #3: monthly on the Nth weekday. recurrenceWeek 1-4, or -1 for the
+  // last; recurrenceWeekday 0 (Sun) - 6 (Sat), from the first fire. Null = the
+  // plain day-of-month monthly repeat.
+  recurrenceWeek    Int?    @map("recurrence_week") @db.SmallInt
+  recurrenceWeekday Int?    @map("recurrence_weekday") @db.SmallInt
   timezone        String?   @db.VarChar(50)
   endAt           DateTime? @map("end_at")
   lastSpawnedAt   DateTime? @map("last_spawned_at")
@@ -5450,6 +5455,14 @@ model AvRequest {
   siteOfficeId      Int?      @map("site_office_id")
   siteOffice        AvOffice? @relation(fields: [siteOfficeId], references: [id], onDelete: SetNull)
   siteLocation      String?   @map("site_location") @db.VarChar(160)
+  // Site-visit travel time (QA 12-21 #5), in the booking's local minutes from
+  // midnight: getting there on the first day, coming back on the last. The
+  // person counts as away (no tickets) during each window; on site they stay
+  // available. Null = no travel that way.
+  travelOutStartMinute  Int? @map("travel_out_start_minute")
+  travelOutMinutes      Int? @map("travel_out_minutes")
+  travelBackStartMinute Int? @map("travel_back_start_minute")
+  travelBackMinutes     Int? @map("travel_back_minutes")
   createdBy         String?   @map("created_by") @db.VarChar(255)
   createdAt         DateTime  @default(now()) @map("created_at")
   updatedAt         DateTime  @updatedAt @map("updated_at")

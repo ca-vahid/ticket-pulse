@@ -301,13 +301,61 @@ describe('Settings → Import (admins)', () => {
     prismaMock.calendarLeaveSourceConfig.findMany.mockResolvedValue([{ workspaceId: 2, syncEnabled: true, lookbackDays: 7, horizonDays: 90, lastSyncAt: null, workspace: { name: 'Accounting Team' } }]);
     prismaMock.calendarLeaveSourceConfig.findUnique.mockResolvedValue({ workspaceId: 2 });
     store.set(CAL_IMPORT_STATUS_KEY, JSON.stringify({ 2: { at: '2099-11-16T23:15:00.000Z', mode: 'shadow', ok: true, counts: { created: 4 } } }));
-    let status = await availabilityService.calendarImportStatus(ADMIN);
+    let status = await availabilityService.calendarImportStatus(ADMIN, { workspaceId: 2 });
     expect(status.workspaces[0]).toMatchObject({ workspaceId: 2, name: 'Accounting Team', mode: 'off', lastRun: { counts: { created: 4 } } });
-    expect(await availabilityService.setCalendarImportMode(ADMIN, { workspaceId: 2, mode: 'live' })).toEqual({ workspaceId: 2, mode: 'live' });
+    expect(await availabilityService.setCalendarImportMode(ADMIN, { workspaceId: 2, mode: 'live' }, { currentWorkspaceId: 2 })).toEqual({ workspaceId: 2, mode: 'live' });
     expect(store.get('calendar_vp_mode_ws2')).toBe('live');
-    status = await availabilityService.calendarImportStatus(ADMIN);
+    status = await availabilityService.calendarImportStatus(ADMIN, { workspaceId: 2 });
     expect(status.workspaces[0].mode).toBe('live');
     await expect(availabilityService.setCalendarImportMode(ADMIN, { workspaceId: 2, mode: 'sometimes' })).rejects.toThrow(/Off, Shadow or Live/);
+  });
+
+  // QA 12-21 #4: IT's Vacation Pulse settings listed the Accounting Team's import.
+  describe('QA 12-21: each workspace sees only its own shared calendar import', () => {
+    const CONFIGS = [
+      { workspaceId: 2, syncEnabled: true, lookbackDays: 7, horizonDays: 90, lastSyncAt: null, workspace: { name: 'Accounting Team' } },
+      { workspaceId: 6, syncEnabled: true, lookbackDays: 7, horizonDays: 90, lastSyncAt: null, workspace: { name: 'Field Team' } },
+    ];
+    beforeEach(() => {
+      prismaMock.calendarLeaveSourceConfig.findMany.mockImplementation(async ({ where } = {}) => {
+        const ws = where?.workspaceId;
+        if (ws === undefined) return CONFIGS;
+        if (typeof ws === 'number') return CONFIGS.filter((c) => c.workspaceId === ws);
+        return CONFIGS.filter((c) => (ws.in || []).includes(c.workspaceId));
+      });
+      store.set(CAL_IMPORT_STATUS_KEY, JSON.stringify({ 2: { at: '2099-11-16T23:15:00.000Z', mode: 'live', ok: true, counts: { created: 1 } }, 6: { at: '2099-11-16T23:15:00.000Z', mode: 'shadow', ok: true } }));
+    });
+
+    test('a super admin in IT (no calendar) gets nothing, not the Accounting import', async () => {
+      const status = await availabilityService.calendarImportStatus(ADMIN, { workspaceId: 1 });
+      expect(status.workspaces).toEqual([]);
+      expect(prismaMock.calendarLeaveSourceConfig.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { workspaceId: 1 } }));
+    });
+
+    test('in Accounting, only Accounting is listed, with its own last run', async () => {
+      const status = await availabilityService.calendarImportStatus(ADMIN, { workspaceId: 2 });
+      expect(status.workspaces.map((w) => w.workspaceId)).toEqual([2]);
+      expect(status.workspaces[0].lastRun).toMatchObject({ counts: { created: 1 } });
+      expect(JSON.stringify(status)).not.toContain('Field Team');
+    });
+
+    test('no workspace on screen: nothing is listed', async () => {
+      expect((await availabilityService.calendarImportStatus(ADMIN)).workspaces).toEqual([]);
+      expect((await availabilityService.calendarImportStatus(ADMIN, { workspaceId: 'abc' })).workspaces).toEqual([]);
+    });
+
+    test('a workspace the person does not administer: nothing is listed', async () => {
+      const spy = jest.spyOn(availabilityService, '_privilegedIn').mockResolvedValue(false);
+      expect((await availabilityService.calendarImportStatus(ADMIN, { workspaceId: 2 })).workspaces).toEqual([]);
+      spy.mockRestore();
+    });
+
+    test('the mode can only be changed from its own workspace', async () => {
+      prismaMock.calendarLeaveSourceConfig.findUnique.mockResolvedValue({ workspaceId: 2 });
+      await expect(availabilityService.setCalendarImportMode(ADMIN, { workspaceId: 2, mode: 'off' }, { currentWorkspaceId: 1 })).rejects.toThrow(/its own workspace/);
+      expect(store.get('calendar_vp_mode_ws2')).toBeUndefined();
+      expect(await availabilityService.setCalendarImportMode(ADMIN, { workspaceId: 2, mode: 'off' }, { currentWorkspaceId: 2 })).toEqual({ workspaceId: 2, mode: 'off' });
+    });
   });
 });
 

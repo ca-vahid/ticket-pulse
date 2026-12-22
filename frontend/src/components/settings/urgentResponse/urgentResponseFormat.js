@@ -61,12 +61,27 @@ export const RULE_KEYS = [
   'notifyAudience', 'notifyTechnicianIds', 'notifyChannels',
   'nobodyMode', 'nobodyContactTechnicianId',
   'coordinatorTechnicianId', 'maxMoves',
+  // QA 12-21: "I'm on it", the owner-view sensor and the after-hours on-call page.
+  'ackEnabled', 'ownerViewAcks', 'afterHoursAutoPage',
 ];
+
+/**
+ * QA 12-21: settings a newer server sends. The Rules tab shows their switches
+ * only when the settings carry them, and the draft only holds them then, so an
+ * older server is never sent a field it does not know.
+ */
+export const OPTIONAL_RULE_DEFAULTS = { ackEnabled: true, ownerViewAcks: false, afterHoursAutoPage: false };
+const has = (s, key) => Boolean(s) && Object.prototype.hasOwnProperty.call(s, key) && s[key] !== undefined && s[key] !== null;
 
 const sortedPriorities = (list) => [...new Set((Array.isArray(list) ? list : []).map(Number))].filter((p) => PRIORITY_LABEL[p]).sort((a, b) => b - a);
 
 /** The part of the settings the Rules tab edits, in a stable shape so drafts compare cleanly. */
 export function pickRules(s = {}) {
+  s = s || {};
+  const optional = {};
+  Object.entries(OPTIONAL_RULE_DEFAULTS).forEach(([key, fallback]) => {
+    if (has(s, key)) optional[key] = fallback ? s[key] !== false : s[key] === true;
+  });
   return {
     assignEnabled: s.assignEnabled !== false,
     assignPriorities: sortedPriorities(s.assignPriorities ?? [4, 3]),
@@ -86,6 +101,7 @@ export function pickRules(s = {}) {
     nobodyContactTechnicianId: s.nobodyContactTechnicianId ?? null,
     coordinatorTechnicianId: s.coordinatorTechnicianId ?? null,
     maxMoves: s.maxMoves ?? 2,
+    ...optional,
   };
 }
 
@@ -164,6 +180,43 @@ export function setPriorityEverywhere(d, priority, on) {
 }
 
 export const stepsDiffer = (d) => new Set(RULE_STEPS.map(({ key }) => JSON.stringify(d[`${key}Priorities`] || []))).size > 1;
+
+/**
+ * QA 12-21 (the mockup's "Applies to"): Urgent always, and High by one
+ * choice. Each choice is a fixed set of the three per-step lists, so the save
+ * payload is the same per-step priorities as before:
+ *   assign: High when assigning only (assign [4,3], raise [4], clock [4]);
+ *   all:    High in every step ([4,3] × 3);
+ *   none:   High never ([4] × 3).
+ * Lists saved some other way (by an older page, or the API) read 'custom' and
+ * are kept as they are until one of the three is picked.
+ */
+export const HIGH_SCOPES = [
+  { value: 'assign', label: 'when assigning only' },
+  { value: 'all', label: 'always' },
+  { value: 'none', label: 'never' },
+];
+
+export function highScope(d) {
+  const has4 = RULE_STEPS.every(({ key }) => (d[`${key}Priorities`] || []).includes(4));
+  if (!has4) return 'custom';
+  const high = RULE_STEPS.map(({ key }) => (d[`${key}Priorities`] || []).includes(3));
+  if (high.every(Boolean)) return 'all';
+  if (high.every((h) => !h)) return 'none';
+  if (high[0] && !high[1] && !high[2]) return 'assign';
+  return 'custom';
+}
+
+/** The three per-step lists for a High choice (Urgent stays in every step). */
+export function setHighScope(scope) {
+  if (!HIGH_SCOPES.some((s) => s.value === scope)) return {};
+  const withHigh = (on) => (on ? [4, 3] : [4]);
+  return {
+    assignPriorities: withHigh(scope !== 'none'),
+    raisePriorities: withHigh(scope === 'all'),
+    clockPriorities: withHigh(scope === 'all'),
+  };
+}
 
 // ---------------------------------------------------------------- "In plain words"
 
@@ -258,7 +311,11 @@ export function rulesInPlainWords(d, { techById = new Map(), teamsEnabled = true
   // Nobody touches it
   if (clockOn) {
     const words = priorityWords(d.clockPriorities, 'or');
-    out.clock = `If ${/^[AEIOU]/.test(words) ? 'an' : 'a'} ${words} ticket sits untouched ${shown(d.clockNotifyMinutes)} business minutes, ${told(aud.who, aud.verb)}; after ${shown(d.clockMoveMinutes)} business minutes it moves.`;
+    const an = /^[AEIOU]/.test(words) ? 'an' : 'a';
+    // QA 12-21: the move may come first; the team is told once per ticket, from the first clock start.
+    out.clock = d.clockMoveMinutes < d.clockNotifyMinutes
+      ? `If ${an} ${words} ticket sits untouched ${shown(d.clockMoveMinutes)} business minutes, it moves to someone at work; if it is still untouched ${shown(d.clockNotifyMinutes)} business minutes after it first became urgent, ${told(aud.who, aud.verb)}, once.`
+      : `If ${an} ${words} ticket sits untouched ${shown(d.clockNotifyMinutes)} business minutes, ${told(aud.who, aud.verb)}; after ${shown(d.clockMoveMinutes)} business minutes it moves.`;
     out.moves = d.maxMoves === 0
       ? 'Its first move goes straight to the coordinator.'
       : `After ${shown(d.maxMoves)} ${d.maxMoves === 1 ? 'move' : 'moves'}, it goes to the coordinator, and the clock stops.`;
@@ -281,7 +338,6 @@ export function rulesInPlainWords(d, { techById = new Map(), teamsEnabled = true
  */
 export function invalidFields(d) {
   const bad = Object.entries(NUMBER_LIMITS).filter(([key, { min, max }]) => !whole(d[key], min, max)).map(([key]) => key);
-  if (!bad.includes('clockNotifyMinutes') && !bad.includes('clockMoveMinutes') && d.clockMoveMinutes < d.clockNotifyMinutes) bad.push('clockMoveMinutes');
   const order = ['assignGraceMinutes', 'assignMinShiftLeftMinutes', 'clockNotifyMinutes', 'clockMoveMinutes', 'maxMoves'];
   return order.filter((key) => bad.includes(key));
 }
@@ -295,9 +351,7 @@ export function validateRules(d) {
   const moveOk = whole(d.clockMoveMinutes, 1, 480);
   if (!notifyOk) problems.push('The minutes before people are told need a whole number from 1 to 480.');
   if (!moveOk) problems.push('The minutes before the ticket moves need a whole number from 1 to 480.');
-  if (notifyOk && moveOk && d.clockMoveMinutes < d.clockNotifyMinutes) {
-    problems.push('The ticket cannot move before people are told: make the move minutes the same as or more than the tell minutes.');
-  }
+  // QA 12-21: "move after" may now be shorter than "tell after" (the server allows it too).
   RULE_STEPS.forEach(({ key, label }) => {
     if (d[`${key}Enabled`] && !d[`${key}Priorities`].length) problems.push(`“${label}” is on but applies to nothing: tick Urgent or High for it, or switch it off.`);
   });
@@ -422,6 +476,9 @@ const FIELD_LABEL = {
   coordinatorTechnicianId: 'Workspace coordinator',
   coordinators: 'Coordinators',
   maxMoves: 'Most moves',
+  ackEnabled: '"I\'m on it"',
+  ownerViewAcks: 'Owner viewing counts',
+  afterHoursAutoPage: 'Page on-call after hours',
   onCallOrder: 'On-call order',
   onCallHandoverDay: 'On-call handover day',
   onCallHandoverTime: 'On-call handover time',

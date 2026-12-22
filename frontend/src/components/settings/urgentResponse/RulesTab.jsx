@@ -1,27 +1,37 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import {
-  ArrowDown, ArrowUp, ChevronRight, Trash2,
-} from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronRight, Trash2 } from 'lucide-react';
 import { urgentResponseAPI } from '../../../services/api';
 import FancySelect from '../../common/FancySelect';
 import { Switch } from '../../ui';
-import { StatusDot } from '../../onboarding/onboardingUi';
-import { CARD_CLASS, NumberStepper, PeopleChecklist, TechPerson, TextButton, techOptions } from './urgentResponseUi';
+import { CARD_CLASS, NumberStepper, PeopleChecklist, TechAvatar, TechPerson, TextButton, techOptions } from './urgentResponseUi';
 import {
-  MAX_COORDINATORS, NUMBER_LIMITS, PICK_STEPS, PRIORITY_LABEL, RULE_STEPS, audienceWords, changeFieldLabel, changeValueLabel, coordinatorsDirty, diffPatch,
-  fmtWhen, invalidFields, listOf, pickCoordinators, pickRules, previewSentence, rulesInPlainWords, setPriorityEverywhere, sharedPriorities, stepsDiffer, togglePriority,
-  validateRules,
+  HIGH_SCOPES, MAX_COORDINATORS, PICK_STEPS, NUMBER_LIMITS, RULE_STEPS, audienceWords, changeFieldLabel, changeValueLabel, coordinatorsDirty, diffPatch,
+  fmtWhen, highScope, invalidFields, listOf, pickCoordinators, pickRules, previewSentence, rulesInPlainWords, setHighScope, validateRules,
 } from './urgentResponseFormat';
 
 /**
- * Rules (QA 12-18 #2): the page reads top to bottom as a few plain questions.
- * Each has a short title, one line of help, its controls, and a "What this
- * means" line; a step's On/Off switch sits in its header and folds the step
- * to one line when off. "In plain words" (sticky on wide screens, on top on
- * narrow ones) reads the whole form back from the same draft. One Save sends
- * only what changed; every change is recorded server-side and listed at the
- * bottom (who, when, before → after).
+ * Rules (QA 12-21 #6, the QA mockup): two cards and an estimate.
+ *
+ *   Basics         Applies to (Urgent always, High by one choice), what "at
+ *                  work" means, and who is notified (a summary; Change opens
+ *                  the chooser in place).
+ *   What happens   a numbered timeline of the four steps an urgent ticket can
+ *                  meet: a caption, one bold sentence, the step's switch on
+ *                  the right, and its few controls in a quiet box underneath.
+ *   Impact         the replay estimate as three big numbers and a short list,
+ *                  in a side panel (under the cards on a phone).
+ *
+ * Kept from 4.4.88: one Save / Discard bar that sends only what changed,
+ * plain-word validation that blocks Save, a folded step that holds a bad
+ * number stays open ("Show what to fix" focuses it), steppers that announce
+ * their unit, fieldsets with legends, and the plain-words sentences (now the
+ * small line under each step). The payload is the same per-step fields as
+ * before: the High choice maps onto assign/raise/clock priorities.
  */
+
+const SUBTLE_BOX = 'rounded-lg bg-muted/50 px-3 py-3 sm:px-4';
+const LABEL_CAPS = 'text-xs font-semibold uppercase tracking-wide text-muted-foreground';
+const iconButton = 'tp-focus-ring rounded p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-30';
 
 function Radio({ name, value, current, onChange, children }) {
   return (
@@ -32,155 +42,94 @@ function Radio({ name, value, current, onChange, children }) {
   );
 }
 
-/**
- * One question. `toggle` = { checked, onChange, label } puts the step's switch
- * in the header, with its state in words; off folds the body to `offLine`.
- */
-function Question({ n, title, help = null, toggle = null, collapsed = false, holdOpen = false, offLine = null, meaning = null, testId = undefined, children = null }) {
-  const titleId = useId();
-  const folded = (toggle && !toggle.checked) || collapsed;
-  // Review round 2: a folded section that holds a number Save refuses stays open, so the number can be fixed.
-  const off = folded && !holdOpen;
+/** Faces side by side, slightly overlapped (no pills). */
+function Faces({ people = [], techById, max = 4 }) {
+  const shown = people.slice(0, max);
+  if (!shown.length) return null;
   return (
-    <section aria-labelledby={titleId} data-testid={testId} className="px-4 py-5 sm:px-6">
-      <div className="flex gap-3">
-        <span aria-hidden="true" className="w-4 shrink-0 text-sm font-semibold leading-6 tabular-nums text-muted-foreground/75">{n}</span>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-start justify-between gap-4">
-            <h3 id={titleId} className="min-w-0 text-[15px] font-semibold leading-6 text-foreground">{title}</h3>
-            {toggle && (
-              <label className="flex shrink-0 cursor-pointer items-center gap-2 pt-0.5 text-sm">
-                <span className={toggle.checked ? 'font-medium text-foreground' : 'text-muted-foreground'}>{toggle.checked ? 'On' : 'Off'}</span>
-                <Switch checked={toggle.checked} onCheckedChange={toggle.onChange} aria-label={toggle.label} />
-              </label>
-            )}
-          </div>
-          {help && <p className="mt-0.5 text-sm text-muted-foreground">{help}</p>}
-          {off ? (
-            <p className="mt-2 text-sm text-muted-foreground" data-testid={testId ? `${testId}-off` : undefined}>{offLine}</p>
-          ) : (
-            <>
-              {folded && (
-                <p className="mt-2 text-sm text-amber-700 dark:text-amber-300" data-testid={testId ? `${testId}-held-open` : undefined}>
-                  {offLine} A number here still needs fixing before you can save.
-                </p>
-              )}
-              {children && <div className="mt-4 space-y-4">{children}</div>}
-              {!folded && meaning && (
-                <p className="mt-3 border-l-2 border-primary/40 pl-3 text-sm text-foreground/85">
-                  <span className="sr-only">What this means: </span>{meaning}
-                </p>
-              )}
-            </>
-          )}
-        </div>
-      </div>
-    </section>
+    <span className="inline-flex shrink-0 -space-x-1.5" aria-hidden="true">
+      {shown.map((p) => (
+        <span key={p.id} className="rounded-full ring-2 ring-card">
+          <TechAvatar tech={techById?.get(Number(p.id)) || p} size="h-6 w-6" />
+        </span>
+      ))}
+    </span>
   );
 }
 
-/** A number in words on the left, the − / + field and its unit on the right. */
-function NumberRow({ label, hint = null, testId = undefined, bad = [], ...stepper }) {
-  const id = useId();
-  const hintId = hint ? `${id}-hint` : undefined;
+/** A Basics row: the label on the left (the fieldset's legend for screen readers), the controls on the right. */
+function BasicsRow({ label, testId = undefined, children }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2" data-testid={testId}>
-      <div className="min-w-0 flex-1 basis-56">
-        <label htmlFor={id} className="text-sm font-medium text-foreground">{label}</label>
-        {hint && <p id={hintId} className="text-xs text-muted-foreground">{hint}</p>}
+    <fieldset className="grid gap-x-6 gap-y-2 py-4 first:pt-3 last:pb-1 sm:grid-cols-[9.5rem_minmax(0,1fr)] sm:items-start" data-testid={testId}>
+      <legend className="sr-only">{label}</legend>
+      <span aria-hidden="true" className="text-sm font-semibold text-foreground sm:pt-2">{label}</span>
+      <div className="min-w-0">{children}</div>
+    </fieldset>
+  );
+}
+
+/** A setting that is on or off inside a step: words on the left, the switch on the right. */
+function SwitchLine({ label, hint = null, checked, onChange, testId = undefined }) {
+  const id = useId();
+  return (
+    <div className="flex items-start justify-between gap-4" data-testid={testId}>
+      <div className="min-w-0">
+        <label htmlFor={id} className="cursor-pointer text-sm font-medium text-foreground">{label}</label>
+        {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
       </div>
-      <NumberStepper id={id} label={label} describedBy={hintId} invalid={bad.includes(stepper.field)} {...stepper} />
+      <Switch id={id} checked={checked} onCheckedChange={onChange} className="mt-0.5" />
     </div>
   );
 }
 
-/** A checkbox that can show "some" (the steps differ). */
-function MixedCheckbox({ checked, onChange, label }) {
-  const ref = useRef(null);
-  useEffect(() => { if (ref.current) ref.current.indeterminate = checked === 'mixed'; }, [checked]);
-  return (
-    <label className="inline-flex cursor-pointer items-center gap-2 text-sm font-medium text-foreground">
-      <input ref={ref} type="checkbox" checked={checked === true} onChange={(e) => onChange(e.target.checked)} className="h-4 w-4 accent-[hsl(var(--primary))]" />
-      {label}
-      {checked === 'mixed' && <span className="text-xs font-normal text-muted-foreground">(some steps)</span>}
-    </label>
-  );
-}
-
-/** Question 1: the priorities for the whole rule, with "Adjust per step" for the exceptions. */
-function PriorityPicker({ draft, set }) {
-  const listId = useId();
-  const shared = sharedPriorities(draft);
-  const differ = stepsDiffer(draft);
-  const [open, setOpen] = useState(differ);
-  // A step that is on but has nothing ticked is only fixable here, so it opens.
-  const mustShow = RULE_STEPS.some(({ key }) => draft[`${key}Enabled`] && !draft[`${key}Priorities`].length);
-  const showSteps = open || mustShow;
-  return (
-    <>
-      <fieldset>
-        <legend className="sr-only">Priorities that count as urgent, for every step</legend>
-        <div className="flex flex-wrap gap-x-6 gap-y-2">
-          {[4, 3].map((p) => (
-            <MixedCheckbox key={p} label={PRIORITY_LABEL[p]} checked={shared[p]} onChange={(on) => set(setPriorityEverywhere(draft, p, on))} />
-          ))}
-        </div>
-      </fieldset>
-      <div>
-        <button
-          type="button"
-          aria-expanded={showSteps}
-          aria-controls={listId}
-          disabled={mustShow}
-          onClick={() => setOpen((o) => !o)}
-          className="tp-focus-ring -ml-1 inline-flex items-center gap-1 rounded px-1 py-0.5 text-sm font-medium text-primary hover:underline disabled:cursor-default disabled:no-underline"
-        >
-          <ChevronRight className={`h-4 w-4 transition-transform duration-200 motion-off:transition-none ${showSteps ? 'rotate-90' : ''}`} aria-hidden="true" />
-          Adjust per step
-        </button>
-        {showSteps && (
-          <div id={listId} className="mt-2 divide-y divide-border border-y border-border" data-testid="urgent-priorities-per-step">
-            {RULE_STEPS.map(({ key, label }) => {
-              const list = draft[`${key}Priorities`];
-              const on = draft[`${key}Enabled`];
-              const headId = `${listId}-${key}`;
-              return (
-                <div key={key} role="group" aria-labelledby={headId} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2">
-                  <span id={headId} className={`text-sm ${on ? 'text-foreground/85' : 'text-muted-foreground'}`}>
-                    {label}{!on && <span className="text-muted-foreground"> (off)</span>}
-                  </span>
-                  <span className="flex gap-5">
-                    {[4, 3].map((p) => (
-                      <label key={p} className="inline-flex cursor-pointer items-center gap-1.5 text-sm text-foreground/85">
-                        <input
-                          type="checkbox"
-                          checked={list.includes(p)}
-                          onChange={(e) => set({ [`${key}Priorities`]: togglePriority(list, p, e.target.checked) })}
-                          aria-label={`${label}: applies to ${PRIORITY_LABEL[p]}`}
-                          className="h-4 w-4 accent-[hsl(var(--primary))]"
-                        />
-                        {PRIORITY_LABEL[p]}
-                      </label>
-                    ))}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
-    </>
-  );
-}
-
-const iconButton = 'tp-focus-ring rounded p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-30';
-
 /**
- * The workspace coordinators (QA 10-15): up to three people, top to bottom,
- * and how they are used — written as two sentences. Same list look as the
- * on-call order: a number, the person, move up / down, remove.
+ * One step of the timeline: its number on the line, a small caption (the
+ * region's name), one bold sentence and the step's switch. Off folds the
+ * controls and says what is skipped, unless a number in it still has to be
+ * fixed (then it stays open, with a line saying so).
  */
-function CoordinatorsEditor({ value, onChange, technicians, techById }) {
+function Step({
+  n, caption, sentence, toggle = null, offSentence = null, holdOpen = false, keepBody = false, last = false, note = null, testId = undefined, children = null,
+}) {
+  const captionId = useId();
+  const off = Boolean(toggle && !toggle.checked);
+  // `keepBody`: the controls under it serve other steps too, so they stay when this one is off.
+  const hidden = off && !holdOpen && !keepBody;
+  return (
+    <li className="relative pb-7 pl-11 last:pb-0" data-testid={testId}>
+      {!last && <span aria-hidden="true" className="absolute bottom-0 left-[0.8125rem] top-8 w-px bg-border" />}
+      <span
+        aria-hidden="true"
+        className={`absolute left-0 top-0 flex h-7 w-7 items-center justify-center rounded-full text-xs font-semibold tabular-nums ${off ? 'bg-muted text-muted-foreground' : 'bg-foreground text-background'}`}
+      >
+        {n}
+      </span>
+      <section aria-labelledby={captionId}>
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <h3 id={captionId} className="text-xs font-medium text-muted-foreground">{caption}</h3>
+            <div className={`mt-0.5 text-[15px] font-semibold leading-snug ${off ? 'text-muted-foreground' : 'text-foreground'}`} data-testid={testId ? `${testId}-sentence` : undefined}>
+              {off && !holdOpen ? offSentence : sentence}
+            </div>
+          </div>
+          {toggle && (
+            <Switch checked={toggle.checked} onCheckedChange={toggle.onChange} aria-label={`${caption}: on or off`} className="mt-1 shrink-0" />
+          )}
+        </div>
+        {off && holdOpen && (
+          <p className="mt-2 text-sm text-amber-700 dark:text-amber-300" data-testid={testId ? `${testId}-held-open` : undefined}>
+            Off, but a number here still needs fixing before you can save.
+          </p>
+        )}
+        {!off && note && <p className="mt-1.5 text-xs text-muted-foreground">{note}</p>}
+        {!hidden && children && <div className="mt-3 space-y-3">{children}</div>}
+      </section>
+    </li>
+  );
+}
+
+/** The list editor behind "Edit list": up to three people in order, move up / down, remove, add. */
+function CoordinatorList({ value, onChange, technicians, techById }) {
   const ids = value.technicianIds;
   const person = (id) => techById.get(id) || { id, name: `Person ${id}` };
   const addable = technicians.filter((t) => t.isActive !== false && !ids.includes(t.id));
@@ -190,10 +139,8 @@ function CoordinatorsEditor({ value, onChange, technicians, techById }) {
     [next[i], next[i + d]] = [next[i + d], next[i]];
     setIds(next);
   };
-
   return (
     <div className="grid gap-1.5" data-testid="workspace-coordinators">
-      <span className="text-sm font-medium text-foreground">Coordinators</span>
       <span className="text-xs text-muted-foreground">Used when the ticket’s group has no coordinator of its own. Most workspaces only need this.</span>
       {!ids.length && <p className="text-sm text-muted-foreground">Nobody yet: the ticket stays with its last owner.</p>}
       {ids.length > 0 && (
@@ -221,25 +168,19 @@ function CoordinatorsEditor({ value, onChange, technicians, techById }) {
           </div>
         )
       ) : <p className="text-xs text-muted-foreground">Three is the most. Remove one to add someone else.</p>}
-      <fieldset className="mt-1">
-        <legend className="text-xs text-muted-foreground">When a ticket reaches them</legend>
-        <Radio name="coordinators-mode" value="first_available" current={value.mode} onChange={(mode) => onChange({ ...value, mode })}>
-          Give it to the first one who is working (by the order above)
-        </Radio>
-        <Radio name="coordinators-mode" value="all" current={value.mode} onChange={(mode) => onChange({ ...value, mode })}>
-          Alert all of them at once; the first one who is working owns it
-        </Radio>
-        <p className="text-xs text-muted-foreground">If none of them is working, the first one still gets it.</p>
-      </fieldset>
     </div>
   );
 }
 
+const COORDINATOR_MODE_OPTIONS = [
+  { value: 'all', label: 'alert all; first one working owns it' },
+  { value: 'first_available', label: 'first one working, in list order' },
+];
+
 /**
- * QA 10-26 #5: the coordinators were picked but never stored (no save reached
- * the server). Right under the list: "not saved yet" with its own Save while
- * the list is changed, and who saved it last once it is stored — so a list on
- * screen is never mistaken for a saved one.
+ * QA 10-26 #5: the coordinators were picked but never stored. Right under the
+ * list: "not saved yet" with its own Save while the list is changed, and who
+ * saved it last once it is stored.
  */
 function CoordinatorsSaveState({ dirty, saving, canSave, onSave, info, timezone = null }) {
   if (dirty) {
@@ -258,13 +199,9 @@ function CoordinatorsSaveState({ dirty, saving, canSave, onSave, info, timezone 
   );
 }
 
-/** A person in the group list: their name, marked when they are no longer active. */
 const personName = (p) => (p ? `${p.name}${p.isActive === false ? ' (inactive)' : ''}` : null);
 
-/**
- * Read-only: the groups that have their own coordinator, set in Settings →
- * Groups. "Service Desk — Priya Nair (backup Sam Okafor)".
- */
+/** Read-only: the groups that have their own coordinator, set in Settings → Groups. */
 function GroupCoordinatorList({ items = [] }) {
   const list = Array.isArray(items) ? items.filter((g) => g?.coordinator || g?.backup) : [];
   return (
@@ -297,48 +234,100 @@ const MODE_NOTE = {
   observe: 'The mode is Shadow: all of this is worked out and logged, but no ticket moves and nobody is told.',
 };
 
-/** "In plain words": the whole form read back, then the estimate from past tickets. */
-function PlainWords({ words, mode, preview, problems }) {
+const n0 = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+
+/** "Impact estimate": the replay of past tickets as three big numbers and a short list. */
+function ImpactPanel({ preview, mode, problems, onOpenLog }) {
+  const p = preview.data;
+  const shown = p && (preview.state === 'ok' || preview.state === 'loading');
+  const days = p?.days || 30;
+  const big = [
+    ['redirected', p?.assign?.redirected],
+    ['moved', p?.raise?.moved],
+    ['to coordinator', p?.clock?.coordinator],
+  ];
+  const rows = [
+    ['Team notices', p?.clock?.teamTold],
+    ['Owner-away notices', p?.raise?.told],
+    ['Left for review', p?.assign?.held],
+    ['Clock moves', p?.clock?.moved],
+  ];
   return (
-    <div className="rounded-xl border border-border bg-card p-4 shadow-subtle sm:p-5">
-      <h2 id="urgent-plain-words-title" className="text-sm font-semibold text-foreground">In plain words</h2>
+    <div className={`${CARD_CLASS} sm:p-5`} data-testid="urgent-preview">
+      <h2 id="urgent-impact-title" className={LABEL_CAPS}>Impact estimate</h2>
+      <p className="mt-1 text-sm text-muted-foreground">What these rules would have done in the last {days} days.</p>
       {MODE_NOTE[mode] && <p className="mt-1 text-xs text-muted-foreground">{MODE_NOTE[mode]}</p>}
-      <div className="mt-3 space-y-2 text-sm leading-relaxed text-foreground/85" data-testid="urgent-plain-words">
-        {words.sentences.map((text) => <p key={text}>{text}</p>)}
-      </div>
-      <div className="mt-4 border-t border-border pt-3" data-testid="urgent-preview">
-        <StatusDot tone="amber" label="Estimate" className="text-xs font-medium" />
-        <p className="mt-1 text-sm text-foreground/85" aria-live="polite">
+      {/* The whole estimate as one sentence, for screen readers, as the numbers change. */}
+      <p className="sr-only" aria-live="polite" data-testid="urgent-preview-sentence">
+        {preview.state === 'blocked' && `Fix the ${problems === 1 ? 'point' : 'points'} below to see what these settings would have done.`}
+        {preview.state === 'error' && 'The estimate could not be worked out just now.'}
+        {shown && previewSentence(p)}
+      </p>
+      {!shown && (
+        <p className="mt-4 text-sm text-foreground/85" data-testid="urgent-preview-state">
           {preview.state === 'blocked' && `Fix the ${problems === 1 ? 'point' : 'points'} below to see what these settings would have done.`}
           {preview.state === 'error' && 'The estimate could not be worked out just now.'}
-          {preview.state === 'loading' && !preview.data && 'Working it out…'}
-          {(preview.state === 'ok' || (preview.state === 'loading' && preview.data)) && previewSentence(preview.data)}
+          {(preview.state === 'loading' || preview.state === 'idle') && 'Working it out…'}
         </p>
-        <p className="mt-0.5 text-xs text-muted-foreground">
-          Replayed from past tickets{preview.data?.inScopeTickets != null && preview.state !== 'blocked' ? ` (${preview.data.inScopeTickets} in scope)` : ''}. It changes as you edit and is not a promise.
-        </p>
-      </div>
+      )}
+      {shown && (
+        <div aria-hidden="true" className={preview.state === 'loading' ? 'opacity-60' : ''}>
+          <dl className="mt-4 grid grid-cols-3 divide-x divide-border" data-testid="urgent-impact-big">
+            {big.map(([label, v]) => (
+              <div key={label} className="flex flex-col px-3 first:pl-0">
+                <dt className="order-2 mt-1 text-xs leading-tight text-muted-foreground">{label}</dt>
+                <dd className="order-1 text-2xl font-semibold tabular-nums leading-none text-foreground">{n0(v)}</dd>
+              </div>
+            ))}
+          </dl>
+          <dl className="mt-4 divide-y divide-border border-t border-border" data-testid="urgent-impact-list">
+            {rows.map(([label, v]) => (
+              <div key={label} className="flex items-baseline justify-between gap-3 py-2 text-sm">
+                <dt className="text-foreground/85">{label}</dt>
+                <dd className="font-medium tabular-nums text-foreground">{n0(v)}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      )}
+      <p className="mt-3 text-xs text-muted-foreground">
+        Replayed from past tickets{p?.inScopeTickets != null && preview.state !== 'blocked' ? ` (${p.inScopeTickets} in scope)` : ''}. Updates as you edit; not a promise.
+      </p>
+      <p className="mt-3 border-t border-border pt-3 text-xs text-foreground/85">
+        Every action is written to the{' '}
+        {onOpenLog ? <TextButton onClick={onOpenLog} className="!p-0 !text-xs underline">Log</TextButton> : 'Log'}
+        {' '}and can be undone. Requesters are never told a ticket moved.
+      </p>
     </div>
   );
 }
 
+/** "Ana, Ben and Cleo". */
+const andJoin = (names) => (names.length <= 1 ? names[0] || '' : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
+/** A person's first name, as the mockup shows the coordinators. */
+const firstNames = (people) => andJoin(people.map((p) => String(p.name || '').trim().split(/\s+/)[0]).filter(Boolean));
+
 export default function RulesTab({
   settings, technicians, techById, teamsEnabled, onCall = null, timezone = null,
-  changesKey = 0, previewDelayMs = 600, onSaved, onOpenOnCall = null, groupCoordinators = [], workspaceCoordinators = null,
+  changesKey = 0, previewDelayMs = 600, onSaved, onOpenOnCall = null, onOpenLog = null, groupCoordinators = [], workspaceCoordinators = null,
 }) {
   const saved = useMemo(() => pickRules(settings), [settings]);
   const [draft, setDraft] = useState(saved);
   // The workspace coordinators are their own setting (PUT /coordinators), saved by the same Save.
   const [coordSaved, setCoordSaved] = useState(() => pickCoordinators(workspaceCoordinators, settings));
   const [coordDraft, setCoordDraft] = useState(coordSaved);
-  // Who saved the list last, and when (QA 10-26 #5: a list on screen is not proof it was stored).
   const [coordInfo, setCoordInfo] = useState(() => workspaceCoordinators || null);
   const [status, setStatus] = useState(null);
   const [saving, setSaving] = useState(false);
   const [preview, setPreview] = useState({ state: 'idle', data: null });
   const [changes, setChanges] = useState(null);
+  const [whoOpen, setWhoOpen] = useState(false);
+  const [listOpen, setListOpen] = useState(false);
   const previewRun = useRef(0);
   const rootRef = useRef(null);
+  const whoId = useId();
+  const listId = useId();
+  const atWorkHintId = useId();
 
   const set = (patch) => { setDraft((d) => ({ ...d, ...patch })); setStatus(null); };
   const setCoordinators = (next) => { setCoordDraft(next); setStatus(null); };
@@ -350,7 +339,6 @@ export default function RulesTab({
   const audience = audienceWords(draft, techById);
 
   const active = useMemo(() => technicians.filter((t) => t.isActive !== false), [technicians]);
-  // A person already chosen stays in the list even after being made inactive.
   const personOptions = (currentId, emptyLabel) => [
     { value: '', label: emptyLabel },
     ...techOptions(technicians.filter((t) => t.isActive !== false || t.id === currentId)),
@@ -383,8 +371,7 @@ export default function RulesTab({
     return () => { alive = false; };
   }, [changesKey]);
 
-  // QA 10-26 #5: changes that only live on screen are lost when the page is
-  // left; the browser asks first while anything here is unsaved.
+  // QA 10-26 #5: the browser asks before leaving with anything unsaved.
   useEffect(() => {
     if (!dirty) return undefined;
     const warn = (e) => { e.preventDefault(); e.returnValue = ''; };
@@ -405,10 +392,9 @@ export default function RulesTab({
   }, [savedCoordKey]);
 
   /**
-   * One Save, two independent stores (the coordinators list and the rules).
-   * QA 10-26 #5: each is saved on its own — the coordinators first — so a
-   * refused rules change never keeps the coordinators from being stored, and
-   * the message says exactly which part did not save.
+   * One Save, two independent stores (the coordinators list and the rules),
+   * each saved on its own — the coordinators first — so a refused rules change
+   * never keeps the coordinators from being stored (QA 10-26 #5).
    */
   const save = async () => {
     setSaving(true);
@@ -422,7 +408,6 @@ export default function RulesTab({
         const list = res?.data?.technicianIds ? pickCoordinators(res.data) : coordDraft;
         setCoordSaved(list);
         setCoordDraft(list);
-        // Who and when ride along, so the panel's copy (and the "Saved by" line) stay current.
         coordinators = { ...list, updatedBy: res?.data?.updatedBy ?? null, updatedAt: res?.data?.updatedAt ?? null };
         setCoordInfo({ ...coordinators, saved: true });
         if (res?.data?.changed !== false) n += 1;
@@ -452,229 +437,375 @@ export default function RulesTab({
   const onCallNow = onCall?.current?.technician || null;
   const clockOn = draft.clockEnabled && draft.clockPriorities.length > 0;
   const badFields = useMemo(() => invalidFields(draft), [draft]);
-  // Review round 2: Save is refused: take the person to the first thing to fix (its section is held open).
+  const namedEmpty = draft.notifyAudience === 'named' && !draft.notifyTechnicianIds.length;
+  // The chooser stays open while it holds the thing to fix.
+  const showWho = whoOpen || namedEmpty;
   const showWhatToFix = () => {
     const root = rootRef.current;
-    const target = (badFields[0] && root?.querySelector(`[data-field="${badFields[0]}"]`)) || root?.querySelector('[data-testid="urgent-rule-problems"]');
+    const target = (badFields[0] && root?.querySelector(`[data-field="${badFields[0]}"]`))
+      || (namedEmpty && root?.querySelector('[data-testid="urgent-who-chooser"]'))
+      || root?.querySelector('[data-testid="urgent-rule-problems"]');
     if (!target) return;
     target.scrollIntoView?.({ block: 'center' });
     target.focus?.();
   };
   const anyStepOn = RULE_STEPS.some(({ key }) => draft[`${key}Enabled`] && draft[`${key}Priorities`].length > 0);
+  const scope = highScope(draft);
+  const has = (key) => Object.prototype.hasOwnProperty.call(draft, key);
+
+  // Who is notified, in one line: faces + names + channels.
+  const channels = draft.notifyChannels.filter((c) => c === 'email' || (c === 'teams' && teamsEnabled));
+  const channelWords = channels.length ? `by ${channels.map((c) => (c === 'teams' ? 'Teams' : 'e-mail')).join(' and ')}` : 'but no way to tell them is ticked';
+  const namedList = draft.notifyTechnicianIds.map((id) => techById.get(Number(id))).filter(Boolean);
+  const whoWords = draft.notifyAudience === 'named'
+    ? (namedList.length ? (namedList.length > 3 ? `${namedList.length} named people` : andJoin(namedList.map((p) => p.name))) : 'Nobody picked yet')
+    : draft.notifyAudience === 'group' ? 'The ticket’s group' : 'Everyone at work';
+
+  const coordPeople = coordDraft.technicianIds.map((id) => techById.get(id) || { id, name: `Person ${id}` });
+  const raiseAction = [
+    { value: 'notify', label: 'leave it and notify instead' },
+    { value: 'move', label: 'move it anyway' },
+  ];
+  const nobodyOptions = [
+    { value: 'on_call', label: 'give it to on-call and text them' },
+    { value: 'hold', label: 'leave it with its owner and tell one person' },
+  ];
 
   return (
     <div ref={rootRef} className="max-w-[76rem] space-y-5">
-      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_18rem] xl:grid-cols-[minmax(0,1fr)_22rem]">
-        {/* First in the page order (top block on narrow screens); the right-hand column on wide ones. */}
-        <aside aria-labelledby="urgent-plain-words-title" className="lg:sticky lg:top-4 lg:order-2">
-          <PlainWords words={words} mode={settings?.mode || 'off'} preview={preview} problems={problems.length} />
-        </aside>
+      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_19rem] xl:grid-cols-[minmax(0,1fr)_21rem]">
+        <div className="min-w-0 space-y-5" data-testid="urgent-rules-questions">
+          {/* ---- Basics */}
+          <section aria-labelledby="urgent-basics-title" className={`${CARD_CLASS} sm:px-6 sm:py-5`} data-testid="urgent-basics">
+            <h2 id="urgent-basics-title" className={LABEL_CAPS}>Basics</h2>
+            <div className="mt-2 divide-y divide-border border-t border-border">
+              <BasicsRow label="Applies to" testId="urgent-q-priorities">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-2 text-sm">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-red-700 dark:text-red-300">
+                    <span aria-hidden="true" className="h-2 w-2 rounded-full bg-red-500" />Urgent
+                  </span>
+                  <span className="text-muted-foreground">always, and</span>
+                  <span className="font-semibold text-foreground">High</span>
+                  <div className="w-56 max-w-full">
+                    <FancySelect
+                      value={scope}
+                      onChange={(v) => { if (v !== 'custom') set(setHighScope(v)); }}
+                      options={[...HIGH_SCOPES, ...(scope === 'custom' ? [{ value: 'custom', label: 'set per step', disabled: true }] : [])]}
+                      aria-label="High tickets"
+                      data-testid="urgent-high-scope"
+                    />
+                  </div>
+                </div>
+                <p className="mt-1.5 text-xs text-muted-foreground" data-testid="urgent-priorities-words">
+                  {scope === 'custom' ? `Set per step: ${words.priorities} Pick one of the three to set every step at once.` : words.priorities}
+                </p>
+              </BasicsRow>
 
-        <div className="min-w-0 divide-y divide-border rounded-xl border border-border bg-card shadow-subtle lg:order-1" data-testid="urgent-rules-questions">
-          <Question n={1} title="Which tickets count as urgent?" help="Every step below acts on these priorities, unless you set a step differently." meaning={words.priorities} testId="urgent-q-priorities">
-            <PriorityPicker draft={draft} set={set} />
-          </Question>
+              <BasicsRow label="“At work” means" testId="urgent-q-at-work">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-2 text-sm text-foreground/85">
+                  <span>On shift now, or starting within</span>
+                  <NumberStepper
+                    label="On shift now, or starting within"
+                    describedBy={atWorkHintId}
+                    value={draft.assignGraceMinutes}
+                    onChange={(v) => set({ assignGraceMinutes: v })}
+                    field="assignGraceMinutes"
+                    invalid={badFields.includes('assignGraceMinutes')}
+                    unit="min,"
+                    {...NUMBER_LIMITS.assignGraceMinutes}
+                  />
+                  <span>with at least</span>
+                  <NumberStepper
+                    label="With at least this much shift left"
+                    describedBy={atWorkHintId}
+                    value={draft.assignMinShiftLeftMinutes}
+                    onChange={(v) => set({ assignMinShiftLeftMinutes: v })}
+                    field="assignMinShiftLeftMinutes"
+                    invalid={badFields.includes('assignMinShiftLeftMinutes')}
+                    unit="min of shift left."
+                    {...NUMBER_LIMITS.assignMinShiftLeftMinutes}
+                  />
+                </div>
+                <p id={atWorkHintId} className="mt-1.5 text-xs text-muted-foreground">
+                  {anyStepOn ? '0 means on shift right now; 0 shift left turns that check off. Used by every step.' : 'Not used: every step is off.'}
+                </p>
+              </BasicsRow>
 
-          {/* Review round 1: these two numbers drive every step (raise and clock too), so
-              they are their own question and stay visible whenever any step is on. */}
-          <Question
-            n={2}
-            title="Who counts as at work?"
-            help="Used by every step below: who is away, who can take a ticket over."
-            collapsed={!anyStepOn}
-            holdOpen={badFields.some((k) => k === 'assignGraceMinutes' || k === 'assignMinShiftLeftMinutes')}
-            offLine="Not used: every step is off."
-            meaning={words.atWork}
-            testId="urgent-q-at-work"
-          >
-            <NumberRow
-              label="Counts as at work if their shift starts within"
-              hint="0 means at work right now."
-              value={draft.assignGraceMinutes}
-              onChange={(v) => set({ assignGraceMinutes: v })}
-              field="assignGraceMinutes"
-              bad={badFields}
-              {...NUMBER_LIMITS.assignGraceMinutes}
-            />
-            <NumberRow
-              label="Has at least this much of their shift left"
-              hint="Needed by a new owner, when assigning and when a ticket becomes urgent. 0 turns this check off."
-              value={draft.assignMinShiftLeftMinutes}
-              onChange={(v) => set({ assignMinShiftLeftMinutes: v })}
-              field="assignMinShiftLeftMinutes"
-              bad={badFields}
-              testId="urgent-min-shift-left"
-              {...NUMBER_LIMITS.assignMinShiftLeftMinutes}
-            />
-          </Question>
-
-          <Question
-            n={3}
-            title="Who can be given an urgent ticket?"
-            help="When an urgent ticket is assigned and the pick is away, the best person at work gets it instead."
-            toggle={{ checked: draft.assignEnabled, onChange: (v) => set({ assignEnabled: v }), label: `${RULE_STEPS[0].label}: on or off` }}
-            offLine="Off: urgent tickets are assigned as usual, even to someone who is away."
-            meaning={words.assign}
-            testId="urgent-q-assign"
-          />
-
-          <Question n={4} title="What if nobody is at work?" help="When there is no one at work to give the ticket to, in any of the steps." meaning={words.nobody} testId="urgent-q-nobody">
-            <fieldset>
-              <legend className="sr-only">What happens when nobody is at work</legend>
-              <Radio name="nobody-mode" value="hold" current={draft.nobodyMode} onChange={(v) => set({ nobodyMode: v })}>
-                Leave it with its owner and tell one person
-                <span className="block text-xs text-muted-foreground">It is checked again every minute until someone is at work.</span>
-              </Radio>
-              <Radio name="nobody-mode" value="on_call" current={draft.nobodyMode} onChange={(v) => set({ nobodyMode: v })}>
-                Give it to the on-call person and text them
-              </Radio>
-            </fieldset>
-            {draft.nobodyMode === 'on_call' && (
-              <p className="flex flex-wrap items-center gap-x-2 gap-y-1 pl-6 text-xs text-muted-foreground">
-                {onCallNow ? <>On call now: <TechPerson person={onCallNow} techById={techById} size="h-5 w-5" /></> : 'Nobody is on call yet.'}
-                {onOpenOnCall && <TextButton onClick={onOpenOnCall} className="!text-xs">Open the On-call tab</TextButton>}
-              </p>
-            )}
-            <div className="grid gap-1.5 sm:max-w-sm">
-              <span className="text-sm font-medium text-foreground">Person told</span>
-              <span className="text-xs text-muted-foreground">
-                {draft.nobodyMode === 'on_call' ? 'Also told when the on-call person is on leave with no cover.' : 'They are told; the ticket stays where it is.'}
-              </span>
-              <FancySelect
-                value={draft.nobodyContactTechnicianId ? String(draft.nobodyContactTechnicianId) : ''}
-                onChange={(v) => set({ nobodyContactTechnicianId: v ? Number(v) : null })}
-                options={personOptions(draft.nobodyContactTechnicianId, 'Nobody')}
-                aria-label="Person told when nobody is at work"
-              />
+              <BasicsRow label="Who is notified" testId="urgent-q-told">
+                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                  <p className="flex min-w-0 items-center gap-2.5 text-sm text-foreground" data-testid="urgent-who-summary">
+                    {draft.notifyAudience === 'named' && <Faces people={namedList} techById={techById} />}
+                    <span className="min-w-0">{whoWords}, {channelWords}</span>
+                  </p>
+                  <button
+                    type="button"
+                    aria-expanded={showWho}
+                    aria-controls={whoId}
+                    disabled={namedEmpty}
+                    onClick={() => setWhoOpen((o) => !o)}
+                    className="tp-focus-ring inline-flex h-9 items-center rounded-md border border-input bg-card px-3 text-sm font-medium text-primary shadow-subtle hover:bg-muted disabled:cursor-default disabled:opacity-60"
+                  >
+                    {showWho ? 'Done' : 'Change'}
+                  </button>
+                </div>
+                {showWho && (
+                  <div id={whoId} tabIndex={-1} className={`${SUBTLE_BOX} mt-3 space-y-3 outline-none`} data-testid="urgent-who-chooser">
+                    <fieldset>
+                      <legend className="text-sm font-medium text-foreground">Who</legend>
+                      <div className="mt-1">
+                        <Radio name="notify-audience" value="on_shift" current={draft.notifyAudience} onChange={(v) => set({ notifyAudience: v })}>Everyone at work</Radio>
+                        <Radio name="notify-audience" value="group" current={draft.notifyAudience} onChange={(v) => set({ notifyAudience: v })}>The ticket’s group</Radio>
+                        <Radio name="notify-audience" value="named" current={draft.notifyAudience} onChange={(v) => set({ notifyAudience: v })}>Named people</Radio>
+                      </div>
+                    </fieldset>
+                    {draft.notifyAudience === 'named' && (
+                      <div className="pl-6">
+                        <PeopleChecklist people={namedPeople} selectedIds={draft.notifyTechnicianIds} onChange={(ids) => set({ notifyTechnicianIds: ids })} legend="Named people" />
+                      </div>
+                    )}
+                    <fieldset>
+                      <legend className="text-sm font-medium text-foreground">How</legend>
+                      <div className="mt-1 flex flex-wrap items-start gap-x-6 gap-y-1 text-sm text-foreground/85">
+                        <label className={`inline-flex items-center gap-2 ${teamsEnabled ? 'cursor-pointer' : 'text-muted-foreground'}`}>
+                          <input
+                            type="checkbox"
+                            checked={teamsEnabled && draft.notifyChannels.includes('teams')}
+                            disabled={!teamsEnabled}
+                            onChange={(e) => set({ notifyChannels: ['teams', 'email'].filter((c) => (c === 'teams' ? e.target.checked : draft.notifyChannels.includes(c))) })}
+                            aria-describedby={teamsEnabled ? undefined : 'urgent-teams-off'}
+                            className="h-4 w-4 accent-[hsl(var(--primary))]"
+                          />
+                          Teams
+                        </label>
+                        <label className="inline-flex cursor-pointer items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={draft.notifyChannels.includes('email')}
+                            onChange={(e) => set({ notifyChannels: ['teams', 'email'].filter((c) => (c === 'email' ? e.target.checked : draft.notifyChannels.includes(c))) })}
+                            className="h-4 w-4 accent-[hsl(var(--primary))]"
+                          />
+                          E-mail
+                        </label>
+                      </div>
+                      {!teamsEnabled && <p id="urgent-teams-off" className="mt-1 text-xs text-muted-foreground">Teams is not available: it is switched off for this workspace.</p>}
+                    </fieldset>
+                  </div>
+                )}
+                {!channels.length && (
+                  <p className="mt-1.5 text-xs text-amber-700 dark:text-amber-300">Nothing is ticked that can be sent, so nobody will be told.</p>
+                )}
+                <p className="mt-1.5 text-xs text-muted-foreground">Used by every step that tells people.</p>
+              </BasicsRow>
             </div>
-          </Question>
+          </section>
 
-          <Question
-            n={5}
-            title="What if the owner is away when it becomes urgent?"
-            help="A ticket that is raised to urgent moves to someone at work right away."
-            toggle={{ checked: draft.raiseEnabled, onChange: (v) => set({ raiseEnabled: v }), label: `${RULE_STEPS[1].label}: on or off` }}
-            offLine="Off: a ticket that becomes urgent stays with its owner, even if they are away."
-            meaning={words.raise}
-            testId="urgent-q-raise"
-          >
-            <fieldset>
-              <legend className="text-sm font-medium text-foreground">If a person picked that owner themselves</legend>
-              <p className="text-xs text-muted-foreground">Not the AI or a workflow: someone chose them by hand.</p>
-              <div className="mt-1">
-                <Radio name="raise-manual" value="notify" current={draft.raiseManualAction} onChange={(v) => set({ raiseManualAction: v })}>Leave it with them and tell {audience.who}</Radio>
-                <Radio name="raise-manual" value="move" current={draft.raiseManualAction} onChange={(v) => set({ raiseManualAction: v })}>Move it anyway</Radio>
-              </div>
-            </fieldset>
-          </Question>
-
-          <Question
-            n={6}
-            title="What if nobody touches it?"
-            help="Only business minutes count. Any reply, note or change by an agent stops the clock; nothing the requester does counts."
-            toggle={{ checked: draft.clockEnabled, onChange: (v) => set({ clockEnabled: v }), label: `${RULE_STEPS[2].label}: on or off` }}
-            offLine="Off: nobody is chased about an untouched urgent ticket, and it never moves on its own."
-            meaning={words.clock}
-            testId="urgent-q-clock"
-            holdOpen={badFields.some((k) => k === 'clockNotifyMinutes' || k === 'clockMoveMinutes')}
-          >
-            <NumberRow
-              label={`Tell ${audience.who} after`}
-              value={draft.clockNotifyMinutes}
-              onChange={(v) => set({ clockNotifyMinutes: v })}
-              field="clockNotifyMinutes"
-              bad={badFields}
-              {...NUMBER_LIMITS.clockNotifyMinutes}
-            />
-            <NumberRow
-              label="Move it to someone at work after"
-              hint="The same as the tell minutes or more."
-              value={draft.clockMoveMinutes}
-              onChange={(v) => set({ clockMoveMinutes: v })}
-              field="clockMoveMinutes"
-              bad={badFields}
-              {...NUMBER_LIMITS.clockMoveMinutes}
-            />
-          </Question>
-
-          <Question
-            n={7}
-            title="What if it keeps moving?"
-            help={clockOn ? 'So a ticket is not passed around for ever.' : 'Only used while “What if nobody touches it?” is on.'}
-            meaning={clockOn ? words.moves : null}
-            testId="urgent-q-moves"
-          >
-            <NumberRow
-              label="Most moves before the coordinator"
-              hint="The coordinator is the ticket’s group coordinator if that group has one at work, else one of the coordinators below."
-              value={draft.maxMoves}
-              onChange={(v) => set({ maxMoves: v })}
-              field="maxMoves"
-              bad={badFields}
-              unit={draft.maxMoves === 1 ? 'move' : 'moves'}
-              step={1}
-              {...NUMBER_LIMITS.maxMoves}
-            />
-            <CoordinatorsEditor value={coordDraft} onChange={setCoordinators} technicians={technicians} techById={techById} />
-            <CoordinatorsSaveState dirty={coordDirty} saving={saving} canSave={problems.length === 0} onSave={save} info={coordInfo} timezone={timezone} />
-            <GroupCoordinatorList items={groupCoordinators} />
-          </Question>
-
-          <Question n={8} title="Who is told, and how?" help="Used by every step that tells people. The requester is never told that a ticket moved." meaning={words.told} testId="urgent-q-told">
-            <fieldset>
-              <legend className="text-sm font-medium text-foreground">Who</legend>
-              <div className="mt-1">
-                <Radio name="notify-audience" value="on_shift" current={draft.notifyAudience} onChange={(v) => set({ notifyAudience: v })}>Everyone at work</Radio>
-                <Radio name="notify-audience" value="group" current={draft.notifyAudience} onChange={(v) => set({ notifyAudience: v })}>The ticket’s group</Radio>
-                <Radio name="notify-audience" value="named" current={draft.notifyAudience} onChange={(v) => set({ notifyAudience: v })}>Named people</Radio>
-              </div>
-            </fieldset>
-            {draft.notifyAudience === 'named' && (
-              <div className="pl-6">
-                <PeopleChecklist people={namedPeople} selectedIds={draft.notifyTechnicianIds} onChange={(ids) => set({ notifyTechnicianIds: ids })} legend="Named people" />
-              </div>
-            )}
-            <fieldset>
-              <legend className="text-sm font-medium text-foreground">How</legend>
-              <div className="mt-1 flex flex-wrap items-start gap-x-6 gap-y-1 text-sm text-foreground/85">
-                <label className={`inline-flex items-center gap-2 ${teamsEnabled ? 'cursor-pointer' : 'text-muted-foreground'}`}>
-                  <input
-                    type="checkbox"
-                    checked={teamsEnabled && draft.notifyChannels.includes('teams')}
-                    disabled={!teamsEnabled}
-                    onChange={(e) => set({ notifyChannels: ['teams', 'email'].filter((c) => (c === 'teams' ? e.target.checked : draft.notifyChannels.includes(c))) })}
-                    aria-describedby={teamsEnabled ? undefined : 'urgent-teams-off'}
-                    className="h-4 w-4 accent-[hsl(var(--primary))]"
+          {/* ---- What happens to an urgent ticket */}
+          <section aria-labelledby="urgent-steps-title" className={`${CARD_CLASS} sm:px-6 sm:py-5`}>
+            <h2 id="urgent-steps-title" className={LABEL_CAPS}>What happens to an urgent ticket</h2>
+            <ol className="mt-5">
+              <Step
+                n={1}
+                caption="When it is assigned"
+                sentence="It goes to the best person at work, even if someone away was picked."
+                offSentence="Off: urgent tickets are assigned as usual, even to someone who is away."
+                toggle={{ checked: draft.assignEnabled, onChange: (v) => set({ assignEnabled: v }) }}
+                keepBody
+                testId="urgent-q-assign"
+              >
+                {anyStepOn && (
+                  <div className={`${SUBTLE_BOX} space-y-2`} data-testid="urgent-q-nobody">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                      <span className="text-sm text-muted-foreground">If nobody is at work</span>
+                      <div className="w-72 max-w-full">
+                        <FancySelect
+                          value={draft.nobodyMode}
+                          onChange={(v) => set({ nobodyMode: v })}
+                          options={nobodyOptions}
+                          aria-label="If nobody is at work"
+                        />
+                      </div>
+                    </div>
+                    {draft.nobodyMode === 'on_call' && (
+                      <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground">
+                        {onCallNow ? <>On call now: <span className="font-semibold text-foreground">{onCallNow.name}</span></> : 'Nobody is on call yet.'}
+                        {onOpenOnCall && <><span aria-hidden="true">·</span><TextButton onClick={onOpenOnCall} className="!p-0 !text-xs underline">Schedule</TextButton></>}
+                      </p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                      <span className="text-sm text-muted-foreground">{draft.nobodyMode === 'on_call' ? 'Also tell, if on-call is on leave' : 'Person told'}</span>
+                      <div className="w-60 max-w-full">
+                        <FancySelect
+                          value={draft.nobodyContactTechnicianId ? String(draft.nobodyContactTechnicianId) : ''}
+                          onChange={(v) => set({ nobodyContactTechnicianId: v ? Number(v) : null })}
+                          options={personOptions(draft.nobodyContactTechnicianId, 'Nobody')}
+                          aria-label="Person told when nobody is at work"
+                        />
+                      </div>
+                    </div>
+                    <p className="text-xs text-muted-foreground">{words.nobody} Used by every step.</p>
+                  </div>
+                )}
+                {has('afterHoursAutoPage') && (
+                  <SwitchLine
+                    label="After hours, page on-call when the AI rates a ticket Urgent"
+                    hint="The after-hours contacts are paged once and the ticket goes to the on-call person. Shadow only records it."
+                    checked={draft.afterHoursAutoPage}
+                    onChange={(v) => set({ afterHoursAutoPage: v })}
+                    testId="urgent-after-hours-auto-page"
                   />
-                  Teams
-                </label>
-                <label className="inline-flex cursor-pointer items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={draft.notifyChannels.includes('email')}
-                    onChange={(e) => set({ notifyChannels: ['teams', 'email'].filter((c) => (c === 'email' ? e.target.checked : draft.notifyChannels.includes(c))) })}
-                    className="h-4 w-4 accent-[hsl(var(--primary))]"
-                  />
-                  E-mail
-                </label>
-              </div>
-              {!teamsEnabled && <p id="urgent-teams-off" className="mt-1 text-xs text-muted-foreground">Teams is not available: it is switched off for this workspace.</p>}
-              {!draft.notifyChannels.some((c) => c === 'email' || teamsEnabled) && (
-                <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">Nothing is ticked that can be sent, so nobody will be told.</p>
-              )}
-            </fieldset>
-          </Question>
+                )}
+              </Step>
 
-          <section aria-label="How the next owner is picked" className="px-4 py-4 sm:px-6">
-            <div className="pl-7">
-              <h3 className="text-sm font-medium text-foreground">How the next owner is picked</h3>
+              <Step
+                n={2}
+                caption="When it becomes urgent and its owner is away"
+                sentence="It moves at once to someone at work."
+                offSentence="Off: it stays with its owner, even if they are away."
+                toggle={{ checked: draft.raiseEnabled, onChange: (v) => set({ raiseEnabled: v }) }}
+                testId="urgent-q-raise"
+              >
+                <div className={`${SUBTLE_BOX} flex flex-wrap items-center gap-x-3 gap-y-2`}>
+                  <span className="text-sm text-muted-foreground">If a person picked that owner by hand</span>
+                  <div className="w-60 max-w-full">
+                    <FancySelect
+                      value={draft.raiseManualAction}
+                      onChange={(v) => set({ raiseManualAction: v })}
+                      options={raiseAction}
+                      aria-label="If a person picked that owner by hand"
+                    />
+                  </div>
+                  <p className="w-full text-xs text-muted-foreground">Not the AI or a workflow: someone chose them. “Notify” tells {audience.who}.</p>
+                </div>
+              </Step>
+
+              <Step
+                n={3}
+                caption="When no agent touches it"
+                sentence={(
+                  <span className="flex flex-wrap items-center gap-x-2 gap-y-2">
+                    <span>Notify after</span>
+                    <NumberStepper label="Notify after" value={draft.clockNotifyMinutes} onChange={(v) => set({ clockNotifyMinutes: v })} field="clockNotifyMinutes" invalid={badFields.includes('clockNotifyMinutes')} unit="min," {...NUMBER_LIMITS.clockNotifyMinutes} />
+                    <span>move it after</span>
+                    <NumberStepper label="Move it after" value={draft.clockMoveMinutes} onChange={(v) => set({ clockMoveMinutes: v })} field="clockMoveMinutes" invalid={badFields.includes('clockMoveMinutes')} unit="min." {...NUMBER_LIMITS.clockMoveMinutes} />
+                  </span>
+                )}
+                offSentence="Off: nobody is chased about an untouched urgent ticket, and it never moves on its own."
+                toggle={{ checked: draft.clockEnabled, onChange: (v) => set({ clockEnabled: v }) }}
+                holdOpen={badFields.some((k) => k === 'clockNotifyMinutes' || k === 'clockMoveMinutes')}
+                note={`Business minutes only. Any reply, note or change by an agent resets the clock. ${words.clock}`}
+                testId="urgent-q-clock"
+              >
+                {(has('ackEnabled') || has('ownerViewAcks')) && (
+                  <div className={`${SUBTLE_BOX} space-y-3`}>
+                    {has('ackEnabled') && (
+                      <SwitchLine
+                        label="Let the owner say “I’m on it”"
+                        hint="On the ticket page or in the alert (e-mail, Teams, text). It stops the clock; nobody else is told."
+                        checked={draft.ackEnabled}
+                        onChange={(v) => set({ ackEnabled: v })}
+                        testId="urgent-ack-enabled"
+                      />
+                    )}
+                    {has('ownerViewAcks') && (
+                      <SwitchLine
+                        label="Owner having it open counts (assignee only)"
+                        hint="A minute with the ticket open and in front of them pauses the clock 30 minutes. It lapses unless they act."
+                        checked={draft.ownerViewAcks}
+                        onChange={(v) => set({ ownerViewAcks: v })}
+                        testId="urgent-owner-view-acks"
+                      />
+                    )}
+                  </div>
+                )}
+              </Step>
+
+              <Step
+                n={4}
+                caption="When it keeps moving"
+                last
+                sentence={(
+                  <span className="flex flex-wrap items-center gap-x-2 gap-y-2">
+                    <span>After</span>
+                    <NumberStepper
+                      label="Moves before a coordinator"
+                      value={draft.maxMoves}
+                      onChange={(v) => set({ maxMoves: v })}
+                      field="maxMoves"
+                      invalid={badFields.includes('maxMoves')}
+                      unit={draft.maxMoves === 1 ? 'move' : 'moves'}
+                      step={1}
+                      {...NUMBER_LIMITS.maxMoves}
+                    />
+                    <span>it goes to a coordinator, and the clock stops.</span>
+                  </span>
+                )}
+                note={clockOn ? words.moves : 'Only used while step 3 is on.'}
+                testId="urgent-q-moves"
+              >
+                <div className={`${SUBTLE_BOX} space-y-3`}>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                    <span className="text-sm text-muted-foreground">Coordinators</span>
+                    {coordPeople.length ? (
+                      <ul className="flex flex-wrap items-center gap-x-3 gap-y-1" aria-label="Coordinators" data-testid="urgent-coordinator-summary">
+                        {coordPeople.map((p) => (
+                          <li key={p.id} className="inline-flex items-center gap-1.5 text-sm text-foreground">
+                            <TechAvatar tech={techById.get(p.id) || p} size="h-6 w-6" />
+                            {firstNames([p])}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : <span className="text-sm text-foreground/85">Nobody yet</span>}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                    <div className="w-72 max-w-full">
+                      <FancySelect
+                        value={coordDraft.mode}
+                        onChange={(mode) => setCoordinators({ ...coordDraft, mode })}
+                        options={COORDINATOR_MODE_OPTIONS}
+                        aria-label="When a ticket reaches the coordinators"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      aria-expanded={listOpen}
+                      aria-controls={listId}
+                      onClick={() => setListOpen((o) => !o)}
+                      className="tp-focus-ring inline-flex items-center gap-1 rounded px-1 py-0.5 text-sm font-medium text-primary hover:underline"
+                    >
+                      <ChevronRight className={`h-4 w-4 transition-transform duration-200 motion-off:transition-none ${listOpen ? 'rotate-90' : ''}`} aria-hidden="true" />
+                      Edit list
+                    </button>
+                  </div>
+                  <p className="text-xs text-muted-foreground">If none of them is working, the first one still gets it.</p>
+                  {listOpen && (
+                    <div id={listId} className="space-y-3 border-t border-border pt-3">
+                      <CoordinatorList value={coordDraft} onChange={setCoordinators} technicians={technicians} techById={techById} />
+                      <GroupCoordinatorList items={groupCoordinators} />
+                    </div>
+                  )}
+                  <CoordinatorsSaveState dirty={coordDirty} saving={saving} canSave={problems.length === 0} onSave={save} info={coordInfo} timezone={timezone} />
+                </div>
+              </Step>
+            </ol>
+          </section>
+
+          <details className="group px-1" data-testid="urgent-pick-order">
+            <summary className="tp-focus-ring flex w-fit cursor-pointer list-none items-center gap-1.5 rounded text-sm font-medium text-foreground/85 [&::-webkit-details-marker]:hidden">
+              <ChevronRight className="h-4 w-4 transition-transform duration-200 group-open:rotate-90 motion-off:transition-none" aria-hidden="true" />
+              How the next owner is picked (fixed order)
+            </summary>
+            <section aria-label="How the next owner is picked" className="mt-2 pl-6">
               <p className="text-xs text-muted-foreground">Always in this order; it cannot be changed. {active.length} {active.length === 1 ? 'person' : 'people'} in this workspace can be picked.</p>
               <ol className="mt-1.5 list-decimal space-y-0.5 pl-5 text-sm text-foreground/85">
                 {PICK_STEPS.map((text) => <li key={text}>{text}</li>)}
               </ol>
-            </div>
-          </section>
+            </section>
+          </details>
         </div>
+
+        <aside aria-labelledby="urgent-impact-title" className="lg:sticky lg:top-4">
+          <ImpactPanel preview={preview} mode={settings?.mode || 'off'} problems={problems.length} onOpenLog={onOpenLog} />
+        </aside>
       </div>
 
       {problems.length > 0 && (

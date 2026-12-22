@@ -6,6 +6,9 @@ import {
   addDaysKey, fmtDay, fmtMinute, isSiteVisitType, leaveLabel, minuteToTime, parseDay, sitePlace, timeToMinute, todayKey, trimNum,
 } from './availabilityUi';
 import MonthPicker from './MonthPicker';
+import TravelTimeStep, {
+  emptyTravel, hoursWords, travelBody, travelFromRequest, travelPreset, travelProblem, travelSummary,
+} from './TravelTimeStep';
 import {
   LIVE_STATUSES, PAST_SENTENCE, bookedByDay, countWorkingDays, defaultTypes, mostUsedTypes, nextWeekRange, pickDay, rangeWords, requestWords, tomorrowKey,
 } from './bookingModel';
@@ -51,6 +54,8 @@ const SEP = ' · ';
 const OTHER_SITE = 'other';
 const SITE_LOCATION_MAX = 160;
 const VISIBLE_TYPES = 4;
+// The travel fields do not change the rules' dry run.
+const TRAVEL_KEYS = ['travelOutStartMinute', 'travelOutMinutes', 'travelBackStartMinute', 'travelBackMinutes'];
 
 const emptyForm = (typeId) => ({
   leaveTypeId: typeId ? String(typeId) : '',
@@ -65,6 +70,8 @@ const emptyForm = (typeId) => ({
   siteLocation: '',
   wantsOutlookEvent: false,
   wantsAutoReply: false,
+  // QA 12-21 #5: a site visit's optional travel time.
+  travel: emptyTravel(),
 });
 
 /** The form, filled in from a request being changed. */
@@ -82,6 +89,7 @@ export function formFromRequest(r) {
     siteLocation: r.siteLocation || '',
     wantsOutlookEvent: Boolean(r.wantsOutlookEvent),
     wantsAutoReply: Boolean(r.wantsAutoReply),
+    travel: travelFromRequest(r),
   };
 }
 
@@ -107,6 +115,7 @@ export function buildRequestBody(form, type) {
     dayPart: isHours ? 'hours' : (type?.allowHalfDays ? form.dayPart : 'full'),
     note: form.note.trim() || undefined,
     ...siteBody(form, type),
+    ...(isSiteVisitType(type) ? travelBody(form.travel) : {}),
   };
   if (isHours) {
     body.startMinute = timeToMinute(form.startTime);
@@ -444,6 +453,23 @@ export default function BookTimeForm({
   const siteRequired = onSite && (!original || original.leaveTypeId !== form.leaveTypeId
     || original.startDate !== form.startDate || original.endDate !== form.endDate);
   const siteOk = !siteRequired || siteAnswered(form);
+  // QA 12-21 #5: travel time. The trip length starts from a simple preset
+  // (30 min when the site is the person's own office, else 1.5 h) until they
+  // change it; a travel that does not add up blocks Send.
+  const travelPresetMinutes = onSite ? travelPreset({ personOfficeId: me.person?.officeId ?? null, siteOfficeId: form.siteOfficeId, offices: me.offices || [] }) : null;
+  useEffect(() => {
+    if (!travelPresetMinutes) return;
+    setForm((f) => {
+      const t = f.travel || emptyTravel();
+      if (t.touched || (t.outMinutes === travelPresetMinutes && t.backMinutes === travelPresetMinutes)) return f;
+      return { ...f, travel: { ...t, outMinutes: travelPresetMinutes, backMinutes: travelPresetMinutes, backStart: minuteToTime(17 * 60 - travelPresetMinutes) } };
+    });
+  }, [travelPresetMinutes]);
+  const travelIssue = onSite && picked ? travelProblem(form.travel, { single: isHours || form.startDate === form.endDate }) : null;
+  const travelWords = onSite ? travelSummary(form.travel) : '';
+  const travelPresetNote = onSite && form.travel?.on && !form.travel?.touched
+    ? (travelPresetMinutes <= 30 ? `Suggested ${hoursWords(travelPresetMinutes)} each way: the site is your own office. Change it if your trip is different.` : `Suggested ${hoursWords(travelPresetMinutes)} each way. Change it if your trip is different.`)
+    : null;
   const body = useMemo(() => (type && picked ? buildRequestBody(form, type) : null), [form, type, picked]);
   const bodyKey = JSON.stringify(body);
   // The dry run does not depend on the place or the note, so typing either does
@@ -453,7 +479,7 @@ export default function BookTimeForm({
   const rulesKey = useMemo(() => {
     if (!body) return 'null';
     return JSON.stringify({
-      ...Object.fromEntries(Object.entries(body).filter(([k]) => !['siteOfficeId', 'siteLocation', 'note'].includes(k))),
+      ...Object.fromEntries(Object.entries(body).filter(([k]) => !['siteOfficeId', 'siteLocation', 'note', ...TRAVEL_KEYS].includes(k))),
       ...(onBehalf ? { onBehalfOf: forEmail } : {}),
     });
   }, [body, onBehalf, forEmail]);
@@ -622,7 +648,7 @@ export default function BookTimeForm({
 
   const submit = async (e) => {
     e.preventDefault();
-    if (!valid || saving || unchanged) return;
+    if (!valid || saving || unchanged || travelIssue) return;
     if (!siteOk) {
       const other = form.siteOfficeId === OTHER_SITE;
       setSiteError(other ? 'Say which site you are visiting' : 'Pick which office the site visit is at');
@@ -680,7 +706,8 @@ export default function BookTimeForm({
     }
   };
 
-  const typeName = leaveLabel(type?.name, onSite ? sitePlace(siteBody(form, type), me.offices) : null);
+  // "Site visit · Kelowna · 3 h travel, no tickets".
+  const typeName = [leaveLabel(type?.name, onSite ? sitePlace(siteBody(form, type), me.offices) : null), travelWords].filter(Boolean).join(SEP);
   let status;
   let statusWords = '';
   if (editing && unchanged) { statusWords = 'Change the type, dates, place or note to save.'; status = <span className="text-sm text-muted-foreground">{statusWords}</span>; }
@@ -923,10 +950,22 @@ export default function BookTimeForm({
         <p hidden data-testid="pick-spoken">{spoken}</p>
       </fieldset>
 
-      {/* 3. Note */}
+      {/* QA 12-21 #5: 4. Travel time, for a site visit. */}
+      {onSite && (
+        <TravelTimeStep
+          step={4}
+          travel={form.travel || emptyTravel()}
+          onChange={(travel) => set({ travel })}
+          startDate={form.startDate}
+          endDate={isHours ? form.startDate : form.endDate}
+          presetNote={travelPresetNote}
+        />
+      )}
+
+      {/* 3. Note (5 for a site visit) */}
       <div className="grid min-w-0 gap-1.5 text-sm">
         <label htmlFor={ids.note} className="text-xs text-muted-foreground">
-          <span className={STEP}>{onSite ? 4 : 3}. Note</span> {type?.requiresNote ? '(required)' : '(optional)'}
+          <span className={STEP}>{onSite ? 5 : 3}. Note</span> {type?.requiresNote ? '(required)' : '(optional)'}
         </label>
         <textarea
           id={ids.note}
@@ -975,7 +1014,7 @@ export default function BookTimeForm({
           {editing && (
             <button type="button" className={BTN_QUIET} onClick={() => onStopEditing?.()} disabled={saving}>Keep it as it was</button>
           )}
-          <button type="submit" className={`${BTN_PRIMARY} h-10 px-4`} disabled={!valid || saving || refused || unchanged}>
+          <button type="submit" className={`${BTN_PRIMARY} h-10 px-4`} disabled={!valid || saving || refused || unchanged || Boolean(travelIssue)}>
             {saving && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
             {submitLabel}
           </button>

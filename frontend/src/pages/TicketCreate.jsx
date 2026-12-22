@@ -11,6 +11,8 @@ import CcChips from '../components/tickets/CcChips';
 import RichTextEditor, { isRichContent, sanitizeRichHtml } from '../components/tickets/RichTextEditor';
 import StagedFileChip from '../components/tickets/StagedFileChip';
 import TagPicker from '../components/tickets/TagPicker';
+import ScheduleRepeatPicker from '../components/tickets/ScheduleRepeatPicker';
+import { defaultWeek, nthWeekdayLabel, repeatRequest } from '../utils/scheduleRepeat';
 import ImageMarkupModal from '../components/tickets/ImageMarkupModal';
 import AutofillModal, { matchByName } from '../components/tickets/AutofillModal';
 import { PRIORITY_LABELS, SOURCE_OPTIONS, initials, isRetiredSource } from '../components/tickets/ticketUi';
@@ -180,6 +182,8 @@ export default function TicketCreate() {
   // Repeat pattern: the picked first date/time anchors it (its weekday /
   // day-of-month / month) — no extra pickers needed (QA 07-13 #2).
   const [scheduleRepeat, setScheduleRepeat] = useState('none');
+  // QA 12-21 #3: 'monthly_nth' repeats on the Nth weekday; the week follows the picked date until changed ('' = follow).
+  const [scheduleWeek, setScheduleWeek] = useState('');
   const fileInputRef = useRef(null);
   const pasteCountRef = useRef(0);
 
@@ -678,7 +682,7 @@ export default function TicketCreate() {
       if (afterAction === 'schedule') {
         if (!scheduleAt) throw new Error('Pick a date and time to schedule for');
         setSaveStep('Scheduling…');
-        const schedRes = await ticketsAPI.scheduleCreate(payload, new Date(scheduleAt).toISOString(), { recurrence: scheduleRepeat });
+        const schedRes = await ticketsAPI.scheduleCreate(payload, new Date(scheduleAt).toISOString(), repeatRequest(scheduleRepeat, scheduleWeek || defaultWeek(scheduleAt)));
         // Files stage against the schedule and attach when it activates (P2).
         // Repeating schedules skip staged files (they'd only reach the first
         // spawn) — the composer hides the hint for them.
@@ -694,10 +698,13 @@ export default function TicketCreate() {
         setSaveStep(null);
         setSuccessNote(scheduleRepeat === 'none'
           ? `Scheduled for ${new Date(scheduleAt).toLocaleString()} — it gets its TP number (and any attachments) at activation`
-          : `Repeating ${scheduleRepeat} — first ticket ${new Date(scheduleAt).toLocaleString()}, then every ${scheduleRepeat === 'weekly' ? 'week' : scheduleRepeat === 'monthly' ? 'month' : 'year'} at the same local time`);
+          : scheduleRepeat === 'monthly_nth'
+            ? `Repeating monthly — first ticket ${new Date(scheduleAt).toLocaleString()}, then the ${nthWeekdayLabel(scheduleAt, scheduleWeek || defaultWeek(scheduleAt))} of each month at the same local time`
+            : `Repeating ${scheduleRepeat} — first ticket ${new Date(scheduleAt).toLocaleString()}, then every ${scheduleRepeat === 'weekly' ? 'week' : scheduleRepeat === 'monthly' ? 'month' : 'year'} at the same local time`);
         setScheduleOpen(false);
         setScheduleAt('');
         setScheduleRepeat('none');
+        setScheduleWeek('');
         resetForm();
         return;
       }
@@ -1389,18 +1396,7 @@ export default function TicketCreate() {
                       aria-label="Schedule ticket for"
                       className="tp-focus-ring w-full text-sm bg-card border border-input rounded-lg px-2.5 py-2 text-foreground/85"
                     />
-                    <select
-                      value={scheduleRepeat}
-                      onChange={(e) => setScheduleRepeat(e.target.value)}
-                      aria-label="Repeat"
-                      title="Repeats at the picked time — weekly on that weekday, monthly on that day, yearly on that date"
-                      className="tp-focus-ring w-full mt-2 text-sm bg-card border border-input rounded-lg px-2 py-2 text-foreground/85"
-                    >
-                      <option value="none">One time</option>
-                      <option value="weekly">Repeat weekly</option>
-                      <option value="monthly">Repeat monthly</option>
-                      <option value="yearly">Repeat yearly</option>
-                    </select>
+                    <ScheduleRepeatPicker at={scheduleAt} repeat={scheduleRepeat} week={scheduleWeek} onRepeat={setScheduleRepeat} onWeek={setScheduleWeek} />
                   </div>
                 )}
                 <div className="flex">

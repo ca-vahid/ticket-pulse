@@ -1,6 +1,16 @@
-export const APP_VERSION = '4.4.88-preview';
+export const APP_VERSION = '4.4.89-preview';
 
 export const changelog = [
+  {
+    version: '4.4.89-preview',
+    date: 'December 21, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>The Urgent response page, simpler</strong> &mdash; Settings &rarr; Urgent response &rarr; Rules is now a Basics card (which tickets: Urgent always, and High when assigning only, always or never; what &ldquo;at work&rdquo; means; who is notified, with Change), then &ldquo;What happens to an urgent ticket&rdquo; as four numbered steps, each one sentence with its own switch, and an Impact estimate beside them with the replay of the last 30 days as big numbers. Off / Shadow / Live sits at the top right with what it means. Same settings, same Save.' },
+      { type: 'new', html: '<strong>Scheduled tickets can repeat on &ldquo;the 3rd Thursday&rdquo;</strong> &mdash; next to Repeat monthly, a scheduled ticket can now repeat monthly on the 1st, 2nd, 3rd, 4th or last weekday of the month. It starts as the picked date&rsquo;s own place (pick Thu 17 Dec and it offers the 3rd Thursday), and keeps the same local time in the workspace&rsquo;s time zone.' },
+      { type: 'fixed', html: '<strong>Vacation Pulse shows only this workspace&rsquo;s shared calendar import</strong> &mdash; Settings &rarr; Import listed the Accounting Team&rsquo;s calendar import in every workspace. Each workspace now sees, and can switch, only its own.' },
+      { type: 'new', html: '<strong>Travel time on a site visit</strong> &mdash; when you book a site visit, switch on Travel time and say when you leave and how long the trip takes, there and back. No tickets are assigned to you while you travel; on site you stay available. A small timeline shows your day, the trip length starts from a suggestion (30 minutes to your own office, 1.5 hours elsewhere), and for a range, getting there is on the first day and coming back on the last.' },
+    ],
+  },
   {
     version: '4.4.88-preview',
     date: 'December 18, 2026',

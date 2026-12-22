@@ -1449,8 +1449,9 @@ export const ticketsAPI = {
     return await api.get('/tickets/scheduled');
   },
 
-  scheduleCreate: async (payload, scheduledForAt, { recurrence = 'none', endAt = null } = {}) => {
-    return await api.post('/tickets/scheduled', { payload, scheduledForAt, recurrence, endAt });
+  // QA 12-21 #3: recurrenceWeek (1-4 or 'last') makes a monthly repeat "the Nth weekday".
+  scheduleCreate: async (payload, scheduledForAt, { recurrence = 'none', endAt = null, recurrenceWeek = null } = {}) => {
+    return await api.post('/tickets/scheduled', { payload, scheduledForAt, recurrence, endAt, ...(recurrenceWeek !== null ? { recurrenceWeek } : {}) });
   },
 
   activateScheduled: async (scheduledId) => {
