@@ -123,6 +123,20 @@ test('"laptop for X" is offered beside the requester, never filled in', async ()
   expect(o.candidates.map((c) => c.email)).toEqual(['jdoe@example.com', 'rmoss@example.com']);
 });
 
+test('a closed username does not fall through to another domain', async () => {
+  prismaMock.workspace.findUnique.mockResolvedValue({ internalDomains: ['example.com', 'example.org'] });
+  azureMock.resolveAddress.mockImplementation(async (a) => ({ status: 'found', owner: a, accountEnabled: a.endsWith('.org') }));
+  expect(await ownerForTicket(t('NH Laptop - Ottawa - CA - JDoe - 2026-09-21'))).toMatchObject({ status: 'no_account', person: null });
+});
+
+test('"laptop for X": the requester under another spelling is not asked; an outage is', async () => {
+  const rita = { name: 'Moss, Rita', email: 'rmoss@example.com' };
+  azureMock.searchUsers.mockResolvedValue([user('Rita Moss', 'rmoss@example.com')]);
+  expect((await ownerForTicket(t('New laptop for Rita Moss', rita))).status).toBe('none');
+  azureMock.searchUsers.mockRejectedValue(new Error('down'));
+  expect(await ownerForTicket(t('New laptop for Jane Doe', rita))).toMatchObject({ status: 'unavailable', person: null, candidates: [{ email: 'rmoss@example.com' }] });
+});
+
 test('no answer from the directory is not "no account"', async () => {
   azureMock.searchUsers.mockRejectedValue(new Error('down'));
   expect(await ownerForTicket(t('New Hire: John Smith'))).toMatchObject({ status: 'unavailable', person: null });

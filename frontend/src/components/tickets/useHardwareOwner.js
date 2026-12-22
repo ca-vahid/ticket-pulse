@@ -51,7 +51,7 @@ export function useHardwareOwner({ ticketId, requester, enabled }) {
     recipient,
     setRecipient: setPicked,
     // Hand-entered hardware can go to someone who has no account yet: their name is enough.
-    requestedFor: recipient || (owner?.name?.includes(' ') && unsure ? { email: null, name: owner.name } : null),
+    requestedFor: recipient || (owner?.source === 'new_hire' && owner.name?.includes(' ') && unsure ? { email: null, name: owner.name } : null),
     field: {
       warning,
       suggestions: warning ? (owner.candidates || []) : [],

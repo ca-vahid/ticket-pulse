@@ -186,7 +186,8 @@ async function byUsername(username, domains) {
     const hit = await soft(() => azureAdService.resolveAddress(`${username}@${domain}`), null);
     // No answer is not "no account", and the same username elsewhere may be someone else.
     if (!hit || hit.status === 'unavailable') return { status: 'unavailable', person: null, candidates: [] };
-    if ((hit.status === 'found' || hit.status === 'alias') && hit.accountEnabled !== false) {
+    if (hit.status === 'found' || hit.status === 'alias') {
+      if (hit.accountEnabled === false) break;
       const email = lc(hit.mail || hit.owner);
       return { status: 'matched', person: { email, name: hit.displayName || email, jobTitle: hit.jobTitle || null }, candidates: [] };
     }
@@ -217,13 +218,15 @@ export async function ownerForTicket(ticket) {
   }
   const named = namedPersonInSubject(ticket.subject);
   if (named && !samePersonName(named, requester?.name)) {
-    const { people } = await findPeople(named, domains, ticket.workspaceId);
+    const { people, down } = await findPeople(named, domains, ticket.workspaceId);
     const candidates = people.filter((p) => samePersonName(p.name, named)).slice(0, 5).map(publicPerson);
     // The requester may still be right ("for Victoria Reception"), so they are offered beside the name.
-    if (candidates.length && requester?.email && !requesterReason && !candidates.some((c) => c.email === lc(requester.email))) {
+    // Only the requester's own address: nothing to ask.
+    if (candidates.length === 1 && candidates[0].email === lc(requester?.email)) return base;
+    if ((candidates.length || down) && requester?.email && !requesterReason && !candidates.some((c) => c.email === lc(requester.email))) {
       candidates.push(publicPerson({ email: lc(requester.email), name: requester.name || requester.email }));
     }
-    if (candidates.length) return { ...base, name: named, source: 'subject', status: 'choose', candidates };
+    if (candidates.length) return { ...base, name: named, source: 'subject', status: down ? 'unavailable' : 'choose', candidates };
   }
   return base;
 }

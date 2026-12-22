@@ -65,6 +65,15 @@ describe('who the hardware is for', () => {
     expect(onSubmit.mock.calls[0][0].requestedFor).toEqual({ email: null, name: 'Zoe Tremblay' });
   });
 
+  test('a name from the subject that nobody confirmed is never recorded', async () => {
+    ticketsAPI.hardwareOwner.mockResolvedValue(owner({ requesterReason: null, name: 'Vancouver Office', source: 'subject', status: 'choose', person: null }));
+    const onSubmit = open({ requester: { name: 'Rita Moss', email: 'rm@example.com' } });
+    await waitFor(() => expect(within(field()).getByRole('status')).toBeInTheDocument());
+    manual('Monitor');
+    sendIt();
+    expect(onSubmit.mock.calls[0][0].requestedFor).toBeNull();
+  });
+
   test('the directory did not answer: says so, and asks', async () => {
     ticketsAPI.hardwareOwner.mockResolvedValue(owner({ status: 'unavailable', person: null }));
     open({ requester: { name: 'Rita Moss', email: 'rm@example.com' } });
