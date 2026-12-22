@@ -59,6 +59,9 @@ test('same name: accents, middle names and hyphens; never a different person', (
   expect(samePersonName('Ana Lopez', 'Ann Lopez')).toBe(false);
   expect(samePersonName('John Adam Smith', 'John Brian Smith')).toBe(false);
   expect(samePersonName('Ana', 'Ana')).toBe(false);
+  expect(samePersonName('John A Smith', 'John B Smith')).toBe(false);
+  expect(samePersonName('John A Smith', 'John Adam Smith')).toBe(true);
+  expect(samePersonName('John James', 'John James Miller')).toBe(false);
 });
 
 test('the onboarding record names the person and one directory match is filled in', async () => {
@@ -87,6 +90,51 @@ test('the directory did not answer: a known requester is offered for a check, no
   azureMock.searchUsers.mockRejectedValue(new Error('down'));
   prismaMock.requester.findMany.mockResolvedValue([{ name: 'John Smith', email: 'jsmith@example.com' }]);
   expect(await ownerForTicket(t('New Hire: John Smith'))).toMatchObject({ status: 'choose', person: null, candidates: [{ email: 'jsmith@example.com' }] });
+});
+
+test('a longer name that starts the same is asked, not filled in', async () => {
+  azureMock.searchUsers.mockResolvedValue([user('John James Miller', 'jmiller@example.com')]);
+  expect(await ownerForTicket(t('New Hire: John James'))).toMatchObject({ status: 'choose', person: null, candidates: [{ email: 'jmiller@example.com' }] });
+});
+
+test('a closed account is never offered, also not through an old requester row', async () => {
+  azureMock.searchUsers.mockResolvedValue([{ ...user('John Smith', 'jsmith@example.com'), accountEnabled: false }]);
+  prismaMock.requester.findMany.mockResolvedValue([{ name: 'John Smith', email: 'jsmith@example.com' }]);
+  expect(await ownerForTicket(t('New Hire: John Smith'))).toMatchObject({ status: 'no_account', person: null, candidates: [] });
+});
+
+test('an account much older than the notice may be a namesake: asks', async () => {
+  const ticket = { ...t('New Hire: John Smith'), createdAt: '2026-12-01T17:00:00Z' };
+  azureMock.searchUsers.mockResolvedValue([{ ...user('John Smith', 'jsmith@example.com'), createdAt: '2021-03-01T00:00:00Z' }]);
+  expect(await ownerForTicket(ticket)).toMatchObject({ status: 'choose', person: null });
+  azureMock.searchUsers.mockResolvedValue([{ ...user('John Smith', 'jsmith@example.com'), createdAt: '2026-11-20T00:00:00Z' }]);
+  expect(await ownerForTicket(ticket)).toMatchObject({ status: 'matched' });
+});
+
+test('a shared address with the right name is not a person', async () => {
+  azureMock.searchUsers.mockResolvedValue([user('Victoria Reception', 'vreception@example.com')]);
+  expect(await ownerForTicket(t('New laptop for Victoria Reception', { name: 'Rita Moss', email: 'rmoss@example.com' }))).toMatchObject({ status: 'none' });
+});
+
+test('"laptop for X" is offered beside the requester, never filled in', async () => {
+  azureMock.searchUsers.mockResolvedValue([user('Jane Doe', 'jdoe@example.com')]);
+  const o = await ownerForTicket(t('New laptop for Jane Doe', { name: 'Rita Moss', email: 'rmoss@example.com' }));
+  expect(o).toMatchObject({ status: 'choose', person: null });
+  expect(o.candidates.map((c) => c.email)).toEqual(['jdoe@example.com', 'rmoss@example.com']);
+});
+
+test('no answer from the directory is not "no account"', async () => {
+  azureMock.searchUsers.mockRejectedValue(new Error('down'));
+  expect(await ownerForTicket(t('New Hire: John Smith'))).toMatchObject({ status: 'unavailable', person: null });
+  azureMock.resolveAddress.mockResolvedValue({ status: 'unavailable' });
+  expect(await ownerForTicket(t('NH Laptop - Ottawa - CA - JDoe - 2026-09-21'))).toMatchObject({ status: 'unavailable', person: null });
+});
+
+test('an NH username uses the mail address, and skips a closed account', async () => {
+  azureMock.resolveAddress.mockResolvedValue({ status: 'found', owner: 'jdoe-signin@example.com', mail: 'Jane.Doe@example.com', displayName: 'Jane Doe' });
+  expect((await ownerForTicket(t('NH Laptop - Ottawa - CA - JDoe - 2026-09-21'))).person.email).toBe('jane.doe@example.com');
+  azureMock.resolveAddress.mockResolvedValue({ status: 'found', owner: 'jdoe@example.com', accountEnabled: false });
+  expect((await ownerForTicket(t('NH Laptop - Ottawa - CA - JDoe - 2026-09-21'))).status).toBe('no_account');
 });
 
 test('an NH subject resolves the username', async () => {

@@ -7,7 +7,7 @@ import { ticketsAPI } from '../../services/api';
  * read for the person's name: one exact person in the directory is filled in,
  * anything less asks. A choice the agent makes always wins over a late answer.
  */
-const HINT = { new_hire: 'From the new-hire ticket', subject: 'Named in the ticket subject' };
+const HINT = { new_hire: 'From the new-hire ticket' };
 const WHAT = { hr: 'an HR address', automated: 'an automated sender', shared: 'a shared mailbox' };
 const lower = (v) => String(v || '').trim().toLowerCase();
 
@@ -34,7 +34,7 @@ export function useHardwareOwner({ ticketId, requester, enabled }) {
 
   const fromRequester = requesterEmail ? { email: requesterEmail, name: requesterName } : null;
   const found = owner?.person ? { email: owner.person.email, name: owner.person.name } : null;
-  const unsure = Boolean(owner) && !found && (Boolean(owner.requesterReason) || ['choose', 'no_account'].includes(owner.status));
+  const unsure = Boolean(owner) && !found && (Boolean(owner.requesterReason) || ['choose', 'no_account', 'unavailable'].includes(owner.status));
   const recipient = picked || found || (checking || unsure ? null : fromRequester);
 
   let warning = null;
@@ -43,6 +43,7 @@ export function useHardwareOwner({ ticketId, requester, enabled }) {
     const opener = owner.requesterReason ? `This ticket came from ${who}, ${WHAT[owner.requesterReason]}.` : null;
     let detail = 'Search for the person below.';
     if (owner.status === 'no_account') detail = `The ticket names ${owner.name}, but no account with that name was found. A laptop can be reserved once they have one.`;
+    else if (owner.status === 'unavailable') detail = `The ticket names ${owner.name}, but the company directory did not answer. Search for them below, or try again in a few minutes.`;
     else if (owner.status === 'choose') detail = `The ticket names ${owner.name}. Check that this is the right person:`;
     warning = { title: 'Choose who this is for', detail: [opener, detail].filter(Boolean).join(' ') };
   }
@@ -50,7 +51,7 @@ export function useHardwareOwner({ ticketId, requester, enabled }) {
     recipient,
     setRecipient: setPicked,
     // Hand-entered hardware can go to someone who has no account yet: their name is enough.
-    requestedFor: recipient || (owner?.name && unsure ? { email: null, name: owner.name } : null),
+    requestedFor: recipient || (owner?.name?.includes(' ') && unsure ? { email: null, name: owner.name } : null),
     field: {
       warning,
       suggestions: warning ? (owner.candidates || []) : [],

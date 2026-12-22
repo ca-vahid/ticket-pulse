@@ -65,6 +65,12 @@ describe('who the hardware is for', () => {
     expect(onSubmit.mock.calls[0][0].requestedFor).toEqual({ email: null, name: 'Zoe Tremblay' });
   });
 
+  test('the directory did not answer: says so, and asks', async () => {
+    ticketsAPI.hardwareOwner.mockResolvedValue(owner({ status: 'unavailable', person: null }));
+    open({ requester: { name: 'Rita Moss', email: 'rm@example.com' } });
+    await waitFor(() => expect(within(field()).getByRole('status')).toHaveTextContent('directory did not answer'));
+  });
+
   test('searching from the amber line picks a person', async () => {
     ticketsAPI.hardwareOwner.mockResolvedValue(owner({ status: 'none', name: null, person: null }));
     open();

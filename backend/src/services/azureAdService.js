@@ -337,6 +337,7 @@ class AzureAdService {
         status: 'found',
         accountEnabled: typeof res.data.accountEnabled === 'boolean' ? res.data.accountEnabled : null,
         owner: res.data.userPrincipalName || res.data.mail || address,
+        mail: res.data.mail || null,
         displayName: res.data.displayName || null,
         jobTitle: res.data.jobTitle || null,
         department: res.data.department || null,
@@ -361,7 +362,7 @@ class AzureAdService {
       try {
         const res = await axios.get(`${this.graphApiUrl}/users`, {
           headers: { Authorization: `Bearer ${token}`, ConsistencyLevel: 'eventual' },
-          params: { $filter: filter, $select: 'displayName,userPrincipalName,jobTitle,department,accountEnabled', $count: true, $top: 1 },
+          params: { $filter: filter, $select: 'displayName,userPrincipalName,mail,jobTitle,department,accountEnabled', $count: true, $top: 1 },
           ...timeout,
         });
         const hit = res.data?.value?.[0];
@@ -370,6 +371,7 @@ class AzureAdService {
             status: 'alias',
             accountEnabled: typeof hit.accountEnabled === 'boolean' ? hit.accountEnabled : null,
             owner: hit.userPrincipalName,
+            mail: hit.mail || null,
             displayName: hit.displayName || null,
             jobTitle: hit.jobTitle || null,
             department: hit.department || null,
@@ -383,7 +385,8 @@ class AzureAdService {
     return { status: 'absent' };
   }
 
-  async searchUsers(query, top = 10) {
+  /** `strict` (22 Dec 2026): throw when the directory did not answer, instead of an empty list. */
+  async searchUsers(query, top = 10, { strict = false } = {}) {
     if (!query || query.length < 2) return [];
 
     try {
@@ -398,7 +401,7 @@ class AzureAdService {
         },
         params: {
           $search: `"displayName:${sanitized}" OR "mail:${sanitized}"`,
-          $select: 'displayName,mail,userPrincipalName,jobTitle,department',
+          $select: 'displayName,mail,userPrincipalName,jobTitle,department,accountEnabled,createdDateTime',
           $top: top,
           $count: true,
         },
@@ -409,6 +412,8 @@ class AzureAdService {
         mail: (u.mail || u.userPrincipalName || '').toLowerCase(),
         jobTitle: u.jobTitle || null,
         department: u.department || null,
+        accountEnabled: typeof u.accountEnabled === 'boolean' ? u.accountEnabled : null,
+        createdAt: u.createdDateTime || null,
       }));
     } catch (error) {
       logger.error('Azure AD user search failed', {
@@ -430,7 +435,7 @@ class AzureAdService {
           },
           params: {
             $filter: `startsWith(displayName,'${escaped}')`,
-            $select: 'displayName,mail,userPrincipalName,jobTitle,department',
+            $select: 'displayName,mail,userPrincipalName,jobTitle,department,accountEnabled,createdDateTime',
             $top: top,
             $count: true,
           },
@@ -441,6 +446,8 @@ class AzureAdService {
           mail: (u.mail || u.userPrincipalName || '').toLowerCase(),
           jobTitle: u.jobTitle || null,
           department: u.department || null,
+          accountEnabled: typeof u.accountEnabled === 'boolean' ? u.accountEnabled : null,
+          createdAt: u.createdDateTime || null,
         }));
       } catch (fallbackErr) {
         logger.error('Azure AD user search fallback also failed', {
@@ -448,6 +455,7 @@ class AzureAdService {
           error: fallbackErr.message,
           detail: fallbackErr.response?.data?.error?.message,
         });
+        if (strict) throw fallbackErr;
         return [];
       }
     }

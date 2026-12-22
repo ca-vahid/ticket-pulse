@@ -15,7 +15,7 @@ import { usernameFromSubject } from './hardwareHandoutService.js';
  *
  * The name comes from, in order: the onboarding record the ticket belongs to,
  * "NH Laptop - Office - CA - JDoe - date", "New Hire: Jane Doe", and
- * "laptop for Jane Doe". The last one counts only when it names a real person,
+ * "laptop for Jane Doe". The last one is only ever offered, never filled in,
  * because "for Vancouver Office" has the same shape.
  */
 
@@ -73,13 +73,25 @@ export function namedPersonInSubject(subject) {
 
 const words = (name) => normalizePersonName(name).split(/[ -]/).filter((w) => w.length > 1);
 
-/** Same person's name: equal, or same first and last with every word of the shorter in the longer. */
+/** The words between first and last name, initials included. */
+const middles = (name) => normalizePersonName(name).split(/[ -]/).filter(Boolean).slice(1, -1);
+
+/** Same person's name: same first and last, and no middle name or initial that contradicts the other's. */
 export function samePersonName(a, b) {
   const x = words(a);
   const y = words(b);
   if (x.length < 2 || y.length < 2) return false;
-  if (x.join(' ') === y.join(' ')) return true;
-  if (x[0] !== y[0]) return false;
+  if (x[0] !== y[0] || x[x.length - 1] !== y[y.length - 1]) return false;
+  const [short, long] = [middles(a), middles(b)].sort((p, q) => p.length - q.length);
+  const fits = (m, n) => (m.length === 1 || n.length === 1 ? m[0] === n[0] : m === n);
+  return short.every((m) => long.some((n) => fits(m, n)));
+}
+
+/** Probably the same person written differently ("Ana Maria" / "Ana Maria Lopez"): ask, never fill in. */
+function maybeSamePerson(a, b) {
+  const x = words(a);
+  const y = words(b);
+  if (x.length < 2 || y.length < 2 || x[0] !== y[0]) return false;
   const [short, long] = x.length <= y.length ? [x, y] : [y, x];
   return short.every((w) => long.includes(w));
 }
@@ -97,15 +109,21 @@ async function internalDomains(workspaceId) {
   return (ws?.internalDomains || []).map((d) => lc(d).replace(/^@/, '')).filter(Boolean);
 }
 
-/** Company people whose name could be this one, one row per address. */
-async function findPeople(name, domains) {
+/**
+ * Company people whose name could be this one, one row per address. `down` =
+ * the directory did not answer. Closed accounts (people who left, rooms, shared
+ * mailboxes) and addresses that are not a person's are left out.
+ */
+async function findPeople(name, domains, workspaceId) {
   const w = words(name);
   const last = w[w.length - 1];
   const queries = [...new Set([String(name).trim(), w.join(' '), last].filter((s) => s && s.length >= 2))];
   const { default: azureAdService } = await import('./azureAdService.js');
-  const directory = typeof azureAdService.searchUsers === 'function'
-    ? (await Promise.all(queries.map((s) => soft(() => azureAdService.searchUsers(s, 25), [])))).flat().filter(Boolean)
-    : [];
+  const answers = await Promise.all(queries.map((s) => soft(() => azureAdService.searchUsers(s, 25, { strict: true }), null)));
+  const down = answers.some((a) => !Array.isArray(a));
+  const found = answers.flat().filter(Boolean);
+  const closed = new Set(found.filter((u) => u.accountEnabled === false).map((u) => lc(u.mail)));
+  const directory = found.filter((u) => u.accountEnabled !== false);
   const known = last ? await soft(() => prisma.requester.findMany({
     where: { isActive: true, suppressedAt: null, email: { not: null }, name: { contains: String(name).trim().split(/\s+/).pop(), mode: 'insensitive' } },
     select: { name: true, email: true, jobTitle: true, entraJobTitle: true },
@@ -115,28 +133,37 @@ async function findPeople(name, domains) {
   const people = new Map();
   const add = (p) => {
     const email = lc(p.email);
-    if (!email.includes('@') || !p.name || !internal(email) || people.has(email)) return;
-    people.set(email, { email, name: p.name, jobTitle: p.jobTitle || null, inDirectory: p.inDirectory });
+    if (!email.includes('@') || !p.name || !internal(email) || closed.has(email) || people.has(email)) return;
+    people.set(email, { email, name: p.name, jobTitle: p.jobTitle || null, inDirectory: p.inDirectory, createdAt: p.createdAt || null });
   };
-  for (const u of directory) add({ email: u.mail, name: u.displayName, jobTitle: u.jobTitle, inDirectory: true });
+  for (const u of directory) add({ email: u.mail, name: u.displayName, jobTitle: u.jobTitle, inDirectory: true, createdAt: u.createdAt });
   // The directory is the authority. A name it knows is not counted a second time
   // because an old address of theirs is still a requester.
   for (const r of known || []) {
     if ([...people.values()].some((p) => p.inDirectory && samePersonName(p.name, r.name))) continue;
     add({ email: r.email, name: r.name, jobTitle: r.entraJobTitle || r.jobTitle, inDirectory: false });
   }
-  return [...people.values()];
+  const near = [...people.values()].filter((p) => samePersonName(p.name, name) || maybeSamePerson(p.name, name) || similarName(p.name, name)).slice(0, 25);
+  const reasons = await Promise.all(near.map((p) => notAPersonReason(p.email, { workspaceId })));
+  return { people: near.filter((_, i) => !reasons[i]), down };
 }
 
 const publicPerson = (p) => ({ email: p.email, name: p.name, jobTitle: p.jobTitle || null });
 
-/** Pure: one exact person in the directory → matched; anything else → choose, or no_account. */
-export function pickPerson(name, people) {
-  const same = people.filter((p) => samePersonName(p.name, name));
-  if (same.length === 1 && same[0].inDirectory) return { status: 'matched', person: publicPerson(same[0]), candidates: [] };
+// A new hire's account is made around their start. One that existed long before
+// HR's notice may belong to a colleague with the same name, so that one is asked.
+const NEW_ACCOUNT_DAYS = 120;
+const existedBefore = (person, since) => Boolean(since && person.createdAt
+  && new Date(person.createdAt).getTime() < new Date(since).getTime() - NEW_ACCOUNT_DAYS * 86400000);
+
+/** Pure: one exact person in the directory → matched; anything else → choose, no_account or unavailable. */
+export function pickPerson(name, people, { down = false, since = null } = {}) {
+  const exact = people.filter((p) => samePersonName(p.name, name));
+  const same = exact.length ? exact : people.filter((p) => maybeSamePerson(p.name, name));
+  if (!down && exact.length === 1 && exact[0].inDirectory && !existedBefore(exact[0], since)) return { status: 'matched', person: publicPerson(exact[0]), candidates: [] };
   if (same.length) return { status: 'choose', person: null, candidates: same.slice(0, 5).map(publicPerson) };
   const near = people.filter((p) => similarName(p.name, name)).slice(0, 5).map(publicPerson);
-  return { status: 'no_account', person: null, candidates: near };
+  return { status: down ? 'unavailable' : 'no_account', person: null, candidates: near };
 }
 
 async function onboardingPerson(ticket) {
@@ -157,8 +184,10 @@ async function byUsername(username, domains) {
   const { default: azureAdService } = await import('./azureAdService.js');
   for (const domain of domains) {
     const hit = await soft(() => azureAdService.resolveAddress(`${username}@${domain}`), null);
-    if (hit?.status === 'found' || hit?.status === 'alias') {
-      const email = lc(hit.owner);
+    // No answer is not "no account", and the same username elsewhere may be someone else.
+    if (!hit || hit.status === 'unavailable') return { status: 'unavailable', person: null, candidates: [] };
+    if ((hit.status === 'found' || hit.status === 'alias') && hit.accountEnabled !== false) {
+      const email = lc(hit.mail || hit.owner);
       return { status: 'matched', person: { email, name: hit.displayName || email, jobTitle: hit.jobTitle || null }, candidates: [] };
     }
   }
@@ -168,7 +197,8 @@ async function byUsername(username, domains) {
 /**
  * What the approval form needs to know about the owner.
  * status: matched (fill it in) | choose (more than one could be it) |
- *         no_account (a name, nobody with it) | none (nothing read; keep the requester)
+ *         no_account (a name, nobody with it) | unavailable (the directory
+ *         did not answer) | none (nothing read; keep the requester)
  */
 export async function ownerForTicket(ticket) {
   const requester = ticket.requester || null;
@@ -181,11 +211,19 @@ export async function ownerForTicket(ticket) {
   const username = onboarding ? null : usernameFromSubject(ticket.subject);
   if (username) return { ...base, name: username, source: 'new_hire', ...(await byUsername(username, domains)) };
   const newHire = onboarding || newHireNameFromSubject(ticket.subject);
-  if (newHire) return { ...base, name: newHire, source: 'new_hire', ...pickPerson(newHire, await findPeople(newHire, domains)) };
+  if (newHire) {
+    const { people, down } = await findPeople(newHire, domains, ticket.workspaceId);
+    return { ...base, name: newHire, source: 'new_hire', ...pickPerson(newHire, people, { down, since: ticket.createdAt || new Date() }) };
+  }
   const named = namedPersonInSubject(ticket.subject);
   if (named && !samePersonName(named, requester?.name)) {
-    const pick = pickPerson(named, await findPeople(named, domains));
-    if (pick.status !== 'no_account') return { ...base, name: named, source: 'subject', ...pick };
+    const { people } = await findPeople(named, domains, ticket.workspaceId);
+    const candidates = people.filter((p) => samePersonName(p.name, named)).slice(0, 5).map(publicPerson);
+    // The requester may still be right ("for Victoria Reception"), so they are offered beside the name.
+    if (candidates.length && requester?.email && !requesterReason && !candidates.some((c) => c.email === lc(requester.email))) {
+      candidates.push(publicPerson({ email: lc(requester.email), name: requester.name || requester.email }));
+    }
+    if (candidates.length) return { ...base, name: named, source: 'subject', status: 'choose', candidates };
   }
   return base;
 }

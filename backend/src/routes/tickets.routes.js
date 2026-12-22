@@ -3346,7 +3346,7 @@ router.get('/assetron/devices', asyncHandler(async (req, res) => {
 router.get('/:id/hardware-owner', asyncHandler(async (req, res) => {
   const ticket = await prisma.ticket.findFirst({
     where: { id: parseTicketId(req), workspaceId: req.workspaceId },
-    select: { id: true, workspaceId: true, subject: true, requester: { select: { name: true, email: true } } },
+    select: { id: true, workspaceId: true, subject: true, createdAt: true, requester: { select: { name: true, email: true } } },
   });
   if (!ticket) throw new NotFoundError('Ticket not found in this workspace');
   const { ownerForTicket } = await import('../services/hardwareOwnerService.js');
