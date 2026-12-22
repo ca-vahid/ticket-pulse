@@ -7,7 +7,7 @@ import RichTextEditor, { isRichContent } from './RichTextEditor';
 import StagedFileChip from './StagedFileChip';
 import { formatMoney } from './ApprovalHandoff';
 import LaptopPicker, { RecipientField, assetTitle } from './LaptopPicker';
-import OldLaptops, { needsAnswer, saidNone, tickedFor, useOldLaptops } from './OldLaptops';
+import OldLaptops, { comingBackFrom, needsAnswer, saidNone, useOldLaptops } from './OldLaptops';
 import { useHardwareOwner } from './useHardwareOwner';
 
 const MAX_FILES = 5;
@@ -94,7 +94,13 @@ export default function RequestApprovalModal({
   // The old laptop (22 Dec 2026): a new device waits for an answer about the one they have now.
   const oldLaptops = useOldLaptops(recipient, hardwareOn);
   const returnOpen = hardwareOn && anyDevice && needsAnswer(oldLaptops, returnPick, recipient);
-  const comingBack = hardwareOn ? oldLaptops.laptops.filter((l) => tickedFor(returnPick, recipient).includes(l.id)) : [];
+  const comingBack = hardwareOn ? comingBackFrom(oldLaptops, returnPick, recipient) : [];
+  const noReturn = saidNone(returnPick, recipient) ? 'No old laptop comes back'
+    : oldLaptops.error ? 'Old laptop not checked: Assetron did not answer'
+      : !oldLaptops.available && !oldLaptops.unknown ? 'Old laptop not checked: Assetron did not share it'
+        : !oldLaptops.laptops.length ? 'No old laptop to collect'
+          : oldLaptops.laptops.every((l) => l.waitingIn) ? 'Their old laptop is already coming back in another ticket'
+            : 'No old laptop chosen to come back';
   const updateItem = (key, patch) => setItems((list) => list.map((it) => (it.key === key ? { ...it, ...patch } : it)));
   const addItem = () => {
     if (items.length >= MAX_ITEMS) return;
@@ -181,7 +187,7 @@ export default function RequestApprovalModal({
       files,
       hardware: deviceItems.length && recipient?.email ? deviceItems.map((it) => ({ assetId: it.device.id, recipient })) : null,
       requestedFor: hardwareOn ? requestedFor : null,
-      returnAssetIds: hardwareOn && tickedFor(returnPick, recipient).length ? tickedFor(returnPick, recipient) : null,
+      returnAssetIds: comingBack.length ? comingBack.map((l) => l.id) : null,
     });
   };
 
@@ -241,7 +247,7 @@ export default function RequestApprovalModal({
               <div className={`rounded-lg px-3 ${ownerField.warning ? 'border border-amber-300 bg-amber-50 py-2.5 dark:border-amber-500/40 dark:bg-amber-500/10' : 'bg-muted/40 py-1.5'}`}>
                 <RecipientField recipient={recipient} onRecipient={setRecipient} {...ownerField} />
               </div>
-              <OldLaptops always lookup={oldLaptops} person={recipient} pick={returnPick} onPick={setReturnPick}
+              <OldLaptops always required={anyDevice} lookup={oldLaptops} person={recipient} pick={returnPick} onPick={setReturnPick}
                 title={`Which laptop comes back from ${recipient?.name || recipient?.email}?`} hint="Once this is approved, a ticket opens to collect it." />
               {items.map((it, i) => (
                 <HardwareItem
@@ -293,7 +299,7 @@ export default function RequestApprovalModal({
                       {recipient?.email && oldLaptops.ready && !comingBack.length && (
                         <li className="flex items-start gap-2 text-muted-foreground" data-testid="coming-back">
                           <ArrowLeft className="mt-0.5 h-4 w-4 flex-shrink-0" aria-hidden="true" />
-                          {saidNone(returnPick, recipient) ? 'No old laptop comes back' : oldLaptops.available || oldLaptops.unknown ? 'No old laptop to collect' : 'Old laptop not checked: Assetron did not share it'}
+                          {noReturn}
                         </li>
                       )}
                     </ul>

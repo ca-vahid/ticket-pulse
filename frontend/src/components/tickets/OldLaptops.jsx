@@ -27,12 +27,15 @@ export function useOldLaptops(person, enabled = true) {
   return { ...state, ready: Boolean(email) && state.email === email, retry: () => setTries((n) => n + 1) };
 }
 
+/** The ticked laptops that can still come back, as the latest answer lists them. */
+export const comingBackFrom = (lookup, pick, person) => (lookup.ready ? lookup.laptops.filter((l) => !l.waitingIn && tickedFor(pick, person).includes(l.id)) : []);
+
 /** Still to answer: being read, or there are laptops and neither one nor "Nothing comes back" is ticked. */
 export function needsAnswer(lookup, pick, person) {
   if (!person?.email) return false;
   if (!lookup.ready) return true;
   if (!lookup.laptops.some((l) => !l.waitingIn)) return false;
-  return !tickedFor(pick, person).length && !saidNone(pick, person);
+  return !comingBackFrom(lookup, pick, person).length && !saidNone(pick, person);
 }
 
 /**
@@ -46,7 +49,7 @@ export function needsAnswer(lookup, pick, person) {
 export const tickedFor = (pick, person) => (pick?.email && pick.email === String(person?.email || '').toLowerCase() ? pick.ids : []);
 export const saidNone = (pick, person) => Boolean(pick?.none) && pick.email === String(person?.email || '').toLowerCase();
 
-export default function OldLaptops({ person, pick, onPick, lookup = null, always = false, hideIds = [], title = 'Which laptop comes back?', hint = 'Optional. Once this is approved, a ticket opens to collect it.', emptyText = null }) {
+export default function OldLaptops({ person, pick, onPick, lookup = null, always = false, required = false, hideIds = [], title = 'Which laptop comes back?', hint = 'Optional. Once this is approved, a ticket opens to collect it.', emptyText = null }) {
   const email = String(person?.email || '').toLowerCase();
   const own = useOldLaptops(person, !lookup);
   const state = lookup || own;
@@ -75,7 +78,7 @@ export default function OldLaptops({ person, pick, onPick, lookup = null, always
   const value = tickedFor(pick, person);
   const none = saidNone(pick, person);
   const toggle = (id) => onPick({ email, ids: value.includes(id) ? value.filter((x) => x !== id) : [...value, id] });
-  const open = always && needsAnswer(state, pick, person);
+  const open = required && needsAnswer(state, pick, person);
   return (
     <fieldset className={`rounded-lg px-3 py-2.5 ${always ? `border ${open ? 'border-primary bg-blue-50/60 dark:bg-blue-500/10' : 'border-border'}` : 'bg-muted/40'}`} data-testid="old-laptops">
       <legend className="sr-only">{title}</legend>
@@ -85,7 +88,7 @@ export default function OldLaptops({ person, pick, onPick, lookup = null, always
         {shown.map((l) => (
           <li key={l.id}>
             <label className={`flex items-start gap-2.5 rounded-md px-1 py-1.5 text-sm ${l.waitingIn ? 'cursor-not-allowed' : 'cursor-pointer hover:bg-muted/60'}`}>
-              <input type="checkbox" checked={value.includes(l.id)} disabled={Boolean(l.waitingIn)} onChange={() => toggle(l.id)} className="tp-focus-ring mt-0.5 h-4 w-4 rounded border-input accent-blue-600" />
+              <input type="checkbox" checked={!l.waitingIn && value.includes(l.id)} disabled={Boolean(l.waitingIn)} onChange={() => toggle(l.id)} className="tp-focus-ring mt-0.5 h-4 w-4 rounded border-input accent-blue-600" />
               <span className="min-w-0">
                 <span className={l.waitingIn ? 'text-muted-foreground' : 'font-medium text-foreground'}>{assetTitle(l)}</span>
                 <span className="text-muted-foreground"> · {l.waitingIn ? `already coming back in ${l.waitingIn}` : laptopFacts(l)}</span>

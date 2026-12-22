@@ -15,7 +15,13 @@ vi.mock('../../services/api', () => ({ ticketsAPI: { currentLaptops: vi.fn(async
 let pickSeq = 0;
 vi.mock('./LaptopPicker', () => ({
   assetTitle: (a) => [a?.make, a?.model].filter(Boolean).join(' '),
-  RecipientField: ({ recipient }) => <span>for {recipient?.email}</span>,
+  RecipientField: ({ recipient, onRecipient }) => (
+    <span>
+      <span>for {recipient?.email}</span>
+      <button type="button" onClick={() => onRecipient({ email: 'other@x.io', name: 'Other' })}>stub other person</button>
+      <button type="button" onClick={() => onRecipient({ email: 'rita@x.io', name: 'Rita' })}>stub first person</button>
+    </span>
+  ),
   default: ({ onChange, onLoaded, excludeIds }) => (
     <div>
       <span data-testid="excluded">{(excludeIds || []).join(',')}</span>
@@ -167,6 +173,36 @@ describe('RequestApprovalModal — steps and hardware items', () => {
       await waitFor(() => expect(screen.getByTestId('old-laptops-status')).toHaveTextContent(line));
       fireEvent.click(next());
       expect(screen.getByTestId('coming-back')).toHaveTextContent(summary);
+    });
+
+    test('manual entry: not required, and the last step does not claim there was none', async () => {
+      ticketsAPI.currentLaptops.mockResolvedValue({ data: { available: true, laptops: [OLD] } });
+      openHw();
+      fireEvent.click(within(items()[0]).getByRole('radio', { name: /Manual entry/ }));
+      fireEvent.change(screen.getByRole('textbox', { name: 'Hardware item 1' }), { target: { value: 'Dock' } });
+      await screen.findByRole('checkbox', { name: /Latitude 7450/ });
+      fireEvent.click(next());
+      expect(screen.getByTestId('coming-back')).toHaveTextContent('No old laptop chosen to come back');
+    });
+
+    test('a ticked laptop that meanwhile comes back in another ticket is neither shown as ticked nor sent', async () => {
+      const onSubmit = vi.fn();
+      ticketsAPI.currentLaptops.mockResolvedValue({ data: { available: true, laptops: [OLD] } });
+      const ui = (who) => <RequestApprovalModal categories={[categories[0]]} requester={who} onSubmit={onSubmit} onClose={vi.fn()} />;
+      render(ui(requester));
+      pickDevice();
+      fireEvent.click(await screen.findByRole('checkbox', { name: /Latitude 7450/ }));
+      ticketsAPI.currentLaptops.mockResolvedValue({ data: { available: true, laptops: [{ ...OLD, waitingIn: 'TP-9' }] } });
+      fireEvent.click(screen.getByText('stub other person'));
+      await waitFor(() => expect(ticketsAPI.currentLaptops).toHaveBeenLastCalledWith('other@x.io'));
+      fireEvent.click(screen.getByText('stub first person'));
+      await waitFor(() => expect(ticketsAPI.currentLaptops).toHaveBeenLastCalledWith('rita@x.io'));
+      expect(await screen.findByRole('checkbox', { name: /Latitude 7450/ })).not.toBeChecked();
+      await waitFor(() => expect(next()).toBeEnabled());
+      fireEvent.click(next());
+      expect(screen.getByTestId('coming-back')).toHaveTextContent('already coming back in another ticket');
+      fireEvent.click(send());
+      expect(onSubmit.mock.calls[0][0].returnAssetIds).toBeNull();
     });
 
     test('Assetron did not answer: Try again asks once more', async () => {
