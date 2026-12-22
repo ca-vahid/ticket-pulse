@@ -496,7 +496,8 @@ code {
   .tp-ack-pulse:focus-visible,
   html[data-motion="reduce"] .tp-ack-pulse {
     animation: none;
-  }  /* Book time away (Vahid, 31 Oct 2026): four soft pulses when the page opens,
+  }
+  /* Book time away (Vahid, 31 Oct 2026): four soft pulses when the page opens,
      then still. A box-shadow ring, so the page never grows or shows a scroll bar. */
   @keyframes tpBookPulse {
     0% { box-shadow: 0 0 0 0 hsl(var(--primary) / 0.45); }

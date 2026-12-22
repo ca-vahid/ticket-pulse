@@ -1964,8 +1964,9 @@ export default function TicketDetail() {
   const ticketTerminal = ticket ? isTerminalStatus(statusDefs, ticket.status) : false;
   // Urgent response: "I'm on it" and the countdown, in the header's badge row.
   const urgentClock = useUrgentClock({
-    clock: ticket?.urgentClock || null,
-    ticketId: ticket && !ticketTerminal ? ticket.id : null,
+    clock: ticketTerminal ? null : ticket?.urgentClock || null,
+    // Priority below High, or closed: the clock, and "You're on it", are over.
+    ticketId: ticket && !ticketTerminal && Number(ticket.priority) >= 3 ? ticket.id : null,
     ownerId: ticket?.assignedTechId ?? null,
     onError: (message) => showToast('red', message),
   });
@@ -3939,7 +3940,7 @@ export default function TicketDetail() {
                     <div className="order-2 flex flex-shrink-0 flex-row flex-wrap items-center gap-2 sm:order-3 sm:ml-2 sm:flex-col sm:flex-nowrap sm:items-end">
                       <div
                         onMouseEnter={() => { ackChange('status'); ackChange('priority'); }}
-                        className={`flex items-center gap-2 rounded-xl transition-all ${
+                        className={`flex items-center gap-2 rounded-xl transition-all max-sm:flex-wrap max-sm:gap-1.5 ${
                           liveChanges.status || liveChanges.priority ? 'ring-2 ring-amber-300 dark:ring-amber-500/50 bg-amber-50 dark:bg-amber-500/15 p-1' : ''
                         }`}
                       >

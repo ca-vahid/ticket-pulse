@@ -1353,7 +1353,7 @@ export function PriorityBadge({ priority, className = '', segment = null, note =
       {segment && (
         <span
           data-testid="priority-badge-segment"
-          className={`-my-1.5 -mr-3 ml-1 inline-flex items-center gap-1.5 self-stretch whitespace-nowrap rounded-r-[11px] border-l border-inherit px-3 text-[13px] normal-case tracking-normal max-sm:-my-1 max-sm:-mr-2.5 max-sm:ml-0 max-sm:px-2 max-sm:text-xs ${
+          className={`-my-1.5 -mr-3 ml-1 inline-flex items-center gap-1.5 self-stretch whitespace-nowrap rounded-r-[15px] border-l border-inherit px-3 text-[13px] normal-case tracking-normal max-sm:-my-1 max-sm:-mr-2.5 max-sm:ml-0 max-sm:px-2 max-sm:text-xs ${
             segment.tone === 'done' ? 'bg-card font-semibold text-emerald-700 dark:text-emerald-300' : 'font-medium'
           }`}
         >

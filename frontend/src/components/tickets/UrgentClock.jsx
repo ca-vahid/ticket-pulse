@@ -109,6 +109,12 @@ export function useUrgentClock({ clock = null, ticketId = null, ownerId = null, 
   const mine = ack && ack.ticketId === ticketId && ack.ownerId === ownerId
     // A clock that started again after the press is a new one.
     && (!clock || clock.startedAt === ack.startedAt) ? ack : null;
+  // Once it no longer matches it is over for good: the ticket coming back to the
+  // same person, or being reopened, must not bring an old "You're on it" back.
+  const stale = Boolean(ack) && !mine;
+  useEffect(() => { if (stale) setAck(null); }, [stale]);
+  const shownTicketRef = useRef(ticketId);
+  shownTicketRef.current = ticketId;
   const done = Boolean(mine?.done);
   const busy = Boolean(mine) && !done;
   const running = clock?.state === 'running';
@@ -121,7 +127,7 @@ export function useUrgentClock({ clock = null, ticketId = null, ownerId = null, 
   useOwnerViewHeartbeat(ticketId, Boolean(clock?.watchView) && !done);
 
   if (done) {
-    return { badge: { text: "You're on it", tone: 'done' }, text: "You're on it. The clock has stopped and nobody else was told.", button: null };
+    return { badge: { text: "You're on it", tone: 'done' }, text: "You're on it. The clock has stopped and the ticket stays with you.", button: null };
   }
   const text = urgentClockText(clock, now);
   if (!text) return { badge: null, text: null, button: null };
@@ -133,16 +139,17 @@ export function useUrgentClock({ clock = null, ticketId = null, ownerId = null, 
     if (busy) return;
     const mark = { ticketId, ownerId, startedAt: clock.startedAt, done: false };
     // Only this press may settle it: the page may show another ticket by then.
+    const complain = (message) => { if (shownTicketRef.current === ticketId) onError?.(message); };
     const settle = (next) => setAck((cur) => (cur === mark ? next : cur));
     setAck(mark);
     try {
       const data = (await urgentResponseAPI.acknowledge(ticketId))?.data || {};
       if (data.acknowledged) { settle({ ...mark, done: true }); return; }
       settle(null);
-      onError?.(data.message || 'Nothing to stop just now.');
+      complain(data.message || 'Nothing to stop just now.');
     } catch (err) {
       settle(null);
-      onError?.(err?.message || 'That did not work. Try again.');
+      complain(err?.message || 'That did not work. Try again.');
     }
   };
   return { badge: null, text, button: { minutes: minutesUntilMove(clock, now), total: clock.moveMinutes, busy, press } };
@@ -160,13 +167,13 @@ export function UrgentAckButton({ minutes = null, total = null, busy = false, pr
       data-testid="urgent-ack-button"
       onClick={press}
       disabled={busy}
-      aria-label={busy ? 'Marking…' : "I'm on it"}
+      aria-label={busy ? 'Marking…' : ring ? `I'm on it, ${minutes} min before it moves` : "I'm on it"}
       aria-describedby="urgent-clock-text"
       title={`Stops the clock, so the ticket stays with you and nobody else is told.\n${text}`}
-      className={`tp-focus-ring relative z-[1] inline-flex min-h-[34px] items-center gap-1.5 self-stretch whitespace-nowrap rounded-lg bg-red-600 px-2.5 text-[13px] font-bold text-white hover:bg-red-700 disabled:opacity-70 sm:text-sm print-hide ${busy ? '' : 'tp-ack-pulse'}`}
+      className={`tp-focus-ring relative z-[1] inline-flex min-h-[34px] items-center gap-1.5 self-stretch whitespace-nowrap rounded-lg bg-red-600 px-2 text-[13px] sm:px-2.5 font-bold text-white hover:bg-red-700 disabled:opacity-70 sm:text-sm print-hide ${busy ? '' : 'tp-ack-pulse'}`}
     >
       {ring ? (
-        <span className="relative -ml-0.5 inline-flex h-[26px] w-[26px] items-center justify-center" aria-hidden="true" data-testid="urgent-ack-ring">
+        <span className="relative -ml-0.5 inline-flex h-[26px] w-[26px] items-center justify-center max-[379px]:hidden" aria-hidden="true" data-testid="urgent-ack-ring">
           <svg viewBox="0 0 26 26" className="absolute inset-0 -rotate-90">
             <circle cx="13" cy="13" r="11" fill="none" stroke="currentColor" strokeOpacity="0.3" strokeWidth="3" />
             {share > 0 && <circle cx="13" cy="13" r="11" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" pathLength={RING} strokeDasharray={`${Math.round(share * RING)} ${RING}`} />}
@@ -179,8 +186,12 @@ export function UrgentAckButton({ minutes = null, total = null, busy = false, pr
   );
 }
 
-/** The whole sentence for screen readers; only "You're on it" is announced. */
+/** The whole sentence for screen readers; only "You're on it" is announced (the live region is always there, or it would be missed). */
 export function UrgentClockSpoken({ text, done = false }) {
-  if (!text) return null;
-  return <span id="urgent-clock-text" data-testid="urgent-clock-text" role={done ? 'status' : undefined} className="sr-only">{text}</span>;
+  return (
+    <>
+      {text && !done && <span id="urgent-clock-text" data-testid="urgent-clock-text" className="sr-only">{text}</span>}
+      <span aria-live="polite" data-testid="urgent-clock-said" className="sr-only">{done ? text : ''}</span>
+    </>
+  );
 }

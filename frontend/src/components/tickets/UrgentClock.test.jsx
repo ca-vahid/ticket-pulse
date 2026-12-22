@@ -44,7 +44,8 @@ describe('Urgent clock in the badge row', () => {
 
   test('the owner gets the button with the minutes left in a ring; the badge stays plain and still', () => {
     render(<Header clock={running({ canAck: true, moveAt: inMin(18) })} ticketId={42} />);
-    const button = screen.getByRole('button', { name: "I'm on it" });
+    const button = screen.getByRole('button', { name: /^I'm on it/ });
+    expect(button).toHaveAccessibleName("I'm on it, 18 min before it moves");
     expect(button).toHaveClass('tp-ack-pulse');
     expect(button).toHaveAccessibleDescription(/untouched for about 12 min/);
     expect(screen.getByTestId('urgent-ack-ring')).toHaveTextContent('18');
@@ -62,7 +63,7 @@ describe('Urgent clock in the badge row', () => {
 
   test('no ring when no move is timed, or it is hours away', () => {
     const { rerender } = render(<Header clock={{ state: 'waiting', canAck: true, startedAt: minutesAgo(5) }} ticketId={42} />);
-    expect(screen.getByRole('button', { name: "I'm on it" })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^I'm on it/ })).toBeInTheDocument();
     expect(screen.queryByTestId('urgent-ack-ring')).toBeNull();
     rerender(<Header clock={running({ canAck: true, moveAt: inMin(840) })} ticketId={42} />);
     expect(screen.queryByTestId('urgent-ack-ring')).toBeNull();
@@ -111,10 +112,10 @@ describe('QA 12-21', () => {
     urgentResponseAPI.acknowledge.mockResolvedValue({ success: true, data: { acknowledged: true } });
     const clock = running({ canAck: true });
     const { rerender } = render(<Header clock={clock} ticketId={42} />);
-    fireEvent.click(screen.getByRole('button', { name: "I'm on it" }));
+    fireEvent.click(screen.getByRole('button', { name: /^I'm on it/ }));
     await waitFor(() => expect(screen.getByTestId('priority-badge-segment')).toHaveTextContent("You're on it"));
     expect(urgentResponseAPI.acknowledge).toHaveBeenCalledWith(42);
-    expect(screen.getByRole('status')).toHaveTextContent('The clock has stopped and nobody else was told.');
+    expect(screen.getByTestId('urgent-clock-said')).toHaveTextContent('The clock has stopped and the ticket stays with you.');
     expect(screen.queryByTestId('urgent-ack-button')).toBeNull();
     rerender(<Header clock={null} ticketId={42} />);
     expect(screen.getByTestId('priority-badge-segment')).toHaveTextContent("You're on it");
@@ -123,8 +124,23 @@ describe('QA 12-21', () => {
     expect(screen.queryByTestId('priority-badge-segment')).toBeNull();
     rerender(<Header clock={null} ticketId={42} ownerId={8} />);
     expect(screen.queryByTestId('priority-badge-segment')).toBeNull();
+    // Back with the same person: the old press does not come back.
+    rerender(<Header clock={null} ticketId={42} />);
+    expect(screen.queryByTestId('priority-badge-segment')).toBeNull();
     rerender(<Header clock={{ ...clock, startedAt: new Date().toISOString() }} ticketId={42} />);
     expect(screen.getByTestId('urgent-ack-button')).toBeInTheDocument();
+  });
+
+  test('a refusal that arrives after moving to another ticket is not shown there', async () => {
+    vi.useRealTimers();
+    const onError = vi.fn();
+    let refuse;
+    urgentResponseAPI.acknowledge.mockImplementation(() => new Promise((_ok, no) => { refuse = no; }));
+    const { rerender } = render(<Header clock={running({ canAck: true })} ticketId={42} onError={onError} />);
+    fireEvent.click(screen.getByRole('button', { name: /^I'm on it/ }));
+    rerender(<Header clock={null} ticketId={43} onError={onError} />);
+    await act(async () => { refuse(new Error('no')); });
+    expect(onError).not.toHaveBeenCalled();
   });
 
   test('a refusal is said in words, the button stays', async () => {
@@ -132,9 +148,9 @@ describe('QA 12-21', () => {
     const onError = vi.fn();
     urgentResponseAPI.acknowledge.mockRejectedValue(new Error("Only the person it's assigned to can mark this"));
     render(<Header clock={running({ canAck: true })} ticketId={42} onError={onError} />);
-    fireEvent.click(screen.getByRole('button', { name: "I'm on it" }));
+    fireEvent.click(screen.getByRole('button', { name: /^I'm on it/ }));
     await waitFor(() => expect(onError).toHaveBeenCalledWith("Only the person it's assigned to can mark this"));
-    expect(screen.getByRole('button', { name: "I'm on it" })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^I'm on it/ })).toBeEnabled();
   });
   test('the owner-view heartbeat runs only when switched on, visible and focused, and stops once paused', async () => {
     urgentResponseAPI.viewing.mockResolvedValue({ success: true, data: { paused: false, reason: 'counting' } });
