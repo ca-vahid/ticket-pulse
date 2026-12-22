@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.4.95-preview';
+export const APP_VERSION = '4.4.96-preview';
 
 export const changelog = [
+  {
+    version: '4.4.96-preview',
+    date: 'December 22, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>A tidier Hardware step when you request an approval</strong> &mdash; the request, the person and their old laptop sit together in one short panel. Reserve from Assetron is the highlighted choice; Manual entry warns that it is only for hardware Assetron does not have.' },
+    ],
+  },
   {
     version: '4.4.95-preview',
     date: 'December 22, 2026',

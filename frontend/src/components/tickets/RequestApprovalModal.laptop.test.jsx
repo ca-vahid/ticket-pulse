@@ -65,7 +65,7 @@ describe('RequestApprovalModal — steps and hardware items', () => {
     fireEvent.click(within(items()[0]).getByRole('radio', { name: /Reserve from Assetron/ }));
     expect(screen.getByText('for rita@x.io')).toBeInTheDocument();
     fireEvent.click(screen.getByText('stub loaded'));
-    expect(within(items()[0]).getByRole('radio', { name: /Reserve from Assetron/ })).toHaveTextContent('12 new devices available');
+    expect(within(items()[0]).getByRole('radio', { name: /Reserve from Assetron/ })).toHaveTextContent('12 new devices in stock');
     fireEvent.click(screen.getByText('stub pick'));
     await waitFor(() => expect(next()).toBeEnabled());
     fireEvent.click(screen.getByTestId('add-hardware'));
@@ -109,6 +109,24 @@ describe('RequestApprovalModal — steps and hardware items', () => {
     fireEvent.click(next());
     fireEvent.click(send());
     expect(onSubmit.mock.calls[0][0].hardware.map((h) => h.assetId)).toEqual(['asset-1', 'asset-2']);
+  });
+
+  test('manual entry warns: only for what Assetron does not have', () => {
+    openHw();
+    const manual = within(items()[0]).getByRole('radio', { name: /Manual entry/ });
+    expect(manual).toHaveTextContent('Only if it isn’t in Assetron');
+    expect(screen.queryByTestId('manual-warning')).toBeNull();
+    fireEvent.click(manual);
+    expect(screen.getByTestId('manual-warning')).toHaveTextContent('Nothing is reserved');
+  });
+
+  test('a lone item shows no heading, also once it is filled in, so the editor does not move', () => {
+    openHw();
+    const header = () => items()[0].firstElementChild;
+    expect(header()).toHaveClass('hidden');
+    fireEvent.click(within(items()[0]).getByRole('radio', { name: /Manual entry/ }));
+    fireEvent.change(within(items()[0]).getByRole('textbox'), { target: { value: 'Two monitors' } });
+    expect(header()).toHaveClass('hidden');
   });
 
   test('up to 5 items; − removes one', () => {

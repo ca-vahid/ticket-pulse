@@ -78,7 +78,7 @@ export function uniqueDevices(items) {
  * chosen. `suggestions` are people the ticket's name could mean. `hint` says
  * where a filled-in name came from.
  */
-export function RecipientField({ recipient, onRecipient, warning = null, suggestions = [], hint = null, checking = false }) {
+export function RecipientField({ recipient, onRecipient, warning = null, suggestions = [], hint = null, checking = false, bare = false }) {
   const [editing, setEditing] = useState(false);
   const needsPerson = Boolean(warning);
   const pick = (p) => { onRecipient({ email: String(p.email).toLowerCase(), name: p.name || p.displayName || null }); setEditing(false); setQ(''); };
@@ -129,8 +129,8 @@ export function RecipientField({ recipient, onRecipient, warning = null, suggest
       )}
       {!editing && !needsPerson ? (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-          <UserRound className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-          <span className="text-muted-foreground">For</span>
+          {!bare && <UserRound className="h-4 w-4 text-muted-foreground" aria-hidden="true" />}
+          {!bare && <span className="text-muted-foreground">For</span>}
           {recipient?.email ? (
             <span className="text-foreground"><span className="font-medium">{recipient.name || recipient.email}</span>{recipient.name ? <span className="text-muted-foreground"> · {recipient.email}</span> : null}</span>
           ) : <span className="text-muted-foreground">{checking ? 'finding who this is for…' : 'nobody picked yet'}</span>}

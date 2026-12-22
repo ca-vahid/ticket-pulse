@@ -41,7 +41,7 @@ export function needsAnswer(lookup, pick, person) {
 /**
  * The laptops a person has now, to tick the ones coming back (22 Dec 2026).
  * `always` (requests): the section stays, also to say there is nothing to
- * collect, and offers "Nothing comes back". Without it (the return card) it
+ * collect (`bare` = one line in the request's own panel), and offers "Nothing comes back". Without it (the return card) it
  * shows nothing while Assetron has no returns for them, or they have none.
  * The ticks carry the person's address, so another person starts with none
  * (tickedFor). `hideIds` = already on this return.
@@ -49,7 +49,7 @@ export function needsAnswer(lookup, pick, person) {
 export const tickedFor = (pick, person) => (pick?.email && pick.email === String(person?.email || '').toLowerCase() ? pick.ids : []);
 export const saidNone = (pick, person) => Boolean(pick?.none) && pick.email === String(person?.email || '').toLowerCase();
 
-export default function OldLaptops({ person, pick, onPick, lookup = null, always = false, required = false, hideIds = [], title = 'Which laptop comes back?', hint = 'Optional. Once this is approved, a ticket opens to collect it.', emptyText = null }) {
+export default function OldLaptops({ person, pick, onPick, lookup = null, always = false, required = false, bare = false, hideIds = [], title = 'Which laptop comes back?', hint = 'Optional. Once this is approved, a ticket opens to collect it.', emptyText = null }) {
   const email = String(person?.email || '').toLowerCase();
   const own = useOldLaptops(person, !lookup);
   const state = lookup || own;
@@ -58,15 +58,17 @@ export default function OldLaptops({ person, pick, onPick, lookup = null, always
   const who = person?.name || person?.email;
   const retry = <button type="button" onClick={state.retry} className="tp-focus-ring font-semibold text-primary hover:underline">Try again</button>;
   if (always && (!state.ready || state.error || !state.laptops.length)) {
+    const line = !state.ready ? <span className="inline-flex items-center gap-1.5"><Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> Looking up the laptops {who} has now…</span>
+      : state.error ? <>The laptops {who} has now could not be read. {retry} or go on without one.</>
+        : state.unknown ? <>No laptops found. Assetron does not know {who}.</>
+          : !state.available ? <>Assetron is not sharing the laptops {who} has now. You can go on without one. {retry}</>
+            : <>No laptops found for {who} in Assetron. Nothing to collect.</>;
+    if (bare) return <p className="text-sm text-muted-foreground" data-testid="old-laptops-status" role="status">{line}</p>;
     return (
       <div className="rounded-lg border border-border px-3 py-2.5" data-testid="old-laptops-status" role="status">
         <p className="flex items-center gap-2 text-sm font-semibold text-foreground"><Laptop className="h-4 w-4 flex-shrink-0 text-muted-foreground" aria-hidden="true" /> Old laptop</p>
         <p className="mt-0.5 pl-6 text-sm text-muted-foreground">
-          {!state.ready ? <span className="inline-flex items-center gap-1.5"><Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> Looking up the laptops {who} has now…</span>
-            : state.error ? <>The laptops {who} has now could not be read. {retry} or go on without one.</>
-              : state.unknown ? <>No laptops found. Assetron does not know {who}.</>
-                : !state.available ? <>Assetron is not sharing the laptops {who} has now. You can go on without one. {retry}</>
-                  : <>No laptops found for {who} in Assetron. Nothing to collect.</>}
+          {line}
         </p>
       </div>
     );
@@ -80,11 +82,11 @@ export default function OldLaptops({ person, pick, onPick, lookup = null, always
   const toggle = (id) => onPick({ email, ids: value.includes(id) ? value.filter((x) => x !== id) : [...value, id] });
   const open = required && needsAnswer(state, pick, person);
   return (
-    <fieldset className={`rounded-lg px-3 py-2.5 ${always ? `border ${open ? 'border-primary bg-blue-50/60 dark:bg-blue-500/10' : 'border-border'}` : 'bg-muted/40'}`} data-testid="old-laptops">
+    <fieldset className={bare ? '' : `rounded-lg px-3 py-2.5 ${always ? `border ${open ? 'border-primary bg-blue-50/60 dark:bg-blue-500/10' : 'border-border'}` : 'bg-muted/40'}`} data-testid="old-laptops">
       <legend className="sr-only">{title}</legend>
-      <p className="flex items-center gap-2 text-sm font-semibold text-foreground" aria-hidden="true">{always && <Laptop className="h-4 w-4 flex-shrink-0 text-primary" />}{title}</p>
-      {hint && <p className={`text-xs text-muted-foreground ${always ? 'pl-6' : ''}`}>{hint}</p>}
-      <ul className={`mt-1.5 ${always ? 'pl-5' : ''}`}>
+      <p className="flex items-center gap-2 text-sm font-semibold text-foreground" aria-hidden="true">{always && !bare && <Laptop className="h-4 w-4 flex-shrink-0 text-primary" />}{title}</p>
+      {hint && <p className={`text-xs text-muted-foreground ${always && !bare ? 'pl-6' : ''}`}>{hint}</p>}
+      <ul className={bare ? '-mx-1 mt-1' : `mt-1.5 ${always ? 'pl-5' : ''}`}>
         {shown.map((l) => (
           <li key={l.id}>
             <label className={`flex items-start gap-2.5 rounded-md px-1 py-1.5 text-sm ${l.waitingIn ? 'cursor-not-allowed' : 'cursor-pointer hover:bg-muted/60'}`}>
