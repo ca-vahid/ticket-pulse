@@ -1585,6 +1585,13 @@ export const ticketsAPI = {
   assetronDevices: async () => await api.get('/tickets/assetron/devices'),
   // Who a new laptop on this ticket is for, read off the ticket (22 Dec 2026).
   hardwareOwner: async (id) => await api.get(`/tickets/${id}/hardware-owner`),
+  // Laptops coming back (22 Dec 2026).
+  currentLaptops: async (email) => await api.post('/tickets/assetron/current-laptops', { email }),
+  assetronLocations: async () => await api.get('/tickets/assetron/locations'),
+  laptopReturn: async (id) => await api.get(`/tickets/${id}/laptop-return`),
+  startLaptopReturn: async (id, body) => await api.post(`/tickets/${id}/laptop-return/start`, body),
+  decideLaptopReturn: async (id, items) => await api.post(`/tickets/${id}/laptop-return/decisions`, { items }),
+  skipLaptopReturn: async (id) => await api.post(`/tickets/${id}/laptop-return/skip`),
   assetronHolds: async (id) => await api.get(`/tickets/${id}/assetron-holds`),
   changeApprovalHardware: async (id, approvalId, hardware) => await api.put(`/tickets/${id}/approvals/${approvalId}/hardware`, hardware),
 

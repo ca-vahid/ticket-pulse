@@ -45,7 +45,7 @@ export function assetLabel(a) {
 }
 
 /** The asset fields we keep as a snapshot (Assetron's 15-field object). */
-function snapshot(a) {
+export function snapshot(a) {
   if (!a || typeof a !== 'object') return null;
   const keep = ['id', 'assetTag', 'serialNumber', 'make', 'model', 'cpu', 'gpu', 'ram', 'storage', 'screenSize', 'touchScreen', 'status', 'condition', 'location', 'warrantyEndDate', 'keyboardLanguage', 'keyboardRaw'];
   return Object.fromEntries(keep.filter((k) => a[k] !== undefined).map((k) => [k, a[k]]));
@@ -88,7 +88,7 @@ const WHY_TEXT = {
   ticket_deleted: 'the ticket was deleted', ticket_closed: 'the ticket was closed without a decision', replaced: 'the laptop or recipient was changed',
 };
 
-async function ticketNote(ticketId, workspaceId, body) {
+export async function ticketNote(ticketId, workspaceId, body) {
   await prisma.ticketThreadEntry.create({
     data: {
       ticketId, workspaceId, source: 'ticketpulse_user', eventType: 'note',
@@ -99,7 +99,7 @@ async function ticketNote(ticketId, workspaceId, body) {
   }).catch((err) => logger.warn(`Assetron ticket note failed (non-fatal): ${err.message}`));
 }
 
-async function resolveEntraId(email) {
+export async function resolveEntraId(email) {
   try {
     const { default: azureAdService } = await import('./azureAdService.js');
     const p = await azureAdService.getUserProfile(email);
@@ -236,7 +236,13 @@ class AssetronReservationService {
     if (!requestGroupId) return Promise.resolve(null);
     return Promise.resolve()
       .then(() => this.reconcile({ requestGroupId }))
-      .catch((err) => logger.warn(`Assetron reconcile (${requestGroupId}) failed: ${err.message}`));
+      .catch((err) => logger.warn(`Assetron reconcile (${requestGroupId}) failed: ${err.message}`))
+      .then(async (result) => {
+        // Old laptops ticked on this request come back once it is approved (22 Dec 2026).
+        await import('./assetronReturnService.js').then((m) => m.default.reconcile({ requestGroupId }))
+          .catch((err) => logger.warn(`Laptop return check (${requestGroupId}) failed: ${err.message}`));
+        return result;
+      });
   }
 
   /** Decide + send outcomes. `requestGroupId` limits it to one request. */
@@ -385,9 +391,22 @@ class AssetronReservationService {
       where: { requestGroupId: approval.requestGroupId, assetId: hardware.assetId, state: 'reserved', NOT: { itemIndex: idx } }, select: { id: true },
     });
     if (clash) throw bad('That device is already on this request — pick a different one');
+    // Old laptops ticked for the return belong to the person: a new person means a new choice (22 Dec 2026).
+    const samePerson = String(existing?.recipientEmail || '').toLowerCase() === hardware.recipient.email.toLowerCase();
+    const returns = samePerson ? null : (await import('./assetronReturnService.js')).default;
+    const comingBack = returns ? await returns.checkTicked(rawHardware.returnAssetIds, hardware.recipient) : [];
+    // Whose old laptops wait on this request already, and is another device on it still for them?
+    const planned = returns ? await returns.plannedFor(approval.requestGroupId).catch(() => null) : null;
+    const same = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase();
+    const stillTheirs = Boolean(planned) && (same(planned.email, hardware.recipient.email) || (await prisma.assetronReservation.findMany({
+      where: { requestGroupId: approval.requestGroupId, state: 'reserved' }, select: { itemIndex: true, recipientEmail: true }, take: MAX_ITEMS,
+    })).some((r) => r.itemIndex !== idx && same(r.recipientEmail, planned.email)));
+    if (comingBack.length && stillTheirs && !same(planned.email, hardware.recipient.email)) {
+      throw bad(`This request already brings back old laptops from ${planned.name}. Untick these and ask for a separate approval for ${hardware.recipient.name || hardware.recipient.email}.`);
+    }
     const sameLaptop = existing && existing.state === 'reserved' && existing.assetId === hardware.assetId;
     if (sameLaptop) {
-      if (String(existing.recipientEmail || '').toLowerCase() === hardware.recipient.email.toLowerCase()) return this.forGroup(approval.requestGroupId);
+      if (samePerson) return this.forGroup(approval.requestGroupId);
       // Assetron answers a second POST for the same ticket + laptop with the
       // EXISTING reservation (and its old recipient). A new person on the same
       // laptop therefore needs the old reservation closed first.
@@ -432,6 +451,13 @@ class AssetronReservationService {
     if (existing) await prisma.assetronReservation.update({ where: { id: existing.id }, data });
     else await prisma.assetronReservation.create({ data: { ...data, workspaceId, ticketId, requestGroupId: approval.requestGroupId, itemIndex: idx, approvalCategoryId: approval.approvalCategoryId, requestedByEmail: approval.requestedBy } });
     await ticketNote(ticketId, workspaceId, `Assetron: the request now holds ${assetLabel(reserved.asset)} for ${hardware.recipient.name || hardware.recipient.email} (changed by ${actor?.name || actor?.email}).`);
+    if (comingBack.length || (planned && !stillTheirs)) {
+      await (comingBack.length
+        ? returns.plan({ ticket, requestGroupId: approval.requestGroupId, person: hardware.recipient, actor, assets: planned && same(planned.email, hardware.recipient.email)
+          ? [...planned.assets.filter((a) => !comingBack.some((c) => c.id === a.id)), ...comingBack] : comingBack })
+        : returns.forgetPlan({ ticket, requestGroupId: approval.requestGroupId })
+      ).catch((err) => logger.warn(`Old laptops on request ${approval.requestGroupId} not updated: ${err.message}`));
+    }
     return this.forGroup(approval.requestGroupId);
   }
 

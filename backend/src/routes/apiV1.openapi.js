@@ -567,6 +567,8 @@ export const PROBLEM_CODES = Object.freeze([
   { code: 'external_ref_taken', status: 409, meaning: 'Another ticket in the workspace already carries that `externalRef`.' },
   { code: 'idempotency_in_flight', status: 409, meaning: 'A request with the same Idempotency-Key is still being processed; retry shortly.' },
   { code: 'family_parent_locked', status: 409, meaning: 'The ticket is the parent of an onboarding / offboarding family: it stays with the Comings & Goings owner, so its assignee cannot be changed through the API (detail names the family and the owner). Assigning it to that owner is allowed; reassign it in Ticket Pulse.' },
+  { code: 'open_children', status: 409, meaning: 'The ticket cannot be resolved or closed while a child ticket is open; the detail names them. Close the children first. A new-laptop ticket waits for its "Return old laptop" child this way.' },
+  { code: 'laptop_return_open', status: 409, meaning: 'The ticket is a laptop return and cannot be resolved or closed yet. Finish the laptop return first, on the ticket in Ticket Pulse: choose the person, or say what happened to each laptop. The detail says which is missing.' },
   { code: 'precondition_failed', status: 412, meaning: 'A conditional header did not match.' },
   { code: 'unknown_custom_fields', status: 422, meaning: 'PATCH carried custom-field keys with no definition; `errors` lists every offender.' },
   { code: 'idempotency_key_reused', status: 422, meaning: 'The Idempotency-Key was reused with a different request body.' },

@@ -4,9 +4,15 @@ import { jest } from '@jest/globals';
 let holds;
 let approvalRows;
 let tickets;
+let plan = null; // the old laptops waiting on the request
 const notes = [];
 
 const prismaMock = {
+  assetronReturn: {
+    findFirst: jest.fn(async () => plan),
+    deleteMany: jest.fn(async () => { const count = plan ? 1 : 0; plan = null; return { count }; }),
+    upsert: jest.fn(async ({ create }) => { plan = create; return create; }),
+  },
   assetronReservation: {
     findMany: jest.fn(async ({ where }) => holds.filter((h) => (where.requestGroupId
       ? h.requestGroupId === where.requestGroupId
@@ -31,7 +37,7 @@ const prismaMock = {
   },
   ticketThreadEntry: { create: jest.fn(async ({ data }) => { notes.push(data.bodyText); return data; }) },
 };
-const clientMock = { isConfigured: jest.fn(() => true), createReservation: jest.fn(), decideReservation: jest.fn(), getAsset: jest.fn() };
+const clientMock = { isConfigured: jest.fn(() => true), createReservation: jest.fn(), decideReservation: jest.fn(), getAsset: jest.fn(), userAssets: jest.fn() };
 class AssetronError extends Error {
   constructor({ status = null, code = 'X', reason = null, message }) { super(message); this.name = 'AssetronError'; this.status = status; this.code = code; this.reason = reason; }
   get retryable() { return this.status === null || this.status === 429 || this.status >= 500; }
@@ -39,7 +45,7 @@ class AssetronError extends Error {
 
 jest.unstable_mockModule('../src/services/prisma.js', () => ({ default: prismaMock }));
 jest.unstable_mockModule('../src/utils/logger.js', () => ({ default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
-jest.unstable_mockModule('../src/integrations/assetronClient.js', () => ({ default: clientMock, AssetronError, assetronConfig: () => ({ auth: 'entra' }) }));
+jest.unstable_mockModule('../src/integrations/assetronClient.js', () => ({ default: clientMock, AssetronError, assetronConfig: () => ({ auth: 'entra' }), returnsUnavailable: () => false }));
 jest.unstable_mockModule('../src/services/azureAdService.js', () => ({ default: { getUserProfile: jest.fn(async () => ({ id: 'entra-oid-1' })) } }));
 
 const { default: svc, desiredOutcome, assetLabel } = await import('../src/services/assetronReservationService.js');
@@ -52,6 +58,7 @@ const past = new Date(Date.now() - 864e5);
 beforeEach(() => {
   jest.clearAllMocks();
   notes.length = 0;
+  plan = null;
   holds = [HOLD()];
   tickets = [{ id: 10, workspaceId: 1, origin: 'ticketpulse', nativeNumber: 1700 }];
   approvalRows = [{ id: 5, requestGroupId: 'g1', status: 'pending', expiresAt: future, approverEmail: 'nvyland@bgc.ca', approverName: 'Neville Vyland', requestedBy: 'agent@bgc.ca', approvalCategoryId: 4 }];
@@ -294,6 +301,48 @@ describe('reserve / change', () => {
     await svc.change(10, 1, 5, { assetId: '4c1e9d2a-0000-4000-8000-000000000003', recipient: { email: 'x@bgc.ca' } }, { email: 'agent@bgc.ca', role: 'agent' }, 1);
     expect(holds.find((h) => h.id === 1).reservationId).toBe('res-1');
     expect(holds.find((h) => h.id === 2)).toMatchObject({ assetId: '4c1e9d2a-0000-4000-8000-000000000003', reservationId: 'res-2' });
+  });
+
+  describe('old laptops ticked on a request with two devices (22 Dec 2026)', () => {
+    const AGENT = { email: 'agent@bgc.ca', role: 'agent' };
+    const OLD = { id: 'old-rita', make: 'Dell', model: 'Latitude 5400', serialNumber: 'OLD1' };
+    const forRita = (assetId, returnAssetIds) => ({ assetId, recipient: { email: 'rita@bgc.ca', name: 'Rita' }, ...(returnAssetIds ? { returnAssetIds } : {}) });
+    beforeEach(() => {
+      holds = [HOLD(), { ...HOLD(), id: 2, itemIndex: 1, reservationId: 'res-1b', assetId: 'second' }];
+      plan = { requestGroupId: 'g1', state: 'planned', personEmail: 'jsmith@bgc.ca', personName: 'Jordan Smith' };
+      clientMock.userAssets.mockResolvedValue({ user: {}, assets: [OLD] });
+    });
+
+    test('one device moves: the first person still gets the other, so their ticks stay', async () => {
+      await svc.change(10, 1, 5, forRita('4c1e9d2a-0000-4000-8000-000000000003'), AGENT, 1);
+      expect(plan).toMatchObject({ personEmail: 'jsmith@bgc.ca' });
+    });
+
+    test('the last device moves too: their ticks are cleared', async () => {
+      holds[0].recipientEmail = 'rita@bgc.ca';
+      await svc.change(10, 1, 5, forRita('4c1e9d2a-0000-4000-8000-000000000003'), AGENT, 1);
+      expect(plan).toBeNull();
+    });
+
+    test('ticks made for the new person survive moving the second device', async () => {
+      plan = { requestGroupId: 'g1', state: 'planned', personEmail: 'rita@bgc.ca', personName: 'Rita' };
+      holds[0].recipientEmail = 'rita@bgc.ca';
+      await svc.change(10, 1, 5, forRita('4c1e9d2a-0000-4000-8000-000000000003'), AGENT, 1);
+      expect(plan).toMatchObject({ personEmail: 'rita@bgc.ca' });
+    });
+
+    test('more ticks for the same new person add to the first', async () => {
+      plan = { requestGroupId: 'g1', state: 'planned', personEmail: 'rita@bgc.ca', personName: 'Rita', plannedAssets: [{ id: 'first', label: 'First' }] };
+      holds[0].recipientEmail = 'rita@bgc.ca';
+      await svc.change(10, 1, 5, forRita('4c1e9d2a-0000-4000-8000-000000000003', [OLD.id]), AGENT, 1);
+      expect(plan.plannedAssets.map((a) => a.id)).toEqual(['first', OLD.id]);
+    });
+
+    test('old laptops of two people on one request are refused before anything moves', async () => {
+      await expect(svc.change(10, 1, 5, forRita('4c1e9d2a-0000-4000-8000-000000000003', [OLD.id]), AGENT, 1)).rejects.toThrow(/already brings back old laptops from Jordan Smith/);
+      expect(clientMock.decideReservation).not.toHaveBeenCalled();
+      expect(clientMock.createReservation).not.toHaveBeenCalled();
+    });
   });
 
   test('change is refused once the request is decided', async () => {

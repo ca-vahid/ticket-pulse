@@ -13,6 +13,9 @@ describe('changeStatus', () => {
     expect(block).toBeGreaterThan(-1);
     expect(block).toBeLessThan(write);
     expect(body).toContain('if (isTerminal && !wasTerminal) await ticketRollUpService.assertNoOpenChildren');
+    // The laptop-return rule stands beside it, also before the write (22 Dec 2026).
+    expect(body.indexOf('assertReturnDone(ticket.id)')).toBeGreaterThan(block);
+    expect(body.indexOf('assertReturnDone(ticket.id)')).toBeLessThan(write);
   });
 
   test('a closing ticket drops its own ready-to-close mark', () => {

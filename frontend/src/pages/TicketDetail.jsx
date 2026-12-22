@@ -77,6 +77,9 @@ import SaveAsKnowledgePrompt from '../components/tickets/SaveAsKnowledgePrompt';
 import AutofillRunCard from '../components/tickets/AutofillRunCard';
 import TicketTasksTab from '../components/tickets/TicketTasksTab';
 import TicketFamilyCard from '../components/tickets/TicketFamilyCard';
+import LaptopReturnCard from '../components/tickets/LaptopReturnCard';
+import LaptopReturnDialog from '../components/tickets/LaptopReturnDialog';
+import { useLaptopReturn } from '../components/tickets/useLaptopReturn';
 import TicketAttachmentsTab from '../components/tickets/TicketAttachmentsTab';
 import { attachmentName, originalNameIfRenamed } from '../components/tickets/attachmentNames';
 import PriorityReasonLine from '../components/tickets/PriorityReasonLine';
@@ -3230,7 +3233,16 @@ export default function TicketDetail() {
   const [resolvePrompt, setResolvePrompt] = useState(null); // { next, prev, field }
   // `onDone(ok)` (optional) learns whether the status change actually landed —
   // false when the resolution-reason prompt is cancelled or the write fails.
-  const changeStatusGated = (next, prev, field = 'status', { onDone = null } = {}) => {
+  // A laptop return ticket asks what happened to each laptop first (22 Dec 2026).
+  const [laptopReturn, setLaptopReturn] = useLaptopReturn({ ticketId, enabled: isNative, refreshToken: ticket?.updatedAt });
+  const [laptopPrompt, setLaptopPrompt] = useState(null); // { then } closes the ticket after it, {} only records
+  useEffect(() => { setLaptopPrompt(null); }, [ticketId]);
+  const laptopsWaiting = laptopReturn?.state === 'open' && laptopReturn.items.some((i) => i.status === 'PENDING');
+  const changeStatusGated = (next, prev, field = 'status', { onDone = null, laptopsDone = false } = {}) => {
+    if (laptopsWaiting && !laptopsDone && !ticketTerminal && isTerminalStatus(statusDefs, next)) {
+      setLaptopPrompt({ then: () => changeStatusGated(next, prev, field, { onDone, laptopsDone: true }), cancel: () => onDone?.(false) });
+      return;
+    }
     if (isTerminalStatus(statusDefs, next) && ticketNeedsResolutionReason(ticket)) {
       setResolvePrompt({ next, prev, field, onDone });
       return;
@@ -3263,6 +3275,8 @@ export default function TicketDetail() {
   // write-back confirm; both return to the list the ticket was opened from.
   const closedToast = () => ({ toast: { tone: 'emerald', message: `${ticket?.displayRef || 'Ticket'} closed` } });
   const closeFromHeader = () => {
+    // The laptop popup is the confirmation there: never two in a row.
+    if (canWrite && laptopsWaiting) { confirmCloseTp(); return; }
     if (canWrite) { setCloseConfirm(true); return; }
     requestFsSync([{ field: 'Status', from: ticket.status, to: 'Closed' }], { status: 'Closed' })
       .then(() => returnToQueue(closedToast()))
@@ -4846,6 +4860,13 @@ export default function TicketDetail() {
                       </section>
                     )}
 
+                    {laptopReturn && (
+                      <LaptopReturnCard
+                        ticketId={ticketId} laptopReturn={laptopReturn} closed={ticketTerminal} canWrite={canWrite}
+                        onChanged={(data) => { setLaptopReturn(data); lastLocalMutationRef.current = Date.now(); fetchTicket({ silent: true }); }}
+                        onRecord={() => setLaptopPrompt({})}
+                      />
+                    )}
                     <section aria-label="Conversation">
                       {/* QA 12-07 #1: internal notes an agent pinned to the top. */}
                       <PinnedNotesCard
@@ -6688,12 +6709,12 @@ export default function TicketDetail() {
           busy={savingField === 'approval-request'}
           allowFiles={ticketingOn}
           onClose={() => setRequestApprovalOpen(false)}
-          onSubmit={({ approvalCategoryId, note, noteHtml, notifyApprover, amount, files, hardware, requestedFor }) => {
+          onSubmit={({ approvalCategoryId, note, noteHtml, notifyApprover, amount, files, hardware, requestedFor, returnAssetIds }) => {
             applyChange('approval-request', async () => {
               // Approvals v2: pasted / dropped files land on the ticket first so
               // the approver can open them; the note keeps its [Image: …] markers.
               if (files?.length) await ticketsAPI.uploadAttachments(ticketId, files);
-              await ticketsAPI.requestApproval(ticketId, { approvalCategoryId, note, noteHtml, notifyApprover, amount, ...(hardware ? { hardware } : {}), ...(requestedFor ? { requestedFor } : {}) });
+              await ticketsAPI.requestApproval(ticketId, { approvalCategoryId, note, noteHtml, notifyApprover, amount, ...(hardware ? { hardware } : {}), ...(requestedFor ? { requestedFor } : {}), ...(returnAssetIds ? { returnAssetIds } : {}) });
               setRequestApprovalOpen(false);
             });
           }}
@@ -6793,6 +6814,19 @@ export default function TicketDetail() {
             </div>
           </div>
         </div>
+      )}
+
+      {laptopPrompt && laptopReturn && (
+        <LaptopReturnDialog
+          ticketId={ticketId} laptopReturn={laptopReturn} closing={Boolean(laptopPrompt.then)}
+          onClose={() => { laptopPrompt.cancel?.(); setLaptopPrompt(null); }}
+          onSaved={(data) => {
+            const next = laptopPrompt.then;
+            setLaptopPrompt(null);
+            if (data) setLaptopReturn(data);
+            if (next) next(); else { lastLocalMutationRef.current = Date.now(); fetchTicket({ silent: true }); showToast('emerald', 'Recorded in Assetron'); }
+          }}
+        />
       )}
 
       {closeConfirm && ticket && (

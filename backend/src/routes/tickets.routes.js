@@ -3358,6 +3358,38 @@ router.get('/:id/assetron-holds', asyncHandler(async (req, res) => {
   res.json({ success: true, data: await svc.forTicket(parseTicketId(req), req.workspaceId) });
 }));
 
+// Laptops coming back (22 Dec 2026). A POST for the lookup: an e-mail address stays out of URLs and logs.
+router.post('/assetron/current-laptops', asyncHandler(async (req, res) => {
+  const { default: svc } = await import('../services/assetronReturnService.js');
+  try { res.json({ success: true, data: await svc.currentLaptops(req.body?.email) }); } catch (err) { throw assetronFail(err); }
+}));
+
+router.get('/assetron/locations', asyncHandler(async (req, res) => {
+  const { default: svc } = await import('../services/assetronReturnService.js');
+  try { res.json({ success: true, data: await svc.locations() }); } catch (err) { throw assetronFail(err); }
+}));
+
+router.get('/:id/laptop-return', asyncHandler(async (req, res) => {
+  const { default: svc } = await import('../services/assetronReturnService.js');
+  res.json({ success: true, data: await svc.forTicket(parseTicketId(req), req.workspaceId) });
+}));
+
+router.post('/:id/laptop-return/start', requireNativeTicketing, asyncHandler(async (req, res) => {
+  const { default: svc } = await import('../services/assetronReturnService.js');
+  const { email = null, name = null, assetIds = null } = req.body || {};
+  try { res.json({ success: true, data: await svc.start(parseTicketId(req), req.workspaceId, { email, name, assetIds }, req.ticketActor) }); } catch (err) { throw assetronFail(err); }
+}));
+
+router.post('/:id/laptop-return/decisions', requireNativeTicketing, asyncHandler(async (req, res) => {
+  const { default: svc } = await import('../services/assetronReturnService.js');
+  try { res.json({ success: true, data: await svc.decide(parseTicketId(req), req.workspaceId, req.body?.items, req.ticketActor) }); } catch (err) { throw assetronFail(err); }
+}));
+
+router.post('/:id/laptop-return/skip', requireNativeTicketing, asyncHandler(async (req, res) => {
+  const { default: svc } = await import('../services/assetronReturnService.js');
+  res.json({ success: true, data: await svc.skip(parseTicketId(req), req.workspaceId, req.ticketActor) });
+}));
+
 router.put('/:id/approvals/:approvalId/hardware', asyncHandler(async (req, res) => {
   const { default: svc } = await import('../services/assetronReservationService.js');
   try {

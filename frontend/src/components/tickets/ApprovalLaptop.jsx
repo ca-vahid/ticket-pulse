@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { AlertTriangle, Laptop, Loader2 } from 'lucide-react';
 import LaptopPicker, { assetTitle, assetSpec } from './LaptopPicker';
+import OldLaptops, { tickedFor } from './OldLaptops';
 
 /**
  * The Assetron laptop held for one approval request (24 Sep 2026): what it is,
@@ -19,16 +20,20 @@ export default function ApprovalLaptop({ hold = null, decided, canChange = false
   const [pick, setPick] = useState(null);
   const [recipient, setRecipient] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [returnPick, setReturnPick] = useState(null);
 
   if (!hold) return null;
   const a = hold.asset || {};
   const st = hold.state === 'reserved' && hold.pendingOutcome ? { text: `Telling Assetron: ${hold.pendingOutcome.toLowerCase()}${hold.attempts ? ` (retry ${hold.attempts})` : ''}`, tone: 'text-amber-700 dark:text-amber-200' } : (STATE[hold.state] || STATE.reserved);
 
+  // The old laptops ticked on the request belong to the person: a new person gets a new choice.
+  const newPerson = Boolean(recipient?.email) && String(recipient.email).toLowerCase() !== String(hold.recipient?.email || '').toLowerCase();
+
   const save = async () => {
     if (!pick || !recipient?.email) return;
     setSaving(true);
     try {
-      await onChange({ assetId: pick.id, recipient });
+      await onChange({ assetId: pick.id, recipient, ...(newPerson ? { returnAssetIds: tickedFor(returnPick, recipient) } : {}) });
       setEditing(false); setPick(null);
     } finally { setSaving(false); }
   };
@@ -59,6 +64,7 @@ export default function ApprovalLaptop({ hold = null, decided, canChange = false
       {editing && (
         <div className="mt-3 rounded-lg border border-border p-3">
           <LaptopPicker recipient={recipient} onRecipient={setRecipient} value={pick} onChange={setPick} />
+          {newPerson && <div className="mt-3"><OldLaptops person={recipient} pick={returnPick} onPick={setReturnPick} /></div>}
           <div className="mt-3 flex gap-2">
             <button type="button" onClick={save} disabled={!pick || !recipient?.email || saving}
               className="tp-focus-ring inline-flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-blue-700 disabled:opacity-60">

@@ -617,6 +617,8 @@ async function initialize() {
     try {
       const { default: assetronReservationService } = await import('./services/assetronReservationService.js');
       assetronReservationService.start();
+      const { default: assetronReturnService } = await import('./services/assetronReturnService.js');
+      assetronReturnService.startSweep();
     } catch (e) {
       logger.warn('Assetron reservation sweep failed to start (non-fatal):', e.message);
     }

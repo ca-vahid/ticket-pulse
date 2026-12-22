@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.4.91-preview';
+export const APP_VERSION = '4.4.92-preview';
 
 export const changelog = [
+  {
+    version: '4.4.92-preview',
+    date: 'December 22, 2026',
+    entries: [
+      { type: 'new', html: '<strong>Ready for laptop returns with Assetron</strong> &mdash; nothing changes on your tickets until Assetron switches returns on. From then, a new-laptop approval can say which old laptop comes back, and once it is approved a &ldquo;Return old laptop&rdquo; ticket opens, due in 14 days. A departure&rsquo;s laptop ticket lists what to collect. Closing either one asks what happened to each laptop (spare, retired or not coming back) and records it in Assetron.' },
+    ],
+  },
   {
     version: '4.4.91-preview',
     date: 'December 22, 2026',

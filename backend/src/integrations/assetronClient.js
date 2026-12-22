@@ -45,6 +45,16 @@ export class AssetronError extends Error {
   }
 }
 
+/**
+ * Assetron does not offer returns to us, or not for this person yet: 404 with no
+ * reason (switched off), NOT_AVAILABLE (pilot), or our role is not granted.
+ * Never an error to show: the ticket carries on without a return.
+ */
+export function returnsUnavailable(err) {
+  if (!(err instanceof AssetronError)) return false;
+  return err.reason === 'NOT_AVAILABLE' || err.code === 'NOT_CONFIGURED' || err.status === 403 || (err.status === 404 && !err.reason);
+}
+
 export function assetronConfig() {
   const baseUrl = String(process.env.ASSETRON_API_BASE_URL || '').trim().replace(/\/+$/, '');
   const scope = String(process.env.ASSETRON_API_SCOPE || '').trim();
@@ -101,7 +111,7 @@ async function request(method, path, { query = null, body = null, retries = 0 } 
       let json = null;
       try { json = await res.json(); } catch { json = null; }
       if (res.ok) return { status: res.status, json: json || {} };
-      if (res.status === 401) tokenCache = null;
+      if (res.status === 401 || res.status === 403) tokenCache = null; // 403: a role granted since needs a new token
       const e = json?.error || {};
       const d = Array.isArray(e.details) && e.details[0] ? e.details[0] : {};
       lastErr = new AssetronError({ status: res.status, code: e.code || `HTTP_${res.status}`, reason: d.message || null, field: d.field || null, message: e.message || `Assetron answered ${res.status}` });
@@ -113,7 +123,7 @@ async function request(method, path, { query = null, body = null, retries = 0 } 
       clearTimeout(timer);
     }
   }
-  logger.warn(`Assetron ${method} ${path} failed: ${lastErr.code} ${lastErr.status ?? ''} ${lastErr.message}`);
+  logger.warn(`Assetron ${method} ${path.replace(/[^/]*(?:%40|@)[^/]*/gi, '<e-mail>')} failed: ${lastErr.code} ${lastErr.status ?? ''} ${lastErr.message}`);
   throw lastErr;
 }
 
@@ -185,6 +195,36 @@ const assetronClient = {
     return json.data || {};
   },
 
+  // ---- Laptop returns (Assetron's guide of 22 Dec 2026) ----
+
+  /** The laptops a person has. ref = Entra object id or e-mail; disabled accounts work too. */
+  async userAssets(ref) {
+    const { json } = await request('GET', `/users/${encodeURIComponent(ref)}/assets`, { retries: 1 });
+    return { user: json.data?.user || null, assets: Array.isArray(json.data?.assets) ? json.data.assets : [] };
+  },
+
+  /** Location names for Spare and Retire (not the filter-options list). */
+  async locations() {
+    const { json } = await request('GET', '/locations', { retries: 1 });
+    return Array.isArray(json.data?.locations) ? json.data.locations : [];
+  },
+
+  /** Retry-safe: the same ticket and person gives the existing return back. */
+  async createReturn(body) {
+    const { json } = await request('POST', '/returns', { body, retries: 1 });
+    return json.data || {};
+  },
+
+  async getReturn(returnId) {
+    const { json } = await request('GET', `/returns/${encodeURIComponent(returnId)}`, { retries: 1 });
+    return json.data || {};
+  },
+
+  /** All or nothing, and retry-safe. */
+  async decideReturn(returnId, body) {
+    const { json } = await request('POST', `/returns/${encodeURIComponent(returnId)}/decisions`, { body, retries: 1 });
+    return json.data || {};
+  },
   _setFetch(fn) { fetchImpl = fn; },
   _setCredential(c) { credential = c; tokenCache = null; },
   _reset() { tokenCache = null; credential = null; fetchImpl = (...a) => fetch(...a); },
