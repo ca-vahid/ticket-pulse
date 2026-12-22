@@ -453,7 +453,8 @@ class AssetronReservationService {
     await ticketNote(ticketId, workspaceId, `Assetron: the request now holds ${assetLabel(reserved.asset)} for ${hardware.recipient.name || hardware.recipient.email} (changed by ${actor?.name || actor?.email}).`);
     if (comingBack.length || (planned && !stillTheirs)) {
       await (comingBack.length
-        ? returns.plan({ ticket, requestGroupId: approval.requestGroupId, person: hardware.recipient, assets: comingBack, actor })
+        ? returns.plan({ ticket, requestGroupId: approval.requestGroupId, person: hardware.recipient, actor, assets: planned && same(planned.email, hardware.recipient.email)
+          ? [...planned.assets.filter((a) => !comingBack.some((c) => c.id === a.id)), ...comingBack] : comingBack })
         : returns.forgetPlan({ ticket, requestGroupId: approval.requestGroupId })
       ).catch((err) => logger.warn(`Old laptops on request ${approval.requestGroupId} not updated: ${err.message}`));
     }

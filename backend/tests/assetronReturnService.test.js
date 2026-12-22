@@ -404,6 +404,70 @@ describe('Assetron in trouble (review of 22 Dec 2026)', () => {
     expect(assetron.returns[0].items.every((i) => i.status === 'CANCELLED')).toBe(true);
   });
 
+  test('cancelled completely before the first send lands: the second return it opens is cancelled too', async () => {
+    const real = client.createReturn;
+    client.createReturn = async (body) => {
+      client.createReturn = real;
+      await svc.cancelForTicket(20, 'Zoe Tremblay is staying'); // sends, cancels and finishes meanwhile
+      return real(body);
+    };
+    try { await offboard(); } finally { client.createReturn = real; }
+    await svc.reconcile();
+    expect(assetron.returns).toHaveLength(2);
+    expect(assetron.returns.flatMap((r) => r.items).every((i) => i.status === 'CANCELLED')).toBe(true);
+    expect(row().state).toBe('completed');
+  });
+
+  test('"check for a missing laptop" on a finished return, answer lost: tried again, not forgotten', async () => {
+    assetron.laptops = [];
+    await offboard();
+    assetron.laptops = [{ ...L1 }];
+    assetron.loseAnswers = 2;
+    await expect(svc.start(20, 1, {}, AGENT)).rejects.toThrow(/keeps trying/);
+    await expect(svc.assertReturnDone(20)).rejects.toMatchObject({ code: 'laptop_return_open' });
+    await later(5);
+    expect(row()).toMatchObject({ state: 'open', items: [{ status: 'PENDING' }] });
+  }, 15000);
+
+  test('the same, refused by Assetron: finished as before', async () => {
+    assetron.laptops = [];
+    await offboard();
+    assetron.nextError = { status: 403, message: 'No', path: '/returns' };
+    await expect(svc.start(20, 1, {}, AGENT)).rejects.toThrow(/Assetron/);
+    expect(row()).toMatchObject({ state: 'completed', returnId: 'ret-1' });
+  });
+
+  test("the first person's answer lands after the ticket moved to someone else", async () => {
+    const real = client.createReturn;
+    client.createReturn = async (body) => {
+      const data = await real(body);
+      client.createReturn = real;
+      Object.assign(row(), { personEmail: MAX.email, personName: MAX.name });
+      return data;
+    };
+    try { await offboard(); } finally { client.createReturn = real; }
+    expect(row()).toMatchObject({ state: 'starting', personEmail: MAX.email });
+    expect(assetron.returns[0].items.every((i) => i.status === 'CANCELLED')).toBe(true);
+  });
+
+  test('HR cancels while an agent presses the button: the cancel wins', async () => {
+    await offboard();
+    const real = client.userAssets;
+    client.userAssets = async (ref) => { client.userAssets = real; await svc.cancelForTicket(20, 'Zoe Tremblay is staying'); return real(ref); };
+    try { await expect(svc.start(20, 1, {}, AGENT)).rejects.toMatchObject({ code: 'laptop_return_changed' }); } finally { client.userAssets = real; }
+    expect(assetron.returns).toHaveLength(1);
+    expect(assetron.returns[0].items.every((i) => i.status === 'CANCELLED')).toBe(true);
+  });
+
+  test('a closed ticket whose laptops are still locked gets one note', async () => {
+    await offboard();
+    db.ticket.find((x) => x.id === 20).status = 'Closed';
+    await later(31);
+    row().lastCheckedAt = null;
+    await svc.reconcile();
+    expect(notes.filter((n) => /this ticket is closed, but Assetron still waits/.test(n.text))).toHaveLength(1);
+  });
+
   test('moving to another person after a lost answer cancels the first return', async () => {
     assetron.loseAnswers = 2;
     await offboard();

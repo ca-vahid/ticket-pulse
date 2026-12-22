@@ -331,6 +331,13 @@ describe('reserve / change', () => {
       expect(plan).toMatchObject({ personEmail: 'rita@bgc.ca' });
     });
 
+    test('more ticks for the same new person add to the first', async () => {
+      plan = { requestGroupId: 'g1', state: 'planned', personEmail: 'rita@bgc.ca', personName: 'Rita', plannedAssets: [{ id: 'first', label: 'First' }] };
+      holds[0].recipientEmail = 'rita@bgc.ca';
+      await svc.change(10, 1, 5, forRita('4c1e9d2a-0000-4000-8000-000000000003', [OLD.id]), AGENT, 1);
+      expect(plan.plannedAssets.map((a) => a.id)).toEqual(['first', OLD.id]);
+    });
+
     test('old laptops of two people on one request are refused before anything moves', async () => {
       await expect(svc.change(10, 1, 5, forRita('4c1e9d2a-0000-4000-8000-000000000003', [OLD.id]), AGENT, 1)).rejects.toThrow(/already brings back old laptops from Jordan Smith/);
       expect(clientMock.decideReservation).not.toHaveBeenCalled();
