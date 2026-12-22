@@ -483,7 +483,20 @@ code {
   html[data-motion="reduce"] .tp-badge-pulse {
     animation: none;
   }
-  /* Book time away (Vahid, 31 Oct 2026): four soft pulses when the page opens,
+  /* "I'm on it" (22 Dec 2026): a wide double ring until it is pressed. Shadows
+     only, so the header never grows. */
+  @keyframes tpAckPulse {
+    0% { box-shadow: 0 0 0 0 rgb(220 38 38 / 0.75), 0 0 0 0 rgb(220 38 38 / 0.5); }
+    45% { box-shadow: 0 0 0 7px rgb(220 38 38 / 0.3), 0 0 0 0 rgb(220 38 38 / 0.5); }
+    100% { box-shadow: 0 0 0 15px rgb(220 38 38 / 0), 0 0 0 9px rgb(220 38 38 / 0); }
+  }
+  .tp-ack-pulse {
+    animation: tpAckPulse 1.6s ease-out infinite;
+  }
+  .tp-ack-pulse:focus-visible,
+  html[data-motion="reduce"] .tp-ack-pulse {
+    animation: none;
+  }  /* Book time away (Vahid, 31 Oct 2026): four soft pulses when the page opens,
      then still. A box-shadow ring, so the page never grows or shows a scroll bar. */
   @keyframes tpBookPulse {
     0% { box-shadow: 0 0 0 0 hsl(var(--primary) / 0.45); }

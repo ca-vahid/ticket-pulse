@@ -87,7 +87,7 @@ import {
 } from '../components/tickets/ticketUi';
 import FsProvenanceLine from '../components/tickets/FsProvenanceLine';
 import ParkDialog, { ParkLine, ParkSuggestion, formatParkDate, formatWakeTime } from '../components/tickets/ParkControls';
-import UrgentClockLine from '../components/tickets/UrgentClockLine';
+import { UrgentAckButton, UrgentClockSpoken, useUrgentClock } from '../components/tickets/UrgentClock';
 import NewRequestSuggestionLine from '../components/tickets/NewRequestSuggestionLine';
 import { FRESHSERVICE_DOMAIN } from '../components/tech-detail/constants';
 import { readHideMachinePreference, writeHideMachinePreference } from '../components/tickets/activityKind';
@@ -1962,6 +1962,13 @@ export default function TicketDetail() {
     return statusDefs.map((d) => d.name);
   }, [isNative, statusDefs]);
   const ticketTerminal = ticket ? isTerminalStatus(statusDefs, ticket.status) : false;
+  // Urgent response: "I'm on it" and the countdown, in the header's badge row.
+  const urgentClock = useUrgentClock({
+    clock: ticket?.urgentClock || null,
+    ticketId: ticket && !ticketTerminal ? ticket.id : null,
+    ownerId: ticket?.assignedTechId ?? null,
+    onError: (message) => showToast('red', message),
+  });
   const ticketOpenLike = ticket ? ['Open', 'Pending'].includes(baseStatusOf(statusDefs, ticket.status)) : false;
   const ticketSlaPaused = ticket ? baseStatusOf(statusDefs, ticket.status) === 'Pending' : false;
   // Per-workspace type registry: sidebar Type options ('Case' for Accounting…).
@@ -3910,7 +3917,6 @@ export default function TicketDetail() {
                         adopting={adopting}
                         error={adoptError}
                       />}
-                      {ticket.urgentClock && <UrgentClockLine clock={ticket.urgentClock} ticketId={ticket.id} />}
                       {ticket.parkedUntil ? (
                         <ParkLine
                           park={ticket.park}
@@ -3937,10 +3943,13 @@ export default function TicketDetail() {
                           liveChanges.status || liveChanges.priority ? 'ring-2 ring-amber-300 dark:ring-amber-500/50 bg-amber-50 dark:bg-amber-500/15 p-1' : ''
                         }`}
                       >
-                        <PriorityBadge priority={ticket.priority} className="max-sm:gap-1.5 max-sm:px-2.5 max-sm:py-1 max-sm:text-xs" />
+                        <PriorityBadge priority={ticket.priority} segment={urgentClock.badge} note={urgentClock.text || undefined} still={Boolean(urgentClock.button || urgentClock.badge?.tone === 'done')} className="max-sm:gap-1.5 max-sm:px-2.5 max-sm:py-1 max-sm:text-xs" />
                         {/* Parked reads "Parked" (FreshService still sees Pending). */}
                         <StatusBadge status={ticket.parkedUntil ? 'Parked' : ticket.status} tone={ticket.parkedUntil ? 'slate' : statusToneFromDefs(statusDefs, ticket.status)} className="max-sm:gap-1.5 max-sm:px-2.5 max-sm:py-1 max-sm:text-xs" />
                         {ticket.solutionVerifiedAt && <SolutionMark withLabel className="ml-1" />}
+                        {/* 22 Dec 2026: the Urgent clock lives in this row, never on one of its own. */}
+                        <UrgentClockSpoken text={urgentClock.text} done={urgentClock.badge?.tone === 'done'} />
+                        {urgentClock.button && <UrgentAckButton {...urgentClock.button} text={urgentClock.text} />}
                       </div>
                       {/* Dec 2026: "Pick up this ticket" left the header — it is
                           "Assign to me" under the Assignee picker (and first in

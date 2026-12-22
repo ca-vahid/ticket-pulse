@@ -3,7 +3,7 @@ import DOMPurify from 'dompurify';
 import { linkifyHtml, linkifyText } from '../../utils/linkify';
 import { fsSystemEntryKind } from '../../utils/fsSystemEntry';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, BadgeCheck, BadgeX, Ban, CheckCircle2, CircleMinus, ClipboardList, Clock, Cloud, CloudOff, CloudUpload, ExternalLink, Globe, Hourglass, MessageCircleQuestion, RotateCcw, Sparkles, Ticket as TicketIcon, UserCog, UserPlus, UserRound, Zap } from 'lucide-react';
+import { AlertTriangle, BadgeCheck, BadgeX, Ban, Check, CheckCircle2, CircleMinus, ClipboardList, Clock, Cloud, CloudOff, CloudUpload, ExternalLink, Globe, Hourglass, MessageCircleQuestion, RotateCcw, Sparkles, Ticket as TicketIcon, UserCog, UserPlus, UserRound, Zap } from 'lucide-react';
 import { PRIORITY_STRIP_COLORS, PRIORITY_LABELS, STATUS_COLORS, FRESHSERVICE_DOMAIN } from '../tech-detail/constants';
 import { useTicketTypes } from '../../hooks/useTicketTypes';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -1336,17 +1336,31 @@ const PRIORITY_BADGE = {
  * Header priority badge: generated art + the word, big enough to read across
  * the room. High and Urgent carry a slow ring pulse (motion permitting).
  */
-export function PriorityBadge({ priority, className = '' }) {
+// `segment` ({ text, tone: 'clock' | 'done' }, 22 Dec 2026): the Urgent clock in a few
+// words, inside the badge so the header never grows a row. `still`: no pulse
+// (the "I'm on it" button beside it has one).
+export function PriorityBadge({ priority, className = '', segment = null, note = '', still = false }) {
   const def = PRIORITY_BADGE[priority] || PRIORITY_BADGE[1];
   const label = PRIORITY_LABELS[priority] || `P${priority}`;
   return (
     <span
-      title={`Priority: ${label}`}
+      title={`Priority: ${label}${note ? `. ${note}` : ''}`}
       data-testid="priority-badge"
-      className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-sm font-bold uppercase tracking-wide shadow-subtle ${def.cls} ${className}`}
+      className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-sm font-bold uppercase tracking-wide shadow-subtle ${still ? def.cls.replace(' tp-badge-pulse', '') : def.cls} ${className}`}
     >
       <BrandArt name={def.art} className="h-6 w-6" />
       {label}
+      {segment && (
+        <span
+          data-testid="priority-badge-segment"
+          className={`-my-1.5 -mr-3 ml-1 inline-flex items-center gap-1.5 self-stretch whitespace-nowrap rounded-r-[11px] border-l border-inherit px-3 text-[13px] normal-case tracking-normal max-sm:-my-1 max-sm:-mr-2.5 max-sm:ml-0 max-sm:px-2 max-sm:text-xs ${
+            segment.tone === 'done' ? 'bg-card font-semibold text-emerald-700 dark:text-emerald-300' : 'font-medium'
+          }`}
+        >
+          {segment.tone === 'done' && <Check className="h-4 w-4" aria-hidden="true" />}
+          {segment.text}
+        </span>
+      )}
     </span>
   );
 }
