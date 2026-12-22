@@ -165,6 +165,19 @@ describe('the booking card', () => {
     expect(screen.getByTestId('my-request-travel-77')).toHaveTextContent('3 h travel, no tickets');
   });
 
+  test('Coming up (My time) shows the travel, counting the person\'s own working week', async () => {
+    const { default: ComingUpCard } = await import('./ComingUpCard');
+    const types = new Map([[4, ME.leaveTypes[1]]]);
+    // Tue 1 – Fri 4 Dec 2099, for someone who works Wednesday to Friday: getting there on Tuesday is not counted.
+    const visit = { id: 78, leaveTypeId: 4, startDate: '2099-12-01', endDate: '2099-12-04', dayPart: 'full', days: 3, status: 'approved', source: 'app', siteOfficeId: 2, travelOutStartMinute: 480, travelOutMinutes: 90, travelBackStartMinute: 930, travelBackMinutes: 90 };
+    const { unmount } = render(<ComingUpCard requests={[visit]} typeById={types} offices={OFFICES} today="2099-11-20" workdays={[3, 4, 5]} />);
+    expect(screen.getByTestId('coming-up-78-travel')).toHaveTextContent('1.5 h travel, no tickets (travel on a non-working day is not counted)');
+    unmount();
+    // Without their week (Monday to Friday), both legs count.
+    render(<ComingUpCard requests={[visit]} typeById={types} offices={OFFICES} today="2099-11-20" />);
+    expect(screen.getByTestId('coming-up-78-travel')).toHaveTextContent('3 h travel, no tickets');
+  });
+
   test('switched off again, nothing about travel is sent', async () => {
     bookSiteVisit();
     fireEvent.click(travelSwitch());

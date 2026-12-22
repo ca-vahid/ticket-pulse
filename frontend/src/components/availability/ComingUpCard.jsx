@@ -4,6 +4,7 @@ import {
   BTN_QUIET, CARD, ExceptionLabel, exceptionWords, REQUEST_STATUS, StatusDot, TypeGlyph, fmtAmount, fmtMinute, leaveLabel, sitePlace, todayKey,
 } from './availabilityUi';
 import { backDay, pastRequests, rangeWords, upcomingRequests } from './bookingModel';
+import { travelFromRequest, travelSummary, workdayCheck } from './TravelTimeStep';
 
 /** Spaces inside a name or a date become no-break spaces, so it never splits across lines. */
 const keepTogether = (v) => (v == null ? v : String(v).replace(/ /g, '\u00A0'));
@@ -52,7 +53,7 @@ function sourceWords(r) {
   return null;
 }
 
-export function ComingUpRow({ r, type, today, offices = [], holidaySet = new Set(), onCancel = null, onEdit = null, isEditing = false, readOnly = false }) {
+export function ComingUpRow({ r, type, today, offices = [], holidaySet = new Set(), workdays = null, onCancel = null, onEdit = null, isEditing = false, readOnly = false }) {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const status = REQUEST_STATUS[r.status] || REQUEST_STATUS.cancelled;
@@ -75,6 +76,8 @@ export function ComingUpRow({ r, type, today, offices = [], holidaySet = new Set
   const part = partWords(r);
   const away = !part && (!type?.availability || type.availability === 'OFF') && r.status !== 'denied' && r.status !== 'cancelled';
   const source = sourceWords(r);
+  // QA 12-21: a site visit's travel, counting only legs on the person's working days (their own week and the holidays).
+  const travel = travelSummary(travelFromRequest(r), { startDate: r.startDate, endDate: r.endDate, isWorkday: workdayCheck(workdays, holidaySet) });
   const tail = [waitingOn.length > 0 ? waitingOn.join(' or ') : null, away && !readOnly ? keepTogether(`back ${backDay(r.endDate, holidaySet)}`) : null].filter(Boolean);
   // Details, as the old list had them: the note, why it waits (or was decided so), the rules' words, the approver's note, the amount.
   const [open, setOpen] = useState(false);
@@ -101,6 +104,7 @@ export function ComingUpRow({ r, type, today, offices = [], holidaySet = new Set
             <span className="text-foreground/85">{label}</span>
             {[part, source].filter(Boolean).map((w) => <Fragment key={w}>{`${DOT} `}{w}</Fragment>)}
           </p>
+          {travel && <p className="mt-0.5 text-xs text-muted-foreground" data-testid={`coming-up-${r.id}-travel`}>{travel}</p>}
           <p className="mt-1 text-xs text-muted-foreground" data-testid={`coming-up-${r.id}-status`}>
             {/* The status dot is an inline box: its trailing "·" rides in the same no-wrap span. */}
             <span className="whitespace-nowrap"><StatusDot tone={status.tone} label={status.label} />{(exception || tail.length > 0) && DOT}</span>
@@ -177,6 +181,7 @@ export default function ComingUpCard({
   typeById = new Map(),
   offices = [],
   holidaySet = new Set(),
+  workdays = null,
   today = todayKey(),
   onCancel = null,
   onEdit = null,
@@ -203,6 +208,7 @@ export default function ComingUpCard({
       today={today}
       offices={offices}
       holidaySet={holidaySet}
+      workdays={workdays}
       onCancel={onCancel}
       onEdit={onEdit}
       isEditing={editingId === r.id}

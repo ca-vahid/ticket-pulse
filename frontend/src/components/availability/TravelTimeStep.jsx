@@ -96,6 +96,22 @@ export function hoursWords(minutes) {
 const weekdayKey = (key) => { const d = new Date(`${String(key).slice(0, 10)}T12:00:00Z`); return d.getUTCDay() >= 1 && d.getUTCDay() <= 5; };
 
 /**
+ * Is a day ('yyyy-MM-dd') one the person works? Their own week when known
+ * (`workdays`, ISO weekdays 1 = Monday … 7 = Sunday, as Vacation Pulse keeps
+ * it), else Monday to Friday; never a holiday in `holidaySet`.
+ */
+export function workdayCheck(workdays = null, holidaySet = null) {
+  const week = Array.isArray(workdays) && workdays.length ? new Set(workdays.map(Number)) : null;
+  return (key) => {
+    const k = String(key).slice(0, 10);
+    if (holidaySet?.has?.(k)) return false;
+    if (!week) return weekdayKey(k);
+    const dow = new Date(`${k}T12:00:00Z`).getUTCDay();
+    return week.has(dow === 0 ? 7 : dow);
+  };
+}
+
+/**
  * "3 h travel, no tickets" for the footer and My requests; '' when off.
  * Review round 2: getting there counts only when the first day is a working
  * day, coming back only when the last one is (the server writes no travel on

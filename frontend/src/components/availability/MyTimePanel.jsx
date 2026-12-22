@@ -119,6 +119,7 @@ export default function MyTimePanel({ me, onChanged, toast, bookType = null, onO
             typeById={typeById}
             offices={me.offices || []}
             holidaySet={holidaySet}
+            workdays={me.person?.workdays ?? null}
             today={today}
             onCancel={cancel}
             onEdit={startEditing}

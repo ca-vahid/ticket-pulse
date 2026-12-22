@@ -70,7 +70,7 @@ describe('find_matching_agents', () => {
     const ari = out.matches.find((m) => m.techName === 'Ari Stone');
     expect(ari).toBeDefined();
     expect(ari.partDayAway).toEqual(['08:00–09:30 Vancouver time', '15:30–17:00 Vancouver time']);
-    expect(ari.partDayNote).toBe('travelling 08:00–09:30, travelling 15:30–17:00 Vancouver time, no tickets then');
+    expect(ari.partDayNote).toBe('travelling 08:00–09:30 Vancouver time, travelling 15:30–17:00 Vancouver time, no tickets then');
     expect(out.excluded.map((e) => e.techName)).not.toContain('Ari Stone');
   });
 
@@ -161,6 +161,13 @@ describe('review round 2: deterministic pickers stay conservative', () => {
   test('afternoon off, asked at 10:00: away for level match and same-day repeats; the AI tool only notes it', () => {
     expect(strict(pm, '10:00')).toMatchObject({ away: true, reason: 'later_today' });
     expect(awayNowOrSoon(pm, at('10:00'), TZ).away).toBe(false);
+  });
+
+  test('a site-visit day with travel back 15:30–17:00: available at 10:00 (on site), away at 15:10 (about to leave)', () => {
+    const ari = people[0];
+    const strictAri = (hhmm) => awayNowOrSoon(VISIT_WITH_TRAVEL, at(hhmm), TZ, { aheadUntil: shiftEndToday(ari, at(hhmm), TZ) });
+    expect(strictAri('10:00')).toMatchObject({ away: false });
+    expect(strictAri('15:10')).toMatchObject({ away: true, reason: 'starts_soon' });
   });
 
   test('morning off, asked at 14:00: available', () => {

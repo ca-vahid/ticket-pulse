@@ -2150,7 +2150,7 @@ async function findMatchingAgents(workspaceId, criteria, ticketId = null) {
       continue;
     }
     const partDayNote = awayState.windows.length
-      ? `${awayState.windows.map((w) => `${w.leaveTypeName === TRAVEL_LEAVE_NAME ? 'travelling' : 'away'} ${w.label}`).join(', ')} ${zoneTimeName(timezone)}, no tickets then`
+      ? `${awayState.windows.map((w) => `${w.leaveTypeName === TRAVEL_LEAVE_NAME ? 'travelling' : 'away'} ${w.label} ${zoneTimeName(timezone)}`).join(', ')}, no tickets then`
       : null;
 
     // Exclude WFH agents if physical presence required

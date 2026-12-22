@@ -558,7 +558,8 @@ export function awayNowOrSoon(leaves, at, timeZone = 'America/Vancouver', { soon
   // (the person's shift end; null = any time today) also counts as away.
   // A window that is already over never does.
   if (aheadUntil !== undefined) {
-    const ahead = windows.find((w) => w.start > now
+    // Travel windows only count now or soon: on site the person stays available until they leave.
+    const ahead = windows.find((w) => w.start > now && w.leaveTypeName !== 'Travel'
       && (!aheadUntil || fromZonedTime(`${dateStr}T${hhmm(w.start)}:00`, tz).getTime() < aheadUntil.getTime()));
     if (ahead) return { away: true, reason: 'later_today', windows, window: ahead };
   }

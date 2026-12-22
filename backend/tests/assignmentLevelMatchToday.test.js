@@ -96,6 +96,17 @@ test('afternoon off, asked at 10:00: away; morning off, asked at 14:00: availabl
   expect(new Map(afternoon.map((c) => [c.techId, c.onLeave]))).toEqual(new Map([[DANA, true], [ELI, false]]));
 });
 
+test('a site-visit day with travel back 15:30–17:00: available at 10:00, away at 15:10', async () => {
+  const day = new Date('2026-11-23T00:00:00.000Z');
+  prismaMock.technicianLeave.findMany.mockResolvedValue([
+    { technicianId: DANA, category: 'OTHER', leaveTypeName: 'Site visit', leaveDate: day, status: 'APPROVED', isFullDay: true, halfDayPart: null, startMinute: null, endMinute: null },
+    { technicianId: DANA, category: 'OTHER', leaveTypeName: 'Travel', leaveDate: day, status: 'APPROVED', isFullDay: false, halfDayPart: 'PM', startMinute: 930, endMinute: 1020 },
+  ]);
+  const onLeave = async (iso) => new Map((await service.loadCandidates({ workspaceId: 1, ticketId: 900, recommendation: REC, now: new Date(iso) })).map((c) => [c.techId, c.onLeave])).get(DANA);
+  expect(await onLeave('2026-11-23T10:00:00-07:00')).toBe(false);
+  expect(await onLeave('2026-11-23T15:10:00-07:00')).toBe(true);
+});
+
 test('the TP-1042 shape is kept with the AI pick and the run says why', async () => {
   settingsStore.set(settingsKey(1), JSON.stringify({ mode: 'live' }));
   const out = await service.guard({ workspaceId: 1, ticketId: 900, runId: 1, techId: DANA, decision: 'auto_assigned', recommendation: REC, now: NOW });
