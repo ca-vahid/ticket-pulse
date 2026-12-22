@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft, ArrowRight, BadgeDollarSign, Check, ChevronDown, HardDrive, ImagePlus, Laptop, Loader2, Mail, Minus, Paperclip, PencilLine, Plus, Search, Send, ShieldAlert, ShieldCheck, Stamp, X,
+  AlertTriangle, ArrowLeft, ArrowRight, BadgeDollarSign, Check, ChevronDown, HardDrive, ImagePlus, Laptop, Loader2, Mail, Minus, Paperclip, PencilLine, Plus, Search, Send, ShieldAlert, ShieldCheck, Stamp, X,
 } from 'lucide-react';
 import { PersonAvatar } from './ticketUi';
 import RichTextEditor, { isRichContent } from './RichTextEditor';
@@ -196,13 +196,11 @@ export default function RequestApprovalModal({
     <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 animate-fadeIn" role="dialog" aria-modal="true" aria-labelledby="req-approval-title">
       <div className="absolute inset-0 bg-slate-900/50 backdrop-blur-[2px]" onClick={onClose} aria-hidden="true" />
       <form onSubmit={submit} className={`relative tp-card rounded-2xl shadow-soft w-full ${wide ? 'max-w-6xl' : 'max-w-4xl'} max-h-[92vh] flex flex-col animate-scaleIn transition-[max-width] duration-200`}>
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 pt-4 pb-3 border-b border-border/60">
-          <span className="h-9 w-9 rounded-xl bg-blue-50 dark:bg-blue-500/15 text-blue-600 dark:text-blue-300 inline-flex items-center justify-center flex-shrink-0">
-            <Stamp className="w-4.5 h-4.5" aria-hidden="true" />
-          </span>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-2.5 border-b border-border/60">
+          <Stamp className="h-4 w-4 flex-shrink-0 text-primary" aria-hidden="true" />
           <div className="min-w-0 flex-1">
             <h2 id="req-approval-title" className="text-base font-bold text-foreground">Request approval</h2>
-            <p className="text-xs text-muted-foreground mt-0.5">The first tier decides, or moves it up.</p>
+            {step === 'what' && <p className="text-xs text-muted-foreground">The first tier decides, or moves it up.</p>}
           </div>
           <ol className="flex items-center gap-2 text-xs" aria-label="Steps" data-testid="approval-steps">
             {steps.map((s, i) => {
@@ -234,21 +232,25 @@ export default function RequestApprovalModal({
             <CategoryGrid categories={categories} value={selected} onPick={pickCategory} person={person} />
           )}
 
-          {step !== 'what' && selected && (
+          {step === 'details' && selected && (
             <ChosenCategory category={selected} tiers={tiers} person={person} onChange={() => setStep('what')} />
           )}
 
           {step === 'hardware' && selected && (
-            <div data-testid="hardware-step" className="space-y-2 tp-enter">
-              <div className="flex items-baseline justify-between gap-2">
-                <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Hardware</p>
-                <span className="text-[11px] tabular-nums text-muted-foreground">{items.length} of {MAX_ITEMS}</span>
-              </div>
-              <div className={`rounded-lg px-3 ${ownerField.warning ? 'border border-amber-300 bg-amber-50 py-2.5 dark:border-amber-500/40 dark:bg-amber-500/10' : 'bg-muted/40 py-1.5'}`}>
-                <RecipientField recipient={recipient} onRecipient={setRecipient} {...ownerField} />
-              </div>
-              <OldLaptops always required={anyDevice} lookup={oldLaptops} person={recipient} pick={returnPick} onPick={setReturnPick}
-                title={`Which laptop comes back from ${recipient?.name || recipient?.email}?`} hint="Once this is approved, a ticket opens to collect it." />
+            <div data-testid="hardware-step" className="space-y-3 tp-enter">
+              <dl className="divide-y divide-border/70 overflow-hidden rounded-lg border border-border">
+                <FactRow label="Request"><ChosenCategory bare category={selected} tiers={tiers} person={person} onChange={() => setStep('what')} /></FactRow>
+                <FactRow label="For" tone={ownerField.warning ? 'bg-amber-50 dark:bg-amber-500/10' : ''}>
+                  <RecipientField bare recipient={recipient} onRecipient={setRecipient} {...ownerField} />
+                </FactRow>
+                {recipient?.email && (
+                  <FactRow label="Old laptop" tone={returnOpen && oldLaptops.ready ? 'bg-blue-50/70 shadow-[inset_3px_0_0_hsl(var(--primary))] dark:bg-blue-500/10' : ''}>
+                    <OldLaptops always bare required={anyDevice} lookup={oldLaptops} person={recipient} pick={returnPick} onPick={setReturnPick}
+                      title={`Which laptop comes back from ${recipient.name || recipient.email}?`} hint="Once this is approved, a ticket opens to collect it." />
+                  </FactRow>
+                )}
+              </dl>
+              <h3 className="text-sm font-semibold text-foreground">New hardware</h3>
               {items.map((it, i) => (
                 <HardwareItem
                   key={it.key} index={i} item={it} count={items.length}
@@ -424,10 +426,10 @@ export default function RequestApprovalModal({
             </>
           )}
 
-          <p className="flex items-start gap-1.5 text-[11px] text-muted-foreground leading-relaxed px-1">
+          {step !== 'hardware' && <p className="flex items-start gap-1.5 text-[11px] text-muted-foreground leading-relaxed px-1">
             <ShieldCheck className="w-3.5 h-3.5 text-amber-500 flex-shrink-0 mt-px" aria-hidden="true" />
             <span>Approvals stay inside Ticket Pulse — never synced to FreshService. You&apos;ll get an email when the decision is made.</span>
-          </p>
+          </p>}
         </div>
 
         <div className="flex items-center gap-2 px-5 py-3.5 border-t border-border/60">
@@ -481,13 +483,12 @@ function HardwareItem({ index, item, count, open, onToggle, onChange, onRemove, 
       : 'Choose where it comes from';
   const bodyId = `${item.key}-body`;
   return (
-    <div className={`tp-enter rounded-xl border transition-colors ${open ? 'border-primary/40 bg-card shadow-subtle' : 'border-border bg-card'}`} data-testid="hardware-item">
-      <div className="flex items-center gap-2 px-3 py-2">
+    <div className={`tp-enter ${count === 1 && open && !done ? '' : `rounded-lg border bg-card ${open ? 'border-primary/40' : 'border-border'}`}`} data-testid="hardware-item">
+      <div className={`items-center gap-2 px-3 py-2 ${count === 1 && open && !done ? 'hidden' : 'flex'}`}>
         <button type="button" onClick={onToggle} aria-expanded={open} aria-controls={bodyId} className="tp-focus-ring flex min-w-0 flex-1 items-center gap-2 rounded text-left">
           <span className={`inline-flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full text-[10px] font-semibold ${done ? 'bg-primary text-primary-foreground' : 'border border-input text-muted-foreground'}`}>
             {done ? <Check className="h-3 w-3" aria-hidden="true" /> : index + 1}
           </span>
-          <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{count > 1 ? `Item ${index + 1}` : 'Item'}</span>
           <span className={`min-w-0 flex-1 truncate text-sm ${done ? 'text-foreground' : 'text-muted-foreground'}`}>{summary}</span>
           <ChevronDown className={`h-4 w-4 flex-shrink-0 text-muted-foreground transition-transform duration-200 ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
         </button>
@@ -501,22 +502,28 @@ function HardwareItem({ index, item, count, open, onToggle, onChange, onRemove, 
       <div id={bodyId} className="tp-collapse" data-open={open ? 'true' : 'false'}>
         <div>
           {mounted && (
-            <div className="space-y-3 border-t border-border/70 px-3 pb-3 pt-2.5">
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="radiogroup" aria-label={`Item ${index + 1} source`}>
-                <SourceTile
+            <div className={count === 1 && !done ? 'space-y-3' : 'space-y-3 border-t border-border/70 px-3 pb-3 pt-2.5'}>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-[3fr_2fr]" role="radiogroup" aria-label={`Item ${index + 1} source`}>
+                <SourceTile main inviting={!item.source}
                   on={item.source === 'assetron'} onPick={() => onChange({ source: 'assetron' })} Icon={Laptop}
                   title="Reserve from Assetron"
-                  hint={deviceCount === null ? 'Held until the approval is decided, then assigned or released.' : `${deviceCount} new device${deviceCount === 1 ? '' : 's'} available · held until decided`}
+                  hint={deviceCount === null ? 'Pick the laptop from stock. It is held until the approval is decided.' : `${deviceCount} new device${deviceCount === 1 ? '' : 's'} in stock · held until the approval is decided`}
                 />
                 <SourceTile
                   on={item.source === 'manual'} onPick={() => onChange({ source: 'manual', device: null })} Icon={PencilLine}
-                  title="Manual entry" hint="Anything Assetron doesn’t track: describe it, paste a list or an Excel range."
+                  title="Manual entry" warning="Only if it isn’t in Assetron"
                 />
               </div>
               {item.source === 'assetron' && (
                 <LaptopPicker hideRecipient recipient={recipient} onRecipient={() => {}} value={item.device}
                   onChange={(d) => { onChange({ device: d }); if (d) onDevicePicked?.(); }}
                   onLoaded={onLoaded} excludeIds={excludeIds} />
+              )}
+              {item.source === 'manual' && (
+                <p className="flex items-start gap-1.5 text-xs text-amber-800 dark:text-amber-200" data-testid="manual-warning">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" aria-hidden="true" />
+                  <span>Nothing is reserved for a manual entry. Use it for docks, monitors and the like; for a laptop, choose Reserve from Assetron.</span>
+                </p>
               )}
               {item.source === 'manual' && (
                 <RichTextEditor
@@ -535,20 +542,35 @@ function HardwareItem({ index, item, count, open, onToggle, onChange, onRemove, 
   );
 }
 
-/** Hardware source choice (C1): compact tile; the chosen one is ringed and tinted. */
-function SourceTile({ on, onPick, Icon, title, hint }) {
+/**
+ * Hardware source choice (22 Dec 2026): Assetron is the main way (`main`: wider
+ * and tinted before anything is chosen); manual entry carries its warning.
+ */
+function SourceTile({ on, onPick, Icon, title, hint = null, warning = null, main = false, inviting = false }) {
   return (
     <button
       type="button" role="radio" aria-checked={on} onClick={onPick}
-      className={`tp-focus-ring relative flex items-start gap-2.5 rounded-xl border px-3 py-1.5 pr-9 text-left transition-[border-color,background-color,box-shadow] duration-200 ${on ? 'border-primary bg-primary/5 ring-2 ring-primary/20' : 'border-input bg-card hover:border-primary/50 hover:shadow-subtle'}`}
+      className={`tp-focus-ring flex items-center gap-2.5 rounded-lg border px-3 py-2 text-left transition-[border-color,background-color,box-shadow] duration-200 ${on ? 'border-primary bg-primary/5 ring-2 ring-primary/20' : inviting ? 'border-primary bg-primary/5 hover:bg-primary/10' : 'border-border bg-card hover:bg-muted/50'}`}
     >
-      <Icon className={`mt-0.5 h-4 w-4 flex-shrink-0 ${on ? 'text-primary' : 'text-muted-foreground'}`} aria-hidden="true" />
+      <span className={`h-3.5 w-3.5 flex-shrink-0 rounded-full border ${on ? 'border-primary bg-primary shadow-[inset_0_0_0_3px_hsl(var(--card))]' : inviting ? 'border-primary bg-card' : 'border-input'}`} aria-hidden="true" />
       <span className="min-w-0">
-        <span className="block text-[13px] font-semibold text-foreground">{title}</span>
-        <span className="block text-[11px] leading-4 text-muted-foreground">{hint}</span>
+        <span className={`flex items-center gap-1.5 text-sm ${main ? 'font-semibold text-foreground' : 'font-medium text-foreground/85'}`}>
+          <Icon className={`h-3.5 w-3.5 flex-shrink-0 ${main ? 'text-primary' : 'text-muted-foreground'}`} aria-hidden="true" />{title}
+        </span>
+        {hint && <span className="block text-xs text-muted-foreground">{hint}</span>}
+        {warning && <span className="flex items-center gap-1 text-xs text-amber-800 dark:text-amber-200"><AlertTriangle className="h-3 w-3 flex-shrink-0" aria-hidden="true" />{warning}</span>}
       </span>
-      <span className={`absolute right-3 top-2.5 h-4 w-4 rounded-full border ${on ? 'border-primary bg-primary shadow-[inset_0_0_0_3px_hsl(var(--card))]' : 'border-input'}`} aria-hidden="true" />
     </button>
+  );
+}
+
+/** One line of the request's panel: what it is on the left, the answer on the right. */
+function FactRow({ label, tone = '', children }) {
+  return (
+    <div className={`flex flex-col gap-x-3 px-3 py-2 sm:flex-row ${tone}`}>
+      <dt className="w-20 flex-shrink-0 text-xs leading-5 text-muted-foreground">{label}</dt>
+      <dd className="min-w-0 flex-1">{children}</dd>
+    </div>
   );
 }
 
@@ -622,7 +644,17 @@ function CategoryGrid({ categories, value, onPick, person }) {
 }
 
 /** Steps 2–3: the chosen category, compact, with "Change" back to step 1. */
-function ChosenCategory({ category, tiers, person, onChange }) {
+function ChosenCategory({ category, tiers, person, onChange, bare = false }) {
+  if (bare) {
+    return (
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+        <span className="font-medium text-foreground">{category.name}</span>
+        <span className="text-muted-foreground">· goes to</span>
+        <TierRows tiers={tiers} person={person} />
+        <button type="button" onClick={onChange} className="tp-focus-ring text-xs font-medium text-primary hover:underline">Change</button>
+      </div>
+    );
+  }
   return (
     <div className="rounded-xl border border-border bg-muted/40 px-3 py-2">
       <div className="flex items-start gap-2.5">
@@ -669,11 +701,11 @@ function TierRows({ tiers, person, className = '' }) {
         const ppl = (t.managerEmails || []).map(person);
         return (
           <li key={t.name || i} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px]">
-            <span className="shrink-0 rounded border border-border bg-card px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{t.name || `Tier ${i + 1}`}</span>
+            {tiers.length > 1 && <span className="shrink-0 text-[11px] text-muted-foreground">{t.name || `Tier ${i + 1}`}</span>}
             {ppl.length === 0 && <span className="text-muted-foreground/70">no approver yet</span>}
             {ppl.map((m) => (
               <span key={m.email} className="inline-flex items-center gap-1.5 text-foreground/85">
-                <PersonAvatar name={m.name} photoUrl={m.photoUrl} size="h-5 w-5" textSize="text-[8px]" />
+                <PersonAvatar name={m.name} photoUrl={m.photoUrl} size="h-4 w-4" textSize="text-[7px]" />
                 <span className="font-medium">{m.name}</span>
               </span>
             ))}
