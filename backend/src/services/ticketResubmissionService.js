@@ -16,6 +16,7 @@ import {
 // re-exported here for existing importers/tests.
 import { renderDiffNoteHtml, renderDiffNoteText } from './ticketChangeRenderer.js';
 import { escapeHtml } from '../utils/htmlContent.js';
+import { CALLER_CATEGORY_FIT, KEPT_CATEGORY_FITS } from '../utils/ticketCategoryFit.js';
 
 export { renderDiffNoteHtml, renderDiffNoteText };
 
@@ -382,7 +383,9 @@ class TicketResubmissionService {
     });
     // updateTicketFields doesn't touch lastRealActivityAt (only _audit does,
     // best-effort) — bump it explicitly so the ticket surfaces in queue sorts.
-    await prisma.ticket.update({ where: { id: ticket.id }, data: { lastRealActivityAt: new Date() } }).catch(() => {});
+    // A category in this body is the caller's again: the AI keeps it.
+    const callerCategory = Boolean(fields.internalCategoryId);
+    await prisma.ticket.update({ where: { id: ticket.id }, data: { lastRealActivityAt: new Date(), ...(callerCategory ? { internalCategoryFit: CALLER_CATEGORY_FIT } : {}) } }).catch(() => {});
 
     // ONE aggregated ticket.fields_updated (TU-5) with the full diff — status
     // is excluded (changeStatus above already fired ticket.status_changed).
@@ -397,7 +400,7 @@ class TicketResubmissionService {
     // ---- AI re-triage: classification only, and only when it can't bounce an agent
     let aiRetriage = { queued: false };
     const contentChanged = descriptionChanged || Boolean(fields.subject);
-    const categoryWasAiSet = !ticket.internalCategoryId || Boolean(ticket.internalCategoryFit);
+    const categoryWasAiSet = !ticket.internalCategoryId || (Boolean(ticket.internalCategoryFit) && !KEPT_CATEGORY_FITS.includes(ticket.internalCategoryFit));
     if (body?.runAiTriage !== false && contentChanged && (!ticket.assignedTechId || categoryWasAiSet)) {
       aiRetriage = await ticketService._startAiTriage(ticket.id, workspaceId, 'classification_only');
     }

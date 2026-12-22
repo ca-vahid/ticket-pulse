@@ -140,6 +140,22 @@ describe('the card on the ticket', () => {
     await waitFor(() => expect(ticketsAPI.startLaptopReturn).toHaveBeenCalledWith(5, { email: MAX.email, name: MAX.name, assetIds: ['c1'] }));
   });
 
+  test('every laptop cancelled: the ticket can still move to the right person', async () => {
+    card(ret({ state: 'completed', items: [item(A, 'CANCELLED')] }));
+    expect(screen.getByRole('button', { name: 'Wrong person?' })).toBeInTheDocument();
+    cleanup();
+    card(ret({ state: 'completed', items: [item(A, 'CANCELLED'), item(B, 'SPARE')] }));
+    expect(screen.queryByRole('button', { name: 'Wrong person?' })).not.toBeInTheDocument();
+  });
+
+  test('an upgrade: a cancelled laptop can be ticked again, a recorded one cannot', async () => {
+    ticketsAPI.currentLaptops.mockResolvedValue({ data: { available: true, laptops: [A, B] } });
+    card(ret({ state: 'completed', reason: 'UPGRADE', items: [item(A, 'CANCELLED'), item(B, 'SPARE')] }));
+    fireEvent.click(screen.getByRole('button', { name: 'Check for a missing laptop' }));
+    expect(await screen.findByRole('checkbox', { name: /Latitude 7450/ })).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: /Precision 5680/ })).not.toBeInTheDocument();
+  });
+
   test('a closed ticket only shows what happened', () => {
     card(ret({ state: 'completed', items: [item(A, 'SPARE', { location: 'Toronto HQ' })] }), { closed: true });
     expect(screen.getByText('Spare, Toronto HQ')).toBeInTheDocument();

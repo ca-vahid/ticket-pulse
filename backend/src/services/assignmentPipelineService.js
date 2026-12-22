@@ -1,3 +1,4 @@
+import { KEPT_CATEGORY_FITS } from '../utils/ticketCategoryFit.js';
 import assignmentRepository from './assignmentRepository.js';
 import promptRepository from './promptRepository.js';
 import availabilityService from './availabilityService.js';
@@ -2968,8 +2969,8 @@ class AssignmentPipelineService {
       });
       // QA 11-05 #5: the onboarding/offboarding template set this category at
       // creation (fit 'template'); the AI run that picks the owner leaves it.
-      if (priorClassification?.internalCategoryId && priorClassification.internalCategoryFit === 'template') {
-        logger.info('Classification not written: category set by the onboarding/offboarding template', { ticketId });
+      if (priorClassification?.internalCategoryId && KEPT_CATEGORY_FITS.includes(priorClassification.internalCategoryFit)) {
+        logger.info('Classification not written: category set by the onboarding/offboarding template or the API caller', { ticketId });
         return;
       }
       // 8 Dec 2026: a run for an old ticket a requester reply reopened

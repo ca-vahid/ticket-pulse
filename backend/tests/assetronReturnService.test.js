@@ -337,6 +337,14 @@ describe('finishing', () => {
     expect(row().returnId).toBe('ret-2');
   });
 
+  test('wrong person found after every laptop was cancelled: the ticket still moves (their case D4)', async () => {
+    await svc.decide(20, 1, [L1, L2].map((l) => ({ assetId: l.id, outcome: 'CANCEL' })), AGENT);
+    expect(row().state).toBe('completed');
+    const view = await svc.start(20, 1, { email: MAX.email, name: MAX.name }, AGENT);
+    expect(view).toMatchObject({ state: 'open', person: { email: MAX.email } });
+    expect(row().returnId).toBe('ret-2');
+  });
+
   test('wrong person, but one laptop is already recorded: refused', async () => {
     await svc.decide(20, 1, [{ assetId: L1.id, outcome: 'SPARE', location: 'Toronto HQ' }], AGENT);
     await expect(svc.start(20, 1, { email: MAX.email }, AGENT)).rejects.toThrow(/already recorded/);

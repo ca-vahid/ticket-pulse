@@ -56,6 +56,14 @@ describe('the AI keeps a template category', () => {
     expect(prismaMock.ticket.update).not.toHaveBeenCalled();
   });
 
+  test('category named by the API caller (fit "caller"): no classification write', async () => {
+    prismaMock.ticket.findUnique.mockImplementation(async ({ select }) => (select?.triageMode
+      ? { triageMode: null }
+      : { internalCategoryId: 119, internalSubcategoryId: 123, internalCategoryFit: 'caller' }));
+    await pipeline._persistInternalClassification(66989, 1, recommendation);
+    expect(prismaMock.ticket.update).not.toHaveBeenCalled();
+  });
+
   test('any other ticket is classified as before (an AI or empty category is not protected)', async () => {
     prismaMock.ticket.findUnique.mockImplementation(async ({ select }) => (select?.triageMode
       ? { triageMode: null }

@@ -417,6 +417,16 @@ describe('POST /api/v1/tickets — externalRef resubmission upsert', () => {
     expect(db.tickets.get(all()[0].id).priority).toBe(3);
   });
 
+  test('a category the caller sends is marked as theirs; without one the AI decides', async () => {
+    const sent = await post({ ...PA });
+    expect(db.tickets.get(sent.body.data.id).internalCategoryFit).toBe('caller');
+    const bare = { ...PA };
+    for (const k of ['category', 'subcategory', 'externalRef', 'customFields']) delete bare[k];
+    const free = await post({ ...bare, subject: 'Nothing chosen here' });
+    expect(free.status).toBe(201);
+    expect(db.tickets.get(free.body.data.id).internalCategoryFit ?? null).toBeNull();
+  });
+
   test('AI re-triage: classification_only queued only when content changed and the ticket is unassigned', async () => {
     const first = await post({ ...PA, runAiTriage: true });
     runPipelineMock.mockClear();
