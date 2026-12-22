@@ -120,6 +120,15 @@ describe('RequestApprovalModal — steps and hardware items', () => {
     expect(screen.getByTestId('manual-warning')).toHaveTextContent('Nothing is reserved');
   });
 
+  test('a lone item shows no heading, also once it is filled in, so the editor does not move', () => {
+    openHw();
+    const header = () => items()[0].firstElementChild;
+    expect(header()).toHaveClass('hidden');
+    fireEvent.click(within(items()[0]).getByRole('radio', { name: /Manual entry/ }));
+    fireEvent.change(within(items()[0]).getByRole('textbox'), { target: { value: 'Two monitors' } });
+    expect(header()).toHaveClass('hidden');
+  });
+
   test('up to 5 items; − removes one', () => {
     openHw();
     for (let i = 0; i < 4; i += 1) fireEvent.click(screen.getByTestId('add-hardware'));

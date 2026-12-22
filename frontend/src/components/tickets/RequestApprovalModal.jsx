@@ -238,7 +238,7 @@ export default function RequestApprovalModal({
 
           {step === 'hardware' && selected && (
             <div data-testid="hardware-step" className="space-y-3 tp-enter">
-              <dl className="divide-y divide-border/70 overflow-hidden rounded-lg border border-border">
+              <dl className="divide-y divide-border/70 rounded-lg border border-border">
                 <FactRow label="Request"><ChosenCategory bare category={selected} tiers={tiers} person={person} onChange={() => setStep('what')} /></FactRow>
                 <FactRow label="For" tone={ownerField.warning ? 'bg-amber-50 dark:bg-amber-500/10' : ''}>
                   <RecipientField bare recipient={recipient} onRecipient={setRecipient} {...ownerField} />
@@ -474,7 +474,11 @@ export default function RequestApprovalModal({
  */
 function HardwareItem({ index, item, count, open, onToggle, onChange, onRemove, onDevicePicked, recipient, deviceCount, onLoaded, excludeIds }) {
   const [mounted, setMounted] = useState(open);
-  useEffect(() => { if (open) setMounted(true); }, [open]);
+  // A lone item needs no heading until it has been folded once; tied to that and
+  // not to "finished", so the editor never moves while someone types.
+  const [folded, setFolded] = useState(!open);
+  useEffect(() => { if (open) setMounted(true); else setFolded(true); }, [open]);
+  const plain = count === 1 && open && !folded;
   const done = itemDone(item);
   const summary = item.source === 'assetron'
     ? (item.device ? `${assetTitle(item.device)}${item.device.serialNumber ? ` · S/N ${item.device.serialNumber}` : ''}` : 'Reserve from Assetron: pick a device')
@@ -483,12 +487,13 @@ function HardwareItem({ index, item, count, open, onToggle, onChange, onRemove, 
       : 'Choose where it comes from';
   const bodyId = `${item.key}-body`;
   return (
-    <div className={`tp-enter ${count === 1 && open && !done ? '' : `rounded-lg border bg-card ${open ? 'border-primary/40' : 'border-border'}`}`} data-testid="hardware-item">
-      <div className={`items-center gap-2 px-3 py-2 ${count === 1 && open && !done ? 'hidden' : 'flex'}`}>
+    <div className={`tp-enter ${plain ? '' : `rounded-lg border bg-card ${open ? 'border-primary/40' : 'border-border'}`}`} data-testid="hardware-item">
+      <div className={`items-center gap-2 px-3 py-2 ${plain ? 'hidden' : 'flex'}`}>
         <button type="button" onClick={onToggle} aria-expanded={open} aria-controls={bodyId} className="tp-focus-ring flex min-w-0 flex-1 items-center gap-2 rounded text-left">
           <span className={`inline-flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full text-[10px] font-semibold ${done ? 'bg-primary text-primary-foreground' : 'border border-input text-muted-foreground'}`}>
             {done ? <Check className="h-3 w-3" aria-hidden="true" /> : index + 1}
           </span>
+          {count > 1 && <span className="flex-shrink-0 text-xs text-muted-foreground">Item {index + 1}</span>}
           <span className={`min-w-0 flex-1 truncate text-sm ${done ? 'text-foreground' : 'text-muted-foreground'}`}>{summary}</span>
           <ChevronDown className={`h-4 w-4 flex-shrink-0 text-muted-foreground transition-transform duration-200 ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
         </button>
@@ -499,10 +504,10 @@ function HardwareItem({ index, item, count, open, onToggle, onChange, onRemove, 
           </button>
         )}
       </div>
-      <div id={bodyId} className="tp-collapse" data-open={open ? 'true' : 'false'}>
+      <div id={bodyId} className={`tp-collapse ${plain ? '-m-1' : ''}`} data-open={open ? 'true' : 'false'}>
         <div>
           {mounted && (
-            <div className={count === 1 && !done ? 'space-y-3' : 'space-y-3 border-t border-border/70 px-3 pb-3 pt-2.5'}>
+            <div className={plain ? 'space-y-3 p-1' : 'space-y-3 border-t border-border/70 px-3 pb-3 pt-2.5'}>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-[3fr_2fr]" role="radiogroup" aria-label={`Item ${index + 1} source`}>
                 <SourceTile main inviting={!item.source}
                   on={item.source === 'assetron'} onPick={() => onChange({ source: 'assetron' })} Icon={Laptop}
@@ -522,7 +527,7 @@ function HardwareItem({ index, item, count, open, onToggle, onChange, onRemove, 
               {item.source === 'manual' && (
                 <p className="flex items-start gap-1.5 text-xs text-amber-800 dark:text-amber-200" data-testid="manual-warning">
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" aria-hidden="true" />
-                  <span>Nothing is reserved for a manual entry. Use it for docks, monitors and the like; for a laptop, choose Reserve from Assetron.</span>
+                  <span>Nothing is reserved for a manual entry. Use it for docks, monitors and the like; if the laptop is in Assetron’s stock, reserve it there instead.</span>
                 </p>
               )}
               {item.source === 'manual' && (
@@ -567,7 +572,7 @@ function SourceTile({ on, onPick, Icon, title, hint = null, warning = null, main
 /** One line of the request's panel: what it is on the left, the answer on the right. */
 function FactRow({ label, tone = '', children }) {
   return (
-    <div className={`flex flex-col gap-x-3 px-3 py-2 sm:flex-row ${tone}`}>
+    <div className={`flex flex-col gap-x-3 px-3 py-2 first:rounded-t-lg last:rounded-b-lg sm:flex-row ${tone}`}>
       <dt className="w-20 flex-shrink-0 text-xs leading-5 text-muted-foreground">{label}</dt>
       <dd className="min-w-0 flex-1">{children}</dd>
     </div>
@@ -701,7 +706,7 @@ function TierRows({ tiers, person, className = '' }) {
         const ppl = (t.managerEmails || []).map(person);
         return (
           <li key={t.name || i} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px]">
-            {tiers.length > 1 && <span className="shrink-0 text-[11px] text-muted-foreground">{t.name || `Tier ${i + 1}`}</span>}
+            {(tiers.length > 1 || (t.name && t.name !== 'Tier 1')) && <span className="shrink-0 text-[11px] text-muted-foreground">{t.name || `Tier ${i + 1}`}</span>}
             {ppl.length === 0 && <span className="text-muted-foreground/70">no approver yet</span>}
             {ppl.map((m) => (
               <span key={m.email} className="inline-flex items-center gap-1.5 text-foreground/85">
