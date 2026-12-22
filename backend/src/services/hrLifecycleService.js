@@ -2667,6 +2667,12 @@ class HrLifecycleService {
       await this._parkUntilNeeded(card, familyKind, effectiveDate, out, { hint: { templateKey: child.key, title: c?.title || null } });
     }
     out.created.push({ ticketId: created.id, ref, key: child.key, title: child.title });
+    // Their laptops become Pending Return in Assetron (22 Dec 2026). Not waited for: Assetron must never hold up the family.
+    if (family.kind === 'offboarding' && child.key === 'laptop') {
+      import('./assetronReturnService.js')
+        .then((m) => m.default.startOffboarding({ ticketId: created.id, workspaceId: ws, personName: family.personName }))
+        .catch((err) => logger.warn(`Laptop return for ${ref} not started: ${err.message}`));
+    }
     return { id: created.id, ref };
   }
 
@@ -3176,6 +3182,9 @@ class HrLifecycleService {
       if (m.terminal || m.ticket.id === notice.id) continue;
       if (m.member.role === 'child') {
         await this._note(m.ticket, html, out);
+        // They are staying, so they keep their laptop (otherwise the open return would hold the ticket open).
+        await import('./assetronReturnService.js').then((s) => s.default.cancelForTicket(m.ticket.id, `${family.personName} is staying`))
+          .catch((err) => out.warnings.push(`The laptop return on ${ticketDisplayRef(m.ticket)} was not cancelled: ${err.message}`));
         await this._close(m.ticket, out);
       } else if (m.member.role === 'linked') {
         await this._note(m.ticket, `<p><strong>Onboarding / Offboarding — cancelled.</strong> HR: “${esc(quote)}”. This linked ticket was left open for its owner.</p>`, out);

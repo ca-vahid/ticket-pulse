@@ -7,6 +7,7 @@ import RichTextEditor, { isRichContent } from './RichTextEditor';
 import StagedFileChip from './StagedFileChip';
 import { formatMoney } from './ApprovalHandoff';
 import LaptopPicker, { RecipientField, assetTitle } from './LaptopPicker';
+import OldLaptops, { tickedFor } from './OldLaptops';
 import { useHardwareOwner } from './useHardwareOwner';
 
 const MAX_FILES = 5;
@@ -52,6 +53,7 @@ export default function RequestApprovalModal({
   const [items, setItems] = useState(() => [newItem()]);
   const [activeKey, setActiveKey] = useState(null);
   const [deviceCount, setDeviceCount] = useState(null);
+  const [returnPick, setReturnPick] = useState(null); // old laptops coming back
   const pasteCount = useRef(0);
   const fileInputRef = useRef(null);
 
@@ -175,6 +177,7 @@ export default function RequestApprovalModal({
       files,
       hardware: deviceItems.length && recipient?.email ? deviceItems.map((it) => ({ assetId: it.device.id, recipient })) : null,
       requestedFor: hardwareOn ? requestedFor : null,
+      returnAssetIds: hardwareOn && tickedFor(returnPick, recipient).length ? tickedFor(returnPick, recipient) : null,
     });
   };
 
@@ -234,6 +237,7 @@ export default function RequestApprovalModal({
               <div className={`rounded-lg px-3 ${ownerField.warning ? 'border border-amber-300 bg-amber-50 py-2.5 dark:border-amber-500/40 dark:bg-amber-500/10' : 'bg-muted/40 py-1.5'}`}>
                 <RecipientField recipient={recipient} onRecipient={setRecipient} {...ownerField} />
               </div>
+              <OldLaptops person={recipient} pick={returnPick} onPick={setReturnPick} />
               {items.map((it, i) => (
                 <HardwareItem
                   key={it.key} index={i} item={it} count={items.length}

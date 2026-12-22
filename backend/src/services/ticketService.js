@@ -6286,6 +6286,8 @@ class TicketService {
     // Roll-up (Simorgh B8 — Vahid, 19 Sep 2026): a parent cannot close while a
     // child ticket is still open. 409 open_children, for people and the API.
     if (isTerminal && !wasTerminal) await ticketRollUpService.assertNoOpenChildren(ticket.id, workspaceId);
+    // A laptop return ticket says what happened to each laptop first (409 laptop_return_open).
+    if (isTerminal && !wasTerminal) await (await import('./assetronReturnService.js')).default.assertReturnDone(ticket.id);
     // A closing parent is no longer "ready to close" — it is closed.
     if (isTerminal) patch.readyToCloseAt = null;
 
@@ -7942,7 +7944,10 @@ class TicketService {
       }
     }
     // A parent with open children cannot close (roll-up): say so before the forward goes.
-    if (ticket.origin === TICKET_ORIGIN.TICKETPULSE) await ticketRollUpService.assertNoOpenChildren(ticket.id, workspaceId);
+    if (ticket.origin === TICKET_ORIGIN.TICKETPULSE) {
+      await ticketRollUpService.assertNoOpenChildren(ticket.id, workspaceId);
+      await (await import('./assetronReturnService.js')).default.assertReturnDone(ticket.id);
+    }
 
     // The ticket's own files by default: every file that is not from an internal
     // note and fits in an e-mail (the dialog sends the ids it ticked).

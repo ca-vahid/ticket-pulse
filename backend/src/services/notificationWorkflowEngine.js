@@ -4947,6 +4947,11 @@ export async function executeUpdateTicketNode(node, eventContext, { dryRun = fal
       } catch (error) {
         logger.warn(`update_ticket roll-up check skipped for ticket ${ticket.id} (non-fatal): ${error.message}`);
       }
+      // The same for a laptop return whose laptops have no answer yet.
+      if (!rollUpSkip) {
+        const why = await import('./assetronReturnService.js').then((m) => m.default.whyOpen(ticket.id)).catch(() => null);
+        if (why) rollUpSkip = { status: setStatus, reason: `left open — ${why}` };
+      }
     }
   }
   if (rollUpSkip) {

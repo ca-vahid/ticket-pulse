@@ -246,7 +246,7 @@ class TicketApprovalService {
    * (sharing requestGroupId) — any one can approve. Each manager gets a personal
    * magic link. TP-only (no FreshService involvement).
    */
-  async request(ticketId, workspaceId, { approvalCategoryId, note: rawNote = null, noteHtml = null, notifyApprover = true, amount = null, hardware: rawHardware = null, requestedFor: rawOwner = null }, actor) {
+  async request(ticketId, workspaceId, { approvalCategoryId, note: rawNote = null, noteHtml = null, notifyApprover = true, amount = null, hardware: rawHardware = null, requestedFor: rawOwner = null, returnAssetIds = null }, actor) {
     const note = cleanPlainNote(rawNote);
     const ticket = await prisma.ticket.findFirst({
       where: { id: ticketId, workspaceId },
@@ -318,6 +318,11 @@ class TicketApprovalService {
     // 22 Dec 2026: HR's notice opens new-hire tickets; the laptop is never for HR's address.
     for (const item of hardwareItems) await assertOwnerIsPerson(item.recipient, workspaceId);
     const owner = category.gatesHardware === true ? cleanOwner(hardwareItems[0]?.recipient || rawOwner) : null;
+    // Old laptops the person hands back once this is approved (22 Dec 2026): checked
+    // before anything is held, so a stale tick never leaves a half-made request.
+    const returns = category.gatesHardware === true && Array.isArray(returnAssetIds) && returnAssetIds.length
+      ? (await import('./assetronReturnService.js')).default : null;
+    const comingBack = returns ? await returns.checkTicked(returnAssetIds, owner) : [];
     const reserved = hardwareItems.length ? await assetronReservationService.reserveAll({ ticket, requestGroupId, items: hardwareItems, actor }) : [];
     if (reserved.length) {
       try {
@@ -363,11 +368,13 @@ class TicketApprovalService {
         created.push({ id: approval.id, approverEmail: email });
         approverPeople.push(person(email, approval.approverName));
       }
+      if (comingBack.length) await returns.plan({ ticket, requestGroupId, person: owner, assets: comingBack, actor });
     } catch (err) {
       if (reserved.length) {
         await assetronReservationService.abandonAll(reserved, actor);
         await prisma.assetronReservation.deleteMany({ where: { requestGroupId } }).catch(() => {});
       }
+      if (comingBack.length) await returns.forgetRequest(requestGroupId);
       throw err;
     }
 

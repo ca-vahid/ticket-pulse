@@ -135,6 +135,8 @@ class TicketMergeService {
       where: { workspaceId, ticketId: targetId, kind: 'merged_into' },
     });
     if (targetMergedAway) throw new ValidationError('That ticket was already merged into another ticket — merge into the surviving ticket instead');
+    // Merging closes the source: a laptop return says what happened to its laptops first.
+    await (await import('./assetronReturnService.js')).default.assertReturnDone(sourceId);
 
     const srcRef = ticketDisplayRef(source);
     const tgtRef = ticketDisplayRef(target);
