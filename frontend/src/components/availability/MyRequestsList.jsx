@@ -4,6 +4,7 @@ import {
   BTN_QUIET, ColorSwatch, REQUEST_STATUS, SectionTitle, StatusDot, fmtAmount, fmtRange, leaveLabel, sitePlace, todayKey,
 } from './availabilityUi';
 import { pastRequests, upcomingRequests } from './bookingModel';
+import { travelFromRequest, travelSummary } from './TravelTimeStep';
 
 /**
  * (My time no longer shows this list since QA 11-25 #1 — see ComingUpCard;
@@ -59,6 +60,8 @@ function RequestRow({ r, type, onCancel, onEdit, isEditing, offices = [] }) {
             {fmtRange(r)}
             {fromCal && <span className="text-xs text-muted-foreground" title="Added from the shared calendar; change it there or cancel it here"> · From the shared calendar</span>}
           </span>
+          {/* QA 12-21 review: a site visit's travel, after booking too. */}
+          {travelSummary(travelFromRequest(r)) && <span className="block text-xs text-muted-foreground" data-testid={`my-request-travel-${r.id}`}>{travelSummary(travelFromRequest(r))}</span>}
           {waitingOn.length > 0 && <span className="block truncate text-xs text-muted-foreground">Waiting for {waitingOn.join(' or ')}</span>}
           {stillInVt && <span className="block text-xs text-amber-700 dark:text-amber-300" data-testid={`still-in-vt-${r.id}`}>Cancelled in Ticket Pulse. Cancel it in Vacation Tracker too.</span>}
         </span>

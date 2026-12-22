@@ -34,7 +34,7 @@ import {
 import {
   isSiteVisitType, siteFieldsFor, editTouchesTypeOrDates, sitePlaceOf, projectionSiteFields,
   findAppTwin, collapseCalendarEntries, isVtRow, sameLeaveRow,
-  travelFieldsFor, travelWindows, TRAVEL_LEAVE_NAME,
+  travelFieldsFor, travelWindows, travelWords, travelInZone, TRAVEL_LEAVE_NAME,
 } from './siteVisit.js';
 
 const lc = (s) => String(s || '').trim().toLowerCase();
@@ -1497,8 +1497,8 @@ class AvailabilityService {
         existing: r,
         required: editTouchesTypeOrDates(r, { leaveTypeId: shaped.leaveType.id, startDate: shaped.startDate, endDate: shaped.endDate }),
       })),
-      // QA 12-21 #5: the travel time is sent whole with every change (none = no travel).
-      ...travelFieldsFor({ leaveType: shaped.leaveType, input: { ...input, startDate: shaped.startDate, endDate: shaped.endDate } }),
+      // QA 12-21 #5: travel fields left out of a change keep what the booking had; null clears a leg.
+      ...travelFieldsFor({ leaveType: shaped.leaveType, input: { ...input, startDate: shaped.startDate, endDate: shaped.endDate }, existing: r }),
     };
     const overlap = await prisma.avRequest.findFirst({
       where: {
@@ -1892,7 +1892,8 @@ class AvailabilityService {
   // ------------------------------------------------------------------ projection into technician_leaves
 
   async _projectionTargets(request, { vtRetired = false } = {}) {
-    const techs = await prisma.technician.findMany({ where: { email: { equals: request.email, mode: 'insensitive' } }, select: { id: true, workspaceId: true }, take: 20 });
+    // timezone: the person's own zone, in which they enter a site visit's travel (QA 12-21 review).
+    const techs = await prisma.technician.findMany({ where: { email: { equals: request.email, mode: 'insensitive' } }, select: { id: true, workspaceId: true, timezone: true }, take: 20 });
     // QA 11-16: entries from the shared calendar are already on the dashboard
     // (the calendar sync's 'graph:' rows) wherever that sync is on.
     if (request.source === CAL_SOURCE) {
@@ -1941,6 +1942,8 @@ class AvailabilityService {
     // their own, so every reader treats it like a part-day leave: away for
     // assignment inside the window, at work on site the rest of the day.
     const travel = isSiteVisitType(type) ? travelWindows(request, dates) : [];
+    // The travel was entered in the person's own zone; the rows are in each workspace's (QA 12-21 review).
+    const zones = travel.length ? await this._workspaceZones(targets.map((t) => t.workspaceId)) : new Map();
     let written = 0;
     const keys = [];
     for (const t of targets) {
@@ -1972,7 +1975,8 @@ class AvailabilityService {
           });
           n += 1;
         }
-        for (const w of travel) {
+        const wsZone = zones.get(Number(t.workspaceId)) || null;
+        for (const w of travel.map((x) => travelInZone(x, t.timezone || wsZone, wsZone))) {
           if (handedOverOn && syncedBefore.has(Number(t.workspaceId)) && dayKey(w.date) < handedOverOn) continue;
           await tx.technicianLeave.create({
             data: {
@@ -1995,6 +1999,34 @@ class AvailabilityService {
       }, { timeout: 20000 });
     }
     return { written, keys };
+  }
+
+  /** Workspace id → its time zone (empty when it cannot be read: the travel then stays as entered). */
+  async _workspaceZones(ids = []) {
+    const list = [...new Set(ids.map(Number).filter(Number.isInteger))];
+    if (!list.length) return new Map();
+    const rows = await Promise.resolve()
+      .then(() => prisma.workspace.findMany({ where: { id: { in: list } }, select: { id: true, defaultTimezone: true } }))
+      .catch(() => []);
+    return new Map((rows || []).filter((w) => w?.defaultTimezone).map((w) => [w.id, w.defaultTimezone]));
+  }
+
+  /**
+   * The person's own time zone and shift (QA 12-21 review: they enter a site
+   * visit's travel in their zone, and the day bar uses their shift): their
+   * agent row in this workspace, else any. Nulls when not an agent.
+   */
+  async personWorkday(email, workspaceId = null) {
+    const rows = await Promise.resolve()
+      .then(() => prisma.technician.findMany({
+        where: { email: { equals: lc(email), mode: 'insensitive' } },
+        select: { workspaceId: true, timezone: true, workStartTime: true, workEndTime: true },
+        take: 20,
+      }))
+      .catch(() => []);
+    const list = (rows || []).filter((r) => r.timezone);
+    const row = list.find((r) => Number(r.workspaceId) === Number(workspaceId)) || list[0] || null;
+    return { timezone: row?.timezone || null, workStartTime: row?.workStartTime || null, workEndTime: row?.workEndTime || null };
   }
 
   async unproject(request) {
@@ -2048,6 +2080,8 @@ class AvailabilityService {
       lines: [
         was ? `Now: ${range}` : range,
         ...(place ? [`Where: ${place}`] : []),
+        // QA 12-21 review: the site visit's travel ("3 h travel, no tickets").
+        travelWords(request) || null,
         was ? `Was: ${was}` : null,
         request.note ? `Note: ${request.note}` : null,
         request.decision?.reason ? `Why it needs you: ${request.decision.reason}` : null,
@@ -2082,6 +2116,7 @@ class AvailabilityService {
         : `${approved ? 'Booked' : 'Sent for approval'}: ${leaveType.name}`,
       lines: [
         range,
+        travelWords(request) || null,
         byOther ? `${changedTag ? 'Changed' : 'Booked'} for you by ${actor?.name || actor?.email}.` : null,
         waiting,
         request.decision?.exception ? `One-time exception: ${request.decision.reason}` : request.decision?.reason || null,
@@ -2095,7 +2130,7 @@ class AvailabilityService {
       for (const to of [...new Set(approvers.map(lc).filter(Boolean))]) {
         await availabilityTeams.notify(to, 'av_approval_waiting', {
           title: changedTag ? `${person.name} changed their ${leaveType.name.toLowerCase()} request` : `${person.name} asked for ${leaveType.name.toLowerCase()}`,
-          lines: [range, ...(place ? [`Where: ${place}`] : []), request.note ? `Note: ${request.note}` : null, request.decision?.reason ? `Why it needs you: ${request.decision.reason}` : null],
+          lines: [range, ...(place ? [`Where: ${place}`] : []), travelWords(request) || null, request.note ? `Note: ${request.note}` : null, request.decision?.reason ? `Why it needs you: ${request.decision.reason}` : null],
           refKey: `av:${request.id}:approval${suffix}`,
           path: '/availability/approvals',
           button: 'Review the request',
@@ -2112,6 +2147,7 @@ class AvailabilityService {
       title: `${word}: ${type?.name || 'time away'}`,
       lines: [
         `${describeRange(request)} · ${describeAmount(request, type)}`,
+        travelWords(request) || null,
         `By ${actor?.name || actor?.email || 'an approver'}.`,
         request.decisionNote ? `Note: ${request.decisionNote}` : null,
       ],
@@ -2128,7 +2164,7 @@ class AvailabilityService {
     const verb = request.status === 'approved' ? 'approved' : request.status === 'denied' ? 'denied' : 'cancelled';
     const html = emailHtml({
       title: `Your ${type?.name?.toLowerCase() || 'request'} was ${verb}`,
-      lines: [describeRange(request), `By ${actor?.name || actor?.email || 'an approver'}`, request.decisionNote ? `Note: ${request.decisionNote}` : null],
+      lines: [describeRange(request), travelWords(request) || null, `By ${actor?.name || actor?.email || 'an approver'}`, request.decisionNote ? `Note: ${request.decisionNote}` : null],
       button: { label: 'Open Vacation Pulse', url: `${base}/availability` },
     });
     await sendEmail({ to: [request.email], subject: `Vacation Pulse: ${type?.name || 'Request'} ${verb} — ${describeRange(request)}`, html, context: 'availability' });

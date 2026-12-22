@@ -52,8 +52,8 @@ describe('the helpers', () => {
   test('body, summary and problems', () => {
     const t = { ...emptyTravel(), on: true, outStart: '08:00', outMinutes: 90, backStart: '15:30', backMinutes: 90 };
     expect(travelBody(t)).toEqual({ travelOutStartMinute: 480, travelOutMinutes: 90, travelBackStartMinute: 930, travelBackMinutes: 90 });
-    expect(travelBody({ ...t, backOn: false })).toEqual({ travelOutStartMinute: 480, travelOutMinutes: 90 });
-    expect(travelBody({ ...t, on: false })).toEqual({});
+    expect(travelBody({ ...t, backOn: false })).toEqual({ travelOutStartMinute: 480, travelOutMinutes: 90, travelBackStartMinute: null, travelBackMinutes: null });
+    expect(travelBody({ ...t, on: false })).toEqual({ travelOutStartMinute: null, travelOutMinutes: null, travelBackStartMinute: null, travelBackMinutes: null });
     expect(travelSummary(t)).toBe('3 h travel, no tickets');
     expect(travelProblem({ ...t, backStart: '09:00' })).toMatch(/before you get there/);
     expect(travelProblem({ ...t, backStart: '09:00' }, { single: false })).toBeNull();
@@ -88,8 +88,8 @@ describe('the booking card', () => {
     fireEvent.click(travelSwitch());
     const panel = screen.getByTestId('travel-panel');
     // Kelowna is not Ari's office: 1.5 h each way, back at 15:30.
-    expect(within(panel).getByLabelText('Getting there: leave at')).toHaveValue('08:00');
-    expect(within(panel).getByLabelText('Coming back: leave site at')).toHaveValue('15:30');
+    expect(within(panel).getByLabelText(/^Getting there: leave at/)).toHaveValue('08:00');
+    expect(within(panel).getByLabelText(/^Coming back: leave site at/)).toHaveValue('15:30');
     expect(screen.getByTestId('travel-preset')).toHaveTextContent('Suggested 1.5 h each way.');
     const day = screen.getByTestId('travel-day');
     expect(day).toHaveTextContent('8:00 – 9:30Travelling · no tickets');
@@ -129,16 +129,37 @@ describe('the booking card', () => {
     await waitFor(() => expect(api.createRequest).toHaveBeenCalled());
     const sent = api.createRequest.mock.calls[0][0];
     expect(sent).toMatchObject({ travelOutStartMinute: 480, travelOutMinutes: 90 });
-    expect(sent).not.toHaveProperty('travelBackStartMinute');
+    expect(sent).toMatchObject({ travelBackStartMinute: null, travelBackMinutes: null });
   });
 
   test('leaving the site before arriving says so and blocks Send', async () => {
     bookSiteVisit();
     fireEvent.click(travelSwitch());
-    fireEvent.change(screen.getByLabelText('Coming back: leave site at'), { target: { value: '09:00' } });
+    fireEvent.change(screen.getByLabelText(/^Coming back: leave site at/), { target: { value: '09:00' } });
     expect(screen.getByTestId('travel-problem')).toHaveTextContent('You leave the site before you get there');
     await flush();
     expect(screen.getByRole('button', { name: 'Send request' })).toBeDisabled();
+  });
+
+  test('review: times are in the person\'s own zone, and the day follows their shift', async () => {
+    const torontoMe = { ...ME, person: { ...ME.person, timezone: 'America/Toronto', workStartTime: '08:30', workEndTime: '16:30' } };
+    render(<BookTimeForm me={torontoMe} today={TODAY} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'Site visit' }));
+    fireEvent.change(screen.getByLabelText(/^Which office\?/), { target: { value: '2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Today' }));
+    fireEvent.click(travelSwitch());
+    expect(screen.getByLabelText('Getting there: leave at (your time, Toronto)')).toHaveValue('08:30');
+    // Back at the end of their 16:30 shift: leave the site 1.5 h before.
+    expect(screen.getByLabelText('Coming back: leave site at (your time, Toronto)')).toHaveValue('15:00');
+    expect(screen.getByTestId('travel-panel')).toHaveTextContent('Leave at (your time, Toronto)');
+    expect(screen.getByTestId('travel-day')).toHaveTextContent('10:00 – 15:00On site · available');
+  });
+
+  test('review: My requests shows the travel after booking', async () => {
+    const { default: MyRequestsList } = await import('./MyRequestsList');
+    const types = new Map([[4, ME.leaveTypes[1]]]);
+    render(<MyRequestsList requests={[{ id: 77, leaveTypeId: 4, startDate: '2099-12-02', endDate: '2099-12-02', dayPart: 'full', days: 1, status: 'approved', source: 'app', siteOfficeId: 2, travelOutStartMinute: 480, travelOutMinutes: 90, travelBackStartMinute: 930, travelBackMinutes: 90 }]} typeById={types} offices={OFFICES} onCancel={vi.fn()} onEdit={vi.fn()} />);
+    expect(screen.getByTestId('my-request-travel-77')).toHaveTextContent('3 h travel, no tickets');
   });
 
   test('switched off again, nothing about travel is sent', async () => {
@@ -148,6 +169,7 @@ describe('the booking card', () => {
     await flush();
     fireEvent.click(screen.getByRole('button', { name: 'Send request' }));
     await waitFor(() => expect(api.createRequest).toHaveBeenCalled());
-    expect(api.createRequest.mock.calls[0][0]).not.toHaveProperty('travelOutMinutes');
+    // All four go as null: a change then clears the travel (left out, it would be kept).
+    expect(api.createRequest.mock.calls[0][0]).toMatchObject({ travelOutStartMinute: null, travelOutMinutes: null, travelBackStartMinute: null, travelBackMinutes: null });
   });
 });

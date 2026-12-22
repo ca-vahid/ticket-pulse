@@ -51,7 +51,7 @@ router.use(asyncHandler(async (_req, _res, next) => {
 router.get('/me', asyncHandler(async (req, res) => {
   const user = me(req);
   const person = await availabilityService.ensurePerson(user);
-  const [settings, types, offices, balances, isAdmin, pending, adminHere] = await Promise.all([
+  const [settings, types, offices, balances, isAdmin, pending, adminHere, workday] = await Promise.all([
     availabilityService.getSettings(),
     // 26 Nov 2026: each type says whether this person can book it (bookable),
     // after the per-workspace switches; the form offers only those.
@@ -62,9 +62,11 @@ router.get('/me', asyncHandler(async (req, res) => {
     availabilityService.listPendingFor(user),
     // Dec 2026: "Booking for" someone else is offered to the admins of the workspace on screen.
     wsOf(req) ? availabilityService.canAdministerWorkspace(user, wsOf(req)) : false,
+    // QA 12-21 review: a site visit's travel times are in the person's own zone; the day bar uses their shift.
+    availabilityService.personWorkday(person.email, wsOf(req)),
   ]);
   ok(res, {
-    person: { ...person, dailyHours: Number(person.dailyHours) },
+    person: { ...person, dailyHours: Number(person.dailyHours), ...workday },
     settings: {
       yearStartMonth: settings.yearStartMonth,
       outlookEventsEnabled: settings.outlookEventsEnabled,

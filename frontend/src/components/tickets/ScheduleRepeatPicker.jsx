@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import { NTH_WEEKS, defaultWeek, nthWeekdayLabel, ordinalWord, weekdayPosition } from '../../utils/scheduleRepeat';
+import { effectiveWeek, nthWeekdayLabel, ordinalWord, weekChoices, weekdayPosition } from '../../utils/scheduleRepeat';
 
 const SELECT = 'tp-focus-ring w-full text-sm bg-card border border-input rounded-lg px-2 py-2 text-foreground/85';
 
@@ -7,15 +7,17 @@ const SELECT = 'tp-focus-ring w-full text-sm bg-card border border-input rounded
  * "Schedule for later" → how it repeats. QA 12-21 #3 adds, next to "Repeat
  * monthly", "Repeat monthly on the 3rd Thursday": the weekday is the picked
  * date's, and the week starts as the date's own position (a fifth Thursday
- * starts as "last"). Picking it shows one more select for the week (1st, 2nd,
- * 3rd, 4th, last) and a line saying what happens.
+ * starts as "last"). Picking it shows a line saying what happens, and a
+ * select only when the date fits two weeks (4th and last).
  *
  * `week` is '' while it follows the date.
  */
 export default function ScheduleRepeatPicker({ at, repeat, week = '', onRepeat, onWeek }) {
   const hintId = useId();
   const pos = weekdayPosition(at);
-  const effective = week || defaultWeek(at);
+  const choices = weekChoices(at);
+  // A week picked for another date that no longer fits falls back to the date's own.
+  const effective = effectiveWeek(at, week);
   const nthLabel = pos ? `Repeat monthly on the ${nthWeekdayLabel(at)}` : 'Repeat monthly on a weekday (3rd Thursday…)';
   const firstDay = pos ? new Date(`${String(at).slice(0, 10)}T12:00:00Z`).toLocaleDateString('en-CA', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }) : null;
   return (
@@ -35,18 +37,21 @@ export default function ScheduleRepeatPicker({ at, repeat, week = '', onRepeat, 
       </select>
       {repeat === 'monthly_nth' && (
         <div className="space-y-1">
-          <label className="flex items-center gap-2 text-sm text-foreground/85">
-            <span className="shrink-0">On the</span>
-            <select
-              value={String(effective)}
-              onChange={(e) => onWeek(e.target.value === 'last' ? 'last' : Number(e.target.value))}
-              aria-label="Which week of the month"
-              aria-describedby={hintId}
-              className={SELECT}
-            >
-              {NTH_WEEKS.map((w) => <option key={w} value={String(w)}>{ordinalWord(w)}{pos ? ` ${pos.weekdayName}` : ''}</option>)}
-            </select>
-          </label>
+          {/* Review: only the weeks this date really is (the 25th of a 31-day month is both the 4th and the last Friday). */}
+          {choices.length > 1 && (
+            <label className="flex items-center gap-2 text-sm text-foreground/85">
+              <span className="shrink-0">On the</span>
+              <select
+                value={String(effective)}
+                onChange={(e) => onWeek(e.target.value === 'last' ? 'last' : Number(e.target.value))}
+                aria-label="Which week of the month"
+                aria-describedby={hintId}
+                className={SELECT}
+              >
+                {choices.map((w) => <option key={w} value={String(w)}>{ordinalWord(w)} {pos.weekdayName}</option>)}
+              </select>
+            </label>
+          )}
           <p id={hintId} className="text-xs text-muted-foreground" data-testid="schedule-repeat-hint">
             {pos
               ? `First ticket ${firstDay}, then the ${nthWeekdayLabel(at, effective)} of each month, at the same time.`

@@ -5,8 +5,8 @@ import FancySelect from '../../common/FancySelect';
 import { Switch } from '../../ui';
 import { CARD_CLASS, NumberStepper, PeopleChecklist, TechAvatar, TechPerson, TextButton, techOptions } from './urgentResponseUi';
 import {
-  HIGH_SCOPES, MAX_COORDINATORS, PICK_STEPS, NUMBER_LIMITS, RULE_STEPS, audienceWords, changeFieldLabel, changeValueLabel, coordinatorsDirty, diffPatch,
-  fmtWhen, highScope, invalidFields, listOf, pickCoordinators, pickRules, previewSentence, rulesInPlainWords, setHighScope, validateRules,
+  HIGH_SCOPES, MAX_COORDINATORS, PICK_STEPS, NUMBER_LIMITS, PRIORITY_LABEL, RULE_STEPS, audienceWords, changeFieldLabel, changeValueLabel, coordinatorsDirty, diffPatch,
+  fmtWhen, highScope, invalidFields, listOf, pickCoordinators, pickRules, previewSentence, rulesInPlainWords, setHighScope, togglePriority, validateRules,
 } from './urgentResponseFormat';
 
 /**
@@ -125,6 +125,64 @@ function Step({
         {!hidden && children && <div className="mt-3 space-y-3">{children}</div>}
       </section>
     </li>
+  );
+}
+
+/**
+ * "Adjust per step" (review of QA 12-21, the 4.4.88 matrix): Urgent and High
+ * for each step, for lists the High choice cannot say (saved by an older page
+ * or the API). Opens by itself when the lists are like that, and cannot close
+ * while a step that is on applies to nothing.
+ */
+function PerStepPriorities({ draft, set, custom }) {
+  const listId = useId();
+  const [open, setOpen] = useState(custom);
+  const mustShow = RULE_STEPS.some(({ key }) => draft[`${key}Enabled`] && !draft[`${key}Priorities`].length);
+  const showSteps = open || mustShow;
+  return (
+    <div className="mt-1">
+      <button
+        type="button"
+        aria-expanded={showSteps}
+        aria-controls={listId}
+        disabled={mustShow}
+        onClick={() => setOpen((o) => !o)}
+        className="tp-focus-ring -ml-1 inline-flex items-center gap-1 rounded px-1 py-0.5 text-xs font-medium text-primary hover:underline disabled:cursor-default disabled:no-underline"
+      >
+        <ChevronRight className={`h-3.5 w-3.5 transition-transform duration-200 motion-off:transition-none ${showSteps ? 'rotate-90' : ''}`} aria-hidden="true" />
+        Adjust per step
+      </button>
+      {showSteps && (
+        <div id={listId} className="mt-1 divide-y divide-border border-y border-border" data-testid="urgent-priorities-per-step">
+          {RULE_STEPS.map(({ key, label }) => {
+            const list = draft[`${key}Priorities`];
+            const on = draft[`${key}Enabled`];
+            const headId = `${listId}-${key}`;
+            return (
+              <div key={key} role="group" aria-labelledby={headId} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2">
+                <span id={headId} className={`text-sm ${on ? 'text-foreground/85' : 'text-muted-foreground'}`}>
+                  {label}{!on && <span className="text-muted-foreground"> (off)</span>}
+                </span>
+                <span className="flex gap-5">
+                  {[4, 3].map((p) => (
+                    <label key={p} className="inline-flex cursor-pointer items-center gap-1.5 text-sm text-foreground/85">
+                      <input
+                        type="checkbox"
+                        checked={list.includes(p)}
+                        onChange={(e) => set({ [`${key}Priorities`]: togglePriority(list, p, e.target.checked) })}
+                        aria-label={`${label}: applies to ${PRIORITY_LABEL[p]}`}
+                        className="h-4 w-4 accent-[hsl(var(--primary))]"
+                      />
+                      {PRIORITY_LABEL[p]}
+                    </label>
+                  ))}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -486,7 +544,7 @@ export default function RulesTab({
                   </span>
                   <span className="text-muted-foreground">always, and</span>
                   <span className="font-semibold text-foreground">High</span>
-                  <div className="w-56 max-w-full">
+                  <div className="w-full sm:w-56">
                     <FancySelect
                       value={scope}
                       onChange={(v) => { if (v !== 'custom') set(setHighScope(v)); }}
@@ -499,6 +557,7 @@ export default function RulesTab({
                 <p className="mt-1.5 text-xs text-muted-foreground" data-testid="urgent-priorities-words">
                   {scope === 'custom' ? `Set per step: ${words.priorities} Pick one of the three to set every step at once.` : words.priorities}
                 </p>
+                <PerStepPriorities draft={draft} set={set} custom={scope === 'custom'} />
               </BasicsRow>
 
               <BasicsRow label="“At work” means" testId="urgent-q-at-work">
@@ -616,7 +675,7 @@ export default function RulesTab({
                   <div className={`${SUBTLE_BOX} space-y-2`} data-testid="urgent-q-nobody">
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                       <span className="text-sm text-muted-foreground">If nobody is at work</span>
-                      <div className="w-72 max-w-full">
+                      <div className="w-full sm:w-72">
                         <FancySelect
                           value={draft.nobodyMode}
                           onChange={(v) => set({ nobodyMode: v })}
@@ -633,7 +692,7 @@ export default function RulesTab({
                     )}
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                       <span className="text-sm text-muted-foreground">{draft.nobodyMode === 'on_call' ? 'Also tell, if on-call is on leave' : 'Person told'}</span>
-                      <div className="w-60 max-w-full">
+                      <div className="w-full sm:w-60">
                         <FancySelect
                           value={draft.nobodyContactTechnicianId ? String(draft.nobodyContactTechnicianId) : ''}
                           onChange={(v) => set({ nobodyContactTechnicianId: v ? Number(v) : null })}
@@ -666,7 +725,7 @@ export default function RulesTab({
               >
                 <div className={`${SUBTLE_BOX} flex flex-wrap items-center gap-x-3 gap-y-2`}>
                   <span className="text-sm text-muted-foreground">If a person picked that owner by hand</span>
-                  <div className="w-60 max-w-full">
+                  <div className="w-full sm:w-60">
                     <FancySelect
                       value={draft.raiseManualAction}
                       onChange={(v) => set({ raiseManualAction: v })}
@@ -757,7 +816,7 @@ export default function RulesTab({
                     ) : <span className="text-sm text-foreground/85">Nobody yet</span>}
                   </div>
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                    <div className="w-72 max-w-full">
+                    <div className="w-full sm:w-72">
                       <FancySelect
                         value={coordDraft.mode}
                         onChange={(mode) => setCoordinators({ ...coordDraft, mode })}

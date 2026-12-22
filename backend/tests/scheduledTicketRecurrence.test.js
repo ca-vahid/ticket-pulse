@@ -174,6 +174,22 @@ describe('schedule() stores the Nth weekday from the first fire', () => {
     expect(plain.recurrenceWeek).toBeUndefined();
   });
 
+  test('review: a week that is not the first date\'s own is refused (the weekday is read in the workspace zone)', async () => {
+    const first = fromZonedTime('2099-12-17T09:00:00', 'America/Vancouver').toISOString(); // 3rd Thursday
+    await expect(scheduledTicketService.schedule(1, { payload: {}, scheduledForAt: first, recurrence: 'monthly', recurrenceWeek: 1 }, null)).rejects.toThrow('The first date is not the 1st Thursday of its month');
+    await expect(scheduledTicketService.schedule(1, { payload: {}, scheduledForAt: first, recurrence: 'monthly', recurrenceWeek: 'last' }, null)).rejects.toThrow('not the last Thursday');
+    expect(prismaMock.scheduledTicket.create).not.toHaveBeenCalled();
+    // 23:30 on Thu 17 Dec in Vancouver is already Fri 18 Dec in UTC: still the 3rd Thursday (workspace zone).
+    const late = fromZonedTime('2099-12-17T23:30:00', 'America/Vancouver').toISOString();
+    expect(await scheduledTicketService.schedule(1, { payload: {}, scheduledForAt: late, recurrence: 'monthly', recurrenceWeek: 3 }, null)).toMatchObject({ recurrenceWeek: 3, recurrenceWeekday: 4 });
+  });
+
+  test('review: a row with a week but no weekday is a plain monthly repeat, never "Sunday"', () => {
+    const at = fromZonedTime('2026-12-17T09:00:00', 'America/Vancouver');
+    const next = nextOccurrence(at, { recurrence: 'monthly', recurrenceDay: 17, recurrenceWeek: 3, recurrenceWeekday: null }, 'America/Vancouver');
+    expect(formatInTimeZone(next, 'America/Vancouver', 'yyyy-MM-dd HH:mm')).toBe('2027-01-17 09:00');
+  });
+
   test('a bad week, or a week on a weekly repeat, is refused', async () => {
     const first = fromZonedTime('2099-12-17T09:00:00', 'America/Vancouver').toISOString();
     await expect(scheduledTicketService.schedule(1, { payload: {}, scheduledForAt: first, recurrence: 'monthly', recurrenceWeek: 5 }, null)).rejects.toThrow(/1, 2, 3, 4 or last/);

@@ -15,6 +15,8 @@ const prismaMock = {
   avOffice: { findMany: jest.fn(), findUnique: jest.fn() },
   avPerson: { findMany: jest.fn(), findUnique: jest.fn(), create: jest.fn() },
   technicianLeave: { deleteMany: jest.fn(), create: jest.fn() },
+  workspace: { findMany: jest.fn().mockResolvedValue([{ id: 1, defaultTimezone: 'America/Vancouver' }]) },
+  technician: { findMany: jest.fn().mockResolvedValue([]) },
   $transaction: jest.fn(async (fn) => fn(prismaMock)),
 };
 const loggerMock = { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() };
@@ -147,6 +149,39 @@ describe('the dashboard rows (technician_leaves rebuild)', () => {
       ['2099-12-03', 'back', 930, 1020],
     ]);
     expect(rows().filter((r) => r.leaveTypeName === 'Site visit')).toHaveLength(3);
+  });
+
+  test('review: a Sun–Wed visit writes no Monday travel row (getting there was on Sunday); coming back stays on Wednesday', async () => {
+    prismaMock.avLeaveType.findUnique.mockResolvedValue(SITE);
+    // Sun 29 Nov – Wed 2 Dec 2099: the working days are Mon 30, Tue 1, Wed 2.
+    await svc.project(req({ startDate: toDay('2099-11-29'), endDate: toDay('2099-12-02'), ...TRAVEL }));
+    const travel = rows().filter((r) => r.leaveTypeName === 'Travel');
+    expect(travel.map((r) => [r.leaveDate.toISOString().slice(0, 10), r.vtLeaveId.split(':').pop()])).toEqual([['2099-12-02', 'back']]);
+    expect(rows().some((r) => r.leaveTypeName === 'Travel' && r.leaveDate.toISOString().startsWith('2099-11-30'))).toBe(false);
+  });
+
+  test('review: a visit ending on a Saturday writes no Friday travel back', () => {
+    // Fri 4 – Sat 5 Dec 2099: the last working day (Fri) is not the end date.
+    const windows = site.travelWindows({ ...TRAVEL, startDate: toDay('2099-12-04'), endDate: toDay('2099-12-05') }, [toDay('2099-12-04')]);
+    expect(windows.map((w) => w.leg)).toEqual(['out']);
+  });
+
+  test('review: a Toronto person enters Toronto times; the rows are in the workspace zone (Vancouver)', async () => {
+    prismaMock.avLeaveType.findUnique.mockResolvedValue(SITE);
+    spy('_projectionTargets', async () => [{ id: 11, workspaceId: 1, timezone: 'America/Toronto' }]);
+    // December: Toronto is UTC−5, BC UTC−7 (permanent since Nov 2026, tzdata 2026e): two hours apart.
+    // Leaves Toronto 08:00 for 1.5 h = 06:00–07:30 in Vancouver; back 15:30–17:00 Toronto = 13:30–15:00 Vancouver.
+    await svc.project(req(TRAVEL));
+    const travel = rows().filter((r) => r.leaveTypeName === 'Travel');
+    expect(travel.map((r) => [r.startMinute, r.endMinute, r.halfDayPart])).toEqual([[360, 450, 'AM'], [810, 900, 'PM']]);
+    expect(site.travelInZone({ date: toDay(D), startMinute: 480, endMinute: 570 }, 'America/Toronto', 'America/Toronto')).toMatchObject({ startMinute: 480 });
+  });
+
+  test('review: a change that sends no travel keeps it; null clears it', () => {
+    const existing = { ...TRAVEL };
+    expect(site.travelFieldsFor({ leaveType: SITE, input: { startDate: D, endDate: D }, existing })).toEqual(TRAVEL);
+    expect(site.travelFieldsFor({ leaveType: SITE, input: { startDate: D, endDate: D, travelOutStartMinute: null, travelOutMinutes: null, travelBackStartMinute: null, travelBackMinutes: null }, existing }))
+      .toEqual({ travelOutStartMinute: null, travelOutMinutes: null, travelBackStartMinute: null, travelBackMinutes: null });
   });
 
   test('no travel, or not a site visit: no travel rows', async () => {

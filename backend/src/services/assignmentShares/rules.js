@@ -520,6 +520,42 @@ export function onLeaveAt(leaves, at, timeZone = 'America/Vancouver') {
   });
 }
 
+/**
+ * QA 12-21 review: is a person away now, or about to be? For the assignment
+ * AI's candidate list, level match and same-day repeats, so a part-day leave
+ * (a site visit's "Travel" window, a half day off) only counts while it lasts.
+ *   - an approved full-day away row today → away ('full_day');
+ *   - a part-day away row → away inside its window ('in_window'), or when it
+ *     starts within `soonMinutes` ('starts_soon');
+ *   - otherwise not away; `windows` lists today's part-day windows
+ *     ([{ start, end, label: '08:00–09:30', leaveTypeName }]) to annotate with.
+ * Minutes are in `timeZone` (the workspace zone the rows are written in).
+ */
+export function awayNowOrSoon(leaves, at, timeZone = 'America/Vancouver', { soonMinutes = 30 } = {}) {
+  const tz = safeZone(timeZone);
+  const [dateStr, hh, mm] = formatInTimeZone(at, tz, 'yyyy-MM-dd HH mm').split(' ');
+  const now = Number(hh) * 60 + Number(mm);
+  // A row without a date is taken as today's (the callers ask for today's rows).
+  const today = (leaves || []).filter((l) => {
+    if (!l || !isAwayLeave(l)) return false;
+    if (l.status && String(l.status).toUpperCase() !== 'APPROVED') return false;
+    const d = toDateStr(l.date ?? l.leaveDate);
+    return !d || d === dateStr;
+  });
+  const full = today.find((l) => l.isFullDay !== false);
+  const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  const windows = today.filter((l) => l.isFullDay === false).map((l) => {
+    const w = leaveWindow(l);
+    return { start: w.start, end: w.end, label: `${hhmm(w.start)}–${hhmm(Math.min(w.end, 1439))}`, leaveTypeName: l.leaveTypeName || null };
+  }).sort((a, b) => a.start - b.start);
+  if (full) return { away: true, reason: 'full_day', windows, window: null };
+  const inside = windows.find((w) => now >= w.start && now < w.end);
+  if (inside) return { away: true, reason: 'in_window', windows, window: inside };
+  const soon = windows.find((w) => w.start > now && w.start - now <= soonMinutes);
+  if (soon) return { away: true, reason: 'starts_soon', windows, window: soon };
+  return { away: false, reason: null, windows, window: null };
+}
+
 // ---- working hours -----------------------------------------------------------
 
 const DEFAULT_START = 9 * 60;

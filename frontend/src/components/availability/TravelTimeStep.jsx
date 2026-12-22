@@ -55,12 +55,34 @@ export function travelPreset({ personOfficeId = null, siteOfficeId = '', offices
   return OTHER_CITY_MINUTES;
 }
 
-/** The API fields for the travel ({} when off). */
+const NO_TRAVEL_BODY = { travelOutStartMinute: null, travelOutMinutes: null, travelBackStartMinute: null, travelBackMinutes: null };
+
+/**
+ * The API fields for the travel. Always all four for a site visit: null is
+ * "no travel that way" (review: a change that leaves them out keeps the old ones).
+ */
 export function travelBody(travel) {
-  if (!travel?.on) return {};
-  const body = { travelOutStartMinute: timeToMinute(travel.outStart), travelOutMinutes: Number(travel.outMinutes) };
-  if (travel.backOn) Object.assign(body, { travelBackStartMinute: timeToMinute(travel.backStart), travelBackMinutes: Number(travel.backMinutes) });
-  return body;
+  if (!travel?.on) return { ...NO_TRAVEL_BODY };
+  return {
+    ...NO_TRAVEL_BODY,
+    travelOutStartMinute: timeToMinute(travel.outStart),
+    travelOutMinutes: Number(travel.outMinutes),
+    ...(travel.backOn ? { travelBackStartMinute: timeToMinute(travel.backStart), travelBackMinutes: Number(travel.backMinutes) } : {}),
+  };
+}
+
+/** A shift ("08:30"–"16:30") in minutes, or the 08:00–17:00 default. */
+export function shiftMinutes(start = null, end = null) {
+  const s = start ? timeToMinute(String(start).slice(0, 5)) : null;
+  const e = end ? timeToMinute(String(end).slice(0, 5)) : null;
+  return Number.isFinite(s) && Number.isFinite(e) && e > s ? { start: s, end: e } : { start: SHIFT_START, end: SHIFT_END };
+}
+
+/** "your time, Toronto" from a zone ("America/Toronto"); "your time" when unknown. */
+export function zoneWords(timezone, { other = false } = {}) {
+  if (other) return 'their local time';
+  const city = String(timezone || '').split('/').pop().replace(/_/g, ' ');
+  return city ? `your time, ${city}` : 'your time';
 }
 
 /** "1.5 h" / "45 min". */
@@ -167,8 +189,10 @@ export function TravelDay({ label, segments }) {
 }
 
 /** The bars to draw: one day, or the first and the last day of a range. */
-export function travelDays(travel, { startDate, endDate }) {
+export function travelDays(travel, { startDate, endDate, shift = null }) {
   if (!travel?.on || !startDate) return [];
+  // Review: the person's own shift when known, else 08:00–17:00.
+  const { start: dayStart, end: dayEnd } = shift || shiftMinutes();
   const out = timeToMinute(travel.outStart);
   const outEnd = out + Number(travel.outMinutes);
   const back = travel.backOn ? timeToMinute(travel.backStart) : null;
@@ -176,29 +200,31 @@ export function travelDays(travel, { startDate, endDate }) {
   const single = !endDate || endDate === startDate;
   if (single) {
     const segs = [{ kind: 'travel', from: out, to: outEnd }];
-    const siteEnd = back !== null ? back : Math.max(outEnd, SHIFT_END);
+    const siteEnd = back !== null ? back : Math.max(outEnd, dayEnd);
     if (siteEnd > outEnd) segs.push({ kind: 'site', from: outEnd, to: siteEnd });
     if (back !== null) segs.push({ kind: 'travel', from: back, to: backEnd });
     return [{ label: `Your day · ${fmtDay(startDate)}`, segments: segs }];
   }
   const first = [{ kind: 'travel', from: out, to: outEnd }];
-  if (SHIFT_END > outEnd) first.push({ kind: 'site', from: outEnd, to: SHIFT_END });
+  if (dayEnd > outEnd) first.push({ kind: 'site', from: outEnd, to: dayEnd });
   const days = [{ label: `First day · ${fmtDay(startDate)}`, segments: first }];
   if (back !== null) {
     const last = [];
-    if (back > SHIFT_START) last.push({ kind: 'site', from: Math.min(SHIFT_START, back), to: back });
+    if (back > dayStart) last.push({ kind: 'site', from: Math.min(dayStart, back), to: back });
     last.push({ kind: 'travel', from: back, to: backEnd });
     days.push({ label: `Last day · ${fmtDay(endDate)}`, segments: last });
   }
   return days;
 }
 
-export default function TravelTimeStep({ step, travel, onChange, startDate = '', endDate = '', presetNote = null }) {
+export default function TravelTimeStep({
+  step, travel, onChange, startDate = '', endDate = '', presetNote = null, zone = 'your time', shift = null,
+}) {
   const ids = { title: useId(), hint: useId(), out: useId(), back: useId(), backOn: useId(), problem: useId() };
   const set = (patch) => onChange({ ...travel, ...patch, touched: true });
   const single = !endDate || endDate === startDate;
   const problem = travelProblem(travel, { single });
-  const days = !problem ? travelDays(travel, { startDate, endDate }) : [];
+  const days = !problem ? travelDays(travel, { startDate, endDate, shift }) : [];
   return (
     <section aria-labelledby={ids.title} className="space-y-3" data-testid="travel-time">
       <div className="flex items-start justify-between gap-4">
@@ -224,10 +250,10 @@ export default function TravelTimeStep({ step, travel, onChange, startDate = '',
               {/* The visible heading is a plain line, so it lines up with "Coming back" beside it (a legend sits higher). */}
               <legend className="sr-only">Getting there</legend>
               <p aria-hidden="true" className="flex h-6 items-center text-sm font-semibold text-foreground">Getting there</p>
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-2 items-end gap-2.5">
                 <label className="grid min-w-0 gap-1 text-sm">
-                  <span className="text-xs font-medium text-muted-foreground">Leave at</span>
-                  <input id={ids.out} type="time" className={INPUT} value={travel.outStart} onChange={(e) => set({ outStart: e.target.value })} aria-label="Getting there: leave at" />
+                  <span className="text-xs font-medium text-muted-foreground">Leave at <span className="font-normal">({zone})</span></span>
+                  <input id={ids.out} type="time" className={INPUT} value={travel.outStart} onChange={(e) => set({ outStart: e.target.value })} aria-label={`Getting there: leave at (${zone})`} />
                 </label>
                 <DurationStepper label="Getting there" value={travel.outMinutes} onChange={(m) => set({ outMinutes: m })} />
               </div>
@@ -239,10 +265,10 @@ export default function TravelTimeStep({ step, travel, onChange, startDate = '',
                 Coming back
               </label>
               {travel.backOn ? (
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-2 items-end gap-2.5">
                   <label className="grid min-w-0 gap-1 text-sm">
-                    <span className="text-xs font-medium text-muted-foreground">Leave site at</span>
-                    <input id={ids.back} type="time" className={INPUT} value={travel.backStart} onChange={(e) => set({ backStart: e.target.value })} aria-label="Coming back: leave site at" />
+                    <span className="text-xs font-medium text-muted-foreground">Leave site at <span className="font-normal">({zone})</span></span>
+                    <input id={ids.back} type="time" className={INPUT} value={travel.backStart} onChange={(e) => set({ backStart: e.target.value })} aria-label={`Coming back: leave site at (${zone})`} />
                   </label>
                   <DurationStepper label="Coming back" value={travel.backMinutes} onChange={(m) => set({ backMinutes: m })} />
                 </div>

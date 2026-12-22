@@ -159,26 +159,6 @@ export const NUMBER_LIMITS = {
   maxMoves: { min: 0, max: 10 },
 };
 
-/**
- * The priorities shared by all three steps: { 4: true|false|'mixed', 3: … }.
- * 'mixed' = some steps act on it and some do not.
- */
-export function sharedPriorities(d) {
-  const out = {};
-  [4, 3].forEach((p) => {
-    const on = RULE_STEPS.filter(({ key }) => (d[`${key}Priorities`] || []).includes(p)).length;
-    out[p] = on === RULE_STEPS.length ? true : on === 0 ? false : 'mixed';
-  });
-  return out;
-}
-
-/** Tick or untick a priority for every step at once. */
-export function setPriorityEverywhere(d, priority, on) {
-  const patch = {};
-  RULE_STEPS.forEach(({ key }) => { patch[`${key}Priorities`] = togglePriority(d[`${key}Priorities`] || [], priority, on); });
-  return patch;
-}
-
 export const stepsDiffer = (d) => new Set(RULE_STEPS.map(({ key }) => JSON.stringify(d[`${key}Priorities`] || []))).size > 1;
 
 /**
@@ -249,7 +229,7 @@ export function rulesInPlainWords(d, { techById = new Map(), teamsEnabled = true
 
   // Which tickets
   const lists = RULE_STEPS.map(({ key }) => sortedPriorities(d[`${key}Priorities`]));
-  if (lists.every((l) => !l.length)) out.priorities = 'No ticket counts as urgent yet: tick Urgent or High.';
+  if (lists.every((l) => !l.length)) out.priorities = 'No ticket counts as urgent yet: pick one of the High choices.';
   else if (!stepsDiffer(d)) out.priorities = `Every step acts on ${priorityWords(lists[0])} tickets${lists[0].length === 1 ? ' only' : ''}.`;
   else {
     out.priorities = [4, 3].map((p) => {
@@ -353,7 +333,7 @@ export function validateRules(d) {
   if (!moveOk) problems.push('The minutes before the ticket moves need a whole number from 1 to 480.');
   // QA 12-21: "move after" may now be shorter than "tell after" (the server allows it too).
   RULE_STEPS.forEach(({ key, label }) => {
-    if (d[`${key}Enabled`] && !d[`${key}Priorities`].length) problems.push(`“${label}” is on but applies to nothing: tick Urgent or High for it, or switch it off.`);
+    if (d[`${key}Enabled`] && !d[`${key}Priorities`].length) problems.push(`“${label}” is on but applies to nothing: pick one of the High choices, or switch the step off.`);
   });
   if (d.notifyAudience === 'named' && !d.notifyTechnicianIds.length) problems.push('“Named people” needs at least one person.');
   if (!whole(d.maxMoves, 0, 10)) problems.push('The number of moves needs a whole number from 0 to 10.');

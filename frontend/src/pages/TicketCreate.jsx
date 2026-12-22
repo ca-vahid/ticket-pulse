@@ -12,7 +12,7 @@ import RichTextEditor, { isRichContent, sanitizeRichHtml } from '../components/t
 import StagedFileChip from '../components/tickets/StagedFileChip';
 import TagPicker from '../components/tickets/TagPicker';
 import ScheduleRepeatPicker from '../components/tickets/ScheduleRepeatPicker';
-import { defaultWeek, nthWeekdayLabel, repeatRequest } from '../utils/scheduleRepeat';
+import { effectiveWeek, nthWeekdayLabel, repeatRequest } from '../utils/scheduleRepeat';
 import ImageMarkupModal from '../components/tickets/ImageMarkupModal';
 import AutofillModal, { matchByName } from '../components/tickets/AutofillModal';
 import { PRIORITY_LABELS, SOURCE_OPTIONS, initials, isRetiredSource } from '../components/tickets/ticketUi';
@@ -682,7 +682,7 @@ export default function TicketCreate() {
       if (afterAction === 'schedule') {
         if (!scheduleAt) throw new Error('Pick a date and time to schedule for');
         setSaveStep('Scheduling…');
-        const schedRes = await ticketsAPI.scheduleCreate(payload, new Date(scheduleAt).toISOString(), repeatRequest(scheduleRepeat, scheduleWeek || defaultWeek(scheduleAt)));
+        const schedRes = await ticketsAPI.scheduleCreate(payload, new Date(scheduleAt).toISOString(), repeatRequest(scheduleRepeat, effectiveWeek(scheduleAt, scheduleWeek)));
         // Files stage against the schedule and attach when it activates (P2).
         // Repeating schedules skip staged files (they'd only reach the first
         // spawn) — the composer hides the hint for them.
@@ -699,7 +699,7 @@ export default function TicketCreate() {
         setSuccessNote(scheduleRepeat === 'none'
           ? `Scheduled for ${new Date(scheduleAt).toLocaleString()} — it gets its TP number (and any attachments) at activation`
           : scheduleRepeat === 'monthly_nth'
-            ? `Repeating monthly — first ticket ${new Date(scheduleAt).toLocaleString()}, then the ${nthWeekdayLabel(scheduleAt, scheduleWeek || defaultWeek(scheduleAt))} of each month at the same local time`
+            ? `Repeating monthly — first ticket ${new Date(scheduleAt).toLocaleString()}, then the ${nthWeekdayLabel(scheduleAt, effectiveWeek(scheduleAt, scheduleWeek))} of each month at the same local time`
             : `Repeating ${scheduleRepeat} — first ticket ${new Date(scheduleAt).toLocaleString()}, then every ${scheduleRepeat === 'weekly' ? 'week' : scheduleRepeat === 'monthly' ? 'month' : 'year'} at the same local time`);
         setScheduleOpen(false);
         setScheduleAt('');

@@ -7,7 +7,7 @@ import {
 } from './availabilityUi';
 import MonthPicker from './MonthPicker';
 import TravelTimeStep, {
-  emptyTravel, hoursWords, travelBody, travelFromRequest, travelPreset, travelProblem, travelSummary,
+  emptyTravel, hoursWords, shiftMinutes, travelBody, travelFromRequest, travelPreset, travelProblem, travelSummary, zoneWords,
 } from './TravelTimeStep';
 import {
   LIVE_STATUSES, PAST_SENTENCE, bookedByDay, countWorkingDays, defaultTypes, mostUsedTypes, nextWeekRange, pickDay, rangeWords, requestWords, tomorrowKey,
@@ -457,14 +457,22 @@ export default function BookTimeForm({
   // (30 min when the site is the person's own office, else 1.5 h) until they
   // change it; a travel that does not add up blocks Send.
   const travelPresetMinutes = onSite ? travelPreset({ personOfficeId: me.person?.officeId ?? null, siteOfficeId: form.siteOfficeId, offices: me.offices || [] }) : null;
+  // Review: times are the person's own (their zone), and the day bar and the
+  // preset follow their shift when known. Booking for someone else, theirs.
+  const ownShift = onBehalf ? null : shiftMinutes(me.person?.workStartTime, me.person?.workEndTime);
+  const travelZone = zoneWords(me.person?.timezone, { other: onBehalf });
+  const shiftEnd = (ownShift || shiftMinutes()).end;
+  const shiftStart = (ownShift || shiftMinutes()).start;
   useEffect(() => {
     if (!travelPresetMinutes) return;
     setForm((f) => {
       const t = f.travel || emptyTravel();
-      if (t.touched || (t.outMinutes === travelPresetMinutes && t.backMinutes === travelPresetMinutes)) return f;
-      return { ...f, travel: { ...t, outMinutes: travelPresetMinutes, backMinutes: travelPresetMinutes, backStart: minuteToTime(17 * 60 - travelPresetMinutes) } };
+      const outStart = minuteToTime(Math.max(0, shiftStart));
+      const backStart = minuteToTime(Math.max(0, shiftEnd - travelPresetMinutes));
+      if (t.touched || (t.outMinutes === travelPresetMinutes && t.backMinutes === travelPresetMinutes && t.backStart === backStart && t.outStart === outStart)) return f;
+      return { ...f, travel: { ...t, outStart, outMinutes: travelPresetMinutes, backMinutes: travelPresetMinutes, backStart } };
     });
-  }, [travelPresetMinutes]);
+  }, [travelPresetMinutes, shiftStart, shiftEnd]);
   const travelIssue = onSite && picked ? travelProblem(form.travel, { single: isHours || form.startDate === form.endDate }) : null;
   const travelWords = onSite ? travelSummary(form.travel) : '';
   const travelPresetNote = onSite && form.travel?.on && !form.travel?.touched
@@ -959,6 +967,8 @@ export default function BookTimeForm({
           startDate={form.startDate}
           endDate={isHours ? form.startDate : form.endDate}
           presetNote={travelPresetNote}
+          zone={travelZone}
+          shift={ownShift}
         />
       )}
 

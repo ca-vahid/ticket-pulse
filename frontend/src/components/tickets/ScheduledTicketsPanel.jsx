@@ -113,7 +113,7 @@ export default function ScheduledTicketsPanel({ ticketingOn = true }) {
                 </span>
                 {row.recurrence && row.recurrence !== 'none' && (
                   <span
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap bg-cyan-50 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-200 border-cyan-200 dark:border-cyan-500/30"
+                    className="inline-flex items-center gap-1 text-xs whitespace-nowrap text-muted-foreground"
                     title={`Repeats ${repeatWords(row)} at the same local time${row.lastSpawnedAt ? ` — last spawned ${formatDayTime(row.lastSpawnedAt)} · ${timeAgo(row.lastSpawnedAt)}` : ''}`}
                   >
                     <Repeat className="w-3 h-3" aria-hidden="true" />

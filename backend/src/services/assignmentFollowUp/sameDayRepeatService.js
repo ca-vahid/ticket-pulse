@@ -4,7 +4,7 @@ import logger from '../../utils/logger.js';
 import { getLocalDateBounds, getTodayRange } from '../../utils/timezone.js';
 import { onShiftAt } from '../assignmentLevelMatch/rules.js';
 import { machineSenderMatch } from '../machineSenderService.js';
-import { isAwayLeave } from '../../utils/leaveKinds.js';
+import { awayNowOrSoon } from '../assignmentShares/rules.js';
 import {
   MAX_REQUESTER_TICKETS_PER_DAY, MODES, OUTCOMES, applyPatch, categoryNameWords, machineCreatedReason, mergeNote, normalizeSettings,
   notAPersonSentence, priorityId, raisedPriority, routingSentence, sameProblem, senderNotAPerson, ticketRef, toStored,
@@ -476,7 +476,10 @@ class SameDayRepeatService {
         const { start, end } = getLocalDateBounds(tz, now);
         return soft(() => prisma.technicianLeave.findMany({
           where: { workspaceId: ws, technicianId: techId, leaveDate: { gte: start, lte: end }, status: 'APPROVED' },
-          select: { category: true, leaveTypeName: true },
+          // QA 12-21 review: the whole row, so a part-day leave counts only while it lasts.
+          select: {
+            category: true, leaveTypeName: true, leaveDate: true, status: true, isFullDay: true, halfDayPart: true, startMinute: true, endMinute: true,
+          },
         }), []);
       })(),
       toId(ticketId)
@@ -488,8 +491,11 @@ class SameDayRepeatService {
     // A local (app-only) person can never hold a FreshService-born ticket.
     if (ticketOrigin && ticketOrigin !== 'ticketpulse' && !tech.freshserviceId) return { ok: false, reason: 'cannot hold FreshService tickets' };
     if (rejected) return { ok: false, reason: 'handed this ticket back' };
-    // WFH, IGNORED and site visits (work at another site) are not away.
-    if ((leaves || []).some((l) => isAwayLeave(l))) return { ok: false, reason: 'away today' };
+    // WFH, IGNORED and site visits (work at another site) are not away. A
+    // part-day leave (a site visit's travel, a half day off) only while it
+    // lasts or when it starts within 30 minutes (QA 12-21 review).
+    const awayState = awayNowOrSoon(leaves || [], now, timezone);
+    if (awayState.away) return { ok: false, reason: awayState.reason === 'full_day' ? 'away today' : 'away now' };
     try {
       const { default: away } = await import('../assigneeAwayService.js');
       if (await away.forTechnician(ws, techId, { now })) return { ok: false, reason: 'away' };

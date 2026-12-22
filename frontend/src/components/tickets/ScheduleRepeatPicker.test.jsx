@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { afterEach, describe, expect, test } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import ScheduleRepeatPicker from './ScheduleRepeatPicker';
-import { defaultWeek, nthWeekdayLabel, repeatRequest, repeatWords, weekdayPosition } from '../../utils/scheduleRepeat';
+import { defaultWeek, effectiveWeek, nthWeekdayLabel, repeatRequest, repeatWords, weekChoices, weekdayPosition } from '../../utils/scheduleRepeat';
 
 // QA 12-21 #3: scheduled tickets repeat "monthly on the 3rd Thursday" / "the last Friday".
 
@@ -13,7 +13,7 @@ afterEach(() => cleanup());
 function Harness({ at, onState = () => {} }) {
   const [repeat, setRepeat] = useState('none');
   const [week, setWeek] = useState('');
-  onState({ repeat, week, request: repeatRequest(repeat, week || defaultWeek(at)) });
+  onState({ repeat, week, request: repeatRequest(repeat, effectiveWeek(at, week)) });
   return <ScheduleRepeatPicker at={at} repeat={repeat} week={week} onRepeat={setRepeat} onWeek={setWeek} />;
 }
 
@@ -26,6 +26,12 @@ describe('where a date sits in its month', () => {
     expect(nthWeekdayLabel('2026-12-31')).toBe('last Thursday');
     expect(nthWeekdayLabel('2026-12-25', 'last')).toBe('last Friday');
     expect(weekdayPosition('')).toBeNull();
+    expect(weekChoices('2026-12-17')).toEqual([3]);
+    expect(weekChoices('2026-12-25')).toEqual([4, 'last']);
+    expect(weekChoices('2026-12-31')).toEqual(['last']);
+    // A week picked for another date falls back to this date's own.
+    expect(effectiveWeek('2026-12-17', 'last')).toBe(3);
+    expect(effectiveWeek('2026-12-25', 'last')).toBe('last');
   });
 
   test('the request and the words for the list', () => {
@@ -48,18 +54,19 @@ describe('the repeat choice', () => {
     const labels = [...repeat.querySelectorAll('option')].map((o) => o.textContent);
     expect(labels).toEqual(['One time', 'Repeat weekly', 'Repeat monthly', 'Repeat monthly on the 3rd Thursday', 'Repeat yearly']);
     fireEvent.change(repeat, { target: { value: 'monthly_nth' } });
-    const week = screen.getByRole('combobox', { name: 'Which week of the month' });
-    expect(week).toHaveValue('3');
-    expect([...week.querySelectorAll('option')].map((o) => o.textContent)).toEqual(['1st Thursday', '2nd Thursday', '3rd Thursday', '4th Thursday', 'last Thursday']);
+    // Review: only the weeks the date really is; 17 Dec is only the 3rd Thursday, so no week select.
+    expect(screen.queryByRole('combobox', { name: 'Which week of the month' })).toBeNull();
     expect(screen.getByTestId('schedule-repeat-hint')).toHaveTextContent('then the 3rd Thursday of each month, at the same time.');
     expect(state.request).toEqual({ recurrence: 'monthly', recurrenceWeek: 3 });
   });
 
-  test('"last" can be picked, and going back to plain monthly drops the week', () => {
+  test('a date that is both the 4th and the last offers the two; "last" can be picked; plain monthly drops the week', () => {
     let state;
     render(<Harness at="2026-12-25T08:30" onState={(s) => { state = s; }} />);
     fireEvent.change(screen.getByRole('combobox', { name: 'Repeat' }), { target: { value: 'monthly_nth' } });
-    fireEvent.change(screen.getByRole('combobox', { name: 'Which week of the month' }), { target: { value: 'last' } });
+    const week = screen.getByRole('combobox', { name: 'Which week of the month' });
+    expect([...week.querySelectorAll('option')].map((o) => o.textContent)).toEqual(['4th Friday', 'last Friday']);
+    fireEvent.change(week, { target: { value: 'last' } });
     expect(screen.getByTestId('schedule-repeat-hint')).toHaveTextContent('the last Friday of each month');
     expect(state.request).toEqual({ recurrence: 'monthly', recurrenceWeek: 'last' });
     fireEvent.change(screen.getByRole('combobox', { name: 'Repeat' }), { target: { value: 'monthly' } });

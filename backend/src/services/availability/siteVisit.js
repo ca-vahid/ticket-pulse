@@ -12,6 +12,7 @@
  *     wallchart / overview), sameLeaveKind + collapseLeaveRows (the rows the
  *     assigner reads).
  */
+import { formatInTimeZone, fromZonedTime } from 'date-fns-tz';
 import { ValidationError } from '../../utils/errors.js';
 import { isSiteVisitLeave } from '../../utils/leaveKinds.js';
 import { toDay, dayKey } from './availabilityRules.js';
@@ -102,6 +103,7 @@ export function projectionSiteFields(request, type, office = null) {
 export const TRAVEL_LEAVE_NAME = 'Travel';
 export const TRAVEL_MAX_MINUTES = 12 * 60;
 const NO_TRAVEL = Object.freeze({ travelOutStartMinute: null, travelOutMinutes: null, travelBackStartMinute: null, travelBackMinutes: null });
+export const TRAVEL_KEYS = Object.keys(NO_TRAVEL);
 
 /** One leg: { start, minutes } or null when not asked for. Throws on a leg that is asked for but wrong. */
 function travelLeg(startRaw, minutesRaw, words) {
@@ -122,8 +124,13 @@ function travelLeg(startRaw, minutesRaw, words) {
  * (out) is on the first day, coming back on the last; on a one-day visit both
  * are that day, and coming back must start after getting there ends.
  */
-export function travelFieldsFor({ leaveType, input = {} }) {
+export function travelFieldsFor({ leaveType, input = {}, existing = null }) {
   if (!isSiteVisitType(leaveType)) return { ...NO_TRAVEL };
+  // QA 12-21 review: a change that sends no travel field at all keeps what the
+  // booking had (null sent = no travel that way).
+  if (existing && TRAVEL_KEYS.every((k) => input[k] === undefined)) {
+    return Object.fromEntries(TRAVEL_KEYS.map((k) => [k, existing[k] ?? null]));
+  }
   const out = travelLeg(input.travelOutStartMinute, input.travelOutMinutes, { leave: 'leave for the site', leg: 'there' });
   const back = travelLeg(input.travelBackStartMinute, input.travelBackMinutes, { leave: 'leave the site', leg: 'back' });
   const key = (v) => toDay(v)?.toISOString().slice(0, 10) ?? null;
@@ -152,22 +159,50 @@ export function travelWords(request) {
 
 /**
  * The away windows the travel makes, for the dashboard rows: getting there on
- * the first of `dates` (the booking's working days), coming back on the last.
- * [{ date, leg: 'out'|'back', startMinute, endMinute }].
+ * the booking's first day, coming back on its last. QA 12-21 review: a leg on
+ * a day that is not a working day (a Sun–Wed visit travelling on Sunday) is
+ * not written: travel then blocks no tickets. `dates` are the booking's
+ * working days. [{ date, leg: 'out'|'back', startMinute, endMinute }] in the
+ * booking person's own minutes.
  */
 export function travelWindows(request, dates = []) {
   if (!dates.length) return [];
   const out = [];
+  const key = (v) => toDay(v)?.toISOString().slice(0, 10) ?? null;
   const first = dates[0];
   const last = dates[dates.length - 1];
-  if (Number.isInteger(request?.travelOutStartMinute) && Number(request?.travelOutMinutes) > 0) {
+  if (Number.isInteger(request?.travelOutStartMinute) && Number(request?.travelOutMinutes) > 0 && key(first) === key(request.startDate)) {
     out.push({ date: first, leg: 'out', startMinute: request.travelOutStartMinute, endMinute: Math.min(1440, request.travelOutStartMinute + Number(request.travelOutMinutes)) });
   }
-  if (Number.isInteger(request?.travelBackStartMinute) && Number(request?.travelBackMinutes) > 0) {
+  if (Number.isInteger(request?.travelBackStartMinute) && Number(request?.travelBackMinutes) > 0 && key(last) === key(request.endDate || request.startDate)) {
     out.push({ date: last, leg: 'back', startMinute: request.travelBackStartMinute, endMinute: Math.min(1440, request.travelBackStartMinute + Number(request.travelBackMinutes)) });
   }
   return out;
 }
+
+const hhmmOf = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+
+/**
+ * QA 12-21 review: travel times are entered in the person's own time zone;
+ * the dashboard rows are in the workspace zone. One window moved from
+ * `fromTz` to `toTz` (same instant). A window that would run past midnight
+ * there ends at midnight. Unknown zones leave it as it is.
+ */
+export function travelInZone(w, fromTz, toTz) {
+  if (!w || !fromTz || !toTz || fromTz === toTz) return w;
+  try {
+    const startAt = fromZonedTime(`${key10(w.date)}T${hhmmOf(w.startMinute)}:00`, fromTz);
+    const endAt = new Date(startAt.getTime() + (w.endMinute - w.startMinute) * 60000);
+    const [day, sh, sm] = formatInTimeZone(startAt, toTz, 'yyyy-MM-dd HH mm').split(' ');
+    const [endDay, eh, em] = formatInTimeZone(endAt, toTz, 'yyyy-MM-dd HH mm').split(' ');
+    const startMinute = Number(sh) * 60 + Number(sm);
+    const endMinute = endDay === day ? Number(eh) * 60 + Number(em) : 1440;
+    return { ...w, date: toDay(day), startMinute, endMinute: Math.max(endMinute, startMinute + 1) };
+  } catch {
+    return w;
+  }
+}
+const key10 = (v) => toDay(v).toISOString().slice(0, 10);
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -328,6 +363,6 @@ export function collapseLeaveRows(rows = []) {
 
 export default {
   isSiteVisitType, siteFieldsFor, editTouchesTypeOrDates, sitePlaceOf, siteLabel, projectionSiteFields, officeFromNote,
-  travelFieldsFor, travelMinutesOf, travelWords, travelWindows,
+  travelFieldsFor, travelMinutesOf, travelWords, travelWindows, travelInZone,
   coversPartOfDay, findAppTwin, collapseCalendarEntries, avTypeForVtName, sameLeaveKind, rowPartOfDay, sameLeaveRow, duplicateLeavePairs, collapseLeaveRows,
 };

@@ -184,6 +184,25 @@ describe('Urgent response: Rules (QA 12-21 mockup)', () => {
       expect(screen.getByTestId('urgent-priorities-words')).toHaveTextContent('Set per step: Urgent tickets: every step. High tickets: if nobody touches it only.');
       expect(saveButton()).toBeDisabled();
     });
+
+    test('review: "Adjust per step" keeps custom lists editable (opens by itself for them)', async () => {
+      setup({ settings: { ...SETTINGS, assignPriorities: [4], clockPriorities: [4, 3] } });
+      expect(screen.getByRole('button', { name: 'Adjust per step' })).toHaveAttribute('aria-expanded', 'true');
+      expect(screen.getByRole('checkbox', { name: 'If nobody touches it: applies to High' })).toBeChecked();
+      fireEvent.click(screen.getByRole('checkbox', { name: 'When it becomes urgent: applies to High' }));
+      fireEvent.click(saveButton());
+      await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ raisePriorities: [4, 3] }));
+    });
+
+    test('review: with a High choice the per-step matrix starts closed and opens on request', () => {
+      setup();
+      const toggle = screen.getByRole('button', { name: 'Adjust per step' });
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.queryByTestId('urgent-priorities-per-step')).toBeNull();
+      fireEvent.click(toggle);
+      expect(screen.getByRole('checkbox', { name: 'When assigning: applies to High' })).toBeChecked();
+      expect(screen.getByRole('checkbox', { name: 'When it becomes urgent: applies to High' })).not.toBeChecked();
+    });
   });
 
   test('the − and + keep to the limits', () => {
@@ -273,7 +292,9 @@ describe('Urgent response: Rules (QA 12-21 mockup)', () => {
 
   test('a step on with no priority (lists saved elsewhere) is a problem until it is switched off', () => {
     setup({ settings: { ...SETTINGS, raisePriorities: [] } });
-    expect(screen.getByTestId('urgent-rule-problems')).toHaveTextContent('“When it becomes urgent” is on but applies to nothing');
+    expect(screen.getByTestId('urgent-rule-problems')).toHaveTextContent('“When it becomes urgent” is on but applies to nothing: pick one of the High choices, or switch the step off.');
+    // The matrix is open and cannot close while that holds.
+    expect(screen.getByRole('button', { name: 'Adjust per step' })).toBeDisabled();
     fireEvent.click(screen.getByRole('switch', { name: `${STEP2}: on or off` }));
     expect(screen.queryByTestId('urgent-rule-problems')).not.toBeInTheDocument();
   });

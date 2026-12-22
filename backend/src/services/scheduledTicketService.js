@@ -60,7 +60,8 @@ export function nextOccurrence(from, {
   const clampDay = (y, monthIdx, d) => Math.min(d, new Date(y, monthIdx + 1, 0).getDate());
   let next;
   const week = parseRecurrenceWeek(recurrenceWeek);
-  const weekday = Number(recurrenceWeekday);
+  // Review: Number(null) is 0 (Sunday); a missing weekday is no Nth-weekday rule.
+  const weekday = recurrenceWeekday === null || recurrenceWeekday === undefined || recurrenceWeekday === '' ? NaN : Number(recurrenceWeekday);
   if (recurrence === 'monthly' && week !== null && Number.isInteger(weekday) && weekday >= 0 && weekday <= 6) {
     const y = local.getFullYear();
     const m = local.getMonth();
@@ -146,6 +147,16 @@ class ScheduledTicketService {
       const workspace = await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { defaultTimezone: true } });
       const tz = workspace?.defaultTimezone || 'America/Vancouver';
       const local = toZonedTime(when, tz);
+      // QA 12-21 review: the first fire is the pattern, read in the workspace
+      // zone — "3rd Thursday" must be what that date is (17 Dec 2026 is the
+      // 3rd Thursday; the 31st is the last, the 25th both 4th and last Friday).
+      if (week !== null) {
+        const pos = weekOfMonth(local.getFullYear(), local.getMonth(), local.getDate());
+        const fits = week === LAST_WEEK ? pos.isLast : pos.week === week;
+        if (!fits) {
+          throw new ValidationError(`The first date is not the ${week === LAST_WEEK ? 'last' : ['1st', '2nd', '3rd', '4th'][week - 1]} ${['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][local.getDay()]} of its month; pick that week or another first date`);
+        }
+      }
       recurrenceFields = {
         recurrence,
         timezone: tz,

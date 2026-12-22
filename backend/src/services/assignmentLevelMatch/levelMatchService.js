@@ -3,7 +3,7 @@ import settingsRepository from '../settingsRepository.js';
 import logger from '../../utils/logger.js';
 import { getLocalDateBounds } from '../../utils/timezone.js';
 import { countAssignedToday } from '../assignmentTodayCount.js';
-import { isAwayLeave } from '../../utils/leaveKinds.js';
+import { awayNowOrSoon } from '../assignmentShares/rules.js';
 import {
   MODES, OUTCOMES, applyPatch, decide, normalizeLevel, normalizeSettings, onShiftAt, skillFor, toStored,
 } from './rules.js';
@@ -118,7 +118,10 @@ class LevelMatchService {
       }),
       prisma.technicianLeave.findMany({
         where: { workspaceId: ws, technicianId: { in: ids }, leaveDate: { gte: dayStart, lte: dayEnd }, status: 'APPROVED' },
-        select: { technicianId: true, category: true, leaveTypeName: true },
+        // QA 12-21 review: the whole row, so a part-day leave counts only while it lasts.
+        select: {
+          technicianId: true, category: true, leaveTypeName: true, leaveDate: true, status: true, isFullDay: true, halfDayPart: true, startMinute: true, endMinute: true,
+        },
       }),
       thisTicket
         ? prisma.ticketAssignmentEpisode.findMany({ where: { ticketId: thisTicket, endMethod: 'rejected' }, select: { technicianId: true } })
@@ -145,8 +148,15 @@ class LevelMatchService {
       const name = nameOf.get(skill.priority === 2 ? subcategoryId : categoryId) || null;
       return name ? { ...skill, name } : skill;
     };
-    // WFH, IGNORED and site visits (work at another site) are not away.
-    const away = new Set(leaves.filter((l) => isAwayLeave(l)).map((l) => l.technicianId));
+    // WFH, IGNORED and site visits (work at another site) are not away. QA 12-21
+    // review: a part-day leave (a site visit's travel, a half day off) only
+    // while it lasts, or when it starts within 30 minutes — as cross-training.
+    const leavesBy = new Map();
+    for (const l of leaves) {
+      if (!leavesBy.has(l.technicianId)) leavesBy.set(l.technicianId, []);
+      leavesBy.get(l.technicianId).push(l);
+    }
+    const away = new Set([...leavesBy].filter(([, rows]) => awayNowOrSoon(rows, now, timezone).away).map(([id]) => id));
     const rejected = new Set(rejections.map((r) => r.technicianId));
 
     return unique

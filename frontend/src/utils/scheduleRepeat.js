@@ -8,7 +8,6 @@
  */
 
 export const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-export const NTH_WEEKS = [1, 2, 3, 4, 'last'];
 const ORDINAL = { 1: '1st', 2: '2nd', 3: '3rd', 4: '4th', 5: '5th', last: 'last', '-1': 'last' };
 
 export const ordinalWord = (week) => ORDINAL[String(week)] || String(week);
@@ -40,6 +39,22 @@ export function defaultWeek(value) {
   const pos = weekdayPosition(value);
   if (!pos) return 3;
   return pos.week <= 4 ? pos.week : 'last';
+}
+
+/**
+ * The weeks a date can repeat on (review: the server refuses any other): its
+ * own place (1st–4th), and "last" when it is the last one of its month.
+ * 17 Dec 2026 → [3]; 25 Dec 2026 → [4, 'last']; 31 Dec 2026 → ['last'].
+ */
+export function weekChoices(value) {
+  const pos = weekdayPosition(value);
+  if (!pos) return [];
+  return [...(pos.week <= 4 ? [pos.week] : []), ...(pos.isLast ? ['last'] : [])];
+}
+
+/** The week to send: the one picked when it still fits the date, else the date's own. */
+export function effectiveWeek(value, week) {
+  return week && weekChoices(value).some((c) => String(c) === String(week)) ? week : defaultWeek(value);
 }
 
 /** "3rd Thursday" for a date and a week (the date's own week when none is given). */
