@@ -291,21 +291,20 @@ describe('Header Close (2 Oct 2026)', () => {
   });
 });
 
-// Urgent response (10 Oct 2026): the untouched clock is one plain line under the title.
+// Urgent response (10 Oct 2026): the untouched clock sits in the badge row (22 Dec 2026: never a row of its own).
 describe('Urgent clock line', () => {
-  test('shown under the title when the ticket carries an urgent clock, absent otherwise', async () => {
+  test('shown inside the priority badge when the ticket carries an urgent clock, absent otherwise', async () => {
     apiOverrides.get = vi.fn(() => Promise.resolve({
       data: { ...FS_BORN, urgentClock: { state: 'waiting', startedAt: new Date().toISOString(), notifiedAt: null, notifyMinutes: 15, moveMinutes: 30 } },
     }));
     await ready();
-    const line = screen.getByTestId('urgent-clock-line');
-    expect(line).toHaveTextContent('Urgent: nobody is at work. It moves as soon as someone is.');
-    expect(line).toHaveAttribute('role', 'status');
-    expect(screen.getByRole('heading', { level: 1 }).compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const line = screen.getByTestId('priority-badge-segment');
+    expect(line).toHaveTextContent('nobody at work');
+    expect(screen.getByTestId('urgent-clock-text')).toHaveTextContent('Urgent: nobody is at work. It moves as soon as someone is.');
     cleanup();
 
     apiOverrides.get = vi.fn(() => Promise.resolve({ data: FS_BORN }));
     await ready();
-    expect(screen.queryByTestId('urgent-clock-line')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('urgent-clock-text')).not.toBeInTheDocument();
   });
 });

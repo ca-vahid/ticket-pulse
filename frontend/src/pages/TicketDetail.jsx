@@ -87,7 +87,7 @@ import {
 } from '../components/tickets/ticketUi';
 import FsProvenanceLine from '../components/tickets/FsProvenanceLine';
 import ParkDialog, { ParkLine, ParkSuggestion, formatParkDate, formatWakeTime } from '../components/tickets/ParkControls';
-import UrgentClockLine from '../components/tickets/UrgentClockLine';
+import { UrgentAckButton, UrgentClockSpoken, useUrgentClock } from '../components/tickets/UrgentClock';
 import NewRequestSuggestionLine from '../components/tickets/NewRequestSuggestionLine';
 import { FRESHSERVICE_DOMAIN } from '../components/tech-detail/constants';
 import { readHideMachinePreference, writeHideMachinePreference } from '../components/tickets/activityKind';
@@ -1962,6 +1962,18 @@ export default function TicketDetail() {
     return statusDefs.map((d) => d.name);
   }, [isNative, statusDefs]);
   const ticketTerminal = ticket ? isTerminalStatus(statusDefs, ticket.status) : false;
+  // Urgent response: "I'm on it" and the countdown, in the header's badge row.
+  const urgentClock = useUrgentClock({
+    clock: ticketTerminal ? null : ticket?.urgentClock || null,
+    // Priority below High, or closed: the clock, and "You're on it", are over.
+    ticketId: ticket && !ticketTerminal && Number(ticket.priority) >= 3 ? ticket.id : null,
+    ownerId: ticket?.assignedTechId ?? null,
+    onError: (message) => showToast('red', message),
+  });
+  // On a phone the two badges make room for the clock, so the three stay on one line.
+  const phoneBadgeClass = urgentClock.button || urgentClock.badge
+    ? 'max-sm:gap-1 max-sm:px-2 max-sm:py-1 max-sm:text-xs max-sm:tracking-normal max-sm:[&_img]:h-5 max-sm:[&_img]:w-5'
+    : 'max-sm:gap-1.5 max-sm:px-2.5 max-sm:py-1 max-sm:text-xs';
   const ticketOpenLike = ticket ? ['Open', 'Pending'].includes(baseStatusOf(statusDefs, ticket.status)) : false;
   const ticketSlaPaused = ticket ? baseStatusOf(statusDefs, ticket.status) === 'Pending' : false;
   // Per-workspace type registry: sidebar Type options ('Case' for Accounting…).
@@ -3910,7 +3922,6 @@ export default function TicketDetail() {
                         adopting={adopting}
                         error={adoptError}
                       />}
-                      {ticket.urgentClock && <UrgentClockLine clock={ticket.urgentClock} ticketId={ticket.id} />}
                       {ticket.parkedUntil ? (
                         <ParkLine
                           park={ticket.park}
@@ -3933,14 +3944,17 @@ export default function TicketDetail() {
                     <div className="order-2 flex flex-shrink-0 flex-row flex-wrap items-center gap-2 sm:order-3 sm:ml-2 sm:flex-col sm:flex-nowrap sm:items-end">
                       <div
                         onMouseEnter={() => { ackChange('status'); ackChange('priority'); }}
-                        className={`flex items-center gap-2 rounded-xl transition-all ${
+                        className={`flex items-center gap-2 rounded-xl transition-all max-sm:flex-wrap max-sm:gap-1 ${
                           liveChanges.status || liveChanges.priority ? 'ring-2 ring-amber-300 dark:ring-amber-500/50 bg-amber-50 dark:bg-amber-500/15 p-1' : ''
                         }`}
                       >
-                        <PriorityBadge priority={ticket.priority} className="max-sm:gap-1.5 max-sm:px-2.5 max-sm:py-1 max-sm:text-xs" />
+                        <PriorityBadge priority={ticket.priority} segment={urgentClock.badge} note={urgentClock.text || undefined} still={Boolean(urgentClock.button || urgentClock.badge?.tone === 'done')} className={phoneBadgeClass} />
                         {/* Parked reads "Parked" (FreshService still sees Pending). */}
-                        <StatusBadge status={ticket.parkedUntil ? 'Parked' : ticket.status} tone={ticket.parkedUntil ? 'slate' : statusToneFromDefs(statusDefs, ticket.status)} className="max-sm:gap-1.5 max-sm:px-2.5 max-sm:py-1 max-sm:text-xs" />
+                        <StatusBadge status={ticket.parkedUntil ? 'Parked' : ticket.status} tone={ticket.parkedUntil ? 'slate' : statusToneFromDefs(statusDefs, ticket.status)} className={phoneBadgeClass} />
                         {ticket.solutionVerifiedAt && <SolutionMark withLabel className="ml-1" />}
+                        {/* 22 Dec 2026: the Urgent clock lives in this row, never on one of its own. */}
+                        <UrgentClockSpoken text={urgentClock.text} done={urgentClock.badge?.tone === 'done'} />
+                        {urgentClock.button && <UrgentAckButton {...urgentClock.button} text={urgentClock.text} />}
                       </div>
                       {/* Dec 2026: "Pick up this ticket" left the header — it is
                           "Assign to me" under the Assignee picker (and first in

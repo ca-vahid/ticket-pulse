@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.4.89-preview';
+export const APP_VERSION = '4.4.90-preview';
 
 export const changelog = [
+  {
+    version: '4.4.90-preview',
+    date: 'December 22, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>&ldquo;I&rsquo;m on it&rdquo; no longer takes a row of its own</strong> &mdash; on an Urgent ticket that is yours, one red button at the end of the badges, beside Urgent and Open, shows the minutes left in a ring that empties. Press it and the Urgent badge reads &ldquo;You&rsquo;re on it&rdquo;. Everyone else sees &ldquo;moves in 12 min&rdquo; inside the Urgent badge; hover over it for the details.' },
+    ],
+  },
   {
     version: '4.4.89-preview',
     date: 'December 21, 2026',
