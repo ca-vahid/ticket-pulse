@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.4.93-preview';
+export const APP_VERSION = '4.4.94-preview';
 
 export const changelog = [
+  {
+    version: '4.4.94-preview',
+    date: 'December 22, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>Old laptop, always asked</strong> &mdash; a request for a new laptop now always shows the old one: which laptop comes back, that none was found, or that Assetron is not sharing it. When laptops are found, tick one or choose &ldquo;Nothing comes back&rdquo; to go on. The last step repeats the answer before you send.' },
+    ],
+  },
   {
     version: '4.4.93-preview',
     date: 'December 22, 2026',
