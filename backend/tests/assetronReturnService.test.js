@@ -351,3 +351,140 @@ describe('finishing', () => {
     await expect(svc.skip(20, 1, AGENT)).rejects.toThrow();
   });
 });
+
+describe('Assetron in trouble (review of 22 Dec 2026)', () => {
+  const later = (min) => svc.reconcile({ now: new Date(Date.now() + min * 60000) });
+
+  test('down before it ever answered for this person: nothing shown, nothing blocked, started later', async () => {
+    assetron.down = true;
+    await offboard();
+    expect(row()).toMatchObject({ state: 'starting' });
+    expect(row().confirmed).toBeFalsy();
+    await expect(svc.assertReturnDone(20)).resolves.toBeUndefined();
+    await expect(svc.forTicket(20, 1)).resolves.toBeNull();
+    assetron.down = false;
+    await later(5);
+    expect(row()).toMatchObject({ state: 'open', confirmed: true });
+    await expect(svc.assertReturnDone(20)).rejects.toMatchObject({ code: 'laptop_return_open' });
+  }, 15000);
+
+  test.each([
+    ['finished without Assetron', () => svc.skip(20, 1, AGENT)],
+    ['the person is staying', () => svc.cancelForTicket(20, 'Zoe Tremblay is staying')],
+  ])('the answer to the send was lost, then %s: no laptop stays locked', async (_n, giveUp) => {
+    assetron.loseAnswers = 2; // the client tries twice
+    await offboard();
+    expect(assetron.returns).toHaveLength(1);
+    expect(row().returnId).toBeFalsy();
+    await giveUp();
+    expect(assetron.returns).toHaveLength(1);
+    expect(assetron.returns[0].items.every((i) => i.status === 'CANCELLED')).toBe(true);
+    expect(row().state).toBe('completed');
+  }, 15000);
+
+  test('given up while Assetron is down: the ticket is free at once, the sweep cancels later', async () => {
+    await offboard();
+    assetron.down = true;
+    await svc.cancelForTicket(20, 'Zoe Tremblay is staying');
+    expect(row().state).toBe('cancelling');
+    await expect(svc.assertReturnDone(20)).resolves.toBeUndefined();
+    await expect(svc.start(20, 1, {}, AGENT)).rejects.toThrow(/still being cancelled/);
+    assetron.down = false;
+    await later(5);
+    expect(row().state).toBe('completed');
+    expect(assetron.returns[0].items.every((i) => i.status === 'CANCELLED')).toBe(true);
+  }, 15000);
+
+  test('finished by an agent while the send was on its way: what landed is cancelled again', async () => {
+    const real = client.createReturn;
+    client.createReturn = async (body) => { const data = await real(body); Object.assign(row(), { state: 'skipped' }); return data; };
+    try { await offboard(); } finally { client.createReturn = real; }
+    expect(row()).toMatchObject({ state: 'cancelling', returnId: 'ret-1' });
+    await svc.reconcile();
+    expect(assetron.returns[0].items.every((i) => i.status === 'CANCELLED')).toBe(true);
+  });
+
+  test('moving to another person after a lost answer cancels the first return', async () => {
+    assetron.loseAnswers = 2;
+    await offboard();
+    await svc.start(20, 1, { email: MAX.email, name: MAX.name }, AGENT);
+    expect(assetron.returns[0].items.every((i) => i.status === 'CANCELLED')).toBe(true);
+    expect(row()).toMatchObject({ state: 'open', personEmail: MAX.email });
+  }, 15000);
+
+  test('making the ticket failed halfway: the next try uses the ticket that is already there', async () => {
+    await planUpgrade(); approve();
+    const real = createTicket.getMockImplementation();
+    createTicket.mockImplementationOnce(async (...a) => { await real(...a); throw new Error('the audit row failed'); });
+    await svc.reconcile();
+    expect(row().ticketId).toBeFalsy();
+    await later(5);
+    expect(db.ticket.filter((x) => x.externalRef === 'assetron-return-1')).toHaveLength(1);
+    expect(row()).toMatchObject({ state: 'open', ticketId: 902 });
+  });
+
+  test('the claim counts from now, not from when a slow sweep began', async () => {
+    await planUpgrade(); approve();
+    let lease;
+    createTicket.mockImplementationOnce(async () => { lease = row().nextAttemptAt; throw new Error('stop here'); });
+    await svc.reconcile({ requestGroupId: 'g1', now: new Date(Date.now() - 4 * 60000) });
+    expect(lease.getTime()).toBeGreaterThan(Date.now() + 2 * 60000);
+  });
+
+  test.each([
+    ['our role taken away', { status: 403, message: 'No' }],
+    ['a refusal', { status: 404, reason: 'USER_NOT_FOUND', message: 'Unknown' }],
+  ])('"check for a missing laptop" meets %s: the open return stays open', async (_n, error) => {
+    await offboard();
+    assetron.nextError = { ...error, path: '/returns' };
+    await expect(svc.start(20, 1, {}, AGENT)).rejects.toThrow(/Assetron/);
+    expect(row()).toMatchObject({ state: 'open', returnId: 'ret-1' });
+    await expect(svc.assertReturnDone(20)).rejects.toMatchObject({ code: 'laptop_return_open' });
+  });
+
+  test('returns switched off again: an open return stops blocking until Assetron answers', async () => {
+    await offboard();
+    row().lastCheckedAt = null;
+    assetron.stage = 'off';
+    await expect(svc.assertReturnDone(20)).resolves.toBeUndefined();
+    assetron.stage = 'on';
+    await later(31);
+    await expect(svc.assertReturnDone(20)).rejects.toMatchObject({ code: 'laptop_return_open' });
+  });
+});
+
+describe('who it is', () => {
+  test('pilot: several real people with the name change nothing', async () => {
+    assetron.stage = 'pilot'; assetron.testPeople = [MAX.email];
+    directory = [user(ZOE), user({ name: 'Zoe Tremblay', email: 'zoe.tremblay@cambioearth.com' })];
+    await offboard();
+    expect(row().state).toBe('unavailable');
+    expect(notes).toEqual([]);
+    await expect(svc.forTicket(20, 1)).resolves.toBeNull();
+    await expect(svc.assertReturnDone(20)).resolves.toBeUndefined();
+  });
+
+  test('nobody found: the agent is asked, the ticket is not held', async () => {
+    directory = [];
+    await offboard();
+    await expect(svc.forTicket(20, 1)).resolves.toMatchObject({ state: 'needs_person', askedName: 'Zoe Tremblay' });
+    await expect(svc.assertReturnDone(20)).resolves.toBeUndefined();
+  });
+
+  test('a middle name only the directory has is a question, not a match', async () => {
+    directory = [user({ ...ZOE, name: 'Zoe Anne Tremblay' })];
+    await offboard();
+    expect(posts()).toHaveLength(0);
+    expect(row()).toMatchObject({ state: 'needs_person', confirmed: true, candidates: [{ email: ZOE.email, exact: false }] });
+    expect(noteText(20)).toMatch(/is Zoe Tremblay the same person as Zoe Anne Tremblay/);
+  });
+
+  test('the upgrade ticket waits for its return ticket even without the parent link', async () => {
+    setParent.mockRejectedValueOnce(new Error('no link'));
+    await planUpgrade(); approve(); await svc.reconcile();
+    await expect(svc.assertReturnDone(10)).rejects.toThrow(/TP-9002 is still open/);
+    await expect(svc.assertReturnDone(10, { own: true })).resolves.toBeUndefined();
+    db.ticket.find((x) => x.id === row().ticketId).status = 'Closed';
+    await expect(svc.assertReturnDone(10)).resolves.toBeUndefined();
+  });
+});

@@ -54,6 +54,7 @@ export function returnsUnavailable(err) {
   if (!(err instanceof AssetronError)) return false;
   return err.reason === 'NOT_AVAILABLE' || err.code === 'NOT_CONFIGURED' || err.status === 403 || (err.status === 404 && !err.reason);
 }
+
 export function assetronConfig() {
   const baseUrl = String(process.env.ASSETRON_API_BASE_URL || '').trim().replace(/\/+$/, '');
   const scope = String(process.env.ASSETRON_API_SCOPE || '').trim();
@@ -122,7 +123,7 @@ async function request(method, path, { query = null, body = null, retries = 0 } 
       clearTimeout(timer);
     }
   }
-  logger.warn(`Assetron ${method} ${path} failed: ${lastErr.code} ${lastErr.status ?? ''} ${lastErr.message}`);
+  logger.warn(`Assetron ${method} ${path.replace(/[^/]*(?:%40|@)[^/]*/gi, '<e-mail>')} failed: ${lastErr.code} ${lastErr.status ?? ''} ${lastErr.message}`);
   throw lastErr;
 }
 

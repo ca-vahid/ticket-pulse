@@ -6,7 +6,7 @@
 const lc = (v) => String(v || '').toLowerCase();
 
 export function createFakeAssetron({ people = [], laptops = [], locations = ['Toronto HQ', 'Calgary Office'], stage = 'on', testPeople = [] } = {}) {
-  const s = { stage, testPeople, people, laptops, locations, returns: [], calls: [], down: false, nextError: null };
+  const s = { stage, testPeople, people, laptops, locations, returns: [], calls: [], down: false, nextError: null, loseAnswers: 0 };
   let n = 0;
   const ok = (data, status = 200) => ({ status, body: { data, meta: {} } });
   const fail = (status, reason, message, field = null) => ({ status, body: { error: { code: status === 404 ? 'NOT_FOUND' : 'X', message, details: reason ? [{ message: reason, field }] : [] } } });
@@ -87,6 +87,8 @@ export function createFakeAssetron({ people = [], laptops = [], locations = ['To
     let out;
     if (s.nextError && (!s.nextError.path || path.endsWith(s.nextError.path))) { out = fail(s.nextError.status, s.nextError.reason, s.nextError.message); s.nextError = null; }
     else out = handle(init.method || 'GET', path, body);
+    // The work is done, the answer never arrives.
+    if (s.loseAnswers && path === '/returns') { s.loseAnswers -= 1; throw new Error('socket hang up'); }
     return { ok: out.status < 400, status: out.status, json: async () => out.body };
   };
   return s;

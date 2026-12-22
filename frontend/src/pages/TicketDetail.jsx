@@ -3236,6 +3236,7 @@ export default function TicketDetail() {
   // A laptop return ticket asks what happened to each laptop first (22 Dec 2026).
   const [laptopReturn, setLaptopReturn] = useLaptopReturn({ ticketId, enabled: isNative, refreshToken: ticket?.updatedAt });
   const [laptopPrompt, setLaptopPrompt] = useState(null); // { then } closes the ticket after it, {} only records
+  useEffect(() => { setLaptopPrompt(null); }, [ticketId]);
   const laptopsWaiting = laptopReturn?.state === 'open' && laptopReturn.items.some((i) => i.status === 'PENDING');
   const changeStatusGated = (next, prev, field = 'status', { onDone = null, laptopsDone = false } = {}) => {
     if (laptopsWaiting && !laptopsDone && !ticketTerminal && isTerminalStatus(statusDefs, next)) {

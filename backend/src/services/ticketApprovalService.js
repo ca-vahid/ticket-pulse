@@ -338,6 +338,8 @@ class TicketApprovalService {
     const created = [];
     const approverPeople = [];
     try {
+      // Before anyone is e-mailed: if this cannot be saved, no request goes out.
+      if (comingBack.length) await returns.plan({ ticket, requestGroupId, person: owner, assets: comingBack, actor });
       for (const email of managers) {
         const token = newToken();
         const approval = await prisma.ticketApproval.create({
@@ -368,7 +370,6 @@ class TicketApprovalService {
         created.push({ id: approval.id, approverEmail: email });
         approverPeople.push(person(email, approval.approverName));
       }
-      if (comingBack.length) await returns.plan({ ticket, requestGroupId, person: owner, assets: comingBack, actor });
     } catch (err) {
       if (reserved.length) {
         await assetronReservationService.abandonAll(reserved, actor);

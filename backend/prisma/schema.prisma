@@ -769,8 +769,10 @@ model AssetronReturn {
   returnId       String?   @map("return_id") @db.VarChar(80)
   items          Json?
   others         Json? // laptops of theirs already waiting in another ticket
-  // planned | dropped | starting | needs_person | open | completed | skipped | unavailable
+  // planned | dropped | starting | needs_person | open | completed | cancelling | skipped | unavailable
   state          String    @db.VarChar(20)
+  confirmed      Boolean   @default(false) // Assetron answered a returns call for this person; nothing is blocked before
+  postedAt       DateTime? @map("posted_at") // sent, so it may exist in Assetron without an answer
   startedByEmail String?   @map("started_by_email") @db.VarChar(255)
   startedByName  String?   @map("started_by_name") @db.VarChar(255)
   attempts       Int       @default(0)
@@ -781,6 +783,7 @@ model AssetronReturn {
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
 
+  @@index([sourceTicketId])
   @@index([state, nextAttemptAt])
   @@map("assetron_returns")
 }

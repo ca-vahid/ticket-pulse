@@ -308,3 +308,40 @@ describe('Urgent clock line', () => {
     expect(screen.queryByTestId('urgent-clock-text')).not.toBeInTheDocument();
   });
 });
+
+describe('closing a laptop return ticket (22 Dec 2026)', () => {
+  const laptop = { asset: { id: 'a1', make: 'Dell', model: 'Latitude 7450', serialNumber: 'SN1' }, status: 'PENDING' };
+  const open = { state: 'open', reason: 'OFFBOARDING', person: { email: 'zoe@example.com', name: 'Zoe Tremblay' }, candidates: [], items: [laptop], others: [], error: null };
+  beforeEach(() => {
+    apiOverrides.get = vi.fn(() => Promise.resolve({ data: NATIVE }));
+    apiOverrides.laptopReturn = vi.fn(() => Promise.resolve({ data: open }));
+    apiOverrides.assetronLocations = vi.fn(() => Promise.resolve({ data: ['Toronto HQ'] }));
+    apiOverrides.decideLaptopReturn = vi.fn(() => Promise.resolve({ data: { ...open, state: 'completed', items: [{ ...laptop, status: 'CANCELLED' }] } }));
+  });
+  afterEach(() => { for (const k of ['laptopReturn', 'assetronLocations', 'decideLaptopReturn']) delete apiOverrides[k]; });
+  const openPopup = async () => {
+    await ready();
+    await screen.findByTestId('laptop-return-card');
+    fireEvent.click(screen.getByTestId('header-close'));
+    return screen.findByRole('dialog', { name: 'What happened to the laptop?' });
+  };
+
+  test('one popup: the laptop is recorded, then the ticket closes and the list comes back', async () => {
+    const dialog = await openPopup();
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    fireEvent.click(within(dialog).getByRole('radio', { name: /Not coming back/ }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Record and close ticket' }));
+    await waitFor(() => expect(apiOverrides.setStatus).toHaveBeenCalledWith(501, 'Closed'));
+    expect(apiOverrides.decideLaptopReturn).toHaveBeenCalledWith(501, [{ assetId: 'a1', outcome: 'CANCEL' }]);
+    expect(await screen.findByTestId('tickets-list')).toBeInTheDocument();
+  });
+
+  test('cancelled: nothing is recorded, the ticket stays open and here', async () => {
+    const dialog = await openPopup();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(apiOverrides.setStatus).not.toHaveBeenCalled();
+    expect(apiOverrides.decideLaptopReturn).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('tickets-list')).not.toBeInTheDocument();
+  });
+});

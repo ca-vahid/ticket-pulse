@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS "assetron_returns" (
   "items" JSONB,
   "others" JSONB,
   "state" VARCHAR(20) NOT NULL,
+  "confirmed" BOOLEAN NOT NULL DEFAULT false,
+  "posted_at" TIMESTAMP(3),
   "started_by_email" VARCHAR(255),
   "started_by_name" VARCHAR(255),
   "attempts" INTEGER NOT NULL DEFAULT 0,
@@ -28,4 +30,5 @@ CREATE TABLE IF NOT EXISTS "assetron_returns" (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS "assetron_returns_ticket_id_key" ON "assetron_returns" ("ticket_id");
 CREATE UNIQUE INDEX IF NOT EXISTS "assetron_returns_request_group_id_key" ON "assetron_returns" ("request_group_id");
+CREATE INDEX IF NOT EXISTS "assetron_returns_source_ticket_id_idx" ON "assetron_returns" ("source_ticket_id");
 CREATE INDEX IF NOT EXISTS "assetron_returns_state_next_attempt_at_idx" ON "assetron_returns" ("state", "next_attempt_at");

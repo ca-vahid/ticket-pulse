@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Loader2, X } from 'lucide-react';
 import { ticketsAPI } from '../../services/api';
 import { assetTitle } from './LaptopPicker';
@@ -15,12 +15,14 @@ const isDone = (c) => Boolean(c?.outcome) && (c.outcome === 'CANCEL' || (Boolean
  * What happened to each laptop (22 Dec 2026). `closing` = the ticket closes
  * after it, so every laptop needs an answer; otherwise some can wait.
  */
-export default function LaptopReturnDialog({ ticketId, laptopReturn, closing = false, onSaved, onClose }) {
+export default function LaptopReturnDialog({ ticketId, laptopReturn, closing = false, onSaved, onClose: onCancel }) {
   const [current, setCurrent] = useState(laptopReturn);
   const [locations, setLocations] = useState(null);
   const [choices, setChoices] = useState({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
+  // Not while saving: the answer is on its way and the ticket would still close.
+  const onClose = useCallback(() => { if (!saving) onCancel(); }, [saving, onCancel]);
 
   useEffect(() => {
     const onKey = (e) => { if (e.key === 'Escape') onClose(); };
@@ -124,7 +126,7 @@ export default function LaptopReturnDialog({ ticketId, laptopReturn, closing = f
         </div>
         {error && <p role="alert" className="px-5 pt-3 text-sm text-red-700 dark:text-red-200">{error}</p>}
         <div className="flex items-center justify-end gap-2 px-5 py-3.5">
-          <button type="button" onClick={onClose} className="tp-focus-ring rounded-lg px-3 py-2 text-sm font-medium text-muted-foreground hover:bg-muted">Cancel</button>
+          <button type="button" onClick={onClose} disabled={saving} className="tp-focus-ring rounded-lg px-3 py-2 text-sm font-medium text-muted-foreground hover:bg-muted disabled:opacity-50">Cancel</button>
           <button type="submit" disabled={saving || (open.length > 0 && !ready)} className="tp-focus-ring inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:bg-blue-700 disabled:opacity-50">
             {saving && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
             {closing ? 'Record and close ticket' : 'Record in Assetron'}

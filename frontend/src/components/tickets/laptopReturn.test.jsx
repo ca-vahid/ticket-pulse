@@ -79,6 +79,23 @@ describe('the closing popup', () => {
     ]);
   });
 
+  test('it cannot be cancelled while the answer is on its way', async () => {
+    let answer;
+    ticketsAPI.decideLaptopReturn.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    const onClose = vi.fn(); const onSaved = vi.fn();
+    const one = ret({ items: [item(A)] });
+    ticketsAPI.laptopReturn.mockResolvedValue({ data: one });
+    render(<LaptopReturnDialog ticketId={5} laptopReturn={one} closing onSaved={onSaved} onClose={onClose} />);
+    fireEvent.click(screen.getByRole('radio', { name: /Not coming back/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Record and close ticket' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled());
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(onClose).not.toHaveBeenCalled();
+    answer({ data: ret({ state: 'completed', items: [] }) });
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+  });
+
   test('a conflict shows what Assetron says and the laptops as they are now', async () => {
     const onSaved = vi.fn();
     ticketsAPI.decideLaptopReturn.mockRejectedValue({ response: { status: 409, data: { message: 'Assetron: already retired' } } });

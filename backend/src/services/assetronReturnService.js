@@ -16,12 +16,19 @@
  * somebody opens the ticket. Where Assetron has not opened returns for a person
  * the row is `unavailable`, nothing is shown and nothing is blocked; an agent
  * can start the return later from the ticket, after checking it.
+ *
+ * `confirmed` = Assetron has answered a returns call for this person. Until
+ * then a row blocks nothing: an Assetron that is down, or has not opened
+ * returns, must never keep a ticket open. `postedAt` = a return was sent and may
+ * exist there even without an answer, so giving up on it cancels it there first
+ * (`cancelling`, finished by the sweep, blocks nothing).
  */
 import prisma from './prisma.js';
 import logger from '../utils/logger.js';
 import assetronClient, { AssetronError, returnsUnavailable } from '../integrations/assetronClient.js';
 import { assetLabel, desiredOutcome, resolveEntraId, snapshot, ticketNote } from './assetronReservationService.js';
 import { samePersonName } from './hardwareOwnerService.js';
+import { normalizePersonName } from '../utils/hrNoticeClassifier.js';
 import { ConflictError, NotFoundError, ValidationError } from '../utils/errors.js';
 import { ticketDisplayRef } from '../utils/ticketOrigin.js';
 import { resolvePublicBaseUrl } from '../utils/publicBaseUrl.js';
@@ -48,6 +55,9 @@ const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').
 const list = (v) => (Array.isArray(v) ? v : []);
 const isEmail = (v) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v);
 const by = (actor) => (actor?.email ? { email: actor.email, displayName: actor.name || actor.email } : SYSTEM);
+const backoff = (attempts) => new Date(Date.now() + Math.min(60, 2 ** Math.min(attempts, 6)) * 60000);
+/** Worth trying again by itself: no answer, a busy server, an expired token. */
+const waits = (err) => !returnsUnavailable(err) && (!(err instanceof AssetronError) || err.retryable || err.status === 401 || err.reason === 'RETURN_CHANGED');
 const pendingOf = (items) => list(items).filter((i) => i.status === 'PENDING');
 
 const TICKET_SELECT = {
@@ -70,7 +80,11 @@ function shapeItem(i) {
   };
 }
 
-/** Company accounts with exactly this name. Closed accounts count: people who leave are often disabled first. */
+/**
+ * Company accounts with this name. Closed accounts count: people who leave are
+ * often disabled first. `exact` = the whole name is the same; a middle name
+ * only one side has is a suggestion, never started by itself.
+ */
 export async function findLeaver(name) {
   const { default: azureAdService } = await import('./azureAdService.js');
   const found = await azureAdService.searchUsers(String(name || '').trim(), 25, { strict: true }).catch(() => null);
@@ -79,7 +93,7 @@ export async function findLeaver(name) {
   for (const u of found) {
     const email = lc(u.mail);
     if (!PEOPLE_DOMAINS.some((d) => email.endsWith(`@${d}`)) || !samePersonName(u.displayName, name)) continue;
-    people.set(email, { email, name: u.displayName, jobTitle: u.jobTitle || null, active: u.accountEnabled !== false });
+    people.set(email, { email, name: u.displayName, jobTitle: u.jobTitle || null, active: u.accountEnabled !== false, exact: normalizePersonName(u.displayName) === normalizePersonName(name) });
   }
   return { down: false, people: [...people.values()] };
 }
@@ -137,7 +151,7 @@ class AssetronReturnService {
       return null;
     }
     const data = {
-      personName: person.name || null, personEmail: lc(person.email), personEntraId: null, plannedAssets: assets, state: 'planned',
+      personName: person.name || null, personEmail: lc(person.email), personEntraId: null, plannedAssets: assets, state: 'planned', confirmed: true,
       startedByEmail: actor?.email || null, startedByName: actor?.name || null,
     };
     const row = await prisma.assetronReturn.upsert({
@@ -147,6 +161,12 @@ class AssetronReturnService {
     });
     await ticketNote(ticket.id, ticket.workspaceId, `Coming back from ${person.name || person.email} once this is approved: ${assets.map((a) => a.label).join('; ')}. Ticket Pulse then opens a "Return old laptop" ticket.`);
     return row;
+  }
+
+  /** Whose old laptops wait on this request, or null. */
+  async plannedFor(requestGroupId) {
+    const row = await prisma.assetronReturn.findFirst({ where: { requestGroupId, state: { in: ['planned', 'dropped'] } } });
+    return row ? { email: lc(row.personEmail), name: row.personName || row.personEmail } : null;
   }
 
   /** The person on a waiting request changed: the first person's laptops are not theirs to return. */
@@ -194,6 +214,8 @@ class AssetronReturnService {
     }
     const { dueInstant } = await import('./hrLifecycleService.js');
     const dueDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Vancouver', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(Date.now() + DUE_DAYS * 86400e3));
+    // One ticket per row, also when an earlier try made it and stopped before saving its number.
+    const externalRef = `assetron-return-${row.id}`;
     const input = {
       subject: `Return old laptop - ${who}`.slice(0, 500),
       description: [
@@ -202,14 +224,14 @@ class AssetronReturnService {
         '<p>Closing this ticket asks what happened to each laptop and records it in Assetron.</p>',
       ].join(''),
       priority: 2, requesterEmail: row.personEmail, ...(row.personName ? { requesterName: row.personName } : {}),
-      dueBy: dueInstant(dueDay), notifyRequester: false, runAiTriage: !techId,
+      externalRef, dueBy: dueInstant(dueDay), notifyRequester: false, runAiTriage: !techId,
       ...(techId ? { assignedTechId: techId } : {}),
       ...(source.internalCategoryId ? { internalCategoryId: source.internalCategoryId, internalSubcategoryId: source.internalSubcategoryId || null } : {}),
     };
     const { default: ticketService } = await import('./ticketService.js');
-    let created;
+    let created = await prisma.ticket.findFirst({ where: { workspaceId: ws, externalRef }, select: TICKET_SELECT });
     try {
-      created = await ticketService.createTicket(ws, input, ACTOR);
+      created = created || await ticketService.createTicket(ws, input, ACTOR);
     } catch (err) {
       if (!(err instanceof ValidationError)) throw err;
       // An owner or a category that can no longer be used must never cost the ticket.
@@ -226,18 +248,31 @@ class AssetronReturnService {
     return saved;
   }
 
-  /** Put the return in Assetron. Throws what Assetron says; callers decide what happens next. */
-  async _post(row, ticket) {
+  /** Change a row only while it is still being started: an agent may have finished or moved it meanwhile. */
+  async _set(row, data) {
+    const done = await prisma.assetronReturn.updateMany({ where: { id: row.id, state: 'starting' }, data });
+    return done.count ? { ...row, ...data } : null;
+  }
+
+  async _payload(row, ticket) {
     const entraObjectId = row.personEntraId || await resolveEntraId(row.personEmail);
     const base = resolvePublicBaseUrl({ warn: (m) => logger.warn(m) });
-    const planned = list(row.plannedAssets);
-    const data = await assetronClient.createReturn({
+    return {
       reason: row.reason,
       requestedFor: entraObjectId ? { entraObjectId } : { email: row.personEmail },
-      ...(row.reason === 'UPGRADE' ? { assetIds: planned.map((a) => a.id) } : {}),
+      ...(row.reason === 'UPGRADE' ? { assetIds: list(row.plannedAssets).map((a) => a.id) } : {}),
       ticket: { ref: ticketDisplayRef(ticket), url: `${ticketLinkUrl(base, ticket)}` },
       requestedBy: row.startedByEmail ? { email: row.startedByEmail, displayName: row.startedByName || row.startedByEmail } : SYSTEM,
-    });
+    };
+  }
+
+  /** Put the return in Assetron. Throws what Assetron says; callers decide what happens next. */
+  async _post(row, ticket) {
+    const body = await this._payload(row, ticket);
+    const entraObjectId = body.requestedFor.entraObjectId || null;
+    const planned = list(row.plannedAssets);
+    if (!await this._set(row, { postedAt: new Date() })) return null;
+    const data = await assetronClient.createReturn(body);
     if (!data.returnId) throw new AssetronError({ message: 'Assetron did not return a return number' });
     const items = list(data.items).map(shapeItem);
     const inReturn = new Set(items.map((i) => i.asset.id));
@@ -247,14 +282,19 @@ class AssetronReturnService {
         .map((a) => ({ label: assetLabel(a), ticketRef: a.openReturn.ticketRef || null })))
       .catch(() => list(row.others));
     const before = new Set(list(row.items).map((i) => i.asset?.id));
-    const saved = await prisma.assetronReturn.update({
-      where: { id: row.id },
-      data: {
-        returnId: data.returnId, items, others, state: data.status === 'COMPLETED' ? 'completed' : 'open', candidates: [],
-        personEmail: lc(data.requestedFor?.email) || row.personEmail, personName: data.requestedFor?.displayName || row.personName, personEntraId: entraObjectId,
-        attempts: 0, nextAttemptAt: null, lastError: null, lastCheckedAt: new Date(), completedAt: data.status === 'COMPLETED' ? new Date() : null,
-      },
+    const saved = await this._set(row, {
+      returnId: data.returnId, items, others, state: data.status === 'COMPLETED' ? 'completed' : 'open', candidates: [], confirmed: true,
+      personEmail: lc(data.requestedFor?.email) || row.personEmail, personName: data.requestedFor?.displayName || row.personName, personEntraId: entraObjectId,
+      attempts: 0, nextAttemptAt: null, lastError: null, lastCheckedAt: new Date(), completedAt: data.status === 'COMPLETED' ? new Date() : null,
     });
+    if (!saved) {
+      // Finished or cancelled while this was on its way: what just landed is cancelled again.
+      await prisma.assetronReturn.updateMany({
+        where: { id: row.id, personEmail: row.personEmail, state: { in: ['skipped', 'cancelling'] } },
+        data: { state: 'cancelling', returnId: data.returnId, items, nextAttemptAt: null },
+      });
+      return null;
+    }
     const who = saved.personName || saved.personEmail;
     const fresh = items.filter((i) => i.status === 'PENDING' && !before.has(i.asset.id));
     const missing = planned.filter((a) => !inReturn.has(a.id));
@@ -267,21 +307,39 @@ class AssetronReturnService {
     return saved;
   }
 
-  /** One automatic step for a `starting` row. Claimed first, so two servers never both act. */
-  async _advance(row, now = new Date()) {
+  /** Has Assetron opened returns for any of these people? Throws when it does not answer. */
+  async _anyOpen(people) {
+    for (const p of people) {
+      try { await assetronClient.userAssets(await refFor(p.email)); return true; } catch (err) {
+        if (!returnsUnavailable(err) && err.reason !== 'USER_NOT_FOUND') throw err;
+      }
+    }
+    return false;
+  }
+
+  /** Two servers never both act on a row. The lease counts from now, not from when the sweep began. */
+  async _claim(row, now) {
     const claim = await prisma.assetronReturn.updateMany({
-      where: { id: row.id, state: 'starting', OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }] },
-      data: { nextAttemptAt: new Date(now.getTime() + LEASE_MS) },
+      where: { id: row.id, state: row.state, OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }] },
+      data: { nextAttemptAt: new Date(Date.now() + LEASE_MS) },
     });
-    if (!claim.count) return false;
+    return claim.count > 0;
+  }
+
+  /** One automatic step for a `starting` row. */
+  async _advance(first, now = new Date()) {
+    let row = first;
+    if (!await this._claim(row, now)) return false;
+    const change = async (data) => { const next = await this._set(row, data); if (next) row = next; return Boolean(next); };
     try {
       if (!row.ticketId) {
-        row = await this._makeTicket(row);
-        if (!row) return false;
+        const made = await this._makeTicket(row);
+        if (!made) return false;
+        row = made;
       }
       const ticket = await prisma.ticket.findUnique({ where: { id: row.ticketId }, select: TICKET_SELECT });
       if (!ticket || GONE.includes(ticket.status) || TERMINAL.includes(ticket.status)) {
-        await prisma.assetronReturn.update({ where: { id: row.id }, data: { state: 'skipped', nextAttemptAt: null, lastError: 'The ticket was closed before the return started' } });
+        await this._cancel(row, null);
         return false;
       }
       if (!row.personEmail) {
@@ -289,17 +347,27 @@ class AssetronReturnService {
         await assetronClient.locations();
         const { down, people } = await findLeaver(row.personName);
         if (down) throw new AssetronError({ message: 'The company directory did not answer' });
-        if (people.length !== 1) {
-          await prisma.assetronReturn.update({ where: { id: row.id }, data: { state: 'needs_person', candidates: people, nextAttemptAt: null, attempts: 0, lastError: null } });
-          await ticketNote(ticket.id, row.workspaceId, people.length
-            ? `Laptop return: ${people.length} accounts are called ${row.personName}. Choose the right one on this ticket.`
-            : `Laptop return: no company account is called ${row.personName}. Choose the person on this ticket.`);
+        if (people.length !== 1 || !people[0].exact) {
+          const confirmed = await this._anyOpen(people);
+          if (people.length && !confirmed) {
+            await change({ state: 'unavailable', nextAttemptAt: null, attempts: 0, lastError: null });
+            return false;
+          }
+          // Nobody found: Assetron cannot say whether returns are open for this leaver, so it is shown and blocks nothing.
+          if (await change({ state: 'needs_person', candidates: people, confirmed, nextAttemptAt: null, attempts: 0, lastError: null }) && confirmed) {
+            await ticketNote(ticket.id, row.workspaceId, people.length > 1
+              ? `Laptop return: ${people.length} accounts could be ${row.personName}. Choose the right one on this ticket.`
+              : `Laptop return: is ${row.personName} the same person as ${people[0].name} (${people[0].email})? Choose the person on this ticket.`);
+          }
           return false;
         }
-        row = await prisma.assetronReturn.update({ where: { id: row.id }, data: { personEmail: people[0].email, personName: people[0].name } });
+        if (!await change({ personEmail: people[0].email, personName: people[0].name })) return false;
       }
-      await this._post(row, ticket);
-      return true;
+      if (!row.confirmed) {
+        await assetronClient.userAssets(await refFor(row.personEmail));
+        if (!await change({ confirmed: true })) return false;
+      }
+      return Boolean(await this._post(row, ticket));
     } catch (err) {
       await this._failed(row, err);
       return false;
@@ -307,25 +375,63 @@ class AssetronReturnService {
   }
 
   async _failed(row, err) {
+    const lastError = String(err.message || err).slice(0, 1000);
+    if (row.returnId) {
+      // Sending an open return again did not work: the return itself is still there, with its laptops.
+      logger.warn(`Laptop return ${row.id} not sent again: ${lastError}`);
+      await this._set(row, { state: pendingOf(row.items).length ? 'open' : 'completed', nextAttemptAt: null, attempts: 0, lastError });
+      return;
+    }
     if (returnsUnavailable(err)) {
       logger[err.status === 403 ? 'warn' : 'info'](`Laptop return ${row.id}: Assetron has no returns for this person yet (${err.reason || err.status || err.code})`);
-      await prisma.assetronReturn.update({ where: { id: row.id }, data: { state: 'unavailable', nextAttemptAt: null, attempts: 0, lastError: null } });
+      await this._set(row, { state: 'unavailable', confirmed: false, postedAt: null, nextAttemptAt: null, attempts: 0, lastError: null });
       return;
     }
-    const wait = !(err instanceof AssetronError) || err.retryable || err.status === 401 || err.reason === 'RETURN_CHANGED';
+    if (!waits(err)) {
+      const kept = await this._set(row, { state: 'needs_person', postedAt: null, nextAttemptAt: null, attempts: 0, lastError });
+      if (kept && row.ticketId) await ticketNote(row.ticketId, row.workspaceId, `Laptop return not started. Assetron: ${lastError}`);
+      return;
+    }
     const attempts = (row.attempts || 0) + 1;
-    const lastError = String(err.message || err).slice(0, 1000);
-    if (!wait) {
-      await prisma.assetronReturn.update({ where: { id: row.id }, data: { state: 'needs_person', nextAttemptAt: null, attempts: 0, lastError } });
-      if (row.ticketId) await ticketNote(row.ticketId, row.workspaceId, `Laptop return not started. Assetron: ${lastError}`);
-      return;
-    }
     logger.warn(`Laptop return ${row.id} not started (try ${attempts}): ${lastError}`);
-    await prisma.assetronReturn.update({
-      where: { id: row.id },
-      data: { state: 'starting', attempts, nextAttemptAt: new Date(Date.now() + Math.min(60, 2 ** Math.min(attempts, 6)) * 60000), lastError },
+    const kept = await this._set(row, { attempts, nextAttemptAt: backoff(attempts), lastError });
+    if (kept && row.confirmed && attempts === 5 && row.ticketId) await ticketNote(row.ticketId, row.workspaceId, 'Assetron has not taken this laptop return after 5 tries. Ticket Pulse keeps trying every hour.');
+  }
+
+  /** Give this return up. The ticket is free at once; what Assetron still holds is cancelled now or by the sweep. */
+  async _cancel(row, actor) {
+    const done = await prisma.assetronReturn.updateMany({
+      where: { id: row.id, state: { in: BLOCKING } }, data: { state: 'cancelling', attempts: 0, nextAttemptAt: new Date(Date.now() + LEASE_MS) },
     });
-    if (attempts === 5 && row.ticketId) await ticketNote(row.ticketId, row.workspaceId, 'Assetron has not taken this laptop return after 5 tries. Ticket Pulse keeps trying every hour.');
+    if (done.count) await this._finishCancel(row.id, actor);
+    return done.count > 0;
+  }
+
+  async _finishCancel(id, actor = null) {
+    let row = await prisma.assetronReturn.findUnique({ where: { id } });
+    if (row?.state !== 'cancelling') return;
+    const save = (data) => prisma.assetronReturn.updateMany({ where: { id, state: 'cancelling' }, data });
+    const nothing = () => save({ state: 'skipped', nextAttemptAt: null, lastError: null });
+    try {
+      let data;
+      if (row.returnId) data = await assetronClient.getReturn(row.returnId);
+      else {
+        const ticket = row.postedAt && row.ticketId ? await prisma.ticket.findUnique({ where: { id: row.ticketId }, select: TICKET_SELECT }) : null;
+        if (!ticket) { await nothing(); return; }
+        // The answer to our send was lost. Sending it again gives the same return back, with its number.
+        data = await assetronClient.createReturn(await this._payload(row, ticket));
+        await save({ returnId: data.returnId });
+        row = { ...row, returnId: data.returnId };
+      }
+      const open = pendingOf(data.items);
+      if (open.length) data = await assetronClient.decideReturn(row.returnId, { decidedBy: by(actor), items: open.map((i) => ({ assetId: i.asset.id, outcome: 'CANCEL' })) });
+      await save({ state: 'completed', items: list(data.items).map(shapeItem), nextAttemptAt: null, lastError: null, lastCheckedAt: new Date(), completedAt: new Date() });
+    } catch (err) {
+      if (err.reason === 'RETURN_NOT_FOUND' || (!row.returnId && !waits(err))) { await nothing(); return; }
+      const attempts = (row.attempts || 0) + 1;
+      logger.warn(`Laptop return ${id} not cancelled in Assetron (try ${attempts}): ${err.message}`);
+      await save({ attempts, nextAttemptAt: backoff(attempts), lastError: String(err.message).slice(0, 1000) });
+    }
   }
 
   // ------------------------------------------------------------- the agent's buttons
@@ -363,6 +469,7 @@ class AssetronReturnService {
         create: { workspaceId, ticketId: ticket.id, reason: 'OFFBOARDING', personName: leaver, state: 'unavailable' },
       });
     }
+    if (row.state === 'cancelling') throw bad('The earlier return is still being cancelled in Assetron. Try again in a few minutes.');
     const email = lc(rawEmail) || row.personEmail;
     if (!email || !isEmail(email)) throw bad('Choose whose laptops these are');
     const moved = Boolean(row.personEmail) && email !== lc(row.personEmail);
@@ -372,31 +479,42 @@ class AssetronReturnService {
       assets = moved ? ticked : [...assets, ...ticked.filter((t) => !assets.some((a) => a.id === t.id))];
       if (!assets.length) throw bad(`Tick the laptop ${name || email} is handing back`);
     }
-    // Checked before anything is cancelled: a person Assetron refuses must not cost the first return.
+    const refused = (err) => bad(waits(err) ? 'Assetron did not answer, so nothing changed. Try again in a minute.' : `Assetron: ${err.message}`);
+    // Checked before anything changes: a person Assetron refuses must not cost the first return.
+    const next = await this.currentLaptops(email).catch((err) => { throw refused(err); });
+    if (!next.available) throw bad(`Assetron cannot start a return for ${name || email} yet`);
+    if (moved && !row.returnId && row.postedAt) {
+      // The first person's return may be there although its answer was lost.
+      try {
+        const data = await assetronClient.createReturn(await this._payload(row, ticket));
+        row = await prisma.assetronReturn.update({ where: { id: row.id }, data: { returnId: data.returnId, items: list(data.items).map(shapeItem) } });
+      } catch (err) {
+        if (waits(err)) throw refused(err);
+      }
+    }
     if (moved && row.returnId) {
-      const next = await this.currentLaptops(email);
-      if (!next.available) throw bad(`Assetron cannot start a return for ${name || email} yet`);
       row = await this._refresh(row);
       if (list(row.items).some((i) => ['SPARE', 'RETIRED'].includes(i.status))) throw bad(`A laptop from ${row.personName || row.personEmail} is already recorded on this ticket, so it cannot move to someone else.`);
       const open = pendingOf(row.items);
       if (open.length) {
-        await this._send(row, open.map((i) => ({ assetId: i.asset.id, outcome: 'CANCEL' })), actor);
+        await this._send(row, open.map((i) => ({ assetId: i.asset.id, outcome: 'CANCEL' })), actor).catch((err) => { throw refused(err); });
         await ticketNote(ticket.id, workspaceId, `Laptop return: ${open.map((i) => i.asset.label).join('; ')} stays with ${row.personName || row.personEmail} (changed by ${actor?.name || actor?.email || 'Ticket Pulse'}).`);
       }
     }
     row = await prisma.assetronReturn.update({
       where: { id: row.id },
       data: {
-        state: 'starting', personEmail: email, plannedAssets: assets, startedByEmail: actor?.email || null, startedByName: actor?.name || null,
+        state: 'starting', confirmed: true, personEmail: email, plannedAssets: assets, startedByEmail: actor?.email || null, startedByName: actor?.name || null,
         attempts: 0, nextAttemptAt: new Date(Date.now() + LEASE_MS), lastError: null,
         ...(moved || !row.personEmail ? { personName: name || email, personEntraId: null } : {}),
-        ...(moved ? { returnId: null, items: [], others: [] } : {}),
+        ...(moved ? { returnId: null, items: [], others: [], postedAt: null } : {}),
       },
     });
     try {
       await this._post(row, ticket);
     } catch (err) {
       await this._failed(row, err);
+      if (row.returnId) throw bad(waits(err) ? 'Assetron did not answer. Try again in a minute.' : `Assetron: ${err.message}`);
       if (returnsUnavailable(err)) throw bad(`Assetron cannot start a return for ${name || email} yet. Carry on without one.`);
       if (err instanceof AssetronError && !err.retryable && err.status !== 401) throw bad(`Assetron: ${err.message}`);
       throw bad('Assetron did not answer. Ticket Pulse keeps trying by itself.');
@@ -410,7 +528,7 @@ class AssetronReturnService {
     const row = await prisma.assetronReturn.findUnique({ where: { ticketId: ticket.id } });
     if (!row || !['starting', 'needs_person'].includes(row.state)) throw bad('There is nothing to skip on this ticket');
     if (row.returnId && pendingOf(row.items).length) throw bad('Assetron is waiting for these laptops. Choose what happened to each one instead.');
-    await prisma.assetronReturn.update({ where: { id: row.id }, data: { state: 'skipped', nextAttemptAt: null } });
+    await this._cancel(row, actor);
     await ticketNote(ticket.id, workspaceId, `Laptop return: ${actor?.name || actor?.email || 'an agent'} chose to finish this ticket without a return in Assetron.`);
     return this.forTicket(ticket.id, workspaceId);
   }
@@ -469,9 +587,8 @@ class AssetronReturnService {
   async cancelForTicket(ticketId, why, actor = null) {
     const row = await prisma.assetronReturn.findUnique({ where: { ticketId: Number(ticketId) } }).catch(() => null);
     if (!row || !BLOCKING.includes(row.state)) return false;
-    const open = pendingOf(row.items);
-    if (row.returnId && open.length) await this._send(row, open.map((i) => ({ assetId: i.asset.id, outcome: 'CANCEL' })), actor);
-    else await prisma.assetronReturn.update({ where: { id: row.id }, data: { state: 'skipped', nextAttemptAt: null } });
+    const shown = row.confirmed || row.state === 'needs_person';
+    if (!await this._cancel(row, actor) || !shown) return false;
     await ticketNote(row.ticketId, row.workspaceId, `Laptop return cancelled: ${why}.`);
     return true;
   }
@@ -481,9 +598,9 @@ class AssetronReturnService {
   async _save(row, data) {
     const items = list(data.items).map(shapeItem);
     const state = data.status === 'COMPLETED' ? 'completed' : 'open';
-    const patch = { items, state, lastCheckedAt: new Date(), lastError: null, completedAt: state === 'completed' ? new Date() : null };
+    const patch = { items, state, confirmed: true, lastCheckedAt: new Date(), lastError: null, completedAt: state === 'completed' ? new Date() : null };
     // The return id guards against an answer about the previous person's return arriving late.
-    await prisma.assetronReturn.updateMany({ where: { id: row.id, returnId: row.returnId }, data: patch });
+    await prisma.assetronReturn.updateMany({ where: { id: row.id, returnId: row.returnId, state: { in: [...BLOCKING, 'completed'] } }, data: patch });
     return { ...row, ...patch };
   }
 
@@ -500,8 +617,10 @@ class AssetronReturnService {
       return next;
     } catch (err) {
       logger.warn(`Laptop return ${row.id} not read: ${err.message}`);
-      await prisma.assetronReturn.update({ where: { id: row.id }, data: { lastCheckedAt: new Date() } }).catch(() => {});
-      return row;
+      // Returns switched off again: like before they were opened, nothing is blocked until Assetron answers.
+      const patch = { lastCheckedAt: new Date(), ...(returnsUnavailable(err) ? { confirmed: false } : {}) };
+      await prisma.assetronReturn.update({ where: { id: row.id }, data: patch }).catch(() => {});
+      return { ...row, ...patch };
     }
   }
 
@@ -510,6 +629,7 @@ class AssetronReturnService {
     if (!this.isConfigured()) return null;
     let row = await prisma.assetronReturn.findFirst({ where: { ticketId: Number(ticketId), workspaceId } });
     if (row && row.state === 'open') row = await this._refresh(row);
+    if (row && !row.confirmed && ['starting', 'open'].includes(row.state)) return null;
     if (row && row.state !== 'unavailable') return this._view(row);
     // An offboarding ticket from before Assetron opened returns: the agent checks it and starts it.
     const ticket = await this._ticket(ticketId, workspaceId);
@@ -524,6 +644,7 @@ class AssetronReturnService {
       if (!person) {
         const { people } = await findLeaver(leaver);
         if (people.length === 1) [person] = people; else candidates = people;
+        if (candidates.length && !await this._anyOpen(candidates)) return null;
       }
       if (!person) return this._view({ ...base, personName: leaver, personEmail: null, candidates });
       const { user, assets } = await assetronClient.userAssets(await refFor(person.email));
@@ -540,7 +661,7 @@ class AssetronReturnService {
 
   _view(row) {
     return {
-      state: row.state, reason: row.reason,
+      state: row.state === 'cancelling' ? 'skipped' : row.state, reason: row.reason,
       person: row.personEmail ? { email: row.personEmail, name: row.personName || null } : null,
       askedName: row.personEmail ? null : row.personName || null,
       candidates: list(row.candidates), items: list(row.items), others: list(row.others),
@@ -549,10 +670,10 @@ class AssetronReturnService {
   }
 
   /** A return ticket cannot close before every laptop has an answer. 409 laptop_return_open. */
-  async assertReturnDone(ticketId) {
+  async assertReturnDone(ticketId, opts = {}) {
     let message = null;
     try {
-      message = await this.whyOpen(ticketId);
+      message = await this.whyOpen(ticketId, opts);
     } catch (err) {
       // Fail open, like the open-children rule: only a real answer may block a close.
       logger.warn(`Laptop return check skipped for ticket ${ticketId} (non-fatal): ${err.message}`);
@@ -563,14 +684,29 @@ class AssetronReturnService {
     throw error;
   }
 
-  /** Why this ticket's return still keeps it open, or null. */
-  async whyOpen(ticketId) {
-    let row = await prisma.assetronReturn.findUnique({ where: { ticketId: Number(ticketId) } });
-    if (!row || !BLOCKING.includes(row.state)) return null;
-    if (row.state === 'needs_person') return 'Choose whose laptop comes back on this ticket before closing it.';
-    if (row.state === 'starting') return 'This laptop return is still being sent to Assetron. Try again in a minute, or choose to finish without Assetron on the ticket.';
-    row = await this._refresh(row);
-    const open = pendingOf(row.items);
+  /**
+   * Why a return still keeps this ticket open, or null. An upgrade ticket also
+   * waits for its return ticket (`own` = look at this ticket's own return only),
+   * so the rule holds even if the parent link could not be made.
+   */
+  async whyOpen(ticketId, { own = false } = {}) {
+    const id = Number(ticketId);
+    const rows = await prisma.assetronReturn.findMany({ where: { OR: own ? [{ ticketId: id }] : [{ ticketId: id }, { sourceTicketId: id }], state: { in: BLOCKING } }, take: 20 });
+    for (const found of rows.filter((r) => r.confirmed)) {
+      const why = await this._whyRowOpen(found);
+      if (why && found.ticketId === id) return why;
+      if (!why || !found.ticketId) continue;
+      const child = await prisma.ticket.findUnique({ where: { id: found.ticketId }, select: TICKET_SELECT });
+      if (child && !GONE.includes(child.status) && !TERMINAL.includes(child.status)) return `${ticketDisplayRef(child)} is still open: finish the laptop return there first.`;
+    }
+    return null;
+  }
+
+  async _whyRowOpen(found) {
+    if (found.state === 'needs_person') return 'Choose whose laptop comes back on this ticket before closing it.';
+    if (found.state === 'starting') return 'This laptop return is still being sent to Assetron. Try again in a minute, or choose to finish without Assetron on the ticket.';
+    const row = await this._refresh(found);
+    const open = row.confirmed ? pendingOf(row.items) : [];
     if (!open.length) return null;
     return `Say what happened to ${open.length === 1 ? 'the laptop' : `the ${open.length} laptops`} before closing this ticket: ${open.map((i) => i.asset.label).join('; ')}.`;
   }
@@ -597,9 +733,12 @@ class AssetronReturnService {
       }
     }
     const due = await prisma.assetronReturn.findMany({
-      where: { ...(only || {}), state: 'starting', OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }] }, orderBy: { id: 'asc' }, take: 25,
+      where: { ...(only || {}), state: { in: ['starting', 'cancelling'] }, OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }] }, orderBy: { id: 'asc' }, take: 25,
     });
-    for (const row of due) await this._advance(row, now);
+    for (const row of due) {
+      if (row.state === 'starting') await this._advance(row, now);
+      else if (await this._claim(row, now)) await this._finishCancel(row.id);
+    }
     if (only) return;
     const open = await prisma.assetronReturn.findMany({
       where: { state: { in: ['open', 'needs_person'] }, OR: [{ lastCheckedAt: null }, { lastCheckedAt: { lte: new Date(now.getTime() - POLL_MS) } }] },

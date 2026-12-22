@@ -395,6 +395,15 @@ class AssetronReservationService {
     const samePerson = String(existing?.recipientEmail || '').toLowerCase() === hardware.recipient.email.toLowerCase();
     const returns = samePerson ? null : (await import('./assetronReturnService.js')).default;
     const comingBack = returns ? await returns.checkTicked(rawHardware.returnAssetIds, hardware.recipient) : [];
+    // Whose old laptops wait on this request already, and is another device on it still for them?
+    const planned = returns ? await returns.plannedFor(approval.requestGroupId).catch(() => null) : null;
+    const same = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase();
+    const stillTheirs = Boolean(planned) && (same(planned.email, hardware.recipient.email) || (await prisma.assetronReservation.findMany({
+      where: { requestGroupId: approval.requestGroupId, state: 'reserved' }, select: { itemIndex: true, recipientEmail: true }, take: MAX_ITEMS,
+    })).some((r) => r.itemIndex !== idx && same(r.recipientEmail, planned.email)));
+    if (comingBack.length && stillTheirs && !same(planned.email, hardware.recipient.email)) {
+      throw bad(`This request already brings back old laptops from ${planned.name}. Untick these and ask for a separate approval for ${hardware.recipient.name || hardware.recipient.email}.`);
+    }
     const sameLaptop = existing && existing.state === 'reserved' && existing.assetId === hardware.assetId;
     if (sameLaptop) {
       if (samePerson) return this.forGroup(approval.requestGroupId);
@@ -442,7 +451,7 @@ class AssetronReservationService {
     if (existing) await prisma.assetronReservation.update({ where: { id: existing.id }, data });
     else await prisma.assetronReservation.create({ data: { ...data, workspaceId, ticketId, requestGroupId: approval.requestGroupId, itemIndex: idx, approvalCategoryId: approval.approvalCategoryId, requestedByEmail: approval.requestedBy } });
     await ticketNote(ticketId, workspaceId, `Assetron: the request now holds ${assetLabel(reserved.asset)} for ${hardware.recipient.name || hardware.recipient.email} (changed by ${actor?.name || actor?.email}).`);
-    if (returns) {
+    if (comingBack.length || (planned && !stillTheirs)) {
       await (comingBack.length
         ? returns.plan({ ticket, requestGroupId: approval.requestGroupId, person: hardware.recipient, assets: comingBack, actor })
         : returns.forgetPlan({ ticket, requestGroupId: approval.requestGroupId })

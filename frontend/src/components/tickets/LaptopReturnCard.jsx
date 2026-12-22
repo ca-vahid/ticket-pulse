@@ -58,6 +58,7 @@ export default function LaptopReturnCard({ ticketId, laptopReturn: r, closed = f
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-bold text-foreground">{headline(r, who)}</h2>
           {r.state === 'starting' && <p className="mt-0.5 text-sm text-muted-foreground">{r.error ? 'Assetron did not answer. Ticket Pulse keeps trying by itself.' : 'This takes a moment.'}</p>}
+          {r.state === 'open' && r.error && <p className="mt-0.5 text-sm text-amber-700 dark:text-amber-200">The last request to Assetron did not go through: {r.error}</p>}
           {r.state === 'needs_person' && r.error && <p className="mt-0.5 text-sm text-red-700 dark:text-red-200">Assetron: {r.error}</p>}
           {r.state === 'not_started' && <p className="mt-0.5 text-sm text-muted-foreground">Check that this is the right person, then start the return. {r.items.length ? 'Assetron locks the laptops until you say what happened to them.' : ''}</p>}
 
@@ -80,7 +81,7 @@ export default function LaptopReturnCard({ ticketId, laptopReturn: r, closed = f
               <RecipientField
                 recipient={target} onRecipient={(p) => { setPerson(p); setError(null); }}
                 warning={target ? null : {
-                  title: r.candidates.length ? `${r.candidates.length} people have this name` : (r.askedName ? `No account is called ${r.askedName}` : 'Search for the right person'),
+                  title: r.candidates.length ? (r.candidates.length === 1 ? `Is this ${r.askedName || 'the right person'}?` : `${r.candidates.length} people could be ${r.askedName || 'the right one'}`) : (r.askedName ? `No account is called ${r.askedName}` : 'Search for the right person'),
                   detail: mode === 'person' && r.items.length ? `The laptops from ${who} go back to normal first.` : null,
                 }}
                 suggestions={target ? [] : r.candidates}
