@@ -46,6 +46,7 @@ jest.unstable_mockModule('../src/utils/logger.js', () => ({ default: { info: jes
 jest.unstable_mockModule('../src/services/ticketService.js', () => ({ default: { createTicket } }));
 jest.unstable_mockModule('../src/services/ticketLinkService.js', () => ({ default: { setParent } }));
 jest.unstable_mockModule('../src/services/hrLifecycleService.js', () => ({ dueInstant: (iso) => `${iso}T17:00:00-07:00` }));
+jest.unstable_mockModule('../src/services/settingsRepository.js', () => ({ default: { getSendGridConfig: jest.fn(async () => ({ fromEmail: 'pulse@example.com' })) } }));
 jest.unstable_mockModule('../src/services/azureAdService.js', () => ({
   default: {
     getUserProfile: jest.fn(async (email) => { const p = assetron.people.find((x) => x.email === email); return p ? { id: p.id } : null; }),
@@ -132,6 +133,16 @@ describe('upgrade', () => {
     expect(row().state).toBe('planned');
   });
 
+  test('every laptop cancelled, then one ticked again: only that one is sent (their case F8)', async () => {
+    await planUpgrade([L1.id, L2.id]); approve(); await svc.reconcile();
+    const id = row().ticketId;
+    await svc.decide(id, 1, [L1, L2].map((l) => ({ assetId: l.id, outcome: 'CANCEL' })), AGENT);
+    const view = await svc.start(id, 1, { assetIds: [L1.id] }, AGENT);
+    expect(posts().at(-1).body.assetIds).toEqual([L1.id]);
+    expect(view.items.map((i) => i.asset.id)).toEqual([L1.id]);
+    expect(row().returnId).toBe('ret-2');
+  });
+
   test('no owner on the upgrade ticket: the agent who asked for the approval', async () => {
     db.ticket[0].assignedTechId = null;
     await planUpgrade(); approve();
@@ -170,7 +181,7 @@ describe('upgrade', () => {
 describe('offboarding', () => {
   test('exactly one person: started for all their laptops, none chosen by us', async () => {
     await offboard();
-    expect(posts()[0].body).toMatchObject({ reason: 'OFFBOARDING', ticket: { ref: 'TP-1800' }, requestedBy: { email: null, displayName: 'Ticket Pulse' } });
+    expect(posts()[0].body).toMatchObject({ reason: 'OFFBOARDING', ticket: { ref: 'TP-1800' }, requestedBy: { email: 'pulse@example.com', displayName: 'Ticket Pulse' } });
     expect(posts()[0].body).not.toHaveProperty('assetIds');
     expect(row().items.map((i) => i.asset.id)).toEqual([L1.id, L2.id]);
   });
@@ -333,6 +344,14 @@ describe('finishing', () => {
     expect(assetron.returns[0].items.every((i) => i.status === 'CANCELLED')).toBe(true);
     expect(view).toMatchObject({ state: 'open', person: { email: MAX.email } });
     expect(view.items.map((i) => i.asset.id)).toEqual([M1.id]);
+    expect(row().returnId).toBe('ret-2');
+  });
+
+  test('wrong person found after every laptop was cancelled: the ticket still moves (their case D4)', async () => {
+    await svc.decide(20, 1, [L1, L2].map((l) => ({ assetId: l.id, outcome: 'CANCEL' })), AGENT);
+    expect(row().state).toBe('completed');
+    const view = await svc.start(20, 1, { email: MAX.email, name: MAX.name }, AGENT);
+    expect(view).toMatchObject({ state: 'open', person: { email: MAX.email } });
     expect(row().returnId).toBe('ret-2');
   });
 

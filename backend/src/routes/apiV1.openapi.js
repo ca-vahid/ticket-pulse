@@ -109,7 +109,7 @@ const T = {
       },
       category: {
         type: 'string',
-        description: 'Category BY NAME, matched case-insensitively against the workspace taxonomy (GET /categories). Unknown names 400 with the allowed values listed. Omit to let AI triage classify.',
+        description: 'Category BY NAME, matched case-insensitively against the workspace taxonomy (GET /categories). Unknown names 400 with the allowed values listed. A category you send is kept: AI triage does not change it. Omit to let AI triage classify; on a resubmission, omit it to keep what the team chose since.',
         example: 'Project Setup',
       },
       subcategory: {

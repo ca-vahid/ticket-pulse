@@ -100,6 +100,17 @@ export async function findLeaver(name) {
 
 const refFor = async (email) => (await resolveEntraId(email)) || email;
 
+/**
+ * Who asked, when nobody did: Ticket Pulse, with its own sending address.
+ * Assetron's contract makes the e-mail required here (only `decidedBy` may
+ * go without), so a return started by itself must carry one.
+ */
+async function automaticRequester() {
+  const { default: settingsRepository } = await import('./settingsRepository.js');
+  const from = await settingsRepository.getSendGridConfig().then((c) => c?.fromEmail || c?.smtpFromEmail || null).catch(() => null);
+  return { ...SYSTEM, email: from };
+}
+
 class AssetronReturnService {
   constructor() { this._timer = null; this._running = false; }
 
@@ -262,7 +273,7 @@ class AssetronReturnService {
       requestedFor: entraObjectId ? { entraObjectId } : { email: row.personEmail },
       ...(row.reason === 'UPGRADE' ? { assetIds: list(row.plannedAssets).map((a) => a.id) } : {}),
       ticket: { ref: ticketDisplayRef(ticket), url: `${ticketLinkUrl(base, ticket)}` },
-      requestedBy: row.startedByEmail ? { email: row.startedByEmail, displayName: row.startedByName || row.startedByEmail } : SYSTEM,
+      requestedBy: row.startedByEmail ? { email: row.startedByEmail, displayName: row.startedByName || row.startedByEmail } : await automaticRequester(),
     };
   }
 
@@ -490,7 +501,9 @@ class AssetronReturnService {
     let assets = list(row.plannedAssets);
     if (row.reason === 'UPGRADE') {
       const ticked = await this.checkTicked(assetIds, { email, name });
-      assets = moved ? ticked : [...assets, ...ticked.filter((t) => !assets.some((a) => a.id === t.id))];
+      // Everything cancelled = a fresh return: only what is ticked now, never the first choice again.
+      const fresh = moved || (list(row.items).length > 0 && list(row.items).every((i) => i.status === 'CANCELLED'));
+      assets = fresh ? ticked : [...assets, ...ticked.filter((t) => !assets.some((a) => a.id === t.id))];
       if (!assets.length) throw bad(`Tick the laptop ${name || email} is handing back`);
     }
     const changed = () => this._changed('This laptop return changed meanwhile. Reload the ticket.');

@@ -1,6 +1,15 @@
-export const APP_VERSION = '4.4.92-preview';
+export const APP_VERSION = '4.4.93-preview';
 
 export const changelog = [
+  {
+    version: '4.4.93-preview',
+    date: 'December 22, 2026',
+    entries: [
+      { type: 'fixed', html: '<strong>Laptop returns that start by themselves</strong> &mdash; when Ticket Pulse starts an offboarding return without an agent, it now signs the request with its own address, which Assetron requires. Returns are still hidden until Assetron switches them on.' },
+      { type: 'fixed', html: '<strong>Wrong person on a laptop return</strong> &mdash; after every laptop on the return is cancelled, the ticket can still be moved to the right person, and an upgrade return can take a cancelled laptop back.' },
+      { type: 'changed', html: '<strong>API: a category you send is kept</strong> &mdash; a ticket created through the API with a category keeps it; the AI only picks who gets it. Leave the category out and the AI chooses one, as before.' },
+    ],
+  },
   {
     version: '4.4.92-preview',
     date: 'December 22, 2026',

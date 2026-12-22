@@ -230,6 +230,14 @@ describe('applyResubmission — AI re-triage gating', () => {
     expect(ticketServiceMock._startAiTriage).not.toHaveBeenCalled();
   });
 
+  test('the category the AI had picked, sent again: marked as the caller\'s, subcategory untouched, assigned ticket not re-read', async () => {
+    resolveCategoryNamesMock.mockResolvedValue({ categoryId: 11, subcategoryId: null, categoryName: 'Project Setup', subcategoryName: null });
+    await service.applyResubmission(ticket({ assignedTechId: 7 }), { ...baseBody, category: 'Project Setup', description: 'New details' }, ctx);
+    expect(prismaMock.ticket.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ internalCategoryFit: 'caller', taxonomyReviewNeeded: false }) }));
+    expect(ticketServiceMock.updateTicketFields.mock.calls[0][2]).not.toHaveProperty('internalSubcategoryId');
+    expect(ticketServiceMock._startAiTriage).not.toHaveBeenCalled();
+  });
+
   test('only priority changed (no content change) → no triage', async () => {
     await service.applyResubmission(ticket(), { ...baseBody, priority: 4 }, ctx);
     expect(ticketServiceMock._startAiTriage).not.toHaveBeenCalled();

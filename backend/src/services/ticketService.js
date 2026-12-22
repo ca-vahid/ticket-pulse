@@ -53,6 +53,7 @@ import ticketFormConfigService from './ticketFormConfigService.js';
 import { zonedStartOfMonth, zonedStartOfWeek, zonedStartOfYear, isDateOnly, zonedDayStart, zonedDayEnd } from '../utils/zonedBoundaries.js';
 import { createdWindowDays, createdWindowStart } from '../utils/createdWindow.js';
 import { resolveCategoryNames } from './categoryNameResolver.js';
+import { CALLER_CATEGORY_FIT } from '../utils/ticketCategoryFit.js';
 import { decodeBasicEntities, looksLikeRealHtml, plainTextToHtml } from '../utils/htmlContent.js';
 import { decodeEntities, htmlToDescriptionText, htmlToPlainText, sameMarkup } from '../utils/htmlText.js';
 import {
@@ -4798,6 +4799,9 @@ class TicketService {
     // handed to the ticket.created workflows ("Intake mailbox" condition).
     // Internal: never read from the request body.
     intakeMailbox = null,
+    // Public API only (22 Dec 2026): the caller named the category, so the AI
+    // run that picks an owner leaves it (utils/ticketCategoryFit.js).
+    categoryFromCaller = false,
   } = {}) {
     const intakeMailboxAddress = String(intakeMailbox?.address || '').trim().toLowerCase() || null;
     const intakeMailboxId = Number.isInteger(Number(intakeMailbox?.connectionId)) && Number(intakeMailbox?.connectionId) > 0
@@ -4956,6 +4960,7 @@ class TicketService {
         department: requester.department || null,
         internalCategoryId: data.internalCategoryId ?? null,
         internalSubcategoryId: data.internalSubcategoryId ?? null,
+        ...(categoryFromCaller && data.internalCategoryId ? { internalCategoryFit: CALLER_CATEGORY_FIT } : {}),
         impact: data.impact ?? null,
         urgency: data.urgency ?? null,
         groupId,

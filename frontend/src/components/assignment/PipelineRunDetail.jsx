@@ -75,6 +75,7 @@ function normalizeTaxonomyLabel(value) {
 function taxonomyFitLabel(value) {
   if (value === 'none') return 'missing';
   if (value === 'weak') return 'weak fit';
+  if (value === 'caller') return 'set by the sender';
   return value || null;
 }
 

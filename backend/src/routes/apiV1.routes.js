@@ -717,7 +717,7 @@ router.post('/tickets', S('tickets:write'), noPersonalKey('create tickets'), wit
   // that omits them 400s with the missing labels listed.
   let ticket;
   try {
-    ticket = await ticketService.createTicket(req.workspaceId, createInput, actor, { sourceChannel: TICKET_SOURCE.API, enforceRequired: true });
+    ticket = await ticketService.createTicket(req.workspaceId, createInput, actor, { sourceChannel: TICKET_SOURCE.API, enforceRequired: true, categoryFromCaller: Boolean(body.category) });
   } catch (err) {
     // Concurrent double-POST with the same externalRef: the loser's create
     // hit the unique index (P2002 → external_ref_exists). Re-read the winner
