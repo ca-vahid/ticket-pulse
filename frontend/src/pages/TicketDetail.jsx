@@ -5764,7 +5764,7 @@ export default function TicketDetail() {
                           if (!ok) throw new Error('Not saved — see the message above.');
                         }}
                         onResubmit={(apId, note) => applyChange(`approval-${apId}`, () => ticketsAPI.resubmitApproval(ticketId, apId, { note }))}
-                        onCancel={(apId) => applyChange(`approval-${apId}`, () => ticketsAPI.cancelApproval(ticketId, apId))}
+                        onCancel={(apId) => applyChange(`approval-${apId}`, () => ticketsAPI.cancelApproval(ticketId, apId), { label: 'Approval request cancelled' })}
                         onEscalate={(apId, note) => applyChange(`approval-${apId}`, () => ticketsAPI.escalateApproval(ticketId, apId, { note }))}
                         onForward={(apId, toEmail, note) => applyChange(`approval-${apId}`, () => ticketsAPI.forwardApproval(ticketId, apId, { toEmail, note }))}
                         onChangeDecision={(target) => { setChangeNote(''); setChangeApprovalTarget(target); }}
