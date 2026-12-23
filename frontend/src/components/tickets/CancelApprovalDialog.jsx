@@ -37,7 +37,7 @@ export default function CancelApprovalDialog({ category = null, approvers = [], 
         <div id="cancel-approval-text" className="mt-1 space-y-2 text-sm leading-relaxed text-muted-foreground">
           <p>
             {category ? <span className="font-semibold text-foreground">{category}</span> : 'The request'} will no longer wait for {approvers.length ? andList(approvers) : 'a decision'}.
-            {' '}It stays on the ticket as cancelled. To ask again, you send a new request.
+            {' '}It stays on the ticket as cancelled, and approvers who got an e-mail about it are told. To ask again, you send a new request.
           </p>
           {laptops.length > 0 && <p><span className="font-semibold text-foreground">{andList(laptops)}</span> {laptops.length === 1 ? 'goes' : 'go'} back to Assetron’s stock, so others can reserve {laptops.length === 1 ? 'it' : 'them'}.</p>}
         </div>
