@@ -8,7 +8,7 @@ import logger from '../utils/logger.js';
 import { ValidationError, NotFoundError, ConflictError } from '../utils/errors.js';
 import { recordApprovalActivity, person, excerpt } from './approvalActivityLog.js';
 import { ticketDisplayRef } from '../utils/ticketOrigin.js';
-import { renderApproverRequestEmail, renderApproverRequestCard, renderRequesterDecisionEmail, renderRequesterClarificationEmail, renderRequesterHandoffEmail, normalizeNoteHtmlForEmail } from './approvalEmailTemplate.js';
+import { renderApproverRequestEmail, renderApproverRequestCard, renderRequesterDecisionEmail, renderRequesterClarificationEmail, renderRequesterHandoffEmail, renderApproverCancelledEmail, normalizeNoteHtmlForEmail } from './approvalEmailTemplate.js';
 import { categoryTiers } from '../utils/approvalTiers.js';
 import {
   readConditions, conditionItems, sameConditions, splitConditionText, earlierConditionsFor, mergeAnswers, isAnswered, waitingOn, agreedSummary, conditionsText, countCantMeet,
@@ -1774,9 +1774,9 @@ class TicketApprovalService {
       ? { requestGroupId: approval.requestGroupId, workspaceId, status: { in: ['pending', 'info_requested'] } }
       : { id: approval.id };
     const cancelledRows = await Promise.resolve()
-      .then(() => prisma.ticketApproval.findMany({ where: cancelWhere, select: { id: true, approverEmail: true, approverName: true } }))
+      .then(() => prisma.ticketApproval.findMany({ where: cancelWhere, select: { id: true, approverEmail: true, approverName: true, escalationLog: true, clarificationLog: true } }))
       .catch(() => []);
-    await prisma.ticketApproval.updateMany({
+    const { count: cancelledCount } = await prisma.ticketApproval.updateMany({
       where: cancelWhere,
       data: { status: 'cancelled', decidedAt: new Date(), decidedVia: 'app', decisionNote: `Cancelled by ${actor?.email || 'unknown'}` },
     });
@@ -1801,6 +1801,12 @@ class TicketApprovalService {
     if (ticket) this._broadcast(ticket, 'approval');
     assetronReservationService.touch(approval.requestGroupId);
     this._syncTeamsCards(ticketId);
+    // Nobody waits for the mail, and a failed one never undoes the cancel. No
+    // row changed = someone decided first: then there is nothing to announce.
+    if (cancelledCount > 0) {
+      this._emailApproversCancelled(ticketId, approval, cancelledRows || [], actor)
+        .catch((err) => logger.warn(`Approval cancelled mail failed (non-fatal): ${err.message}`));
+    }
     return { cancelled: true, requestGroupId: approval.requestGroupId || null };
   }
 
@@ -2686,6 +2692,67 @@ class TicketApprovalService {
       workspaceId: ticket.workspaceId, to, subject, html: `${body}${history.html}`, text: `${plainTextOf(body)}${history.text}`,
       attachments: history.attachments, label: 'approval hand-off', ticket, threadEntryId, fromName: viaTicketPulse(byName || null, null),
     });
+  }
+
+  /**
+   * 23 Dec 2026: the request was cancelled. Tells the approvers it was
+   * still waiting for, so nobody opens the old e-mail to approve something that
+   * is gone. Only those who were e-mailed about it: a request can be sent with
+   * "Email the approvers" off. A hand-off by a person and an answer always mail;
+   * starting at a higher tier (auto_start) is part of the request and does not.
+   */
+  async _emailApproversCancelled(ticketId, approval, rows, actor) {
+    if (process.env.TP_SUPPRESS_APPROVAL_EMAIL === '1') return { sent: false, reason: 'suppressed' };
+    const by = String(actor?.email || '').toLowerCase();
+    const asked = await Promise.resolve()
+      .then(() => prisma.ticketActivity.findMany({ where: { ticketId, activityType: 'approval_requested' }, orderBy: { id: 'desc' }, take: 50, select: { details: true } }))
+      .catch(() => []);
+    const first = approval.requestGroupId ? (asked || []).find((a) => a.details?.requestGroupId === approval.requestGroupId) : null;
+    let everyoneMailed = first?.details?.notified !== false;
+    if (approval.requestGroupId) {
+      const inGroup = { requestGroupId: approval.requestGroupId, workspaceId: approval.workspaceId };
+      // Someone decided in the same moment: their decision stands, and its own mail says so.
+      const decided = await prisma.ticketApproval.count({ where: { ...inGroup, status: { in: ['approved', 'rejected', 'closed'] } } });
+      if (decided > 0) return { sent: false, reason: 'decided_meanwhile' };
+      // An answered question mails every open approver a fresh decision link.
+      if (!everyoneMailed) everyoneMailed = (await prisma.approvalMessage.count({ where: { ...inGroup, kind: 'answer' } })) > 0;
+    }
+    const mailedLater = (r) => (Array.isArray(r.escalationLog) ? r.escalationLog : []).some((e) => e && e.kind !== 'auto_start')
+      || (Array.isArray(r.clarificationLog) ? r.clarificationLog : []).some((c) => c?.answer);
+    const people = new Map();
+    for (const r of rows) {
+      const email = String(r.approverEmail || '').trim().toLowerCase();
+      if (!looksLikeEmail(email) || email === by) continue;
+      if (!everyoneMailed && !mailedLater(r)) continue;
+      people.set(email, r.approverName || null);
+    }
+    if (!people.size) return { sent: false, reason: 'nobody_to_tell' };
+    const ticket = await prisma.ticket.findFirst({
+      where: { id: ticketId, workspaceId: approval.workspaceId },
+      include: { requester: { select: { name: true, email: true } } },
+    });
+    if (!ticket) return { sent: false, reason: 'no_ticket' };
+    const ref = ticketDisplayRef(ticket);
+    const [categoryName, owner, actorName] = await Promise.all([
+      this._approvalCategoryName(approval), requestedFor(approval, ticket.requester), actor?.name || this._resolvePersonName(by),
+    ]);
+    const byName = actorName || prettifyLocalPart(by) || 'The agent';
+    const { sendTransactionalEmail } = await import('./transactionalEmailService.js');
+    let count = 0;
+    for (const [email, name] of people) {
+      const html = renderApproverCancelledEmail({
+        categoryName, byName,
+        ticket: { ref, subject: ticket.subject || null, appUrl: ticketLinkUrl(publicBaseUrl(), ticket) },
+        approverName: name || (await this._resolvePersonName(email).catch(() => null)),
+        requester: { name: owner?.name || ticket.requester?.name || null },
+      });
+      const res = await sendTransactionalEmail({
+        workspaceId: ticket.workspaceId, to: email, subject: `Cancelled: ${categoryName || 'approval request'} — ${ticket.subject || 'ticket'} [${ref}]`,
+        html, text: plainTextOf(html), label: 'approval cancelled', ticket, fromName: viaTicketPulse(byName, null),
+      });
+      if (res?.sent !== false) count += 1;
+    }
+    return { sent: count > 0, count };
   }
 
   /** Notify the requester that an approver needs more info before deciding. */

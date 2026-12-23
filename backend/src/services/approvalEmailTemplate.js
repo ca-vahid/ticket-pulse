@@ -540,6 +540,22 @@ export function renderRequesterHandoffEmail(ctx) {
 }
 
 /**
+ * An approver who was e-mailed the request: it was cancelled, nothing to decide. ctx:
+ *  { categoryName, ticket:{ref, subject, appUrl}, approverName, byName, requester:{name} }
+ */
+export function renderApproverCancelledEmail(ctx) {
+  const t = ctx.ticket || {};
+  const ref = refHtml(t);
+  const what = ctx.categoryName ? `the ${escapeHtml(ctx.categoryName)} request` : 'the approval request';
+  const forWhom = ctx.requester?.name ? ` for ${escapeHtml(ctx.requester.name)}` : '';
+  const body = [];
+  if (firstNameOf(ctx.approverName)) body.push(replyPara(`Hi ${escapeHtml(firstNameOf(ctx.approverName))},`));
+  body.push(replyPara(`<b>Cancelled.</b> ${escapeHtml(ctx.byName || 'The agent')} cancelled ${what}${forWhom}${ref ? ` on ${ref}` : ''}${t.subject ? ` (${escapeHtml(t.subject)})` : ''}.`));
+  body.push(replyHint(`Nothing is needed from you. The earlier e-mail can no longer be used to decide.${t.appUrl ? ` ${inlineLink('Open the ticket', t.appUrl)}` : ''}`));
+  return replyDocument(body);
+}
+
+/**
  * The agent who asked: the approver needs more information. ctx:
  *  { categoryName, ticket:{ref, subject, appUrl}, approverName, question, requester:{name}, agentName?, signatureHtml?, quoteHtml? }
  */

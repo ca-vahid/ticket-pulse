@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.4.96-preview';
+export const APP_VERSION = '4.4.97-preview';
 
 export const changelog = [
+  {
+    version: '4.4.97-preview',
+    date: 'December 23, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>Approvers hear when a request is cancelled</strong> &mdash; everyone who was e-mailed about it and had not decided yet gets one short message, so nobody opens the old e-mail to approve something that is gone.' },
+    ],
+  },
   {
     version: '4.4.96-preview',
     date: 'December 22, 2026',
