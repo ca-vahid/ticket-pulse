@@ -4,7 +4,8 @@ import { jest } from '@jest/globals';
 const prismaMock = {
   ticket: { findFirst: jest.fn(), findUnique: jest.fn() },
   approvalCategory: { findUnique: jest.fn(async () => ({ id: 7, name: 'Hardware <A>' })) },
-  ticketApproval: { findFirst: jest.fn(), findMany: jest.fn(), updateMany: jest.fn() },
+  ticketApproval: { findFirst: jest.fn(), findMany: jest.fn(), updateMany: jest.fn(), count: jest.fn() },
+  approvalMessage: { count: jest.fn() },
   ticketActivity: { findMany: jest.fn() },
   technician: { findFirst: jest.fn(async () => null) },
   requester: { findFirst: jest.fn(async () => null) },
@@ -21,7 +22,7 @@ jest.unstable_mockModule('../src/services/personDirectoryService.js', () => ({ r
 const { default: service } = await import('../src/services/ticketApprovalService.js');
 
 const actor = { email: 'robin@example.com', name: 'Robin Example' };
-const row = (id, email, name, over = {}) => ({ id, approverEmail: email, approverName: name, escalationLog: null, clarificationLog: null, conditions: null, ...over });
+const row = (id, email, name, over = {}) => ({ id, approverEmail: email, approverName: name, escalationLog: null, clarificationLog: null, ...over });
 const flush = async () => { for (let i = 0; i < 20; i += 1) await new Promise((r) => { setImmediate(r); }); };
 const cancel = async () => { const res = await service.cancel(41, 1, 301, actor); await flush(); return res; };
 const sent = () => mailMock.sendTransactionalEmail.mock.calls.map((c) => c[0]);
@@ -35,6 +36,7 @@ beforeEach(() => {
   prismaMock.ticketApproval.findFirst.mockResolvedValue({ id: 301, ticketId: 41, workspaceId: 1, status: 'pending', requestGroupId: 'g9', approvalCategoryId: 7, requestedBy: actor.email, approverEmail: 'avery@example.com' });
   prismaMock.ticketApproval.findMany.mockResolvedValue([row(301, 'avery@example.com', 'Avery Sample'), row(302, 'jordan@example.com', 'Jordan Test')]);
   prismaMock.ticketApproval.updateMany.mockResolvedValue({ count: 2 });
+  prismaMock.ticketApproval.count.mockResolvedValue(0); prismaMock.approvalMessage.count.mockResolvedValue(0);
   prismaMock.ticketActivity.findMany.mockResolvedValue([{ details: { requestGroupId: 'other', notified: false } }, { details: { requestGroupId: 'g9', notified: true } }]);
   mailMock.sendTransactionalEmail.mockResolvedValue({ sent: true });
 });
@@ -64,6 +66,23 @@ test('a request sent without e-mail stays quiet, except for people a hand-off ma
   prismaMock.ticketApproval.findMany.mockResolvedValue([row(303, 'casey@example.com', 'Casey Lead', { escalationLog: [{ kind: 'forwarded' }] })]);
   await cancel();
   expect(sent().map((m) => m.to)).toEqual(['casey@example.com']);
+});
+
+test('without e-mail: starting at a higher tier is not a mail; an answered question is one', async () => {
+  prismaMock.ticketActivity.findMany.mockResolvedValue([{ details: { requestGroupId: 'g9', notified: false } }]);
+  prismaMock.ticketApproval.findMany.mockResolvedValue([row(301, 'avery@example.com', 'Avery Sample', { escalationLog: [{ kind: 'auto_start' }], clarificationLog: [{ question: 'Which one?' }] })]);
+  await cancel();
+  expect(sent()).toHaveLength(0);
+  prismaMock.approvalMessage.count.mockResolvedValue(1);
+  await cancel();
+  expect(sent().map((m) => m.to)).toEqual(['avery@example.com']);
+});
+
+test('one approver decided in the same moment: the others are not told it was cancelled', async () => {
+  prismaMock.ticketApproval.updateMany.mockResolvedValue({ count: 1 });
+  prismaMock.ticketApproval.count.mockResolvedValue(1);
+  await cancel();
+  expect(sent()).toHaveLength(0);
 });
 
 test('someone decided first: nothing was cancelled, so nothing is sent', async () => {

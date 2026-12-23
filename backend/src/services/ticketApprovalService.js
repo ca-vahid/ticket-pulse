@@ -1774,7 +1774,7 @@ class TicketApprovalService {
       ? { requestGroupId: approval.requestGroupId, workspaceId, status: { in: ['pending', 'info_requested'] } }
       : { id: approval.id };
     const cancelledRows = await Promise.resolve()
-      .then(() => prisma.ticketApproval.findMany({ where: cancelWhere, select: { id: true, approverEmail: true, approverName: true, escalationLog: true, clarificationLog: true, conditions: true } }))
+      .then(() => prisma.ticketApproval.findMany({ where: cancelWhere, select: { id: true, approverEmail: true, approverName: true, escalationLog: true, clarificationLog: true } }))
       .catch(() => []);
     const { count: cancelledCount } = await prisma.ticketApproval.updateMany({
       where: cancelWhere,
@@ -2695,10 +2695,11 @@ class TicketApprovalService {
   }
 
   /**
-   * 23 Dec 2026 (Vahid): the request was cancelled. Tells the approvers it was
+   * 23 Dec 2026: the request was cancelled. Tells the approvers it was
    * still waiting for, so nobody opens the old e-mail to approve something that
    * is gone. Only those who were e-mailed about it: a request can be sent with
-   * "Email the approvers" off. A hand-off, an answer or conditions always mail.
+   * "Email the approvers" off. A hand-off by a person and an answer always mail;
+   * starting at a higher tier (auto_start) is part of the request and does not.
    */
   async _emailApproversCancelled(ticketId, approval, rows, actor) {
     if (process.env.TP_SUPPRESS_APPROVAL_EMAIL === '1') return { sent: false, reason: 'suppressed' };
@@ -2707,13 +2708,22 @@ class TicketApprovalService {
       .then(() => prisma.ticketActivity.findMany({ where: { ticketId, activityType: 'approval_requested' }, orderBy: { id: 'desc' }, take: 50, select: { details: true } }))
       .catch(() => []);
     const first = approval.requestGroupId ? (asked || []).find((a) => a.details?.requestGroupId === approval.requestGroupId) : null;
-    const firstMailed = first?.details?.notified !== false;
-    const some = (v) => (Array.isArray(v) ? v.length > 0 : Boolean(v));
+    let everyoneMailed = first?.details?.notified !== false;
+    if (approval.requestGroupId) {
+      const inGroup = { requestGroupId: approval.requestGroupId, workspaceId: approval.workspaceId };
+      // Someone decided in the same moment: their decision stands, and its own mail says so.
+      const decided = await prisma.ticketApproval.count({ where: { ...inGroup, status: { in: ['approved', 'rejected', 'closed'] } } });
+      if (decided > 0) return { sent: false, reason: 'decided_meanwhile' };
+      // An answered question mails every open approver a fresh decision link.
+      if (!everyoneMailed) everyoneMailed = (await prisma.approvalMessage.count({ where: { ...inGroup, kind: 'answer' } })) > 0;
+    }
+    const mailedLater = (r) => (Array.isArray(r.escalationLog) ? r.escalationLog : []).some((e) => e && e.kind !== 'auto_start')
+      || (Array.isArray(r.clarificationLog) ? r.clarificationLog : []).some((c) => c?.answer);
     const people = new Map();
     for (const r of rows) {
       const email = String(r.approverEmail || '').trim().toLowerCase();
       if (!looksLikeEmail(email) || email === by) continue;
-      if (!firstMailed && !some(r.escalationLog) && !some(r.clarificationLog) && !some(r.conditions)) continue;
+      if (!everyoneMailed && !mailedLater(r)) continue;
       people.set(email, r.approverName || null);
     }
     if (!people.size) return { sent: false, reason: 'nobody_to_tell' };

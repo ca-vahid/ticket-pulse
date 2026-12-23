@@ -551,7 +551,7 @@ export function renderApproverCancelledEmail(ctx) {
   const body = [];
   if (firstNameOf(ctx.approverName)) body.push(replyPara(`Hi ${escapeHtml(firstNameOf(ctx.approverName))},`));
   body.push(replyPara(`<b>Cancelled.</b> ${escapeHtml(ctx.byName || 'The agent')} cancelled ${what}${forWhom}${ref ? ` on ${ref}` : ''}${t.subject ? ` (${escapeHtml(t.subject)})` : ''}.`));
-  body.push(replyHint(`Nothing is needed from you. The decision link in the earlier e-mail no longer works.${t.appUrl ? ` ${inlineLink('Open the ticket', t.appUrl)}` : ''}`));
+  body.push(replyHint(`Nothing is needed from you. The earlier e-mail can no longer be used to decide.${t.appUrl ? ` ${inlineLink('Open the ticket', t.appUrl)}` : ''}`));
   return replyDocument(body);
 }
 
