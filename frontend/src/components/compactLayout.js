@@ -45,7 +45,7 @@ export function getCompactGridTemplate(viewMode, simple = false) {
 export const COMPACT_COLUMNS_WEEKLY = [
   { key: 'expand', label: '', sortable: false, align: 'left' },
   { key: 'name', label: 'Agent Name', sortable: true, align: 'left' },
-  { key: 'week', label: 'This Week (Mon–Sun)', sortable: false, align: 'center' },
+  { key: 'week', label: 'Week (Mon–Sun)', sortable: false, align: 'center' },
   { key: 'total', label: 'Total', sortable: true, align: 'center' },
   { key: 'self', label: 'Self', sortable: true, align: 'center' },
   { key: 'app', label: 'App', sortable: true, align: 'center' },

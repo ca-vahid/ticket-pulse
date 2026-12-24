@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { useHoliday } from './holidayState';
 
 // Bulbs per act, in hanging order. null = burnt out.
 const BULBS = {
-  christmas: ['#f7c84b', '#e0403f', '#3fbf7f', '#f7c84b', '#5fb4f0', '#e0403f', '#f7c84b', '#3fbf7f'],
+  christmas: ['#f7b92e', '#d3202a', '#1f9d5b', '#f7b92e', '#2f86d8', '#d3202a', '#f7b92e', '#1f9d5b'],
   boxing: ['#f7c84b', '#f0a24b', '#d9553f', '#f7c84b', '#f0a24b', '#f7c84b', '#d9553f', '#f0a24b'],
   between: ['#cfe6f7', null, '#cfe6f7', '#9cc7e8', null, null, '#cfe6f7', '#9cc7e8'],
   eve: ['#f5dc9a', '#fff3cf', '#e2b659', '#f5dc9a', '#fff3cf', '#e2b659', '#f5dc9a', '#fff3cf'],
@@ -35,11 +36,15 @@ function bulbs(colors, group) {
 export default function HolidayLights({ className = '' }) {
   const act = useHoliday();
   const [away, setAway] = useState(false);
+  const { pathname } = useLocation();
+  // A new page starts at its own top; the scrolled element may be gone.
+  useEffect(() => { setAway((document.scrollingElement?.scrollTop || 0) > 24); }, [pathname]);
   useEffect(() => {
     if (!act) return undefined;
     const onScroll = (e) => {
       const el = e.target === document ? document.scrollingElement : e.target;
       if (!el || el.clientHeight < window.innerHeight * 0.5) return;
+      if (el.closest('[role="dialog"], .fixed')) return; // a pop-up, not the page
       setAway(el.scrollTop > 24);
     };
     document.addEventListener('scroll', onScroll, { capture: true, passive: true });

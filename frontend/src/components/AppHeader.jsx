@@ -937,7 +937,7 @@ export default function AppHeader({
                 {searchOverlayOpen ? <X className="h-4 w-4" aria-hidden="true" /> : <Search className="h-4 w-4" aria-hidden="true" />}
               </button>
             )}
-            <HolidayGreeting />
+            {!location.pathname.startsWith('/dashboard') && <HolidayGreeting />}
             {renderStatusPill()}
             {renderUserMenu()}
           </div>
