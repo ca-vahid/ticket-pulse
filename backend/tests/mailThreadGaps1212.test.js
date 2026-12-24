@@ -306,7 +306,8 @@ describe('conversation id threading at intake', () => {
   });
 
   test('a closed ticket: the conversation match does exactly what a header match does (the workflows decide)', async () => {
-    const CLOSED = { ...TICKET, status: 'Closed', closedAt: new Date('2026-12-10T12:00:00Z') };
+    // Relative: a ticket closed more than 14 days ago is held on purpose.
+    const CLOSED = { ...TICKET, status: 'Closed', closedAt: new Date(Date.now() - 2 * 86400000) };
     tickets = [CLOSED];
     conversationEntries = [{ ticketId: 500, occurredAt: new Date('2026-12-09T17:00:00Z') }];
     const byConversation = await ingest.ingestSingleMessage(connection, vendorReply({ inReplyTo: null, references: null }));
