@@ -1,6 +1,14 @@
-export const APP_VERSION = '4.4.97-preview';
+export const APP_VERSION = '4.4.98-preview';
 
 export const changelog = [
+  {
+    version: '4.4.98-preview',
+    date: 'December 23, 2026',
+    entries: [
+      { type: 'new', html: '<strong>Ticket Pulse is dressed for the holidays</strong> &mdash; Christmas now, then Boxing Day, the days in between, New Year&rsquo;s Eve and New Year&rsquo;s Day, each with its own look. Close a ticket and see what happens. Everyone gets light cards in a dark frame until 5 January; your own light or dark choice is kept and comes back then. Status, priority and overdue colours have not changed. From 28 December you can turn it off in the menu under your name.' },
+      { type: 'improved', html: '<strong>Open tabs keep up with new versions</strong> &mdash; a tab left in the background or untouched for a while now refreshes itself when a new version is out. It never does so while you are typing, while a window is open, or on pages you fill in.' },
+    ],
+  },
   {
     version: '4.4.97-preview',
     date: 'December 23, 2026',

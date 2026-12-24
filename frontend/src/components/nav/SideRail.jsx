@@ -9,6 +9,7 @@ import { useApprovalsWaitingOnMe } from '../../hooks/useApprovalsWaitingOnMe';
 import { useAuth } from '../../contexts/AuthContext';
 import { prefetchRoute } from '../../routes/lazyPages';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
+import { useHoliday, useHolidayFrame } from '../../holiday/holidayState';
 
 // Fixed left navigation rail for desktop (hidden below md — phones use
 // MobileTabBar). Collapsed it's a 58px icon strip; the round notch on its
@@ -35,6 +36,8 @@ const RAIL_COLLAPSED_KEY = 'tp_ticketsRailCollapsed';
 
 export default function SideRail() {
   const navigate = useNavigate();
+  const holiday = useHoliday();
+  const holidayFrame = useHolidayFrame();
   const location = useLocation();
   const approvalCount = useApprovalCount();
   const { user } = useAuth();
@@ -179,6 +182,7 @@ export default function SideRail() {
         onMouseLeave={peekPinned ? () => setPeekPinned(false) : undefined}
         className={cn(
           'tp-side-rail fixed inset-y-0 left-0 z-50 hidden flex-col gap-1 overflow-hidden border-r border-border/80 bg-card/90 py-3 shadow-subtle backdrop-blur-md transition-[width] duration-300 ease-soft motion-off:transition-none md:flex print:hidden',
+          holidayFrame,
           peek
             ? cn('tp-side-rail--peek', peekPinned ? 'tp-side-rail--peek-open w-[210px]' : 'w-[20px] cursor-pointer')
             : (expanded ? 'tp-side-rail--open w-[210px]' : 'w-[58px]'),
@@ -200,7 +204,10 @@ export default function SideRail() {
             title={homePath === '/dashboard' ? 'Ticket Pulse — Dashboard' : 'Ticket Pulse — Tickets'}
             className="mx-[9px] mb-2 flex h-10 flex-none items-center gap-2.5 overflow-hidden whitespace-nowrap rounded-xl px-[4px] text-left tp-focus-ring"
           >
-            <img src="/brand/logo-mark.png" alt="Ticket Pulse" className="h-8 w-8 flex-none object-contain" />
+            <span className="relative flex-none">
+              <img src="/brand/logo-mark.png" alt="Ticket Pulse" className="h-8 w-8 object-contain" />
+              {holiday === 'christmas' && <img src="/brand/holiday/hat.webp" alt="" className="tp-holiday-hat" />}
+            </span>
             <span className="tp-rail-label text-[15px] font-extrabold tracking-tight text-foreground">ticket pulse</span>
           </button>
 
@@ -253,7 +260,7 @@ export default function SideRail() {
           stacked when the tickets pages also offer the thin edge. Fixed and
           OUTSIDE the nav (which clips its overflow), so it follows the width. */}
       <div
-        className="tp-rail-notch fixed top-[66px] z-[51] hidden flex-col items-center gap-1.5 transition-[left] duration-300 ease-soft motion-off:transition-none md:flex print:hidden"
+        className={cn('tp-rail-notch fixed top-[66px] z-[51] hidden flex-col items-center gap-1.5 transition-[left] duration-300 ease-soft motion-off:transition-none md:flex print:hidden', holidayFrame)}
         style={{ left: `${railWidth - 14}px` }}
         data-testid="rail-notch"
       >

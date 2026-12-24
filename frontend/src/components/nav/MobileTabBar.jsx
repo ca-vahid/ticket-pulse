@@ -16,6 +16,9 @@ import { useDashboard } from '../../contexts/DashboardContext';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import { scrubFreeText as scrubDemoText, useDemoMode } from '../../utils/demoMode';
 import { cn } from '../../lib/utils';
+import HolidayLights from '../../holiday/HolidayLights';
+import HolidayControl from '../../holiday/HolidayControl';
+import { useHolidayFrame } from '../../holiday/holidayState';
 import { APP_VERSION } from '../../data/appVersion';
 import { prefetchRoute } from '../../routes/lazyPages';
 import ChangelogModal from '../LazyChangelogModal';
@@ -53,6 +56,7 @@ const SHORT_LABEL = {
 // switch, and sign-out.
 export default function MobileTabBar() {
   const navigate = useNavigate();
+  const holidayFrame = useHolidayFrame();
   const location = useLocation();
   const { logout } = useAuth();
   const showSettings = useCanAccessSettings();
@@ -118,7 +122,8 @@ export default function MobileTabBar() {
 
   return (
     <>
-      <nav className="fixed inset-x-0 bottom-0 z-40 border-t tp-glass-strong shadow-soft pb-[env(safe-area-inset-bottom)] md:hidden">
+      <HolidayLights className="tp-holiday-lights--phone md:hidden" />
+      <nav className={cn('fixed inset-x-0 bottom-0 z-40 border-t tp-glass-strong shadow-soft pb-[env(safe-area-inset-bottom)] md:hidden', holidayFrame)}>
         <div className="mx-auto flex max-w-lg items-stretch">
           {primaryTabs.map(renderTab)}
           <button
@@ -145,7 +150,7 @@ export default function MobileTabBar() {
             onClick={() => setMoreOpen(false)}
             className="absolute inset-0 bg-slate-900/40 dark:bg-black/60 animate-in fade-in-0 motion-off:animate-none"
           />
-          <div className="absolute inset-x-0 bottom-0 rounded-t-2xl border-t border-border bg-card pb-[env(safe-area-inset-bottom)] shadow-soft animate-in slide-in-from-bottom-4 fade-in-0 duration-200 motion-off:animate-none">
+          <div className={cn(holidayFrame, 'absolute inset-x-0 bottom-0 rounded-t-2xl border-t border-border bg-card pb-[env(safe-area-inset-bottom)] shadow-soft animate-in slide-in-from-bottom-4 fade-in-0 duration-200 motion-off:animate-none')}>
             <div className="flex items-center justify-between border-b border-border px-4 py-3">
               <span className="text-sm font-bold text-foreground">Go to…</span>
               {/* Live-data status — the phone has no top bar, so this is its home. */}
@@ -300,6 +305,7 @@ export default function MobileTabBar() {
               {/* Theme (Phase DM-A): applies immediately; the sheet stays open
                   (no setMoreOpen(false)) so the user can compare. */}
               <ThemeControl itemRole="radio" className="px-4 py-2.5" />
+              <HolidayControl />
               <LayoutControl itemRole="radio" className="px-4 py-2.5" />
               <MotionControl itemRole="radio" className="px-4 py-2.5" />
               <TimeZoneControl variant="row" itemRole={null} className="px-4 py-2.5" />

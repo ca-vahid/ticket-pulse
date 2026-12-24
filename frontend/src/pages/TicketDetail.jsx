@@ -90,6 +90,8 @@ import {
 } from '../components/tickets/ticketUi';
 import FsProvenanceLine from '../components/tickets/FsProvenanceLine';
 import ParkDialog, { ParkLine, ParkSuggestion, formatParkDate, formatWakeTime } from '../components/tickets/ParkControls';
+import { celebrateClosed, useHolidayFrame } from '../holiday/holidayState';
+import { useHolidayStill } from '../holiday/HolidaySky';
 import { UrgentAckButton, UrgentClockSpoken, useUrgentClock } from '../components/tickets/UrgentClock';
 import NewRequestSuggestionLine from '../components/tickets/NewRequestSuggestionLine';
 import { FRESHSERVICE_DOMAIN } from '../components/tech-detail/constants';
@@ -1973,6 +1975,9 @@ export default function TicketDetail() {
     ownerId: ticket?.assignedTechId ?? null,
     onError: (message) => showToast('red', message),
   });
+  // Holiday look: clear skies while an urgent clock runs on this ticket.
+  const holidayFrame = useHolidayFrame();
+  useHolidayStill(Boolean(urgentClock.button || (urgentClock.badge && urgentClock.badge.tone !== 'done')));
   // On a phone the two badges make room for the clock, so the three stay on one line.
   const phoneBadgeClass = urgentClock.button || urgentClock.badge
     ? 'max-sm:gap-1 max-sm:px-2 max-sm:py-1 max-sm:text-xs max-sm:tracking-normal max-sm:[&_img]:h-5 max-sm:[&_img]:w-5'
@@ -2179,6 +2184,7 @@ export default function TicketDetail() {
     setFsError(null);
     try {
       const res = await ticketsAPI.fsUpdate(ticketId, fsConfirm.payload);
+      celebrateClosed(fsConfirm.payload?.status);
       lastLocalMutationRef.current = Date.now();
       await fetchTicket({ silent: true });
       showToast('sky', 'Written to FreshService & verified ✓');
@@ -3805,7 +3811,7 @@ export default function TicketDetail() {
         ) : ticket && (
           <>
             {/* Header — subtle generated artwork behind it (light + dark variants, index.css .tp-ticket-header) */}
-            <div className="tp-card tp-ticket-header rounded-xl p-4 sm:p-5 mb-4 relative">
+            <div className={`tp-card tp-ticket-header rounded-xl p-4 sm:p-5 mb-4 relative ${holidayFrame}`}>
               <div className="tp-dock-single lg:grid lg:grid-cols-[minmax(0,1fr)_clamp(300px,24vw,420px)] lg:gap-5">
                 <div className="min-w-0">
                   {/* Row 1 (16 Sep 2026): the subject IS the top — big priority and
