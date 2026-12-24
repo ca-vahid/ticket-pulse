@@ -675,10 +675,10 @@ function passedOver(ctx) {
  */
 export function nobodyAtWorkLine(shortShift, handedBack = []) {
   const list = (Array.isArray(shortShift) ? shortShift : []).filter(Boolean);
-  if (handedBackPhrase(handedBack)) return 'Nobody else is at work.';
-  if (!list.length) return 'Nobody is at work.';
+  const other = handedBackPhrase(handedBack) ? 'else ' : '';
+  if (!list.length) return `Nobody ${other}is at work.`;
   const most = Math.max(...list.map((p) => Math.max(0, Number(p.minutes) || 0)));
-  return most === 0 ? 'Everyone at work has finished for the day.' : `Everyone at work finishes within ${minutesText(most)}.`;
+  return most === 0 ? `Everyone ${other}at work has finished for the day.` : `Everyone ${other}at work finishes within ${minutesText(most)}.`;
 }
 
 /**

@@ -36,7 +36,8 @@ export function urgentClockText(clock, now = Date.now()) {
   const started = new Date(clock.startedAt).getTime();
   const elapsed = Number.isNaN(started) ? null : Math.max(0, Math.floor((now - started) / 60000));
   const lead = elapsed == null ? 'Urgent: untouched.' : `Urgent: untouched for about ${minutesWord(elapsed)}.`;
-  const move = clock.moveMinutes != null ? `it moves at ${minutesWord(clock.moveMinutes)}` : 'it moves if nobody touches it';
+  // Passed on by a person: the clock reminds, it never moves the ticket.
+  const move = clock.remindOnly ? 'it stays with the agent who was chosen by hand' : clock.moveMinutes != null ? `it moves at ${minutesWord(clock.moveMinutes)}` : 'it moves if nobody touches it';
   // Past the notify time the sweep tells the team within a minute: never say "is told at" about the past.
   const notifyAt = clock.notifyAt ? new Date(clock.notifyAt).getTime() : NaN;
   if (clock.notifiedAt || (!Number.isNaN(notifyAt) && now >= notifyAt)) return `${lead} The team has been told; ${move}.`;
@@ -44,7 +45,7 @@ export function urgentClockText(clock, now = Date.now()) {
   if (!clock.notifyAt && clock.notifyMinutes != null && clock.incidentStartedAt && clock.incidentStartedAt !== clock.startedAt) {
     return `${lead} ${move.charAt(0).toUpperCase()}${move.slice(1)}.`;
   }
-  if (clock.notifyMinutes != null && clock.moveMinutes != null && clock.moveMinutes < clock.notifyMinutes) {
+  if (!clock.remindOnly && clock.notifyMinutes != null && clock.moveMinutes != null && clock.moveMinutes < clock.notifyMinutes) {
     const at = !Number.isNaN(notifyAt) ? clockTime(clock.notifyAt) : null;
     return `${lead} ${move.charAt(0).toUpperCase()}${move.slice(1)}; the team is told ${at ? `at ${at}` : `at ${minutesWord(clock.notifyMinutes)}`} if it is still untouched.`;
   }

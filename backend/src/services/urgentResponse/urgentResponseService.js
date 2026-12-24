@@ -74,6 +74,8 @@ const VIEW_GAP_MS = 45 * 1000;
 const VIEW_MIN_INTERVAL_MS = 15 * 1000;
 const AGENT_EVENT_TYPES = ['reply', 'note', 'forward', 'public_reply', 'private_note'];
 const FS_AGENT_EVENT_TYPES = ['public_reply', 'private_note', 'forward'];
+/** How long the on-call person's own hand-back keeps a ticket from being paged to them again. */
+const ON_CALL_HANDBACK_HOURS = 12;
 const HAND_METHODS = ['coordinator_assigned', 'self_picked'];
 
 /** Our own writes: never a touch, never "assigned by hand". */
@@ -748,6 +750,28 @@ class UrgentResponseService {
   }
 
   /**
+   * A coordinator who gave this ticket back is passed over while another
+   * workspace coordinator is at work (24 Dec 2026). With no other one it still
+   * goes to them: somebody has to decide.
+   */
+  async _coordinatorNotGivingBack(ctx, ticket, resolved) {
+    if (!resolved.person) return resolved;
+    const gaveBack = await this._handedBackBy(ctx, ticket);
+    if (!gaveBack.has(resolved.person.id)) return resolved;
+    const list = await this._workspaceCoordinators(ctx);
+    for (const id of list.technicianIds || []) {
+      if (gaveBack.has(id)) continue;
+      const person = await this._person(ctx, id);
+      if (!person?.isActive || !this._state(ctx, person).atWork) continue;
+      return {
+        ...resolved, person, source: 'workspace', groupName: null, awayNote: null, ownerAway: false, mode: list.mode,
+        reason: `${resolved.person.name} handed it back (passed over)`,
+      };
+    }
+    return resolved;
+  }
+
+  /**
    * Who is told when nobody is at work: the named contact, else the ticket's
    * coordinator (every workspace coordinator in mode 'all'), else nobody.
    * @returns {{ person: object|null, people: object[] }} `person` the first one told.
@@ -870,17 +894,17 @@ class UrgentResponseService {
    *   `ranked` = the people at work, best first (the move falls back down this list);
    *   `considered` = everyone looked at, with `why`;
    *   `shortShift` = the people passed over only because their shift ends too soon ({ id, name, minutes }, best first);
-   *   `handedBack` = the people passed over because they gave this ticket back or passed it on ({ id, name, atWork }).
+   *   `handedBack` = the people passed over because they gave this ticket back or passed it on ({ id, name, at, atWork }).
    */
   async pickResponder(workspaceId, ticket, {
     exclude = [], now = new Date(), graceMinutes = 0, minShiftLeftMinutes = 0, ctx = null,
   } = {}) {
     const c = ctx || await this._context(workspaceId, now);
-    const gaveBack = await this._handedBackBy(c.workspaceId, ticket);
+    const gaveBack = await this._handedBackBy(c, ticket);
     const handedBack = c.technicians
       .filter((t) => t.isActive && gaveBack.has(t.id) && t.id !== ticket.assignedTechId)
-      .map((t) => ({ id: t.id, name: t.name, atWork: this._state(c, t, now, graceMinutes, minShiftLeftMinutes).atWork === true }));
-    const skip = new Set([...(exclude || []).map(Number), ...gaveBack]);
+      .map((t) => ({ id: t.id, name: t.name, at: gaveBack.get(t.id) || null, atWork: this._state(c, t, now, graceMinutes).atWork === true }));
+    const skip = new Set([...(exclude || []).map(Number), ...gaveBack.keys()]);
     const fsBorn = ticket.origin !== 'ticketpulse';
     const team = c.technicians.filter((t) => t.isActive && !skip.has(t.id) && (!fsBorn || (t.freshserviceId && t.origin !== 'local')));
     if (!team.length) return { chosen: null, ranked: [], considered: [], shortShift: [], handedBack };
@@ -940,19 +964,51 @@ class UrgentResponseService {
   }
 
   /**
-   * Who gave this ticket back or passed it on themselves (24 Dec 2026): the
-   * rule never sends it to them again. Someone else taking it off a person
-   * (selfHandBack false) does not count. Unreadable = nobody.
-   * @returns {Promise<Set<number>>}
+   * Who gave this ticket back or passed it on themselves, and when last (24 Dec
+   * 2026): the rule does not send it to them again. Someone else taking it off
+   * a person does not count. The hand-back list, plus the assignment history
+   * for a change made without a reason (the API, a macro). Unreadable = nobody.
+   * @returns {Promise<Map<number, Date|null>>}
    */
-  async _handedBackBy(workspaceId, ticket) {
-    if (!isPositiveId(Number(ticket?.id))) return new Set();
+  async _handedBackBy(ctx, ticket) {
+    const out = new Map();
+    if (!isPositiveId(Number(ticket?.id))) return out;
+    const add = (id, when) => {
+      const at = when ? new Date(when) : null;
+      const known = out.get(id);
+      if (!out.has(id) || (at && (!known || at > known))) out.set(id, at);
+    };
     const rows = await soft(() => prisma.ticketHandBack.findMany({
-      where: { ticketId: Number(ticket.id), workspaceId: Number(workspaceId), selfHandBack: true, technicianId: { not: null } },
-      select: { technicianId: true },
+      where: { ticketId: Number(ticket.id), workspaceId: ctx.workspaceId, selfHandBack: true, technicianId: { not: null } },
+      select: { technicianId: true, createdAt: true },
       take: 100,
     }), []);
-    return new Set((rows || []).map((r) => Number(r.technicianId)));
+    for (const r of rows || []) add(Number(r.technicianId), r.createdAt);
+    const acts = await soft(() => prisma.ticketActivity.findMany({
+      where: { ticketId: Number(ticket.id), activityType: { in: ASSIGN_ACTIVITY_TYPES } },
+      select: { performedBy: true, performedAt: true, details: true },
+      orderBy: { performedAt: 'desc' },
+      take: 100,
+    }), []);
+    for (const a of acts || []) {
+      const d = a.details || {};
+      const from = Number(d.fromTechId);
+      if (!isPositiveId(from) || from === Number(d.toTechId) || !['human', 'personal_key'].includes(d.actorKind)) continue;
+      const person = ctx.technicians.find((t) => t.id === from);
+      if (!person) continue;
+      const self = d.actorEmail ? lc(d.actorEmail) === lc(person.email) : Boolean(a.performedBy) && lc(a.performedBy) === lc(person.name);
+      if (self) add(from, a.performedAt);
+    }
+    return out;
+  }
+
+  /**
+   * The on-call person is the last one there is: only a hand-back in the last
+   * ON_CALL_HANDBACK_HOURS keeps a ticket from them, never one from days ago.
+   */
+  _onCallGaveItBack(handedBack, technicianId, now) {
+    const hit = (handedBack || []).find((p) => p.id === technicianId);
+    return Boolean(hit) && (!hit.at || now.getTime() - new Date(hit.at).getTime() < ON_CALL_HANDBACK_HOURS * 60 * MINUTE_MS);
   }
 
   /**
@@ -1129,7 +1185,7 @@ class UrgentResponseService {
     if (settings.nobodyMode === 'on_call') {
       const current = await soft(() => onCallService.current(ctx.workspaceId, now), null);
       // Nor to the on-call person when they are the one who gave it back.
-      if (current?.technician && !current.onLeaveNoCover && !handedBack.some((p) => p.id === current.technician.id)) onCall = current.technician;
+      if (current?.technician && !current.onLeaveNoCover && !this._onCallGaveItBack(handedBack, current.technician.id, now)) onCall = current.technician;
     }
     // The owner is the on-call person: it is already where this mode would put it.
     if (onCall && onCall.id === ticket.assignedTechId) {
@@ -1484,6 +1540,8 @@ class UrgentResponseService {
     const incident = this._incidentOf(clock);
     const pick = await this.pickResponder(ctx.workspaceId, ticket, { exclude: [...chain, ticket.assignedTechId], now, ctx });
     if (!pick.chosen) {
+      // Everybody else at work gave it back and the owner is here: a coordinator decides, no endless reminders.
+      if (ownerState.atWork && pick.handedBack.some((p) => p.atWork)) return this._toCoordinator(ctx, clock, ticket, owner, out);
       return this._nobodyAtWork(ctx, ticket, {
         layer: 'clock', owner, startedAt: clock.startedAt, notifyAt: clock.notifyAt, moveAt: clock.moveAt, notifiedAt: clock.notifiedAt, moveCount: clock.moveCount, chain, handedBack: pick.handedBack, out, incident,
       });
@@ -1549,7 +1607,7 @@ class UrgentResponseService {
     if (!(await this._claim(clock, { state: 'stopped', stoppedAt: now, stopReason: 'coordinator' }))) return;
     out.stopped += 1;
     const from = who(ticket.assignedTechId, nameOf(owner, ticket.assignedTechId));
-    const resolved = await this._coordinatorFor(ctx, ticket);
+    const resolved = await this._coordinatorNotGivingBack(ctx, ticket, await this._coordinatorFor(ctx, ticket));
     const usable = resolved.person?.isActive ? resolved.person : null;
     const alreadyOwner = Boolean(usable && usable.id === ticket.assignedTechId);
     const key = `clock:${ticket.id}:${new Date(clock.startedAt).toISOString()}:coordinator`;
@@ -1679,7 +1737,7 @@ class UrgentResponseService {
       let onCall = null;
       if (settings.nobodyMode === 'on_call') {
         const current = await soft(() => onCallService.current(ws, now), null);
-        const fits = current?.technician && !current.onLeaveNoCover && !handedBack.some((p) => p.id === current.technician.id) ? await this._person(ctx, current.technician.id) : null;
+        const fits = current?.technician && !current.onLeaveNoCover && !this._onCallGaveItBack(handedBack, current.technician.id, now) ? await this._person(ctx, current.technician.id) : null;
         // A FreshService ticket can only go to somebody with a FreshService seat.
         if (fits?.isActive && (guarded.origin === 'ticketpulse' || (fits.freshserviceId && fits.origin !== 'local'))) onCall = fits;
       }
@@ -1913,6 +1971,8 @@ class UrgentResponseService {
       startedAt: row.startedAt,
       notifyAt: row.notifyAt || null,
       moveAt: row.moveAt || null,
+      // Passed on by a person: the team is reminded, the ticket is not moved (24 Dec 2026).
+      ...(row.state === 'running' && !row.moveAt ? { remindOnly: true } : {}),
       notifiedAt: teamNotifiedAt || null,
       incidentStartedAt: incidentStartedAt || null,
       pausedUntil: row.pausedUntil && new Date(row.pausedUntil).getTime() > Date.now() ? row.pausedUntil : null,

@@ -828,6 +828,18 @@ describe('workspace coordinators (QA 10-15): up to three, first available or all
     expect(tellPeople.mock.calls[0][0].technicianIds).toEqual([22, 33, 44, 11]);
   });
 
+  test('a coordinator who gave it back is passed over for the next one at work; alone, they still get it', async () => {
+    db.handBacks = [{ id: 1, workspaceId: 1, ticketId: 1, technicianId: 22, selfHandBack: true }];
+    setList([22, 44]);
+    await engine.sweep({ now: minutes(WED_10, 30) });
+    expect(actionsOf('coordinator')).toEqual([expect.objectContaining({ toTechnicianId: 44, details: expect.objectContaining({ reason: 'Maria Lee handed it back (passed over)' }) })]);
+    db.actions = []; db.clocks = [running()];
+    Object.assign(ticketOf(1), { assignedTechId: 11 });
+    setList([22]);
+    await engine.sweep({ now: minutes(WED_10, 30) });
+    expect(actionsOf('coordinator')).toEqual([expect.objectContaining({ toTechnicianId: 22 })]);
+  });
+
   test('nobody on the list is at work: the first one still owns it, and the log says they are away', async () => {
     setList([22, 44]);
     db.leaves = onLeave(22, 44);
@@ -1883,7 +1895,8 @@ describe('24 Dec 2026: people\'s choices stand', () => {
   });
 
   test('a clock move skips them too; someone who only had it taken away can still get it', async () => {
-    db.technicians = db.technicians.filter((x) => [11, 22].includes(x.id));
+    use({ coordinatorTechnicianId: 33 });
+    db.technicians = db.technicians.filter((x) => [11, 22, 33].includes(x.id));
     db.tickets = [ticketRow(1, { assignedTechId: 11 })];
     gaveBack(22, { selfHandBack: false });
     await engine.sweep({ now: WED_10 });
@@ -1896,7 +1909,8 @@ describe('24 Dec 2026: people\'s choices stand', () => {
     await engine.sweep({ now: WED_10 });
     await engine.sweep({ now: minutes(WED_10, 31) });
     expect(actionsOf('moved')).toHaveLength(0);
-    expect(actionsOf('held')[0].sentence).toContain('Maria handed it back; nobody else is at work.');
+    // Everybody else at work gave it back: the coordinator decides, once.
+    expect(actionsOf('coordinator')).toEqual([expect.objectContaining({ toTechnicianId: 33 })]);
   });
 
   test('only people who gave it back are at work: on-call gets it, unless it was on-call who gave it back', async () => {
@@ -1912,10 +1926,31 @@ describe('24 Dec 2026: people\'s choices stand', () => {
 
     db.actions = []; db.clocks = [];
     db.tickets = [ticketRow(1, { assignedTechId: 44 })];
-    gaveBack(33);
+    gaveBack(33, { createdAt: minutes(WED_10, -60) });
     await engine.sweep({ now: WED_10 });
     expect(actionsOf('on_call_assigned')).toHaveLength(0);
-    expect(actionsOf('held')).toHaveLength(1);
+    expect(actionsOf('held')[0].sentence).toContain('Maria handed it back; nobody else is at work.');
+
+    // On-call gave it back days ago: they are still paged.
+    db.actions = []; db.clocks = []; db.handBacks = [];
+    db.tickets = [ticketRow(1, { assignedTechId: 44 })];
+    gaveBack(22);
+    gaveBack(33, { createdAt: minutes(WED_10, -60 * 24 * 3) });
+    await engine.sweep({ now: WED_10 });
+    expect(actionsOf('on_call_assigned')).toEqual([expect.objectContaining({ toTechnicianId: 33 })]);
+  });
+
+  test('passed on without a reason (the API, a macro): the assignment history counts; a colleague taking it off them does not', async () => {
+    db.tickets = [ticketRow(1), ticketRow(50, { assignedTechId: 11, priority: 2 }), ticketRow(51, { assignedTechId: 44, priority: 2 })];
+    const from22 = (by, email) => ({ id: 1, ticketId: 1, activityType: 'assigned', performedAt: minutes(WED_10, -600), performedBy: by, details: { fromTechId: 22, toTechId: null, actorKind: 'human', actorEmail: email } });
+    db.activities = [from22('Susan Xu', 'susan@example.com')];
+    await engine.sweep({ now: WED_10 });
+    expect(actionsOf('moved')[0]).toMatchObject({ toTechnicianId: 22 });
+    db.actions = []; db.clocks = [];
+    Object.assign(ticketOf(1), { assignedTechId: 33 });
+    db.activities = [from22('Maria Lee', 'maria@example.com')];
+    await engine.sweep({ now: WED_10 });
+    expect(actionsOf('moved')[0].toTechnicianId).not.toBe(22);
   });
 
   test("a person giving it to the AI's earlier pick is by hand: told, not moved", async () => {

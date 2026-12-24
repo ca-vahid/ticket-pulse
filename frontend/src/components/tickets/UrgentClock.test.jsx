@@ -69,6 +69,12 @@ describe('Urgent clock in the badge row', () => {
     expect(screen.queryByTestId('urgent-ack-ring')).toBeNull();
   });
 
+  test('passed on by a person: it never says the ticket will move', () => {
+    expect(urgentClockText(running({ remindOnly: true }), NOW)).toBe('Urgent: untouched for about 12 min. The team is told at 15 min; it stays with the agent who was chosen by hand.');
+    expect(urgentClockText(running({ remindOnly: true, moveMinutes: 10 }), NOW)).not.toMatch(/moves/);
+    expect(urgentBadgeText(running({ remindOnly: true }), NOW)).toBeNull();
+  });
+
   test('the badge words', () => {
     expect(urgentBadgeText({ state: 'waiting' }, NOW)).toBe('nobody at work');
     expect(urgentBadgeText(running({ moveAt: inMin(840) }), NOW)).toBe('moves in 14 h');
