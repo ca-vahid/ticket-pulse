@@ -20,6 +20,7 @@ import { looksLikeTicketRef, RESERVED_FIRST_SEGMENTS } from './utils/ticketShort
 import RouteFallback from './components/nav/RouteFallback';
 import DemoModeBanner from './components/DemoModeBanner';
 import HolidayMoment from './holiday/HolidayMoment';
+import HolidaySanta from './holiday/HolidaySanta';
 import CoverRequestBanner from './components/onCall/CoverRequestBanner';
 import ViewAsBanner from './components/ViewAsControl';
 import ErrorBoundary from './components/ErrorBoundary';
@@ -585,6 +586,7 @@ function App() {
                   <AccessBounceToast />
                   <V4Splash />
                   <HolidayMoment />
+                  <HolidaySanta />
                   <CommandPalette />
                   <UsageTracker />
                 </SettingsProvider>

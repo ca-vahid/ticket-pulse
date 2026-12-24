@@ -10,36 +10,41 @@
 
 /* The five palettes. --holiday-*: h s l parts. Frame = rail, bar, banner. */
 html[data-holiday='christmas'] {
-  --holiday-frame: 164 56% 9%; --holiday-frame-card: 162 46% 13%; --holiday-line: 160 28% 27%;
-  --holiday-gold: 43 88% 68%; --holiday-ribbon: 354 62% 40%;
+  --holiday-header: 158 62% 21%; --holiday-bar: 354 64% 33%; --holiday-bar-card: 354 58% 27%; --holiday-bar-line: 354 42% 48%; --holiday-ribbon: 44 86% 64%;
+  --holiday-frame: 160 52% 16%; --holiday-frame-card: 162 46% 13%; --holiday-line: 160 28% 27%;
+  --holiday-gold: 43 88% 68%;
   --primary: 158 72% 22%; --ring: 158 72% 26%;
   --background: 202 42% 88%; --muted-foreground: 205 22% 34%;
   --holiday-ground: linear-gradient(180deg, hsl(202 46% 80%), hsl(200 44% 88%) 45%, hsl(200 40% 95%));
 }
 html[data-holiday='boxing'] {
-  --holiday-frame: 24 42% 11%; --holiday-frame-card: 25 36% 15%; --holiday-line: 27 26% 30%;
-  --holiday-gold: 36 84% 70%; --holiday-ribbon: 6 58% 44%;
+  --holiday-header: 24 52% 27%; --holiday-bar: 17 58% 32%; --holiday-bar-card: 17 54% 28%; --holiday-bar-line: 18 38% 48%; --holiday-ribbon: 38 84% 66%;
+  --holiday-frame: 22 44% 17%; --holiday-frame-card: 25 36% 15%; --holiday-line: 27 26% 30%;
+  --holiday-gold: 36 84% 70%;
   --primary: 14 60% 34%; --ring: 14 60% 38%;
   --background: 34 42% 88%; --muted-foreground: 25 18% 34%;
   --holiday-ground: linear-gradient(180deg, hsl(32 44% 80%), hsl(34 46% 88%) 45%, hsl(36 50% 95%));
 }
 html[data-holiday='between'] {
-  --holiday-frame: 212 44% 14%; --holiday-frame-card: 211 38% 19%; --holiday-line: 210 26% 34%;
-  --holiday-gold: 204 72% 80%; --holiday-ribbon: 206 40% 58%;
+  --holiday-header: 211 50% 30%; --holiday-bar: 209 52% 33%; --holiday-bar-card: 210 50% 29%; --holiday-bar-line: 208 36% 52%; --holiday-ribbon: 200 70% 84%;
+  --holiday-frame: 211 46% 22%; --holiday-frame-card: 211 38% 19%; --holiday-line: 210 26% 34%;
+  --holiday-gold: 204 72% 80%;
   --primary: 210 52% 33%; --ring: 210 52% 38%;
   --background: 207 38% 87%; --muted-foreground: 210 20% 34%;
   --holiday-ground: linear-gradient(180deg, hsl(208 40% 80%), hsl(206 38% 88%) 45%, hsl(204 40% 95%));
 }
 html[data-holiday='eve'] {
-  --holiday-frame: 40 14% 6%; --holiday-frame-card: 40 12% 10%; --holiday-line: 41 20% 26%;
-  --holiday-gold: 43 78% 72%; --holiday-ribbon: 41 62% 50%;
+  --holiday-header: 258 38% 27%; --holiday-bar: 262 38% 32%; --holiday-bar-card: 262 38% 26%; --holiday-bar-line: 262 26% 48%; --holiday-ribbon: 43 80% 64%;
+  --holiday-frame: 258 34% 15%; --holiday-frame-card: 40 12% 10%; --holiday-line: 41 20% 26%;
+  --holiday-gold: 43 78% 72%;
   --primary: 40 74% 25%; --ring: 40 74% 30%;
   --background: 42 34% 89%; --muted-foreground: 38 14% 32%;
   --holiday-ground: linear-gradient(180deg, hsl(42 38% 82%), hsl(43 40% 90%) 45%, hsl(44 46% 96%));
 }
 html[data-holiday='newyear'] {
-  --holiday-frame: 330 30% 14%; --holiday-frame-card: 330 25% 19%; --holiday-line: 334 18% 34%;
-  --holiday-gold: 38 90% 74%; --holiday-ribbon: 346 58% 62%;
+  --holiday-header: 332 44% 32%; --holiday-bar: 336 52% 38%; --holiday-bar-card: 336 50% 31%; --holiday-bar-line: 336 36% 54%; --holiday-ribbon: 36 92% 72%;
+  --holiday-frame: 332 38% 22%; --holiday-frame-card: 330 25% 19%; --holiday-line: 334 18% 34%;
+  --holiday-gold: 38 90% 74%;
   --primary: 336 48% 34%; --ring: 336 48% 40%;
   --background: 18 56% 92%; --muted-foreground: 335 14% 34%;
   --holiday-ground: linear-gradient(180deg, hsl(20 68% 87%), hsl(28 66% 91%) 45%, hsl(36 60% 96%));
@@ -63,9 +68,16 @@ html[data-holiday] .tp-holiday-frame {
   --ring: var(--holiday-gold);
   color: hsl(var(--foreground));
 }
-html[data-holiday] :is(header, nav).tp-holiday-frame { background: hsl(var(--holiday-frame)); }
+html[data-holiday] :is(header, nav).tp-holiday-frame {
+  --holiday-frame: var(--holiday-bar); --holiday-frame-card: var(--holiday-bar-card); --holiday-line: var(--holiday-bar-line);
+  background: hsl(var(--holiday-bar));
+}
 html[data-holiday] header.tp-holiday-frame { border-bottom: 3px solid hsl(var(--holiday-ribbon)); }
 html[data-holiday] nav.tp-side-rail.tp-holiday-frame { border-right: 3px solid hsl(var(--holiday-ribbon)); }
+
+html[data-holiday] .tp-rail-notch.tp-holiday-frame button:not(:hover) { background: hsl(var(--holiday-bar-card)); border-color: hsl(var(--holiday-ribbon) / 0.6); }
+
+html[data-holiday] nav.tp-holiday-frame :is(.bg-red-500, .bg-red-600, .bg-rose-600) { box-shadow: 0 0 0 1.5px #fff; }
 
 /* Page grounds. Isolated, so the sky canvas (z -1) sits between them and the cards. */
 html[data-holiday] :is(.tp-app-backdrop, .tp-tickets-backdrop, .tp-page-backdrop) {
@@ -84,7 +96,7 @@ html[data-holiday] :is(button, a):is(.bg-blue-600, .bg-blue-700, .bg-blue-500):n
 html[data-holiday] :is(button, a):is(.bg-blue-600, .bg-blue-700, .bg-blue-500):not(:disabled):hover { background-color: hsl(var(--primary)); filter: brightness(1.18); }
 html[data-holiday] .tp-holiday-frame :is(button, a):is(.bg-blue-600, .bg-blue-700, .bg-blue-500):not(:disabled) { color: hsl(var(--primary-foreground)); }
 html[data-holiday] :is(a, button):is(.text-blue-600, .text-blue-700) { color: hsl(var(--primary)); }
-html[data-holiday] .bg-gradient-to-r.from-blue-600:is(.to-purple-600, .to-indigo-700) { background-image: linear-gradient(90deg, hsl(var(--primary)), hsl(var(--holiday-frame-card))); }
+html[data-holiday] .bg-gradient-to-r.from-blue-600:is(.to-purple-600, .to-indigo-700) { background-image: linear-gradient(90deg, hsl(var(--primary)), color-mix(in srgb, hsl(var(--primary)) 84%, white)); }
 
 /* Blue badges in the frame (workspace, role, version) take the frame's colours. */
 html[data-holiday] header.tp-holiday-frame :is(span, button):is(.bg-blue-50, .bg-blue-100) { border-color: hsl(var(--holiday-gold) / 0.4); background-color: hsl(var(--holiday-gold) / 0.12); color: hsl(var(--holiday-gold)); }
@@ -136,22 +148,22 @@ html[data-holiday] .tp-holiday-scene {
 /* Wide: a panorama, village left, rig right. The height follows the width so
    the rig always fits, star included. */
 @media (min-width: 768px) {
-  html[data-holiday='christmas'] { --holiday-wide: url('/brand/holiday/wide-christmas.webp'); }
-  html[data-holiday='boxing'] { --holiday-wide: url('/brand/holiday/wide-boxing.webp'); }
-  html[data-holiday='between'] { --holiday-wide: url('/brand/holiday/wide-between.webp'); }
-  html[data-holiday='eve'] { --holiday-wide: url('/brand/holiday/wide-eve.webp'); }
-  html[data-holiday='newyear'] { --holiday-wide: url('/brand/holiday/wide-newyear.webp'); }
+  html[data-holiday='christmas'] { --holiday-wide: url('/brand/holiday/wide-christmas.webp?v=2'); }
+  html[data-holiday='boxing'] { --holiday-wide: url('/brand/holiday/wide-boxing.webp?v=2'); }
+  html[data-holiday='between'] { --holiday-wide: url('/brand/holiday/wide-between.webp?v=2'); }
+  html[data-holiday='eve'] { --holiday-wide: url('/brand/holiday/wide-eve.webp?v=2'); }
+  html[data-holiday='newyear'] { --holiday-wide: url('/brand/holiday/wide-newyear.webp?v=2'); }
   html[data-holiday] .tp-holiday-scene {
     min-height: clamp(220px, 16vw, 400px);
     background:
-      linear-gradient(90deg, hsl(var(--holiday-frame) / 0.86), hsl(var(--holiday-frame) / 0.66) 26%, transparent 52%),
+      linear-gradient(90deg, hsl(var(--holiday-frame) / 0.72), hsl(var(--holiday-frame) / 0.5) 26%, transparent 50%),
       var(--holiday-wide) right center / cover no-repeat hsl(var(--holiday-frame));
   }
 }
 html[data-holiday] .tp-ticket-header {
   border-color: hsl(var(--holiday-line));
   background:
-    linear-gradient(90deg, hsl(var(--holiday-frame) / 0.90), hsl(var(--holiday-frame) / 0.62) 58%, hsl(var(--holiday-frame) / 0.7)),
+    linear-gradient(90deg, hsl(var(--holiday-header) / 0.94), hsl(var(--holiday-header) / 0.7) 58%, hsl(var(--holiday-header) / 0.76)),
     var(--holiday-scene) right 66% / cover no-repeat hsl(var(--holiday-frame));
 }
 
@@ -179,7 +191,54 @@ html:is([data-holiday='eve'], [data-holiday='newyear']) :is(.tp-holiday-frame.tp
   100% { opacity: 0; transform: translateY(62vh) rotate(24deg); }
 }
 
+/* Santa's visits. The wrapper lets every click through. */
+.tp-santa { position: fixed; z-index: 45; width: clamp(130px, 13vw, 210px); pointer-events: none; }
+.tp-santa-body { display: block; width: 100%; padding: 0; border: 0; background: none; cursor: pointer; pointer-events: auto; transform-origin: 50% 40%; }
+.tp-santa-body img { display: block; width: 100%; height: auto; max-width: none; user-select: none; filter: drop-shadow(0 10px 14px rgb(20 30 40 / 0.28)); }
+.tp-santa-bubble {
+  position: absolute; z-index: 1; bottom: calc(100% + 6px); right: 20%; width: max-content; max-width: min(230px, 60vw); padding: 9px 13px;
+  border-radius: 16px 16px 4px 16px; background: #fff; color: #1f2937; font-size: 13px; font-weight: 600; line-height: 1.35;
+  box-shadow: 0 6px 20px rgb(20 30 40 / 0.22); pointer-events: auto; animation: tpSantaSay 0.3s ease-out 1.5s backwards;
+}
+.tp-santa-bubble button { margin-left: 8px; font-size: 11px; font-weight: 500; color: #52606d; text-decoration: underline; }
+.tp-santa--out .tp-santa-bubble { opacity: 0; transition: opacity 0.2s; }
+.tp-santa--float { right: 7vw; top: 34vh; animation: tpSantaFloatIn 1.8s cubic-bezier(0.2, 0.7, 0.3, 1) backwards; }
+.tp-santa--float .tp-santa-body { animation: tpSantaBob 3.2s ease-in-out infinite; }
+.tp-santa--float.tp-santa--out { animation: tpSantaFloatOut 1.4s ease-in forwards; }
+.tp-santa--hang { right: 16vw; top: 0; animation: tpSantaHangIn 1.6s cubic-bezier(0.3, 1.5, 0.5, 1) backwards; }
+.tp-santa--hang .tp-santa-body { transform-origin: 50% 0; animation: tpSantaSwing 3s ease-in-out infinite; }
+.tp-santa--hang .tp-santa-bubble { bottom: auto; top: 52%; right: 92%; }
+.tp-santa--hang.tp-santa--out { animation: tpSantaHangOut 1.2s ease-in forwards; }
+.tp-santa--peek { right: 14vw; bottom: 0; animation: tpSantaPeekIn 1.5s cubic-bezier(0.3, 1.3, 0.5, 1) backwards; }
+.tp-santa--peek.tp-santa--out { animation: tpSantaPeekOut 0.7s ease-in forwards; }
+.tp-santa--run { right: 9vw; bottom: 12px; animation: tpSantaRunIn 4.5s linear backwards; }
+.tp-santa--run .tp-santa-body { animation: tpSantaJog 0.42s ease-in-out infinite alternate; }
+.tp-santa--run .tp-santa-bubble { animation-delay: 4.4s; }
+.tp-santa--run.tp-santa--out { animation: tpSantaRunOut 1.4s ease-in forwards; }
+.tp-santa .tp-santa-body--poked { animation: tpSantaPoked 0.7s ease-in-out; }
+@keyframes tpSantaSay { 0% { opacity: 0; transform: translateY(6px) scale(0.92); } }
+@keyframes tpSantaFloatIn { 0% { transform: translate3d(50vw, 12vh, 0) rotate(12deg); } }
+@keyframes tpSantaFloatOut { 100% { transform: translate3d(-12vw, -110vh, 0) rotate(-10deg); } }
+@keyframes tpSantaBob { 0%, 100% { transform: translateY(-9px) rotate(-3deg); } 50% { transform: translateY(9px) rotate(3deg); } }
+@keyframes tpSantaHangIn { 0% { transform: translateY(-105%); } }
+@keyframes tpSantaHangOut { 25% { transform: translateY(16px); } 100% { transform: translateY(-110%); } }
+@keyframes tpSantaSwing { 0%, 100% { transform: rotate(-5deg); } 50% { transform: rotate(5deg); } }
+@keyframes tpSantaPeekIn { 0% { transform: translateY(105%); } 45%, 60% { transform: translateY(58%); } }
+@keyframes tpSantaPeekOut { 100% { transform: translateY(110%); } }
+@keyframes tpSantaRunIn { 0% { transform: translateX(-95vw); } }
+@keyframes tpSantaRunOut { 100% { transform: translateX(60vw); } }
+@keyframes tpSantaJog { 0% { transform: translateY(0) rotate(1deg); } 100% { transform: translateY(-10px) rotate(4deg); } }
+@keyframes tpSantaPoked { 25% { transform: scale(1.12, 0.88); } 50% { transform: scale(0.92, 1.1) rotate(-8deg); } 75% { transform: rotate(8deg); } }
+@media (max-width: 767px) {
+  .tp-santa { width: 116px; }
+  .tp-santa--peek, .tp-santa--run { bottom: calc(49px + env(safe-area-inset-bottom)); z-index: 35; }
+}
+/* Reduced motion: he is simply there, then gone. */
+html[data-motion='reduce'] :is(.tp-santa, .tp-santa-body, .tp-santa-bubble) { animation: none !important; }
+html[data-motion='reduce'] .tp-santa--out { opacity: 0; }
+
 @media print {
+  .tp-santa { display: none !important; }
   .tp-holiday-sky, .tp-holiday-lights, .tp-holiday-moment { display: none !important; }
   html[data-holiday] .tp-ticket-header { background: #fff !important; }
 }

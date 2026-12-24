@@ -1,6 +1,14 @@
-export const APP_VERSION = '4.4.99-preview';
+export const APP_VERSION = '4.5.00-preview';
 
 export const changelog = [
+  {
+    version: '4.5.00-preview',
+    date: 'December 23, 2026',
+    entries: [
+      { type: 'new', html: '<strong>Santa drops in on your tickets</strong> &mdash; every few minutes, with something to say. Click him and see. He stays away while you type or have a window open, and &ldquo;Shoo&rdquo; sends him home for the rest of the day.' },
+      { type: 'improved', html: '<strong>Brighter holiday colours</strong> &mdash; the side menu, top bar and ticket header are now red and green for Christmas, with new colours for each of the days that follow.' },
+    ],
+  },
   {
     version: '4.4.99-preview',
     date: 'December 23, 2026',
