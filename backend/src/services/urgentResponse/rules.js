@@ -654,14 +654,28 @@ export function shortShiftPhrase(people) {
   return `${who} had ${same ? 'only' : 'at most'} ${minutesText(most)} of shift left`;
 }
 
+/** The people at work who already gave the ticket back (24 Dec 2026): "Rowan and Tess handed it back". '' when nobody. */
+export function handedBackPhrase(names) {
+  const list = (Array.isArray(names) ? names : []).filter((n) => String(n || '').trim()).map((n) => firstName(n));
+  if (!list.length) return '';
+  const more = list.length - 3;
+  return `${listWords(more > 0 ? [...list.slice(0, 3), `${more} other${more === 1 ? '' : 's'}`] : list)} handed it back`;
+}
+
+/** Why nobody could take it, in words. '' when simply nobody is at work. */
+function passedOver(ctx) {
+  return [handedBackPhrase(ctx.handedBack), shortShiftPhrase(ctx.shortShift)].filter(Boolean).join('; ');
+}
+
 /**
  * The line of the on-call text (QA 12-17 review): "Nobody is at work." when
  * nobody is, "Everyone at work finishes within 6 minutes." when the people at
  * work were passed over for their shift ending, "Everyone at work has finished
  * for the day." when that is under a minute.
  */
-export function nobodyAtWorkLine(shortShift) {
+export function nobodyAtWorkLine(shortShift, handedBack = []) {
   const list = (Array.isArray(shortShift) ? shortShift : []).filter(Boolean);
+  if (handedBackPhrase(handedBack)) return 'Nobody else is at work.';
   if (!list.length) return 'Nobody is at work.';
   const most = Math.max(...list.map((p) => Math.max(0, Number(p.minutes) || 0)));
   return most === 0 ? 'Everyone at work has finished for the day.' : `Everyone at work finishes within ${minutesText(most)}.`;
@@ -686,6 +700,7 @@ export function nobodyAtWorkLine(shortShift) {
  *   alsoTold      coordinator: the other workspace coordinators told too (mode 'all'), names
  *   contact       the person told when nobody is at work (a name, or several names)
  *   texted        on-call: the SMS went out
+ *   handedBack    names of the people at work who already gave it back
  *   actor         who pressed Undo
  *   days, range, asked, error
  */
@@ -726,7 +741,7 @@ export function sentenceFor(action, ctx = {}) {
   }
   case 'held': {
     // QA 12-17: somebody was at work but too close to the end of their shift.
-    const short = shortShiftPhrase(ctx.shortShift);
+    const short = passedOver(ctx);
     const nobody = short ? `${short}; nobody else is at work` : 'Nobody is at work';
     if (ctx.layer === 'assign') {
       if (short) {
@@ -748,8 +763,8 @@ export function sentenceFor(action, ctx = {}) {
   }
   case 'on_call_assigned':
     // QA 12-17: "… Rowan had only 6 minutes of shift left; sent to the on-call person, Nora."
-    if (shortShiftPhrase(ctx.shortShift)) {
-      const short = shortShiftPhrase(ctx.shortShift);
+    if (passedOver(ctx)) {
+      const short = `${passedOver(ctx)}${ctx.handedBack?.length ? '; nobody else is at work' : ''}`;
       if (shadow) return join(ctx.reason ? `Shadow: ${ctx.reason}` : '', `${ctx.reason ? '' : 'Shadow: '}${short}; would have sent to the on-call person, ${to}, and texted them`);
       return join(ctx.reason, `${short}; sent to the on-call person, ${to}, ${ctx.texted === false ? 'who has no verified phone to text' : 'who was texted'}`);
     }

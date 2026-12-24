@@ -1,6 +1,14 @@
-export const APP_VERSION = '4.5.00-preview';
+export const APP_VERSION = '4.5.01-preview';
 
 export const changelog = [
+  {
+    version: '4.5.01-preview',
+    date: 'December 24, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>Urgent tickets no longer go in circles</strong> &mdash; the Urgent rule never gives a ticket back to someone who handed it back. When a person passes an urgent ticket on, it stays with the agent they chose: the team is reminded, but the ticket is not moved.' },
+      { type: 'fixed', html: '<strong>The Urgent rule respects your choice</strong> &mdash; giving a ticket by hand to the agent the AI had picked earlier now counts as your assignment, so the rule tells the team instead of moving it.' },
+    ],
+  },
   {
     version: '4.5.00-preview',
     date: 'December 23, 2026',

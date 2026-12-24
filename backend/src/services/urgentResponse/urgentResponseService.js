@@ -519,13 +519,16 @@ class UrgentResponseService {
   /**
    * The clock after a new cycle or a move: running when layer 3 covers the
    * priority, else a stopped marker. `incident` carries the incident over a
-   * move (omitted = a new incident starts now).
+   * move (omitted = a new incident starts now). `remindOnly`: no move deadline.
    */
   async _clockFor(ctx, ticket, {
-    ownerId, moveCount = 0, chain = [], idleReason = 'baseline', incident = null,
+    ownerId, moveCount = 0, chain = [], idleReason = 'baseline', incident = null, remindOnly = false,
   }) {
     const carried = incident || { incidentStartedAt: null, teamNotifiedAt: null };
-    if (clockCovers(ctx.settings, ticket.priority)) return this._runningData(ctx, { ownerId, moveCount, chain, ...carried });
+    if (clockCovers(ctx.settings, ticket.priority)) {
+      const data = await this._runningData(ctx, { ownerId, moveCount, chain, ...carried });
+      return remindOnly ? { ...data, moveAt: null } : data;
+    }
     return this._stoppedData(ctx, { ownerId, reason: idleReason, moveCount, chain, ...carried });
   }
 
@@ -779,7 +782,8 @@ class UrgentResponseService {
       orderBy: { id: 'desc' },
       select: { decision: true, assignedTechId: true },
     }), null);
-    if (run?.decision === 'auto_assigned' && run.assignedTechId === ticket.assignedTechId) return false;
+    // 24 Dec 2026: unless a person has since assigned that same agent; then the episode decides.
+    if (run?.decision === 'auto_assigned' && run.assignedTechId === ticket.assignedTechId && !(await this._handAssignment(ctx, ticket))) return false;
 
     const episode = await soft(() => prisma.ticketAssignmentEpisode.findFirst({
       where: { ticketId: ticket.id, endedAt: null },
@@ -793,6 +797,31 @@ class UrgentResponseService {
     if (ticket.isSelfPicked) return true;
     if (ticket.assignedBy && isOurs(ticket.assignedBy)) return false;
     return true;
+  }
+
+  /** The newest assignment, when a person made it and it names the current owner; else null. */
+  async _handAssignment(ctx, ticket) {
+    if (!ticket?.id || !ticket.assignedTechId) return null;
+    const isOurs = await this._isOurs(ctx);
+    const latest = await soft(() => prisma.ticketActivity.findFirst({
+      where: { ticketId: ticket.id, activityType: { in: ASSIGN_ACTIVITY_TYPES } },
+      select: { performedBy: true, performedAt: true, details: true },
+      orderBy: { performedAt: 'desc' },
+    }), null);
+    const d = latest?.details || {};
+    if (Number(d.toTechId) !== ticket.assignedTechId) return null;
+    return ['human', 'personal_key'].includes(d.actorKind) && !isOurs(latest.performedBy) ? latest : null;
+  }
+
+  /**
+   * Did a person move it from one agent to another (24 Dec 2026)? Then their
+   * choice stands: the clock only reminds, it does not move the ticket on.
+   * Hand-assigned tickets set to "move" (raiseManualAction) keep moving.
+   */
+  async _passedOnByHand(ctx, ticket) {
+    if (ctx.settings.raiseManualAction !== 'notify') return false;
+    const latest = await this._handAssignment(ctx, ticket);
+    return isPositiveId(Number(latest?.details?.fromTechId)) && Number(latest.details.fromTechId) !== ticket.assignedTechId;
   }
 
   /**
@@ -840,16 +869,21 @@ class UrgentResponseService {
    * @returns {{ chosen: object|null, ranked: object[], considered: object[], shortShift: object[] }}
    *   `ranked` = the people at work, best first (the move falls back down this list);
    *   `considered` = everyone looked at, with `why`;
-   *   `shortShift` = the people passed over only because their shift ends too soon ({ id, name, minutes }, best first).
+   *   `shortShift` = the people passed over only because their shift ends too soon ({ id, name, minutes }, best first);
+   *   `handedBack` = the people passed over because they gave this ticket back or passed it on ({ id, name, atWork }).
    */
   async pickResponder(workspaceId, ticket, {
     exclude = [], now = new Date(), graceMinutes = 0, minShiftLeftMinutes = 0, ctx = null,
   } = {}) {
     const c = ctx || await this._context(workspaceId, now);
-    const skip = new Set((exclude || []).map(Number));
+    const gaveBack = await this._handedBackBy(c.workspaceId, ticket);
+    const handedBack = c.technicians
+      .filter((t) => t.isActive && gaveBack.has(t.id) && t.id !== ticket.assignedTechId)
+      .map((t) => ({ id: t.id, name: t.name, atWork: this._state(c, t, now, graceMinutes, minShiftLeftMinutes).atWork === true }));
+    const skip = new Set([...(exclude || []).map(Number), ...gaveBack]);
     const fsBorn = ticket.origin !== 'ticketpulse';
     const team = c.technicians.filter((t) => t.isActive && !skip.has(t.id) && (!fsBorn || (t.freshserviceId && t.origin !== 'local')));
-    if (!team.length) return { chosen: null, ranked: [], considered: [], shortShift: [] };
+    if (!team.length) return { chosen: null, ranked: [], considered: [], shortShift: [], handedBack };
     const ids = team.map((t) => t.id);
 
     const categoryIds = [ticket.internalSubcategoryId, ticket.internalCategoryId].map(Number).filter(isPositiveId);
@@ -902,7 +936,23 @@ class UrgentResponseService {
     const shortShift = considered
       .filter((p) => !p.atWork && p.awayReason === 'shift_ending')
       .map((p) => ({ id: p.id, name: p.name, minutes: p.shiftLeftMinutes ?? 0 }));
-    return { chosen: ranked[0] || null, ranked, considered, shortShift };
+    return { chosen: ranked[0] || null, ranked, considered, shortShift, handedBack };
+  }
+
+  /**
+   * Who gave this ticket back or passed it on themselves (24 Dec 2026): the
+   * rule never sends it to them again. Someone else taking it off a person
+   * (selfHandBack false) does not count. Unreadable = nobody.
+   * @returns {Promise<Set<number>>}
+   */
+  async _handedBackBy(workspaceId, ticket) {
+    if (!isPositiveId(Number(ticket?.id))) return new Set();
+    const rows = await soft(() => prisma.ticketHandBack.findMany({
+      where: { ticketId: Number(ticket.id), workspaceId: Number(workspaceId), selfHandBack: true, technicianId: { not: null } },
+      select: { technicianId: true },
+      take: 100,
+    }), []);
+    return new Set((rows || []).map((r) => Number(r.technicianId)));
   }
 
   /**
@@ -1058,13 +1108,17 @@ class UrgentResponseService {
    * — every sweep looks again until somebody is at work.
    */
   async _nobodyAtWork(ctx, ticket, {
-    layer, owner, startedAt = ctx.now, notifyAt = null, moveAt = null, notifiedAt = null, moveCount = 0, chain = [], shortShift = [], out, incident = null,
+    layer, owner, startedAt = ctx.now, notifyAt = null, moveAt = null, notifiedAt = null, moveCount = 0, chain = [], shortShift = [], handedBack = [], out, incident = null,
   }) {
     const { settings, now } = ctx;
     const from = who(ticket.assignedTechId, nameOf(owner, ticket.assignedTechId));
     // QA 12-17: who was passed over only because their shift was about to end (raise layer).
-    const short = Array.isArray(shortShift) && shortShift.length ? { shortShift } : {};
-    const shortDetails = short.shortShift ? { shortShift, minShiftLeftMinutes: this._minShiftLeft(settings) } : {};
+    const gaveBack = handedBack.filter((p) => p.atWork);
+    const short = { ...(Array.isArray(shortShift) && shortShift.length ? { shortShift } : {}), ...(gaveBack.length ? { handedBack: gaveBack.map((p) => p.name) } : {}) };
+    const shortDetails = {
+      ...(short.shortShift ? { shortShift, minShiftLeftMinutes: this._minShiftLeft(settings) } : {}),
+      ...(handedBack.length ? { handedBack: handedBack.map((p) => ({ id: p.id, name: p.name })) } : {}),
+    };
     const iso = new Date(startedAt).toISOString();
     const carried = incident || { incidentStartedAt: startedAt, teamNotifiedAt: notifiedAt };
     const waiting = () => this._setClock(ctx, ticket.id, this._waitingData(ctx, {
@@ -1074,7 +1128,8 @@ class UrgentResponseService {
     let onCall = null;
     if (settings.nobodyMode === 'on_call') {
       const current = await soft(() => onCallService.current(ctx.workspaceId, now), null);
-      if (current?.technician && !current.onLeaveNoCover) onCall = current.technician;
+      // Nor to the on-call person when they are the one who gave it back.
+      if (current?.technician && !current.onLeaveNoCover && !handedBack.some((p) => p.id === current.technician.id)) onCall = current.technician;
     }
     // The owner is the on-call person: it is already where this mode would put it.
     if (onCall && onCall.id === ticket.assignedTechId) {
@@ -1088,7 +1143,7 @@ class UrgentResponseService {
       if (ctx.shadow) {
         await this._record(ctx, {
           ticket, layer, action: 'on_call_assigned', from, to, sentence: sentenceFor('on_call_assigned', { shadow: true, to: to.name, priority: ticket.priority, ...short }), dedupeKey: key,
-          ...(short.shortShift ? { details: shortDetails } : {}),
+          ...(Object.keys(shortDetails).length ? { details: shortDetails } : {}),
         });
         await this._setClock(ctx, ticket.id, this._stoppedData(ctx, { ownerId: ticket.assignedTechId, reason: 'shadow_done', startedAt, moveCount, chain }));
         out.moved += 1;
@@ -1108,7 +1163,7 @@ class UrgentResponseService {
         const notifier = await soft(() => this._notifier(), null);
         const ackText = this._ackSmsLine(ctx, ticket, onCall.id);
         const sms = notifier
-          ? await notifier.textOnCall(onCall, `Ticket Pulse: ${priorityWord(ticket.priority)} ticket ${this._subjectLine(ticket)} is yours as the on-call person. ${nobodyAtWorkLine(shortShift)}${ackText}`)
+          ? await notifier.textOnCall(onCall, `Ticket Pulse: ${priorityWord(ticket.priority)} ticket ${this._subjectLine(ticket)} is yours as the on-call person. ${nobodyAtWorkLine(shortShift, short.handedBack)}${ackText}`)
           : { sent: false, reason: 'send_failed' };
         const sentence = sentenceFor('on_call_assigned', { to: to.name, priority: ticket.priority, texted: sms?.sent === true, ...short });
         const row = await this._record(ctx, {
@@ -1150,8 +1205,8 @@ class UrgentResponseService {
       if (contact) {
         await this._tell(ctx, {
           technicianIds: contacts.map((p) => p.id),
-          title: `${priorityWord(ticket.priority)} ticket ${ticketDisplayRef(ticket)}: nobody is at work`,
-          lines: [this._subjectLine(ticket), sentence, 'It moves as soon as somebody is at work.'],
+          title: `${priorityWord(ticket.priority)} ticket ${ticketDisplayRef(ticket)}: nobody ${short.handedBack ? 'else ' : ''}is at work`,
+          lines: [this._subjectLine(ticket), sentence, `It moves as soon as somebody ${short.handedBack ? 'else ' : ''}is at work.`],
           ticket,
           refKey: `urgent-held:${ticket.id}:${row.id}`,
         });
@@ -1218,8 +1273,9 @@ class UrgentResponseService {
       return;
     }
 
+    const remindOnly = await this._passedOnByHand(ctx, ticket);
     if (ownerState.atWork || !raiseCovers(settings, ticket.priority)) {
-      const data = await this._clockFor(ctx, ticket, { ownerId });
+      const data = await this._clockFor(ctx, ticket, { ownerId, remindOnly });
       await this._setClock(ctx, ticket.id, data);
       if (data.state === 'running') out.started += 1;
       return;
@@ -1230,7 +1286,7 @@ class UrgentResponseService {
     const byHand = settings.raiseManualAction === 'notify' && await this._assignedByHand(ctx, ticket);
     if (byHand) {
       // Tell only: the ticket stays, the clock still applies.
-      const data = await this._clockFor(ctx, ticket, { ownerId });
+      const data = await this._clockFor(ctx, ticket, { ownerId, remindOnly });
       await this._setClock(ctx, ticket.id, data);
       if (data.state === 'running') out.started += 1;
       const sentence = sentenceFor('told_owner_away', { shadow: ctx.shadow, priority: ticket.priority, from: from.name });
@@ -1262,7 +1318,7 @@ class UrgentResponseService {
       await this._move(ctx, ticket, { layer: 'raise', owner, ownerState, pick, becameAt, out });
       return;
     }
-    await this._nobodyAtWork(ctx, ticket, { layer: 'raise', owner, shortShift: pick.shortShift, out });
+    await this._nobodyAtWork(ctx, ticket, { layer: 'raise', owner, shortShift: pick.shortShift, handedBack: pick.handedBack, out });
   }
 
   /**
@@ -1398,9 +1454,11 @@ class UrgentResponseService {
         this._subjectLine(ticket),
         sentence,
         `It is with ${from.name}${clock.moveCount ? ` (moved ${clock.moveCount} time${clock.moveCount === 1 ? '' : 's'} so far)` : ''}.`,
-        settings.maxMoves > clock.moveCount
-          ? `If nobody touches it, it moves to someone at work ${moveAtWords}.`
-          : `If nobody touches it, it goes to the coordinator ${moveAtWords}.`,
+        !clock.moveAt
+          ? 'Somebody passed it on by hand, so it is not moved automatically.'
+          : settings.maxMoves > clock.moveCount
+            ? `If nobody touches it, it moves to someone at work ${moveAtWords}.`
+            : `If nobody touches it, it goes to the coordinator ${moveAtWords}.`,
       ],
       ticket,
       refKey: `urgent-team-told:${ticket.id}:${row.id}`,
@@ -1427,7 +1485,7 @@ class UrgentResponseService {
     const pick = await this.pickResponder(ctx.workspaceId, ticket, { exclude: [...chain, ticket.assignedTechId], now, ctx });
     if (!pick.chosen) {
       return this._nobodyAtWork(ctx, ticket, {
-        layer: 'clock', owner, startedAt: clock.startedAt, notifyAt: clock.notifyAt, moveAt: clock.moveAt, notifiedAt: clock.notifiedAt, moveCount: clock.moveCount, chain, out, incident,
+        layer: 'clock', owner, startedAt: clock.startedAt, notifyAt: clock.notifyAt, moveAt: clock.moveAt, notifiedAt: clock.notifiedAt, moveCount: clock.moveCount, chain, handedBack: pick.handedBack, out, incident,
       });
     }
     if (!(await this._claim(clock, { state: 'stopped', stoppedAt: now, stopReason: 'moved' }, { moveCount: clock.moveCount }))) return null;
@@ -1600,7 +1658,12 @@ class UrgentResponseService {
         ...(state.reason === 'shift_ending' ? [{ id: originalId, name: from.name, minutes: state.shiftLeftMinutes ?? 0 }] : []),
         ...(pick.shortShift || []),
       ];
-      const shortCtx = shortShift.length ? { shortShift, reason: state.reason === 'shift_ending' ? null : reason } : {};
+      const handedBack = pick.handedBack || [];
+      const gaveBack = handedBack.filter((p) => p.atWork).map((p) => p.name);
+      const shortCtx = {
+        ...(shortShift.length ? { shortShift, reason: state.reason === 'shift_ending' ? null : reason } : {}),
+        ...(gaveBack.length ? { handedBack: gaveBack } : {}),
+      };
 
       if (pick.chosen) {
         const to = who(pick.chosen.id, pick.chosen.name);
@@ -1616,7 +1679,7 @@ class UrgentResponseService {
       let onCall = null;
       if (settings.nobodyMode === 'on_call') {
         const current = await soft(() => onCallService.current(ws, now), null);
-        const fits = current?.technician && !current.onLeaveNoCover ? await this._person(ctx, current.technician.id) : null;
+        const fits = current?.technician && !current.onLeaveNoCover && !handedBack.some((p) => p.id === current.technician.id) ? await this._person(ctx, current.technician.id) : null;
         // A FreshService ticket can only go to somebody with a FreshService seat.
         if (fits?.isActive && (guarded.origin === 'ticketpulse' || (fits.freshserviceId && fits.origin !== 'local'))) onCall = fits;
       }
@@ -1626,7 +1689,7 @@ class UrgentResponseService {
         if (!shadow) {
           const notifier = await soft(() => this._notifier(), null);
           sms = notifier
-            ? await notifier.textOnCall(onCall, `Ticket Pulse: ${priorityWord(priority)} ticket ${this._subjectLine(guarded)} is yours as the on-call person. ${nobodyAtWorkLine(shortShift)}`)
+            ? await notifier.textOnCall(onCall, `Ticket Pulse: ${priorityWord(priority)} ticket ${this._subjectLine(guarded)} is yours as the on-call person. ${nobodyAtWorkLine(shortShift, gaveBack)}`)
             : { sent: false, reason: 'send_failed' };
         }
         const sentence = sentenceFor('on_call_assigned', {
@@ -1671,7 +1734,7 @@ class UrgentResponseService {
       if (contact) {
         await this._tell(ctx, {
           technicianIds: contacts.map((p) => p.id),
-          title: `${priorityWord(priority)} ticket ${ticketDisplayRef(guarded)}: nobody is at work`,
+          title: `${priorityWord(priority)} ticket ${ticketDisplayRef(guarded)}: nobody ${gaveBack.length ? 'else ' : ''}is at work`,
           lines: [this._subjectLine(guarded), sentence, 'It waits in Assignment Review.'],
           ticket: guarded,
           refKey: `urgent-held:${guarded.id}:${logged?.id || runId || now.getTime()}`,
@@ -1959,7 +2022,7 @@ class UrgentResponseService {
       const { teamNotifiedAt } = this._incidentOf(clock);
       const claimed = await this._claim(clock, {
         pausedUntil,
-        moveAt: later(clock.moveAt),
+        ...(clock.moveAt ? { moveAt: later(clock.moveAt) } : {}),
         ...(clock.notifyAt && !teamNotifiedAt ? { notifyAt: later(clock.notifyAt) } : {}),
       }, { pausedUntil: null });
       if (!claimed) return { paused: false, reason: 'changed' };
