@@ -280,21 +280,28 @@ describe('index.html pre-paint script (no-flash smoke)', () => {
   test('the script is inert for a light choice and stamps .dark for a stored dark choice', () => {
     // The old-address forward (25 Nov 2026) is the first inline script; pick the theme one.
     const body = [...htmlSrc.matchAll(/<script>\s*([\s\S]*?)<\/script>/g)].map((m) => m[1]).find((s) => s.includes('tp_theme'));
-    const run = (stored, osDark) => {
-      const root = { classList: { add: vi.fn() } };
+    const run = (stored, osDark, day = '2026-12-01T20:00:00Z') => {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.parse(day));
+      const root = { classList: { add: vi.fn() }, setAttribute: vi.fn() };
       const meta = { setAttribute: vi.fn() };
       const fn = new Function('localStorage', 'window', 'document', body);
       fn(
-        { getItem: () => stored },
-        { matchMedia: () => ({ matches: osDark }) },
+        { getItem: (key) => (key === 'tp_theme' ? stored : null) },
+        { matchMedia: (q) => ({ matches: q.includes('color-scheme') && osDark }) },
         { documentElement: root, querySelector: () => meta },
       );
-      return { dark: root.classList.add.mock.calls.length > 0, meta: meta.setAttribute.mock.calls[0]?.[1] };
+      const act = root.setAttribute.mock.calls[0]?.[1];
+      const result = { dark: root.classList.add.mock.calls.length > 0, meta: meta.setAttribute.mock.calls[0]?.[1], ...(act ? { act } : {}) };
+      vi.restoreAllMocks(); // clears the calls read above
+      return result;
     };
     expect(run('dark', false)).toEqual({ dark: true, meta: THEME_COLOR.dark });
     expect(run('light', true)).toEqual({ dark: false, meta: undefined });
     expect(run(null, true)).toEqual({ dark: true, meta: THEME_COLOR.dark });
     expect(run(null, false)).toEqual({ dark: false, meta: undefined });
     expect(run('garbage', false)).toEqual({ dark: false, meta: undefined });
+    // The holiday look: light cards for everyone, and dark again once it ends.
+    expect(run('dark', true, '2026-12-24T20:00:00Z')).toEqual({ dark: false, meta: undefined, act: 'christmas' });
+    expect(run('dark', true, '2027-01-05T14:00:00Z')).toEqual({ dark: true, meta: THEME_COLOR.dark });
   });
 });

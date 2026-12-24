@@ -39,6 +39,19 @@
         try {
           var t = localStorage.getItem('tp_theme');
           var dark = t === 'dark' || (t !== 'light' && !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches));
+          // Holiday look: the dates of src/holiday/acts.js, stamped before first
+          // paint. `on = false` here plus HOLIDAY_ENABLED there ends it early.
+          var on = true, now = Date.now(), act = null, days = [
+            ['christmas', '2026-12-23T07:00:00Z', '2026-12-26T07:00:00Z'],
+            ['boxing', '2026-12-26T07:00:00Z', '2026-12-29T07:00:00Z'],
+            ['between', '2026-12-29T07:00:00Z', '2026-12-30T07:00:00Z'],
+            ['eve', '2026-12-30T07:00:00Z', '2027-01-01T07:00:00Z'],
+            ['newyear', '2027-01-01T07:00:00Z', '2027-01-05T13:00:00Z']
+          ];
+          for (var i = 0; on && i < days.length; i++) if (now >= Date.parse(days[i][1]) && now < Date.parse(days[i][2])) act = days[i][0];
+          if (act && localStorage.getItem('tp_holiday_off') === 'true' && now >= Date.parse('2026-12-28T07:00:00Z')) act = null;
+          if (act && window.matchMedia && (window.matchMedia('(prefers-contrast: more)').matches || window.matchMedia('(forced-colors: active)').matches)) act = null;
+          if (act) { document.documentElement.setAttribute('data-holiday', act); dark = false; }
           if (dark) {
             document.documentElement.classList.add('dark');
             var m = document.querySelector('meta[name="theme-color"]');

@@ -5,8 +5,11 @@ import { MsalProvider } from '@azure/msal-react';
 import { msalConfig } from './config/msalConfig';
 import App from './App.jsx';
 import './index.css';
+import './holiday/holiday.css';
 import { installMotionPreference } from './utils/motionPreference';
+import { installHoliday } from './holiday/holidayState';
 import { installPwa } from './utils/pwa';
+import { installReleaseRefresh } from './utils/releaseRefresh';
 import { installChunkErrorReload } from './utils/lazyRoute';
 import { preloadCurrentRoute } from './routes/lazyPages';
 
@@ -17,8 +20,12 @@ function start() {
   preloadCurrentRoute();
   // Motion is decided by the app (On by default) before the first paint.
   installMotionPreference();
+  // Holiday look, 23 Dec 2026 to 5 Jan 2027 (holiday/acts.js).
+  installHoliday();
   // Installable app: service worker + the browser's install prompt.
   installPwa();
+  // A tab left open picks up a new release while nobody is using it.
+  installReleaseRefresh();
 
   const msalInstance = new PublicClientApplication(msalConfig);
 

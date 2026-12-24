@@ -4,6 +4,7 @@ import { useDashboard } from '../contexts/DashboardContext';
 import { useWorkspace } from '../contexts/WorkspaceContext';
 import { applyWidth, useLayoutWidth } from '../contexts/LayoutContext';
 import { analyticsAPI, syncAPI, getGlobalExcludeNoise, setGlobalExcludeNoise, withPhotosFromMap } from '../services/api';
+import HolidayBanner from '../holiday/HolidayBanner';
 import AppShell, { APP_BACKGROUND_CLASS, APP_BACKGROUND_STYLE } from '../components/AppShell';
 import DashboardLoadingProgress from '../components/DashboardLoadingProgress';
 import DemoModeToggle from '../components/DemoModeToggle';
@@ -1406,6 +1407,8 @@ export default function Dashboard() {
         },
       }}
     >
+      <HolidayBanner className={applyWidth('max-w-7xl mx-auto px-2 sm:px-4 pt-7', layoutWidth)} />
+
       {/* Fancy Loading Overlay */}
       {(isColdLoading && (dashboardData || weeklyData || monthlyData)) && (
         <div className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none">

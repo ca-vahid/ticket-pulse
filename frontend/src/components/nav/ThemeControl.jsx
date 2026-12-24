@@ -1,5 +1,6 @@
 import { Monitor, Moon, Sun } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { useHoliday } from '../../holiday/holidayState';
 import { useTheme } from '../../contexts/ThemeContext';
 
 // Sun / Moon / Monitor = Light / Dark / System, in that order (the two
@@ -21,6 +22,7 @@ export const THEME_EARLY_ACCESS_NOTE = 'Early access — some screens are still 
  */
 export default function ThemeControl({ itemRole = 'menuitemradio', className = '' }) {
   const { theme, setTheme } = useTheme();
+  const holiday = useHoliday();
   const groupRole = itemRole === 'radio' ? 'radiogroup' : 'group';
   return (
     <div className={cn('px-3 py-2', className)} data-testid="theme-control">
@@ -48,7 +50,7 @@ export default function ThemeControl({ itemRole = 'menuitemradio', className = '
           );
         })}
       </div>
-      <p className="mt-1.5 text-[11px] leading-snug text-muted-foreground">{THEME_EARLY_ACCESS_NOTE}</p>
+      <p className="mt-1.5 text-[11px] leading-snug text-muted-foreground">{holiday ? 'The holiday look is on for everyone until 5 January. Your choice is kept for after.' : THEME_EARLY_ACCESS_NOTE}</p>
     </div>
   );
 }

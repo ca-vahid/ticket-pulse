@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { getWorkspaceId, uiPreferencesAPI } from '../services/api';
+import { useHoliday } from '../holiday/holidayState';
 
 /**
  * Theme (Phase DM-A, v3.8.02 — Early access dark mode).
@@ -137,7 +138,10 @@ export function ThemeProvider({ children }) {
     return () => window.removeEventListener('storage', onStorage);
   }, []);
 
-  const resolvedTheme = resolveTheme(theme, systemDark);
+  // Holiday look (Dec 2026): dark frame, light cards for everyone. The stored
+  // choice is untouched and comes back when the look ends.
+  const holiday = useHoliday();
+  const resolvedTheme = holiday ? 'light' : resolveTheme(theme, systemDark);
   // Layout effect: the class must be on <html> before the browser paints the
   // React tree (the pre-paint script already stamped the stored choice, so
   // this is a no-op on load and a same-frame swap on change).

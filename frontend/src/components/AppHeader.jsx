@@ -31,6 +31,11 @@ import { APP_VERSION } from '../data/appVersion';
 import { syncAPI } from '../services/api';
 import { NAV_DESTINATIONS, useCanAccessSettings, useWorkspaceRole } from './nav/navDestinations';
 import SideRail from './nav/SideRail';
+import HolidayLights from '../holiday/HolidayLights';
+import HolidaySky from '../holiday/HolidaySky';
+import HolidayControl from '../holiday/HolidayControl';
+import { HolidayGreeting } from '../holiday/HolidayBanner';
+import { useHolidayFrame } from '../holiday/holidayState';
 import ThemeControl from './nav/ThemeControl';
 import LayoutControl from './nav/LayoutControl';
 import MotionControl from './nav/MotionControl';
@@ -114,6 +119,7 @@ export default function AppHeader({
   // Cleared while the bar is hidden (<md) so consumers fall back to their
   // default; jsdom has no ResizeObserver, so the effect degrades to no-op.
   const headerRef = useRef(null);
+  const holidayFrame = useHolidayFrame();
   useEffect(() => {
     const el = headerRef.current;
     if (!el || typeof document === 'undefined') return undefined;
@@ -825,6 +831,7 @@ export default function AppHeader({
             {/* Theme (Phase DM-A): applies immediately and keeps the menu open
                 so the user can compare — never routed through navigateFromMenu. */}
             <ThemeControl />
+            <HolidayControl />
             <LayoutControl />
             <MotionControl />
             <TimeZoneControl />
@@ -848,10 +855,12 @@ export default function AppHeader({
 
   return (
     <>
+      <HolidaySky />
       <SideRail />
 
       {/* Desktop bar — phones get no top chrome (MobileTabBar is the nav). */}
-      <header ref={headerRef} className="sticky top-0 z-40 hidden border-b border-border bg-card shadow-sm md:block">
+      <header ref={headerRef} className={`sticky top-0 z-40 hidden border-b border-border bg-card shadow-sm md:block ${holidayFrame}`}>
+        <HolidayLights />
         {/* QA 11-18 #4: nothing overlaps. The left+middle block takes what is
             left after the right cluster; inside it the search box grows into
             the spare room (floor 12rem, cap max-w-xl) and the workspace name is
@@ -928,6 +937,7 @@ export default function AppHeader({
                 {searchOverlayOpen ? <X className="h-4 w-4" aria-hidden="true" /> : <Search className="h-4 w-4" aria-hidden="true" />}
               </button>
             )}
+            <HolidayGreeting />
             {renderStatusPill()}
             {renderUserMenu()}
           </div>

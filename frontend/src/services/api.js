@@ -1,3 +1,4 @@
+import { celebrateClosed } from '../holiday/holidayState';
 import axios from 'axios';
 import { formatDateLocal } from '../utils/dateHelpers';
 import { arePhotosEnabled, getDemoSeed, isDemoMode, maybeScrub, subscribeDemoMode } from '../utils/demoMode';
@@ -1114,7 +1115,9 @@ export const ticketsAPI = {
 
   setStatus: async (id, status, extra = {}) => {
     // extra: { resolutionReason, resolutionNote } on a resolving change (Simorgh C4).
-    return await api.post(`/tickets/${id}/status`, { status, ...extra });
+    const res = await api.post(`/tickets/${id}/status`, { status, ...extra });
+    celebrateClosed(status);
+    return res;
   },
 
   // extra: { handBack: { code, note } } when clearing the assignee (QA 09-25 item 3).

@@ -7,6 +7,7 @@ import {
   AlignJustify, CheckCheck, Columns3, Hand, ListChecks, ListFilter, Loader2, MailQuestion, Plus, Rows4, Settings2, ShieldCheck, Sparkles, UserRound, X,
   Focus as FocusIcon,
 } from 'lucide-react';
+import { HolidayEmpty } from '../holiday/HolidayBanner';
 import AppHeader from '../components/AppHeader';
 import MobileTabBar from '../components/nav/MobileTabBar';
 import TicketPreview from '../components/tickets/TicketPreview';
@@ -2631,7 +2632,7 @@ export default function Tickets() {
                     </div>
                   ) : tickets.length === 0 ? (
                     <div className="tp-card rounded-xl p-12 text-center">
-                      <Inbox className="w-10 h-10 text-muted-foreground/50 mx-auto mb-3" aria-hidden="true" />
+                      <HolidayEmpty fallback={<Inbox className="w-10 h-10 text-muted-foreground/50 mx-auto mb-3" aria-hidden="true" />} />
                       <p className="text-foreground/85 font-medium">No tickets match these filters</p>
                       <p className="text-sm text-muted-foreground mt-1">
                         {relief?.groups?.length
