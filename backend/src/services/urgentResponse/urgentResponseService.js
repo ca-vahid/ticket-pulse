@@ -764,7 +764,7 @@ class UrgentResponseService {
       const person = await this._person(ctx, id);
       if (!person?.isActive || !this._state(ctx, person).atWork) continue;
       return {
-        ...resolved, person, source: 'workspace', groupName: null, awayNote: null, ownerAway: false, mode: list.mode,
+        ...resolved, person, notifyPeople: list.mode === 'all' ? resolved.notifyPeople : [person], source: 'workspace', groupName: null, awayNote: null, ownerAway: false, mode: list.mode,
         reason: `${resolved.person.name} handed it back (passed over)`,
       };
     }
@@ -994,6 +994,8 @@ class UrgentResponseService {
       const d = a.details || {};
       const from = Number(d.fromTechId);
       if (!isPositiveId(from) || from === Number(d.toTechId) || !['human', 'personal_key'].includes(d.actorKind)) continue;
+      // Handing it over to another team is not giving it back (assignTicket writes this note).
+      if (/^Unassigned — handed over to /.test(d.note || '')) continue;
       const person = ctx.technicians.find((t) => t.id === from);
       if (!person) continue;
       const self = d.actorEmail ? lc(d.actorEmail) === lc(person.email) : Boolean(a.performedBy) && lc(a.performedBy) === lc(person.name);
@@ -1009,6 +1011,22 @@ class UrgentResponseService {
   _onCallGaveItBack(handedBack, technicianId, now) {
     const hit = (handedBack || []).find((p) => p.id === technicianId);
     return Boolean(hit) && (!hit.at || now.getTime() - new Date(hit.at).getTime() < ON_CALL_HANDBACK_HOURS * 60 * MINUTE_MS);
+  }
+
+  /**
+   * A waiting ticket whose on-call person was passed over for their own
+   * hand-back: did that lapse in the last few minutes? Then they are paged now,
+   * not left until morning. The short window also bounds the retries.
+   */
+  async _onCallFreeAgain(ctx, handedBack) {
+    if (ctx.settings.nobodyMode !== 'on_call') return false;
+    const lapsed = (handedBack || []).filter((p) => {
+      const over = p.at ? ctx.now.getTime() - new Date(p.at).getTime() - ON_CALL_HANDBACK_HOURS * 60 * MINUTE_MS : -1;
+      return over >= 0 && over < 15 * MINUTE_MS;
+    });
+    if (!lapsed.length) return false;
+    const current = await soft(() => onCallService.current(ctx.workspaceId, ctx.now), null);
+    return lapsed.some((p) => p.id === current?.technician?.id);
   }
 
   /**
@@ -1540,8 +1558,6 @@ class UrgentResponseService {
     const incident = this._incidentOf(clock);
     const pick = await this.pickResponder(ctx.workspaceId, ticket, { exclude: [...chain, ticket.assignedTechId], now, ctx });
     if (!pick.chosen) {
-      // Everybody else at work gave it back and the owner is here: a coordinator decides, no endless reminders.
-      if (ownerState.atWork && pick.handedBack.some((p) => p.atWork)) return this._toCoordinator(ctx, clock, ticket, owner, out);
       return this._nobodyAtWork(ctx, ticket, {
         layer: 'clock', owner, startedAt: clock.startedAt, notifyAt: clock.notifyAt, moveAt: clock.moveAt, notifiedAt: clock.notifiedAt, moveCount: clock.moveCount, chain, handedBack: pick.handedBack, out, incident,
       });
@@ -1579,7 +1595,14 @@ class UrgentResponseService {
     const pick = await this.pickResponder(ctx.workspaceId, ticket, {
       exclude: [...chain, ticket.assignedTechId], now, minShiftLeftMinutes: layer === 'raise' ? this._minShiftLeft(settings) : 0, ctx,
     });
-    if (!pick.chosen) return layer === 'clock' && ownerState.atWork ? restart() : null;
+    if (!pick.chosen) {
+      if (layer === 'clock' && ownerState.atWork) return restart();
+      if (!(await this._onCallFreeAgain(ctx, pick.handedBack))) return null;
+      return this._nobodyAtWork(ctx, ticket, {
+        layer, owner, startedAt: clock.startedAt, notifyAt: clock.notifyAt, moveAt: clock.moveAt, notifiedAt: clock.notifiedAt,
+        moveCount: clock.moveCount, chain, shortShift: pick.shortShift, handedBack: pick.handedBack, out, incident,
+      });
+    }
     if (!(await this._claim(clock, { state: 'stopped', stoppedAt: now, stopReason: 'moved' }))) return null;
     return this._move(ctx, ticket, {
       layer,

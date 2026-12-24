@@ -73,6 +73,7 @@ describe('Urgent clock in the badge row', () => {
     expect(urgentClockText(running({ remindOnly: true }), NOW)).toBe('Urgent: untouched for about 12 min. The team is told at 15 min; it stays with the agent who was chosen by hand.');
     expect(urgentClockText(running({ remindOnly: true, moveMinutes: 10 }), NOW)).not.toMatch(/moves/);
     expect(urgentBadgeText(running({ remindOnly: true }), NOW)).toBeNull();
+    expect(urgentClockText(running({ remindOnly: true, pausedUntil: inMin(20) }), NOW)).toBe('Urgent: the owner opened it.');
   });
 
   test('the badge words', () => {

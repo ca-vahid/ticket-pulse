@@ -1895,7 +1895,7 @@ describe('24 Dec 2026: people\'s choices stand', () => {
   });
 
   test('a clock move skips them too; someone who only had it taken away can still get it', async () => {
-    use({ coordinatorTechnicianId: 33 });
+    use({ nobodyContactTechnicianId: 33 });
     db.technicians = db.technicians.filter((x) => [11, 22, 33].includes(x.id));
     db.tickets = [ticketRow(1, { assignedTechId: 11 })];
     gaveBack(22, { selfHandBack: false });
@@ -1909,8 +1909,9 @@ describe('24 Dec 2026: people\'s choices stand', () => {
     await engine.sweep({ now: WED_10 });
     await engine.sweep({ now: minutes(WED_10, 31) });
     expect(actionsOf('moved')).toHaveLength(0);
-    // Everybody else at work gave it back: the coordinator decides, once.
-    expect(actionsOf('coordinator')).toEqual([expect.objectContaining({ toTechnicianId: 33 })]);
+    // Everybody else at work gave it back: it stays, and the contact is told.
+    expect(actionsOf('held')[0].sentence).toContain('Maria handed it back; nobody else is at work.');
+    expect(tellPeople.mock.calls.at(-1)[0].technicianIds).toContain(33);
   });
 
   test('only people who gave it back are at work: on-call gets it, unless it was on-call who gave it back', async () => {
@@ -1951,6 +1952,28 @@ describe('24 Dec 2026: people\'s choices stand', () => {
     db.activities = [from22('Maria Lee', 'maria@example.com')];
     await engine.sweep({ now: WED_10 });
     expect(actionsOf('moved')[0].toTechnicianId).not.toBe(22);
+  });
+
+  test('held because on-call gave it back: they are paged once the 12 hours are over, not left until morning', async () => {
+    use({ nobodyMode: 'on_call', onCallOrder: [33] });
+    db.technicians = db.technicians.filter((x) => [33, 44].includes(x.id));
+    onCallMock.current.mockResolvedValue({ configured: true, technician: { id: 33, name: 'David Zapata' }, onLeaveNoCover: false });
+    db.tickets = [ticketRow(1, { assignedTechId: 44 })];
+    gaveBack(33, { createdAt: minutes(WED_NIGHT, -11 * 60) });
+    await engine.sweep({ now: WED_NIGHT });
+    await engine.sweep({ now: minutes(WED_NIGHT, 59) });
+    expect(textOnCall).not.toHaveBeenCalled();
+    await engine.sweep({ now: minutes(WED_NIGHT, 61) });
+    await engine.sweep({ now: minutes(WED_NIGHT, 62) });
+    expect(textOnCall).toHaveBeenCalledTimes(1);
+    expect(ticketOf(1).assignedTechId).toBe(33);
+  });
+
+  test('handing it over to another team is not giving it back', async () => {
+    db.tickets = [ticketRow(1), ticketRow(50, { assignedTechId: 11, priority: 2 }), ticketRow(51, { assignedTechId: 44, priority: 2 })];
+    db.activities = [{ id: 1, ticketId: 1, activityType: 'assigned', performedAt: minutes(WED_10, -300), performedBy: 'Maria Lee', details: { fromTechId: 22, toTechId: null, actorKind: 'human', note: 'Unassigned — handed over to Facilities' } }];
+    await engine.sweep({ now: WED_10 });
+    expect(actionsOf('moved')[0]).toMatchObject({ toTechnicianId: 22 });
   });
 
   test("a person giving it to the AI's earlier pick is by hand: told, not moved", async () => {

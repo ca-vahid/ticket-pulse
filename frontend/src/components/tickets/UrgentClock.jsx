@@ -31,6 +31,7 @@ export function urgentClockText(clock, now = Date.now()) {
   if (clock.state !== 'running') return null;
   const pausedUntil = clock.pausedUntil ? new Date(clock.pausedUntil).getTime() : NaN;
   if (!Number.isNaN(pausedUntil) && pausedUntil > now) {
+    if (clock.remindOnly) return 'Urgent: the owner opened it.';
     return `Urgent: the owner opened it: no move before ${clockTime(clock.pausedUntil)} unless they act.`;
   }
   const started = new Date(clock.startedAt).getTime();
