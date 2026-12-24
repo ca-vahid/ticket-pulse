@@ -11,6 +11,7 @@ import DemoModeToggle from '../components/DemoModeToggle';
 import TechCard from '../components/TechCard';
 import TechCardCompact from '../components/TechCardCompact';
 import TechCompactHeader from '../components/TechCompactHeader';
+import { readPeriod, savePeriod } from '../utils/dashboardPeriod';
 import { getSortValue, getCompactMinWidth } from '../components/compactLayout';
 import SearchBox from '../components/SearchBox';
 import CategoryFilter from '../components/CategoryFilter';
@@ -100,10 +101,8 @@ export default function Dashboard() {
     }
 
     // Priority 2: localStorage (persists across browser refreshes)
-    const stored = localStorage.getItem('dashboardSelectedDate');
-    if (stored) {
-      return new Date(stored);
-    }
+    const stored = readPeriod('dashboardSelectedDate');
+    if (stored) return stored;
 
     // Priority 3: Default to today
     return new Date();
@@ -231,10 +230,8 @@ export default function Dashboard() {
     }
 
     // Priority 2: localStorage (persists across browser refreshes)
-    const stored = localStorage.getItem('dashboardSelectedWeek');
-    if (stored) {
-      return new Date(stored);
-    }
+    const stored = readPeriod('dashboardSelectedWeek');
+    if (stored) return stored;
 
     // Priority 3: Calculate current week's Monday
     const now = new Date();
@@ -254,10 +251,8 @@ export default function Dashboard() {
     }
 
     // Priority 2: localStorage (persists across browser refreshes)
-    const stored = localStorage.getItem('dashboardSelectedMonth');
-    if (stored) {
-      return new Date(stored);
-    }
+    const stored = readPeriod('dashboardSelectedMonth');
+    if (stored) return stored;
 
     // Priority 3: Calculate current month's first day
     const now = new Date();
@@ -266,17 +261,17 @@ export default function Dashboard() {
 
   // Persist selectedDate to localStorage whenever it changes
   useEffect(() => {
-    localStorage.setItem('dashboardSelectedDate', selectedDate.toISOString());
+    savePeriod('dashboardSelectedDate', selectedDate);
   }, [selectedDate]);
 
   // Persist selectedWeek to localStorage whenever it changes
   useEffect(() => {
-    localStorage.setItem('dashboardSelectedWeek', selectedWeek.toISOString());
+    savePeriod('dashboardSelectedWeek', selectedWeek);
   }, [selectedWeek]);
 
   // Persist selectedMonth to localStorage whenever it changes
   useEffect(() => {
-    localStorage.setItem('dashboardSelectedMonth', selectedMonth.toISOString());
+    savePeriod('dashboardSelectedMonth', selectedMonth);
   }, [selectedMonth]);
 
   // Persist viewMode to localStorage whenever it changes

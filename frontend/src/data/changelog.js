@@ -1,6 +1,14 @@
-export const APP_VERSION = '4.4.98-preview';
+export const APP_VERSION = '4.4.99-preview';
 
 export const changelog = [
+  {
+    version: '4.4.99-preview',
+    date: 'December 23, 2026',
+    entries: [
+      { type: 'fixed', html: '<strong>The dashboard opens on the current day, week or month</strong> &mdash; it used to remember the last one you looked at for good, so it could open on a week from last month. It still remembers during the same day.' },
+      { type: 'improved', html: '<strong>Holiday look, tidied</strong> &mdash; wide mountain scenes across the dashboard, proper snow on the edges, and solid agent rows so names and numbers are easy to read.' },
+    ],
+  },
   {
     version: '4.4.98-preview',
     date: 'December 23, 2026',
