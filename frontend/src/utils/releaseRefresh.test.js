@@ -63,6 +63,10 @@ describe('an open tab and a new release', () => {
   test.each([
     ['something was typed on this page', () => window.dispatchEvent(new Event('input'))],
     ['a window is open', () => { document.body.innerHTML = '<div role="dialog" aria-modal="true"></div>'; }],
+    ['Request approval is open with a laptop picked and nothing typed', () => { document.body.innerHTML = '<div role="dialog" aria-labelledby="t"><input type="radio" checked></div>'; }],
+    ['a pop-up without a dialog role is open', () => { document.body.innerHTML = '<div class="fixed inset-0 z-50"><button>Confirm</button></div>'; }],
+    ['a note is typed, then the field loses focus', () => { document.body.innerHTML = '<textarea>why</textarea>'; document.querySelector('textarea').dispatchEvent(new Event('input', { bubbles: true })); }],
+    ['a picture was pasted', () => window.dispatchEvent(new Event('paste'))],
     ['a reply is being written', () => { document.body.innerHTML = '<div contenteditable="true">Hello</div>'; }],
     ['it is a page people fill in', () => window.history.replaceState(null, '', '/tickets/new')],
     ['it is Settings', () => window.history.replaceState(null, '', '/settings')],
