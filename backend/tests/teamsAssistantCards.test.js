@@ -44,6 +44,6 @@ describe('the teams_assistant operation', () => {
     expect(supportsOperation('gpt-6-luna', 'openai', 'teams_assistant')).toBe(true);
   });
   test('other operations keep their defaults', () => {
-    expect(getDefaultProviderSetting('auto_help')).toMatchObject({ primaryModel: 'claude-sonnet-5-5', fallbackModel: 'gpt-6.1-sol' });
+    expect(getDefaultProviderSetting('auto_help')).toMatchObject({ primaryModel: 'claude-sonnet-5-6', fallbackModel: 'gpt-6.1-sol' });
   });
 });

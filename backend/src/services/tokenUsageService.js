@@ -15,8 +15,13 @@ import settingsRepository from './settingsRepository.js';
  */
 export const MODEL_PRICING_USD_PER_MTOK = [
   // [model prefix, input, output, cacheWrite, cacheRead]
-  ['claude-opus', 15, 75, 18.75, 1.50],
-  // Sonnet 5 and Sonnet 5.5 (28 Sep 2026): $2 / $10, cache write $2.50, read $0.20.
+  // Opus 5.5 and 5.6: $4 / $20, cache write $5, read $0.20. Opus 4.6 to 5: $5 / $25.
+  ['claude-opus-5-6', 4, 20, 5, 0.20],
+  ['claude-opus-5-5', 4, 20, 5, 0.20],
+  ['claude-opus', 5, 25, 6.25, 0.50],
+  // Sonnet 5.5 and 5.6: $2 / $10, cache write $2.50, read $0.10. Sonnet 5 reads at $0.20.
+  ['claude-sonnet-5-6', 2, 10, 2.5, 0.10],
+  ['claude-sonnet-5-5', 2, 10, 2.5, 0.10],
   ['claude-sonnet-5', 2, 10, 2.5, 0.20],
   ['claude-sonnet', 3, 15, 3.75, 0.30],
   // Haiku 5.5 (7 Oct 2026): $0.10 / $0.50 up to 100K-token prompts, cache

@@ -67,10 +67,11 @@ export const AI_OPERATIONS = [
   'cross_training_level',
 ];
 
-// Sonnet 5.5 (released 28 Sep 2026: same $2/$10 price as Sonnet 5, >30%
-// faster output, same tokenizer) is the default. Sonnet 5 and Sonnet 4.6 stay
-// selectable in the settings dropdown for opt-back.
-export const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-5-5';
+// Sonnet 5.6 (26 Dec 2026: same $2/$10 price as Sonnet 5.5) is the default.
+// Sonnet 5.5, Sonnet 5 and Sonnet 4.6 stay selectable in the settings
+// dropdown for opt-back.
+export const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-5-6';
+export const SONNET_5_5_MODEL = 'claude-sonnet-5-5';
 export const SONNET_5_MODEL = 'claude-sonnet-5';
 export const SONNET_4_6_MODEL = 'claude-sonnet-4-6';
 // Haiku 5.5 (7 Oct 2026): $0.10/M in, $0.50/M out up to 100K-token prompts
@@ -114,13 +115,15 @@ export function openAiReasoningFor(model, requested) {
 // 4.5 in a live check at about a tenth of the price. Haiku 4.5 stays selectable.
 export const HAIKU_4_5_MODEL = 'claude-haiku-4-5-20251001';
 export const DEFAULT_RECLASSIFICATION_MODEL = HAIKU_5_5_MODEL;
-export const DEFAULT_OPUS_MODEL = 'claude-opus-4-8';
+// Opus 5.6 ($4/$20) since 26 Dec 2026; Opus 4.8 ($5/$25) stays selectable.
+export const DEFAULT_OPUS_MODEL = 'claude-opus-5-6';
+export const OPUS_4_8_MODEL = 'claude-opus-4-8';
 
 const ALL_OPERATIONS = new Set(AI_OPERATIONS);
 
 const LEGACY_MODEL_ALIASES = new Map([
   ['claude-sonnet-4-6-20260217', SONNET_4_6_MODEL],
-  // Preserve saved settings created before the Opus 4.8 launch.
+  // Saved settings from before the Opus 4.8 launch follow the current Opus.
   ['claude-opus-4-7', DEFAULT_OPUS_MODEL],
   ['gpt-5.1', DEFAULT_OPENAI_MODEL],
   ['gpt-5', DEFAULT_OPENAI_MODEL],
@@ -142,6 +145,18 @@ export const MODEL_METADATA = [
   {
     provider: AI_PROVIDER_ANTHROPIC,
     model: DEFAULT_ANTHROPIC_MODEL,
+    label: 'Claude Sonnet 5.6',
+    operations: AI_OPERATIONS,
+    supportsStreaming: true,
+    supportsTools: true,
+    supportsJson: true,
+    supportsThinking: false,
+    supportsVision: true,
+    costNotes: 'Default quality model for assignment automation. Same price as Sonnet 5.5.',
+  },
+  {
+    provider: AI_PROVIDER_ANTHROPIC,
+    model: SONNET_5_5_MODEL,
     label: 'Claude Sonnet 5.5',
     operations: AI_OPERATIONS,
     supportsStreaming: true,
@@ -149,7 +164,7 @@ export const MODEL_METADATA = [
     supportsJson: true,
     supportsThinking: false,
     supportsVision: true,
-    costNotes: 'Default quality model for assignment automation. Same price as Sonnet 5, faster, fewer tool calls per task.',
+    costNotes: 'Previous Sonnet default; kept selectable for opt-back.',
   },
   {
     provider: AI_PROVIDER_ANTHROPIC,
@@ -161,7 +176,7 @@ export const MODEL_METADATA = [
     supportsJson: true,
     supportsThinking: false,
     supportsVision: true,
-    costNotes: 'Previous Sonnet default; kept selectable for opt-back.',
+    costNotes: 'Older Sonnet; kept selectable for opt-back.',
   },
   {
     provider: AI_PROVIDER_ANTHROPIC,
@@ -204,6 +219,18 @@ export const MODEL_METADATA = [
   {
     provider: AI_PROVIDER_ANTHROPIC,
     model: DEFAULT_OPUS_MODEL,
+    label: 'Claude Opus 5.6 (Expensive)',
+    operations: AI_OPERATIONS,
+    supportsStreaming: true,
+    supportsTools: true,
+    supportsJson: true,
+    supportsThinking: true,
+    supportsVision: true,
+    costNotes: 'Strongest Claude here ($4/M in, $20/M out), twice the price of Sonnet; use selectively for workflows that justify the extra cost.',
+  },
+  {
+    provider: AI_PROVIDER_ANTHROPIC,
+    model: OPUS_4_8_MODEL,
     label: 'Claude Opus 4.8 (Expensive)',
     operations: AI_OPERATIONS,
     supportsStreaming: true,
@@ -211,7 +238,7 @@ export const MODEL_METADATA = [
     supportsJson: true,
     supportsThinking: true,
     supportsVision: true,
-    costNotes: 'Expensive frontier model; use selectively for workflows that justify the extra cost.',
+    costNotes: 'Previous Opus ($5/M in, $25/M out); kept selectable for opt-back.',
   },
   {
     provider: AI_PROVIDER_OPENAI,
@@ -291,8 +318,9 @@ export function normalizeModelAlias(model) {
 export function shouldOmitAnthropicTemperature(model) {
   const normalized = normalizeModelAlias(model);
   const value = String(normalized || '').trim().toLowerCase();
-  if (value === DEFAULT_OPUS_MODEL || value.startsWith(`${DEFAULT_OPUS_MODEL}-`)) return true;
-  // Sonnet 5 and Sonnet 5.5 (claude-sonnet-5-5) reject non-default sampling
+  if (value === OPUS_4_8_MODEL || value.startsWith(`${OPUS_4_8_MODEL}-`)) return true;
+  if (value === 'claude-opus-5' || value.startsWith('claude-opus-5-')) return true;
+  // Sonnet 5, 5.5 and 5.6 (claude-sonnet-5-*) reject non-default sampling
   // params (400), unlike Sonnet 4.6.
   // Haiku 5.5 too (400 "temperature is deprecated for this model", 16 Oct 2026).
   return value === 'claude-sonnet-5' || value.startsWith('claude-sonnet-5-') || value === HAIKU_5_5_MODEL || value.startsWith(`${HAIKU_5_5_MODEL}-`);
@@ -303,15 +331,41 @@ export function shouldOmitAnthropicTemperature(model) {
  * Sonnet 5.5, Opus 5.5 and Fable 5.1 reject `thinking: {type: 'disabled'}`
  * (400; the lowest setting is `between_tools` on Sonnet 5.5, adaptive at low
  * effort on the others) and forced `tool_choice` ('any' / 'tool').
- * @returns {{ thinkingOff: object|null, forcedToolChoice: boolean }}
+ * Sonnet 5.6 and Opus 5.6 (26 Dec 2026) also reject `between_tools`: thinking
+ * is always on, and it counts toward max_tokens (see alwaysThinkingRequest).
+ * @returns {{ thinkingOff: object|null, forcedToolChoice: boolean, alwaysThinks: boolean }}
  *   thinkingOff: what to send for "no up-front thinking" (null = omit the field)
  */
 export function anthropicRequestRules(model) {
   const value = String(normalizeModelAlias(model) || '').trim().toLowerCase();
   const is = (id) => value === id || value.startsWith(`${id}-`);
-  if (is('claude-sonnet-5-5')) return { thinkingOff: { type: 'between_tools' }, forcedToolChoice: false };
-  if (is('claude-opus-5-5') || is('claude-fable-5-1') || is('claude-mythos-5-1')) return { thinkingOff: null, forcedToolChoice: false };
-  return { thinkingOff: { type: 'disabled' }, forcedToolChoice: true };
+  if (is('claude-sonnet-5-5')) return { thinkingOff: { type: 'between_tools' }, forcedToolChoice: false, alwaysThinks: false };
+  if (ALWAYS_THINKING_MODELS.some(is)) return { thinkingOff: null, forcedToolChoice: false, alwaysThinks: true };
+  return { thinkingOff: { type: 'disabled' }, forcedToolChoice: true, alwaysThinks: false };
+}
+
+const ALWAYS_THINKING_MODELS = [
+  'claude-sonnet-5-6', 'claude-opus-5-6', 'claude-opus-5-5',
+  'claude-fable-5-1', 'claude-fable-5-2', 'claude-mythos-5-1', 'claude-mythos-5-2',
+];
+
+/** Room for thinking on top of the caller's own reply limit, by effort. */
+const THINKING_HEADROOM = { low: 4096, medium: 8192, high: 12000 };
+/** The SDK refuses a non-streaming request that could run past 10 minutes (about 21,000 tokens). */
+const MAX_UNSTREAMED_TOKENS = 20000;
+
+/**
+ * Effort and token limit for a model whose thinking can't be turned off.
+ * Callers size maxTokens for the visible reply (as little as 150), so thinking
+ * gets its own room on top; it is a ceiling, not a spend. Effort is low unless
+ * the caller asks for more, because these routes ran without thinking before.
+ * Returns null for models that can run without thinking.
+ */
+export function alwaysThinkingRequest(model, { maxTokens, effort = null, streamed = false } = {}) {
+  if (!anthropicRequestRules(model).alwaysThinks) return null;
+  const level = THINKING_HEADROOM[effort] ? effort : 'low';
+  const total = maxTokens + THINKING_HEADROOM[level];
+  return { effort: level, maxTokens: streamed ? total : Math.max(maxTokens, Math.min(total, MAX_UNSTREAMED_TOKENS)) };
 }
 
 /** Operations whose default is the economy pair: Haiku 5.5, with GPT-6 Luna behind it. */
@@ -375,7 +429,7 @@ export function getModelMetadata({ provider = null, operation = null } = {}) {
 }
 
 export function getDefaultProviderSetting(operation = 'assignment_pipeline', legacyModel = null) {
-  // Workflow e-mail drafting runs on Sonnet 5.5 since 16 Oct 2026 (Vahid):
+  // Workflow e-mail drafting runs on Sonnet since 16 Oct 2026 (Vahid):
   // GPT-6.1 Sol timed out on half of IT's real drafts at the 45 s budget.
   const defaultPrimaryProvider = operation === 'autoresponse_classification'
     || operation === 'autoresponse_generation'

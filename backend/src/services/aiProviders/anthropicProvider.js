@@ -1,6 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import config from '../../config/index.js';
-import { anthropicRequestRules, normalizeAiModel, shouldOmitAnthropicTemperature } from '../../utils/aiProviders.js';
+import { alwaysThinkingRequest, anthropicRequestRules, normalizeAiModel, shouldOmitAnthropicTemperature } from '../../utils/aiProviders.js';
 import { sanitizeMessagesForAnthropicReplay } from './openAiConverters.js';
 
 function usageFromResponse(response) {
@@ -107,10 +107,14 @@ class AnthropicProvider {
     // before the call, so a tight JSON budget (400 for the Auto-help check)
     // could run out before the answer. Give it headroom.
     const unforcedJson = Boolean(extra.jsonSchema) && !rules.forcedToolChoice;
+    const replyTokens = unforcedJson ? maxTokens + 1024 : maxTokens;
+    // Sonnet 5.6 / Opus 5.6 always think: low effort, with room for it.
+    const thinks = alwaysThinkingRequest(selectedModel, { maxTokens: replyTokens, effort: extra.reasoning?.effort });
     const request = {
       model: selectedModel,
-      max_tokens: unforcedJson ? maxTokens + 1024 : maxTokens,
+      max_tokens: thinks ? thinks.maxTokens : replyTokens,
       ...(rules.thinkingOff ? { thinking: rules.thinkingOff } : {}),
+      ...(thinks ? { output_config: { effort: thinks.effort } } : {}),
       // Cached system prompt: single-shot operations (sentiment, workflow
       // generation) reuse the same static instructions call after call.
       system: cacheableSystem(systemPrompt),
@@ -140,7 +144,7 @@ class AnthropicProvider {
         content: JSON.stringify(toolUse.input),
         parsed: toolUse.input,
         usage: usageFromResponse(response),
-        metadata: metadataFromResponse(response, maxTokens),
+        metadata: metadataFromResponse(response, request.max_tokens),
         raw: response,
       };
     }
@@ -152,7 +156,7 @@ class AnthropicProvider {
       content,
       parsed: this._parseJson(content),
       usage: usageFromResponse(response),
-      metadata: metadataFromResponse(response, maxTokens),
+      metadata: metadataFromResponse(response, request.max_tokens),
       raw: response,
     };
   }
@@ -171,9 +175,12 @@ class AnthropicProvider {
   }) {
     const selectedModel = normalizeAiModel(model || config.anthropic.defaultModel, 'anthropic');
     const thinkingSetting = extra.thinking || anthropicRequestRules(selectedModel).thinkingOff;
+    // A caller that sets its own thinking has sized its own limit.
+    const thinks = extra.thinking ? null : alwaysThinkingRequest(selectedModel, { maxTokens, effort: extra.outputConfig?.effort, streamed: true });
+    const outputConfig = thinks ? { ...extra.outputConfig, effort: thinks.effort } : extra.outputConfig;
     const stream = this.getClient().messages.stream({
       model: selectedModel,
-      max_tokens: maxTokens,
+      max_tokens: thinks ? thinks.maxTokens : maxTokens,
       // Agentic loop: every turn re-sends system + tools + the growing
       // transcript. Cache breakpoints turn each turn's request into ~90%
       // cache reads of the previous turn's prefix.
@@ -187,9 +194,11 @@ class AnthropicProvider {
       // latency/token behavior stays model-independent unless a caller opts in
       // via extra.thinking. Sonnet 5.5 spells that `between_tools`
       // (anthropicRequestRules); its thinking blocks come back signed and the
-      // callers' loops replay them unchanged.
+      // callers' loops replay them unchanged. Sonnet 5.6 can't turn it off
+      // (alwaysThinkingRequest) and rejects a history edited after the fact:
+      // keep every loop append-only, with the same system prompt and tools.
       ...(thinkingSetting ? { thinking: thinkingSetting } : {}),
-      ...(extra.outputConfig ? { output_config: extra.outputConfig } : {}),
+      ...(outputConfig ? { output_config: outputConfig } : {}),
     }, signal ? { signal } : undefined);
 
     stream.on('text', (text) => onText?.(text));

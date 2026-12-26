@@ -275,7 +275,7 @@ describe('the mail_triage operation', () => {
     expect(supportsOperation('gpt-6-luna', 'openai', 'mail_triage')).toBe(true);
     // The Teams assistant keeps its own default.
     expect(getDefaultProviderSetting('teams_assistant')).toMatchObject({ primaryModel: 'claude-haiku-5-5', fallbackModel: 'gpt-6-luna' });
-    expect(getDefaultProviderSetting('assignment_pipeline').primaryModel).toBe('claude-sonnet-5-5');
+    expect(getDefaultProviderSetting('assignment_pipeline').primaryModel).toBe('claude-sonnet-5-6');
   });
 
   test('the settings pick-lists offer it', () => {

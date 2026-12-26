@@ -133,7 +133,7 @@ describe('the Claude call', () => {
     const req = createMock.mock.calls[0][0];
     expect(createMock.mock.calls[0][1]).toEqual({ timeout: 60_000, maxRetries: 0 });
     expect(req.model).toBe('claude-test-model');
-    expect(req.max_tokens).toBe(1024);
+    expect(req.max_tokens).toBe(4096);
     expect(req).not.toHaveProperty('thinking');
     expect(req.output_config.effort).toBe('low');
     expect(req.output_config.format.type).toBe('json_schema');
