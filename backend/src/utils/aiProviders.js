@@ -79,26 +79,26 @@ export const SONNET_4_6_MODEL = 'claude-sonnet-4-6';
 // tool_choice, thinking 'disabled' and images verified live 16 Oct 2026; it
 // rejects `temperature` (400 "deprecated for this model").
 export const HAIKU_5_5_MODEL = 'claude-haiku-5-5';
-// GPT-6.1 Sol (29 Sep 2026) is the OpenAI default since 16 Oct 2026 (Vahid):
-// same $2/M in, $10/M out as GPT-6 Sol, cached reads half the price ($0.10),
-// fewer factual errors. GPT-6 Sol is retired: saved settings that name it read
-// as GPT-6.1 Sol (alias below) and it is no longer offered.
-export const DEFAULT_OPENAI_MODEL = 'gpt-6.1-sol';
-export const GPT_6_1_SOL_MODEL = DEFAULT_OPENAI_MODEL;
+// GPT-6.2 Sol is the OpenAI default since 26 Dec 2026: same $2/M in, $10/M
+// out, $0.10 cached reads and request rules as GPT-6.1 Sol (checked live),
+// which stays selectable. GPT-6 Sol is retired: saved settings that name it
+// read as the default (alias below) and it is no longer offered.
+export const DEFAULT_OPENAI_MODEL = 'gpt-6.2-sol';
+export const GPT_6_1_SOL_MODEL = 'gpt-6.1-sol';
 export const RETIRED_GPT_6_SOL_MODEL = 'gpt-6-sol';
 export const OPENAI_ECONOMY_MODEL = 'gpt-6-luna';
 
 /**
- * Per-model request rules for OpenAI (30 Sep 2026): GPT-6.1 rejects
+ * Per-model request rules for OpenAI (30 Sep 2026): GPT-6.1 and 6.2 reject
  * reasoning.effort 'none' (400 unsupported_value; supports low … max), which
  * our JSON calls ask for — it runs at 'low' instead. Other models unchanged.
  */
-const OPENAI_MIN_REASONING = [['gpt-6.1', 'low']];
+const OPENAI_MIN_REASONING = [['gpt-6.1', 'low'], ['gpt-6.2', 'low']];
 /**
- * GPT-6.1 also rejects `temperature` (400 "Unsupported parameter", seen in
+ * GPT-6.1 and 6.2 also reject `temperature` (400 "Unsupported parameter", seen in
  * the 30 Sep replay of IT's workflow e-mails) — it is left out for them.
  */
-const OPENAI_NO_TEMPERATURE = ['gpt-6.1'];
+const OPENAI_NO_TEMPERATURE = ['gpt-6.1', 'gpt-6.2'];
 export function openAiOmitsTemperature(model) {
   const m = String(model || '').toLowerCase();
   return OPENAI_NO_TEMPERATURE.some((prefix) => m.startsWith(prefix));
@@ -134,7 +134,7 @@ const LEGACY_MODEL_ALIASES = new Map([
   // scripts/migrate-openai-models-gpt6.mjs so Settings shows what runs.
   ['gpt-5.5', DEFAULT_OPENAI_MODEL],
   ['gpt-5.6-sol', DEFAULT_OPENAI_MODEL],
-  // GPT-6 Sol retired 16 Oct 2026: saved settings read as GPT-6.1 Sol
+  // GPT-6 Sol retired 16 Oct 2026: saved settings read as the default
   // (scripts/migrate-openai-models-gpt61.mjs rewrites the rows themselves).
   [RETIRED_GPT_6_SOL_MODEL, DEFAULT_OPENAI_MODEL],
   // gpt-5.6-luna is NOT aliased: it runs as ws2's assignment fallback and Luna 6
@@ -243,6 +243,18 @@ export const MODEL_METADATA = [
   {
     provider: AI_PROVIDER_OPENAI,
     model: DEFAULT_OPENAI_MODEL,
+    label: 'GPT-6.2 Sol',
+    operations: AI_OPERATIONS,
+    supportsStreaming: false,
+    supportsTools: true,
+    supportsJson: true,
+    supportsThinking: true,
+    supportsVision: true,
+    costNotes: 'Default OpenAI model ($2/M in, $10/M out, cached reads $0.10): same price as GPT-6.1 Sol. Runs at reasoning low or higher, without temperature.',
+  },
+  {
+    provider: AI_PROVIDER_OPENAI,
+    model: GPT_6_1_SOL_MODEL,
     label: 'GPT-6.1 Sol',
     operations: AI_OPERATIONS,
     supportsStreaming: false,
@@ -250,7 +262,7 @@ export const MODEL_METADATA = [
     supportsJson: true,
     supportsThinking: true,
     supportsVision: true,
-    costNotes: 'Default OpenAI model ($2/M in, $10/M out, cached reads $0.10): replaced GPT-6 Sol, with fewer factual errors (OpenAI: 7.7% vs 11.4%). Runs at reasoning low or higher, without temperature.',
+    costNotes: 'Previous OpenAI default (same price); kept selectable for opt-back.',
   },
   {
     provider: AI_PROVIDER_OPENAI,

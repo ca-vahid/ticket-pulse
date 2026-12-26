@@ -1,6 +1,13 @@
-export const APP_VERSION = '4.5.02-preview';
+export const APP_VERSION = '4.5.03-preview';
 
 export const changelog = [
+  {
+    version: '4.5.03-preview',
+    date: 'December 26, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>Newer OpenAI model</strong> &mdash; GPT-6.2 Sol takes over from GPT-6.1 Sol wherever that one was used, at the same price. Which AI handles which job has not changed.' },
+    ],
+  },
   {
     version: '4.5.02-preview',
     date: 'December 26, 2026',
