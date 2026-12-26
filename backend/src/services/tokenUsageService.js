@@ -30,7 +30,9 @@ export const MODEL_PRICING_USD_PER_MTOK = [
   ['claude-haiku', 1, 5, 1.25, 0.10],
   // GPT-6 (22 Sep 2026): no cache-write fee; cached reads 90% off.
   ['gpt-6-luna', 0.10, 0.50, 0, 0.01],
-  // GPT-6.1 Sol (29 Sep 2026, the OpenAI default since 16 Oct): same list
+  // GPT-6.2 Sol (the OpenAI default since 26 Dec 2026): priced like GPT-6.1 Sol.
+  ['gpt-6.2-sol', 2, 10, 2.5, 0.10],
+  // GPT-6.1 Sol (29 Sep 2026): same list
   // price as GPT-6 Sol, cached reads $0.10. Listed before gpt-6-sol so the
   // prefix match never picks the retired row.
   ['gpt-6.1-sol', 2, 10, 2.5, 0.10],

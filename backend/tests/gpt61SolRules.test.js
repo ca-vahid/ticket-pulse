@@ -34,11 +34,13 @@ describe('GPT-6.1 Sol', () => {
 
   test('priced at $2/$10 with cached reads at $0.10 (not the unknown-model default)', () => {
     expect(costUsdFor({ model: 'gpt-6.1-sol', inputTokens: 1e6, outputTokens: 1e6 })).toBeCloseTo(12, 5);
+    expect(costUsdFor({ model: 'gpt-6.2-sol', inputTokens: 1e6, outputTokens: 1e6 })).toBeCloseTo(12, 5);
     expect(costUsdFor({ model: 'gpt-6-sol', inputTokens: 1e6, outputTokens: 1e6 })).toBeCloseTo(12, 5);
   });
 
-  test("reasoning 'none' becomes 'low' for GPT-6.1 only; other efforts and models untouched", () => {
+  test("reasoning 'none' becomes 'low' for GPT-6.1 and 6.2 only; other efforts and models untouched", () => {
     expect(openAiReasoningFor('gpt-6.1-sol', { effort: 'none' })).toEqual({ effort: 'low' });
+    expect(openAiReasoningFor('gpt-6.2-sol', { effort: 'none' })).toEqual({ effort: 'low' });
     expect(openAiReasoningFor('gpt-6.1-sol', { effort: 'high' })).toEqual({ effort: 'high' });
     expect(openAiReasoningFor('gpt-6-sol', { effort: 'none' })).toEqual({ effort: 'none' });
     expect(openAiReasoningFor('gpt-6-luna', { effort: 'none' })).toEqual({ effort: 'none' });
@@ -49,9 +51,9 @@ describe('GPT-6.1 Sol', () => {
     await provider.sendJson({ systemPrompt: 's', userMessage: 'u', model: 'gpt-6.1-sol', temperature: 0.3 });
     expect(create.mock.calls[0][0]).toMatchObject({ model: 'gpt-6.1-sol', reasoning: { effort: 'low' } });
     expect(create.mock.calls[0][0]).not.toHaveProperty('temperature');
-    // A saved GPT-6 Sol setting (retired 16 Oct 2026) runs as GPT-6.1 Sol, with its rules.
+    // A saved GPT-6 Sol setting (retired 16 Oct 2026) runs as the default, GPT-6.2 Sol, with the same rules.
     await provider.sendJson({ systemPrompt: 's', userMessage: 'u', model: 'gpt-6-sol', temperature: 0.3 });
-    expect(create.mock.calls[1][0]).toMatchObject({ model: 'gpt-6.1-sol', reasoning: { effort: 'low' } });
+    expect(create.mock.calls[1][0]).toMatchObject({ model: 'gpt-6.2-sol', reasoning: { effort: 'low' } });
     expect(create.mock.calls[1][0]).not.toHaveProperty('temperature');
   });
 

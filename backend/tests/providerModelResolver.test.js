@@ -45,7 +45,7 @@ describe('ProviderModelResolver', () => {
 
     expect(result.attempts).toEqual([{
       provider: 'openai',
-      model: 'gpt-6.1-sol',
+      model: 'gpt-6.2-sol',
       fallbackFromProvider: 'anthropic',
       fallbackReason: 'primary_down',
       healthStatus: 'healthy',
@@ -65,7 +65,7 @@ describe('ProviderModelResolver', () => {
 
     expect(result.attempts).toEqual([
       expect.objectContaining({ provider: 'anthropic', model: 'claude-sonnet-4-6', fallbackFromProvider: null }),
-      expect.objectContaining({ provider: 'openai', model: 'gpt-6.1-sol', fallbackFromProvider: 'anthropic' }),
+      expect.objectContaining({ provider: 'openai', model: 'gpt-6.2-sol', fallbackFromProvider: 'anthropic' }),
     ]);
   });
 
@@ -88,7 +88,7 @@ describe('ProviderModelResolver', () => {
     });
 
     expect(result.attempts).toEqual([
-      expect.objectContaining({ provider: 'openai', model: 'gpt-6.1-sol' }),
+      expect.objectContaining({ provider: 'openai', model: 'gpt-6.2-sol' }),
     ]);
   });
 });
