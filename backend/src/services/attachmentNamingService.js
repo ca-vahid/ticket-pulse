@@ -43,7 +43,7 @@ export { withNameFields };
  */
 
 export const OPERATION = 'attachment_naming';
-export const DEFAULT_MODEL = 'claude-opus-5-5';
+export const DEFAULT_MODEL = 'claude-opus-5-6';
 export const MAX_AI_PDF_BYTES = 10 * 1024 * 1024;
 export const MAX_CONCURRENT = 2;
 export const MAX_QUEUE = 500;
@@ -219,7 +219,7 @@ export async function readPdfWithClaude({ workspaceId, buffer, prompt, model, me
   }
   const request = {
     model,
-    max_tokens: 1024,
+    max_tokens: 4096, // thinking counts toward it; the answer itself is about 60 tokens
     output_config: { effort: 'low', format: { type: 'json_schema', schema: AI_SCHEMA } },
     messages: [{
       role: 'user',
@@ -245,7 +245,8 @@ export async function readPdfWithClaude({ workspaceId, buffer, prompt, model, me
       return { ok: false, reason: errorClass };
     }
     // Check why it stopped before reading anything.
-    if (response?.stop_reason === 'refusal' || response?.stop_reason === 'max_tokens') {
+    // Opus 5.6 can also stop with schema_enforcement_failed (HTTP 200, unusable answer).
+    if (['refusal', 'max_tokens', 'schema_enforcement_failed'].includes(response?.stop_reason)) {
       await recordAttempt({ workspaceId, model, attemptNumber: attempt, status: 'failed', startedAt, response, errorClass: response.stop_reason, meta });
       return { ok: false, reason: response.stop_reason };
     }

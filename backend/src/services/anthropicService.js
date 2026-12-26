@@ -1,7 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import config from '../config/index.js';
 import { normalizeAnthropicModel } from '../utils/anthropicModels.js';
-import { anthropicRequestRules, shouldOmitAnthropicTemperature } from '../utils/aiProviders.js';
+import { alwaysThinkingRequest, anthropicRequestRules, shouldOmitAnthropicTemperature } from '../utils/aiProviders.js';
 import logger from '../utils/logger.js';
 
 const MAX_RETRIES = 3;
@@ -43,10 +43,12 @@ class AnthropicService {
         const startTime = Date.now();
 
         const thinkingOff = anthropicRequestRules(selectedModel).thinkingOff;
+        const thinks = alwaysThinkingRequest(selectedModel, { maxTokens });
         const request = {
           model: selectedModel,
-          max_tokens: maxTokens,
+          max_tokens: thinks ? thinks.maxTokens : maxTokens,
           ...(thinkingOff ? { thinking: thinkingOff } : {}),
+          ...(thinks ? { output_config: { effort: thinks.effort } } : {}),
           system: systemPrompt,
           messages: [{ role: 'user', content: userMessage }],
         };

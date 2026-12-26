@@ -19,7 +19,7 @@ describe('Claude Haiku 5.5', () => {
   test('never sends temperature; thinking off and forced tool choice are allowed', () => {
     expect(shouldOmitAnthropicTemperature(HAIKU_5_5_MODEL)).toBe(true);
     expect(shouldOmitAnthropicTemperature('claude-haiku-4-5-20251001')).toBe(false);
-    expect(anthropicRequestRules(HAIKU_5_5_MODEL)).toEqual({ thinkingOff: { type: 'disabled' }, forcedToolChoice: true });
+    expect(anthropicRequestRules(HAIKU_5_5_MODEL)).toEqual({ thinkingOff: { type: 'disabled' }, forcedToolChoice: true, alwaysThinks: false });
   });
 
   test('is priced at $0.10 in / $0.50 out per million, not at the Haiku 4.5 rate', () => {

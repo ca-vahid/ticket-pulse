@@ -314,6 +314,7 @@ export async function runNotificationWorkflowLlmPipeline({
       fallbackUsed: providerResult?.fallbackUsed || false,
       fallbackReason: providerResult?.fallbackReason || null,
       usage: providerResult?.usage || null,
+      metadata: providerResult?.metadata || null,
       toolMode: true,
       turns,
       toolCalls,

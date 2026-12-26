@@ -1,6 +1,14 @@
-export const APP_VERSION = '4.5.01-preview';
+export const APP_VERSION = '4.5.02-preview';
 
 export const changelog = [
+  {
+    version: '4.5.02-preview',
+    date: 'December 26, 2026',
+    entries: [
+      { type: 'improved', html: '<strong>Newer AI models</strong> &mdash; Claude Sonnet 5.6 and Opus 5.6 are now the default Claude models for assignment, e-mail drafts, Auto-help, reviews and attachment names. The earlier ones stay available in the AI settings.' },
+      { type: 'fixed', html: '<strong>AI cost report</strong> &mdash; Opus was priced far above its real rate, and cached text on Sonnet 5.5 at twice its rate. Past costs now show lower.' },
+    ],
+  },
   {
     version: '4.5.01-preview',
     date: 'December 24, 2026',

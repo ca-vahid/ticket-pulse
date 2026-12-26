@@ -154,7 +154,7 @@ export default {
   // Anthropic (assignment pipeline)
   anthropic: {
     apiKey: config.ANTHROPIC_API_KEY,
-    defaultModel: 'claude-sonnet-5-5',
+    defaultModel: 'claude-sonnet-5-6',
     calendarModel: config.ANTHROPIC_CALENDAR_MODEL || 'claude-haiku-5-5',
     reclassificationModel: config.ANTHROPIC_RECLASSIFICATION_MODEL || 'claude-haiku-5-5',
   },
