@@ -429,7 +429,7 @@ export function getModelMetadata({ provider = null, operation = null } = {}) {
 }
 
 export function getDefaultProviderSetting(operation = 'assignment_pipeline', legacyModel = null) {
-  // Workflow e-mail drafting runs on Sonnet since 16 Oct 2026 (Vahid):
+  // Workflow e-mail drafting runs on Sonnet since 16 Oct 2026:
   // GPT-6.1 Sol timed out on half of IT's real drafts at the 45 s budget.
   const defaultPrimaryProvider = operation === 'autoresponse_classification'
     || operation === 'autoresponse_generation'

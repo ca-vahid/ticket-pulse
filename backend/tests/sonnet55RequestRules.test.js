@@ -88,7 +88,7 @@ describe('AnthropicProvider request shapes', () => {
   test('sendJson on Sonnet 5.6: no thinking field, low effort, room to think, no false token-limit report', async () => {
     const provider = new AnthropicProvider();
     create.mockResolvedValueOnce({ stop_reason: 'tool_use', content: [{ type: 'thinking', thinking: '', signature: 's' }, { type: 'tool_use', name: 'emit_notification_json', input: { a: 1 } }], usage: { input_tokens: 1, output_tokens: 900 } });
-    const out = await provider.sendJson({ systemPrompt: 's', userMessage: 'x', model: 'claude-sonnet-5-6', maxTokens: 150, extra: { jsonSchema: { type: 'object' } } });
+    const out = await provider.sendJson({ systemPrompt: 's', userMessage: 'x', model: 'claude-sonnet-5-6', maxTokens: 150, extra: { jsonSchema: { type: 'object' }, reasoning: { effort: 'high' } } });
     const req = create.mock.calls[0][0];
     expect(req.thinking).toBeUndefined();
     expect(req.tool_choice).toBeUndefined();
@@ -101,7 +101,8 @@ describe('AnthropicProvider request shapes', () => {
   test('toolResponse on Sonnet 5.6: low effort with room; the caller\'s own thinking and effort are sent as given', async () => {
     const provider = new AnthropicProvider();
     const base = { systemPrompt: 's', messages: [{ role: 'user', content: 'hi' }], tools: [], model: 'claude-sonnet-5-6', maxTokens: 300 };
-    await provider.toolResponse(base);
+    const out = await provider.toolResponse(base);
+    expect(out.metadata).toMatchObject({ requestedMaxTokens: 4396, tokenLimitHit: false });
     expect(stream.mock.calls[0][0]).toMatchObject({ output_config: { effort: 'low' }, max_tokens: 4396 });
     expect(stream.mock.calls[0][0].thinking).toBeUndefined();
     await provider.toolResponse({ ...base, extra: { thinking: { type: 'adaptive' }, outputConfig: { effort: 'medium' } } });

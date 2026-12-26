@@ -109,7 +109,9 @@ class AnthropicProvider {
     const unforcedJson = Boolean(extra.jsonSchema) && !rules.forcedToolChoice;
     const replyTokens = unforcedJson ? maxTokens + 1024 : maxTokens;
     // Sonnet 5.6 / Opus 5.6 always think: low effort, with room for it.
-    const thinks = alwaysThinkingRequest(selectedModel, { maxTokens: replyTokens, effort: extra.reasoning?.effort });
+    // extra.reasoning is the OpenAI setting and never applied to Claude: a
+    // workflow draft at its 'medium' or 'high' took twice as long here.
+    const thinks = alwaysThinkingRequest(selectedModel, { maxTokens: replyTokens, effort: extra.outputConfig?.effort });
     const request = {
       model: selectedModel,
       max_tokens: thinks ? thinks.maxTokens : replyTokens,
@@ -209,6 +211,7 @@ class AnthropicProvider {
     return {
       message: finalMessage,
       usage: usageFromResponse(finalMessage),
+      metadata: metadataFromResponse(finalMessage, thinks ? thinks.maxTokens : maxTokens),
       raw: finalMessage,
     };
   }

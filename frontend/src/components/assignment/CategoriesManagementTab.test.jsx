@@ -366,7 +366,7 @@ describe('CategoriesManagementTab (tree overhaul)', () => {
     assignmentAPI.reclassifyTickets.mockResolvedValue({
       data: {
         id: 9, dryRun: true, scanned: 1, classified: 1, reviewNeeded: 0, failed: 0,
-        model: 'claude-haiku-4-5-20251001', concurrency: 10, createdAt: '2026-08-01',
+        model: 'claude-haiku-5-5', concurrency: 10, createdAt: '2026-08-01',
         results: [{ ticketId: 10, freshserviceTicketId: 111, subject: 'VPN down', classification: { categoryName: 'Networking' }, createdAt: '2026-07-01' }],
       },
     });
@@ -383,10 +383,10 @@ describe('CategoriesManagementTab (tree overhaul)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Dry Run Batch/ }));
     await waitFor(() => expect(assignmentAPI.reclassifyTickets).toHaveBeenCalledWith({
-      apply: false, days: 180, limit: 25, model: 'claude-haiku-4-5-20251001',
+      apply: false, days: 180, limit: 25, model: 'claude-haiku-5-5',
       concurrency: 10, onlyNeedsReview: true, unclassifiedOnly: true,
     }));
-    expect(await screen.findByText(/Dry run complete with Haiku 4\.5/)).toBeInTheDocument();
+    expect(await screen.findByText(/Dry run complete with Haiku 5\.5/)).toBeInTheDocument();
     expect(screen.getByText('FS-111')).toBeInTheDocument();
     expect(screen.getByText('Networking')).toBeInTheDocument();
   });

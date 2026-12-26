@@ -487,7 +487,7 @@ class ConfluenceKnowledgeService {
   async _model(ws, { operation, systemPrompt, userMessage, schema, maxTokens = 1500, usage, highEffort = false }) {
     const result = await this.gateway.sendJson({
       operation, workspaceId: ws, maxTokens, temperature: 0.1, attemptTimeoutMs: MODEL_TIMEOUT_MS, systemPrompt, userMessage,
-      extra: { jsonSchema: schema, ...(highEffort ? { reasoning: { effort: 'high' } } : {}) },
+      extra: { jsonSchema: schema, ...(highEffort ? { reasoning: { effort: 'high' }, outputConfig: { effort: 'medium' } } : {}) },
     });
     usage.calls += 1;
     usage.inputTokens += Number(result?.usage?.inputTokens) || 0;

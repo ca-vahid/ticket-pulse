@@ -1088,9 +1088,12 @@ function llmMaxTokens(value) {
   return Math.min(Math.max(parsed, 200), MAX_LLM_MAX_TOKENS);
 }
 
-function llmTokenDiagnostics(response, requestedMaxTokens) {
+function llmTokenDiagnostics(response, nodeMaxTokens) {
   const usage = response?.usage || {};
   const metadata = response?.metadata || {};
+  // The limit really sent: models that always think get room for it on top of
+  // the node's own limit, and their thinking counts as output.
+  const requestedMaxTokens = Math.max(nodeMaxTokens || 0, Number(metadata.requestedMaxTokens) || 0);
   const outputTokens = Number(usage.outputTokens || 0);
   const tokenLimitHit = metadata.tokenLimitHit === true
     || metadata.stopReason === 'max_tokens'
@@ -3510,7 +3513,7 @@ async function executeNode({
             ...generatedEmail,
           };
         }
-        tokenDiagnostics = llmTokenDiagnostics({ usage: pipelineResult.llm.usage }, maxTokens);
+        tokenDiagnostics = llmTokenDiagnostics({ usage: pipelineResult.llm.usage, metadata: pipelineResult.llm.metadata }, maxTokens);
         state.llm = {
           ...pipelineResult.llm,
           tokenDiagnostics,

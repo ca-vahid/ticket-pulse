@@ -19,7 +19,12 @@ const rows = await prisma.aiProviderSetting.findMany({
   select: { id: true, workspaceId: true, operation: true, primaryModel: true, fallbackModel: true, lastChangedBy: true },
   orderBy: [{ workspaceId: 'asc' }, { operation: 'asc' }],
 });
-if (APPLY) fs.writeFileSync(UNDO, JSON.stringify(rows, null, 1), { flag: 'wx' });
+// The older per-workspace model only seeds operations that have no saved row yet; keep it in step.
+const configs = await prisma.assignmentConfig.findMany({
+  where: { workspaceId: { notIn: SKIP_WORKSPACES }, llmModel: { in: ['claude-sonnet-5', 'claude-sonnet-5-5'] } },
+  select: { id: true, workspaceId: true, llmModel: true },
+});
+if (APPLY) fs.writeFileSync(UNDO, JSON.stringify({ aiProviderSetting: rows, assignmentConfig: configs }, null, 1), { flag: 'wx' });
 for (const r of rows) {
   const data = {};
   if (MAP[r.primaryModel]) data.primaryModel = MAP[r.primaryModel];
@@ -27,5 +32,9 @@ for (const r of rows) {
   console.log(`ws${r.workspaceId} ${r.operation}: ${r.primaryModel} -> ${data.primaryModel || 'same'} | fallback ${r.fallbackModel} -> ${data.fallbackModel || 'same'}`);
   if (APPLY) await prisma.aiProviderSetting.update({ where: { id: r.id }, data: { ...data, lastChangedBy: 'model-migration 2026-12-26 (Claude 5.6)' } });
 }
-console.log(`${APPLY ? 'UPDATED' : 'DRY RUN, would update'} ${rows.length} rows.`);
+for (const c of configs) {
+  console.log(`ws${c.workspaceId} assignment_configs: ${c.llmModel} -> claude-sonnet-5-6`);
+  if (APPLY) await prisma.assignmentConfig.update({ where: { id: c.id }, data: { llmModel: 'claude-sonnet-5-6' } });
+}
+console.log(`${APPLY ? 'UPDATED' : 'DRY RUN, would update'} ${rows.length} settings and ${configs.length} configs.`);
 await prisma.$disconnect();
