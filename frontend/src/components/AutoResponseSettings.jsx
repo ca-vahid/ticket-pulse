@@ -113,6 +113,8 @@ export default function AutoResponseSettings() {
   // Loaded (Canadian) days are turned off, not deleted: the yearly load would put a deleted one back.
   const handleToggleHoliday = async (holiday) => {
     const turnOn = holiday.isEnabled === false;
+    const everyone = holiday.workspaceId ? '' : ' for every team';
+    if (!confirm(`Make ${holiday.name} (${formatHolidayDate(holiday.date)}) ${turnOn ? 'a holiday' : 'a working day'}${everyone}?`)) return;
     try {
       await api.put(`/autoresponse/holidays/${holiday.id}`, { isEnabled: turnOn });
       setSaveStatus({ success: true, message: `${holiday.name} is now ${turnOn ? 'a holiday' : 'a working day'}.` });
@@ -296,7 +298,7 @@ export default function AutoResponseSettings() {
         </div>
 
         <p className="mb-3 text-xs text-muted-foreground">
-          When a Canadian holiday falls on a weekend, the next working day is added as &ldquo;(observed)&rdquo;. Turn off any day your company works.
+          When a Canadian holiday falls on a weekend, the next working day is added as &ldquo;(observed)&rdquo;. Turn off any day your company works, and its &ldquo;(observed)&rdquo; day too. Shared holidays apply to every team.
         </p>
 
         <div className="space-y-2">
