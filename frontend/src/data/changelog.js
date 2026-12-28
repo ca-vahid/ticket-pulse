@@ -1,6 +1,14 @@
-export const APP_VERSION = '4.5.03-preview';
+export const APP_VERSION = '4.5.04-preview';
 
 export const changelog = [
+  {
+    version: '4.5.04-preview',
+    date: 'December 28, 2026',
+    entries: [
+      { type: 'fixed', html: '<strong>Holidays that fall on a weekend</strong> &mdash; the next working day is now a holiday too, for every team: tickets wait for the next working day, after-hours messages go out and business-hours due dates skip it. The days appear as &ldquo;(observed)&rdquo; in Settings &rarr; Business Hours &amp; Holidays.' },
+      { type: 'improved', html: '<strong>Turn a holiday off</strong> &mdash; if your company works on a Canadian holiday, turn it off in the same list. It stays off; a deleted one used to come back.' },
+    ],
+  },
   {
     version: '4.5.03-preview',
     date: 'December 26, 2026',

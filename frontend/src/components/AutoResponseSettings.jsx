@@ -110,6 +110,18 @@ export default function AutoResponseSettings() {
     }
   };
 
+  // Loaded (Canadian) days are turned off, not deleted: the yearly load would put a deleted one back.
+  const handleToggleHoliday = async (holiday) => {
+    const turnOn = holiday.isEnabled === false;
+    try {
+      await api.put(`/autoresponse/holidays/${holiday.id}`, { isEnabled: turnOn });
+      setSaveStatus({ success: true, message: `${holiday.name} is now ${turnOn ? 'a holiday' : 'a working day'}.` });
+      fetchData();
+    } catch (error) {
+      setSaveStatus({ success: false, message: error.message || 'Failed to change the holiday' });
+    }
+  };
+
   const handleLoadCanadianHolidays = async () => {
     if (!confirm(`Load Canadian statutory holidays for ${loadYearsLabel}? Existing entries are kept (nothing is duplicated).`)) return;
 
@@ -283,6 +295,10 @@ export default function AutoResponseSettings() {
           </div>
         </div>
 
+        <p className="mb-3 text-xs text-muted-foreground">
+          When a Canadian holiday falls on a weekend, the next working day is added as &ldquo;(observed)&rdquo;. Turn off any day your company works.
+        </p>
+
         <div className="space-y-2">
           {holidays.length === 0 ? (
             <p className="text-muted-foreground text-sm">No holidays configured.</p>
@@ -291,7 +307,7 @@ export default function AutoResponseSettings() {
               {holidays.map((holiday) => (
                 <div key={holiday.id} className="flex items-center justify-between p-2 hover:bg-muted/50 rounded">
                   <div className="flex-1">
-                    <p className="font-medium text-sm">{holiday.name}</p>
+                    <p className={`font-medium text-sm ${holiday.isEnabled === false ? 'text-muted-foreground line-through' : ''}`}>{holiday.name}</p>
                     <p className="text-xs text-muted-foreground">
                       {/* UTC-safe: the DATE column serializes as UTC midnight —
                           `new Date(...).toLocaleDateString()` showed the previous
@@ -299,14 +315,28 @@ export default function AutoResponseSettings() {
                       {formatHolidayDate(holiday.date)}
                       {holiday.isRecurring && ' (Recurring)'}
                       {holiday.country && ` - ${holiday.country}`}
+                      {holiday.isEnabled === false && ' · working day'}
                     </p>
                   </div>
-                  <button
-                    onClick={() => handleDeleteHoliday(holiday.id)}
-                    className="text-red-600 dark:text-red-300 hover:text-red-700 dark:hover:text-red-200 p-1"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  {holiday.country === 'CA' ? (
+                    <button
+                      type="button"
+                      onClick={() => handleToggleHoliday(holiday)}
+                      aria-label={`${holiday.isEnabled === false ? 'Turn on' : 'Turn off'} ${holiday.name}`}
+                      className="tp-focus-ring rounded px-1.5 py-1 text-xs text-muted-foreground hover:text-foreground"
+                    >
+                      {holiday.isEnabled === false ? 'Turn on' : 'Turn off'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteHoliday(holiday.id)}
+                      aria-label={`Delete ${holiday.name}`}
+                      className="text-red-600 dark:text-red-300 hover:text-red-700 dark:hover:text-red-200 p-1"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
               ))}
             </div>
