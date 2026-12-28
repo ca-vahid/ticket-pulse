@@ -458,7 +458,32 @@ class AvailabilityService {
   }
 
   /**
-   * Load common Canadian holidays for ONE year. Idempotent: an exact
+   * The days off "in lieu" for one year (28 Dec 2026: Boxing Day fell on a
+   * Saturday, the company closed on the Monday, and Ticket Pulse worked on).
+   * A holiday on a Saturday or Sunday is observed on the next weekday that is
+   * not a holiday itself, taken in date order: Christmas on a Saturday gives
+   * Monday 27 and Boxing Day Tuesday 28. Each is a plain dated row, so every
+   * reader of the holidays table closes that day without knowing the rule.
+   */
+  observedHolidaysForYear(year) {
+    const holidays = this.canadianHolidaysForYear(year);
+    const taken = new Set(holidays.map((h) => h.date.getTime()));
+    const isWeekend = (d) => d.getUTCDay() === 0 || d.getUTCDay() === 6;
+    const observed = [];
+    for (const h of [...holidays].sort((a, b) => a.date - b.date)) {
+      if (!isWeekend(h.date)) continue;
+      const day = new Date(h.date);
+      while (isWeekend(day) || taken.has(day.getTime())) day.setUTCDate(day.getUTCDate() + 1);
+      taken.add(day.getTime());
+      observed.push({ of: h.name, holiday: { name: `${h.name} (observed)`, date: day, isRecurring: false, country: h.country } });
+    }
+    return observed;
+  }
+
+  /**
+   * Load common Canadian holidays for ONE year, with their observed days.
+   * A row that was turned off counts as present, so it stays off; a holiday
+   * that is off gets no observed day. Idempotent: an exact
    * (name, date) match in scope is skipped, and a RECURRING holiday that
    * already exists under the same name (any year) is skipped too — a
    * recurring row matches on month-day, so a second "Canada Day" row would
@@ -484,6 +509,7 @@ class AvailabilityService {
     let created = 0;
     let skipped = 0;
     const createdNames = [];
+    const turnedOff = new Set();
     for (const holiday of holidays) {
       const existing = await prisma.holiday.findFirst({
         where: {
@@ -493,6 +519,20 @@ class AvailabilityService {
         },
       });
 
+      if (existing) {
+        skipped += 1;
+        if (existing.isEnabled === false) turnedOff.add(holiday.name);
+      } else {
+        await this.addHoliday(holiday, workspaceId);
+        created += 1;
+        createdNames.push(holiday.name);
+      }
+    }
+
+    for (const { of, holiday } of this.observedHolidaysForYear(year)) {
+      if (turnedOff.has(of)) continue;
+      // Any dated row on that day will do: somebody may have added it by hand under another name.
+      const existing = await prisma.holiday.findFirst({ where: { date: holiday.date, isRecurring: false, ...dedupScope } });
       if (existing) {
         skipped += 1;
       } else {

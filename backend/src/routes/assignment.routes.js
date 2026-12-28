@@ -470,52 +470,10 @@ router.get('/queue-status', requireAdmin, asyncHandler(async (req, res) => {
     const enabledDays = hours.filter((h) => h.isEnabled).sort((a, b) => a.dayOfWeek - b.dayOfWeek);
 
     if (enabledDays.length > 0) {
-      const { toZonedTime } = await import('date-fns-tz');
-      const zoned = toZonedTime(now, tz);
-      const todayDow = zoned.getDay();
-      const currentMinutes = zoned.getHours() * 60 + zoned.getMinutes();
-
-      for (let offset = 0; offset < 7; offset++) {
-        const checkDow = (todayDow + offset) % 7;
-        const dayConfig = enabledDays.find((d) => d.dayOfWeek === checkDow);
-        if (!dayConfig) continue;
-
-        const [sh, sm] = dayConfig.startTime.split(':').map(Number);
-        const startMinutes = sh * 60 + sm;
-
-        if (offset === 0 && currentMinutes >= startMinutes) continue;
-
-        const daysUntil = offset;
-        const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-
-        const hour12 = sh === 0 ? 12 : sh > 12 ? sh - 12 : sh;
-        const ampm = sh >= 12 ? 'PM' : 'AM';
-        const timeLabel = sm > 0 ? `${hour12}:${String(sm).padStart(2, '0')} ${ampm}` : `${hour12} ${ampm}`;
-
-        const TZ_ABBREV = {
-          'America/Los_Angeles': 'PT', 'America/Vancouver': 'PT',
-          'America/Denver': 'MT', 'America/Edmonton': 'MT', 'America/Calgary': 'MT',
-          'America/Chicago': 'CT', 'America/Winnipeg': 'CT',
-          'America/New_York': 'ET', 'America/Toronto': 'ET',
-          'America/Halifax': 'AT', 'America/St_Johns': 'NT',
-        };
-        const tzAbbrev = TZ_ABBREV[tz] || tz.replace('America/', '');
-
-        nextWindow = {
-          dayName: dayNames[checkDow],
-          startTime: dayConfig.startTime,
-          timeLabel,
-          timezone: tz,
-          tzAbbrev,
-          daysUntil,
-          label: daysUntil === 0
-            ? `Today at ${timeLabel} ${tzAbbrev}`
-            : daysUntil === 1
-              ? `Tomorrow at ${timeLabel} ${tzAbbrev}`
-              : `${dayNames[checkDow]} at ${timeLabel} ${tzAbbrev}`,
-        };
-        break;
-      }
+      const { nextAssignmentWindow } = await import('../utils/assignmentWindow.js');
+      const { default: businessCalendarService } = await import('../services/businessCalendarService.js');
+      const calendar = await businessCalendarService.loadCalendarSafe(req.workspaceId);
+      nextWindow = nextAssignmentWindow({ now, tz, enabledDays, isHolidayDate: (date) => calendar?.isHolidayDate(date) === true });
     }
   }
 

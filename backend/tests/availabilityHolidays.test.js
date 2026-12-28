@@ -108,14 +108,14 @@ describe('loadCanadianHolidays — idempotent with counts', () => {
     prismaMock.holiday.create.mockImplementation(({ data }) => Promise.resolve({ id: 1, ...data }));
   });
 
-  test('empty table → all 12 created, scoped to the workspace, with UTC-midnight dates', async () => {
+  test('empty table → all 12 and the observed Boxing Day created, scoped to the workspace, with UTC-midnight dates', async () => {
     prismaMock.holiday.findFirst.mockResolvedValue(null);
 
     const result = await availabilityService.loadCanadianHolidays(2026, 2);
 
-    expect(result).toEqual(expect.objectContaining({ year: 2026, created: 12, skipped: 0 }));
+    expect(result).toEqual(expect.objectContaining({ year: 2026, created: 13, skipped: 0 }));
     expect(result.createdNames).toContain('Labour Day');
-    expect(prismaMock.holiday.create).toHaveBeenCalledTimes(12);
+    expect(prismaMock.holiday.create).toHaveBeenCalledTimes(13);
     expect(prismaMock.holiday.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         name: 'Labour Day', date: new Date('2026-09-07T00:00:00.000Z'), isRecurring: false, country: 'CA', workspaceId: 2,
@@ -132,7 +132,7 @@ describe('loadCanadianHolidays — idempotent with counts', () => {
 
     const result = await availabilityService.loadCanadianHolidays(2026, 2);
 
-    expect(result).toEqual(expect.objectContaining({ created: 0, skipped: 12 }));
+    expect(result).toEqual(expect.objectContaining({ created: 0, skipped: 13 }));
     expect(prismaMock.holiday.create).not.toHaveBeenCalled();
   });
 
@@ -156,12 +156,42 @@ describe('loadCanadianHolidays — idempotent with counts', () => {
 
     const result = await availabilityService.loadCanadianHolidays(2026, 2);
 
-    expect(result.created).toBe(6);
+    expect(result.created).toBe(7);
     expect(result.skipped).toBe(6);
-    expect(result.createdNames).toEqual(['Family Day', 'Good Friday', 'Victoria Day', 'Civic Holiday', 'Labour Day', 'Thanksgiving']);
+    expect(result.createdNames).toEqual(['Family Day', 'Good Friday', 'Victoria Day', 'Civic Holiday', 'Labour Day', 'Thanksgiving', 'Boxing Day (observed)']);
     expect(prismaMock.holiday.findFirst).toHaveBeenCalledWith({
       where: expect.objectContaining({ name: 'Canada Day', isRecurring: true }),
     });
+  });
+});
+
+describe('observed days: a holiday on a weekend moves to the next working day (28 Dec 2026)', () => {
+  const observed = (year) => Object.fromEntries(availabilityService.observedHolidaysForYear(year).map(({ holiday }) => [holiday.name, iso(holiday.date)]));
+
+  test.each([
+    [2026, { 'Boxing Day (observed)': '2026-12-28' }],
+    [2027, { 'Christmas Day (observed)': '2027-12-27', 'Boxing Day (observed)': '2027-12-28' }],
+    // Christmas on a Sunday: Boxing Day keeps its own Monday, Christmas takes the Tuesday.
+    [2022, { 'New Year\'s Day (observed)': '2022-01-03', 'Christmas Day (observed)': '2022-12-27' }],
+    [2028, {
+      'New Year\'s Day (observed)': '2028-01-03', 'Canada Day (observed)': '2028-07-03',
+      'Truth and Reconciliation (observed)': '2028-10-02', 'Remembrance Day (observed)': '2028-11-13',
+    }],
+    [2025, {}],
+  ])('%i', (year, expected) => {
+    expect(observed(year)).toEqual(expected);
+  });
+
+  test('a holiday that is turned off gets no observed day, and an observed day already there is left alone', async () => {
+    jest.clearAllMocks();
+    prismaMock.holiday.create.mockImplementation(({ data }) => Promise.resolve({ id: 1, ...data }));
+    prismaMock.holiday.findFirst.mockImplementation(({ where }) => Promise.resolve(where.name === 'Boxing Day' ? { id: 1, isEnabled: false } : (where.name ? { id: 2, isEnabled: true } : null)));
+    expect((await availabilityService.loadCanadianHolidays(2026, null)).createdNames).toEqual([]);
+
+    // Added by hand under another name, or turned off by an admin: a row on that date is enough.
+    prismaMock.holiday.findFirst.mockResolvedValue({ id: 3, isEnabled: true });
+    expect((await availabilityService.loadCanadianHolidays(2026, null)).created).toBe(0);
+    expect(prismaMock.holiday.findFirst).toHaveBeenLastCalledWith({ where: { date: new Date('2026-12-28T00:00:00.000Z'), isRecurring: false, workspaceId: null } });
   });
 });
 
@@ -177,7 +207,8 @@ describe('loadCanadianHolidaysForYears + normalizeHolidayYears', () => {
     const result = await availabilityService.loadCanadianHolidaysForYears(null, 1);
 
     expect(result.years).toEqual([thisYear, thisYear + 1]);
-    expect(result.created).toBe(24);
+    const observed = [thisYear, thisYear + 1].flatMap((y) => availabilityService.observedHolidaysForYear(y));
+    expect(result.created).toBe(24 + observed.length);
     expect(result.skipped).toBe(0);
     expect(result.perYear.map((p) => p.year)).toEqual([thisYear, thisYear + 1]);
   });
