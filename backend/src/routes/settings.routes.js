@@ -11,6 +11,7 @@ import { requireFreshServiceOn } from '../middleware/requireFreshServiceLink.js'
 import settingsRepository from '../services/settingsRepository.js';
 import prisma from '../services/prisma.js';
 import technicianRepository from '../services/technicianRepository.js';
+import fsModeService from '../services/fsModeService.js';
 import groupRepository from '../services/groupRepository.js';
 import groupCoordinatorService from '../services/groupCoordinatorService.js';
 import approvalCategoryService from '../services/approvalCategoryService.js';
@@ -1912,7 +1913,39 @@ router.get(
         routingGuidance: t.routingGuidance || null,
         assignableOnly: t.assignableOnly === true, // QA 09-25 item 6
       })),
+      // FreshService exit: once it is off here, the page offers to make its members local.
+      freshServiceOff: await fsModeService.isFreshServiceOff(req.workspaceId),
     });
+  }),
+);
+
+/**
+ * POST /api/settings/technicians/make-local
+ * FreshService exit, last step: this workspace's FreshService members become local
+ * members. Refused while FreshService is still connected, because the sync owns them.
+ */
+router.post(
+  '/technicians/make-local',
+  requireWorkspace,
+  requireWorkspaceAccess,
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    if (!(await fsModeService.isFreshServiceOff(req.workspaceId))) {
+      return res.status(409).json({ success: false, message: 'Turn FreshService off for this workspace first. Until then its sync manages these members.' });
+    }
+    const changed = await technicianRepository.makeMembersLocal(req.workspaceId);
+    if (changed.length) {
+      clearReadCache();
+      const { recordAccessEvent, ACTIONS } = await import('../services/accessAuditService.js');
+      const actorEmail = (req.session?.user ?? req.user)?.email || null;
+      await recordAccessEvent({
+        workspaceId: req.workspaceId, actorEmail, action: ACTIONS.MEMBERS_MADE_LOCAL,
+        oldValue: 'freshservice', newValue: 'local',
+        details: { count: changed.length, technicianIds: changed.map((t) => t.id) },
+      });
+      logger.info(`${changed.length} FreshService member(s) made local in workspace ${req.workspaceId}`);
+    }
+    return res.json({ success: true, data: { changed: changed.length } });
   }),
 );
 

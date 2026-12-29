@@ -23,7 +23,8 @@ const prismaMock = {
 const limiterStats = { current: null };
 const fsRead = jest.fn();
 const fetchTicketConversations = jest.fn();
-const createFreshServiceClient = jest.fn(() => ({ _fetchWithRetry: fsRead, fetchTicketConversations, limiter: { getStats: () => limiterStats.current } }));
+const listCustomObjectRecords = jest.fn(async () => [{ data: { bo_display_id: '1' } }, { data: { bo_display_id: '2' } }]);
+const createFreshServiceClient = jest.fn(() => ({ _fetchWithRetry: fsRead, fetchTicketConversations, listCustomObjectRecords, limiter: { getStats: () => limiterStats.current } }));
 const container = { getBlockBlobClient: jest.fn((name) => ({ uploadData: jest.fn(async (buf, opts) => { blobs.set(name, { buf, type: opts?.blobHTTPHeaders?.blobContentType }); }) })) };
 const attachmentService = { isConfigured: () => true, _container: () => container };
 const axiosGet = jest.fn(async () => ({ data: Buffer.from('file-bytes'), headers: { 'content-type': 'application/pdf' } }));
@@ -70,6 +71,8 @@ function fakeFreshService({ conversations = 2, activityPages = 1, timeEntries = 
     }
     // Account lists: one short page each.
     if (path === '/solutions/categories') return { data: { categories: [{ id: 1 }] } };
+    if (path === '/objects') return { data: { custom_objects: [{ id: 71, title: 'Responders' }] } };
+    if (path === '/objects/71') return { data: { custom_object: { id: 71, title: 'Responders', fields: [{ name: 'name' }] } } };
     if (path === '/solutions/folders') return { data: { folders: [{ id: 11 }] } };
     if (path === '/solutions/articles') return { data: { articles: [{ id: 111 }] } };
     if (path === '/solutions/articles/111') return { data: { article: { id: 111, description: '<p>x</p>', attachments: [{ id: 5, name: 'guide.pdf', attachment_url: 'https://files.example.com/5' }] } } };
@@ -288,5 +291,26 @@ describe('the walk', () => {
     expect(await svc.tick(NIGHT)).toEqual({ finished: 2, done: true });
     expect(await svc.tick(NIGHT)).toEqual({ skipped: 'done' });
     expect(blobs.has(blobNameFor(2, '9500'))).toBe(true);
+  });
+});
+
+describe('the catch-up lap (29 Dec 2026)', () => {
+  test('changedSince reaches the ticket query and the progress count; without it every FreshService-born ticket', async () => {
+    fakeFreshService();
+    await svc.arm([{ workspaceId: 3, changedSince: '2026-12-20' }, 4], { account: false });
+    expect(state().plan.map((p) => p.changedSince)).toEqual(['2026-12-20T00:00:00.000Z', undefined]);
+    await svc.tick(NIGHT);
+    const [sql, ws, , , since] = prismaMock.$queryRawUnsafe.mock.calls[0];
+    expect([ws, since]).toEqual([3, '2026-12-20T00:00:00.000Z']);
+    expect(sql).toMatch(/mirror_state, ''\) = 'adopted'/);
+    await svc.tick(NIGHT);
+    expect(prismaMock.$queryRawUnsafe.mock.calls[1][4]).toBeNull();
+  });
+
+  test('custom objects are kept with their fields and records', async () => {
+    fakeFreshService();
+    await svc.arm([], { account: true });
+    await svc.tick(NIGHT);
+    expect(unzip(accountBlobName('custom_objects'))).toEqual([{ object: expect.objectContaining({ id: 71, fields: [{ name: 'name' }] }), records: [expect.any(Object), expect.any(Object)] }]);
   });
 });

@@ -532,6 +532,23 @@ class TechnicianRepository {
   }
 
   /**
+   * FreshService exit (29 Dec 2026): once a workspace no longer uses FreshService, its
+   * members are Ticket Pulse's own. Only `origin` changes, for active and disabled people
+   * alike; freshserviceId stays (history and groups match on it). The caller checks that
+   * FreshService is off. Returns the people changed ({ id, name }).
+   */
+  async makeMembersLocal(workspaceId) {
+    const ws = Number(workspaceId);
+    if (!Number.isInteger(ws) || ws <= 0) return [];
+    const where = { workspaceId: ws, origin: 'freshservice' };
+    const rows = await prisma.technician.findMany({ where, select: { id: true, name: true }, orderBy: { id: 'asc' } });
+    if (!rows.length) return [];
+    await prisma.technician.updateMany({ where: { ...where, id: { in: rows.map((r) => r.id) } }, data: { origin: 'local', updatedAt: new Date() } });
+    forgetTechnicianAccess();
+    return rows;
+  }
+
+  /**
    * What a switched-off technician still holds, for the log line an admin acts
    * on: open tickets still assigned, approval-category manager seats, Availability
    * approval-group seats and pending ticket approvals waiting on them. Each read

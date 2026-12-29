@@ -577,6 +577,8 @@ export const settingsAPI = {
   getTeamForwards: () => api.get('/settings/team-forwards'),
   saveTeamForwards: (items) => api.put('/settings/team-forwards', { items }),
   searchDirectory: (q) => api.get('/settings/directory/search', { params: { q } }),
+  // FreshService exit: every FreshService member of this workspace becomes local (only once it is off).
+  makeMembersLocal: () => api.post('/settings/technicians/make-local'),
   createLocalAgent: (data) => api.post('/settings/technicians', data),
   updateTechnician: (id, data) => api.patch(`/settings/technicians/${id}`, data),
   getGroups: () => api.get('/settings/groups'),

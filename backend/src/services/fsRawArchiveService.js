@@ -61,11 +61,22 @@ export const ACCOUNT_LISTS = [
   ['onboarding_requests', '/onboarding_requests'], ['solution_categories', '/solutions/categories'],
 ];
 
+// A catch-up lap (`changedSince`, 29 Dec 2026) takes only what the first lap cannot hold: tickets
+// created or changed in FreshService since then, and tickets adopted as Ticket Pulse-owned, whose
+// FreshService record the first lap skipped. Without it ($N null) every FreshService-born ticket.
+const inScope = (param) => `(
+      (${param}::timestamptz IS NULL AND t.origin = 'freshservice')
+      OR (${param}::timestamptz IS NOT NULL AND (
+        COALESCE(t.mirror_state, '') = 'adopted'
+        OR (t.origin = 'freshservice' AND (t.created_at >= ${param}::timestamptz OR t.freshservice_updated_at >= ${param}::timestamptz))
+      ))
+    )`;
+
 const TICKET_SQL = `
   SELECT t.id, t.workspace_id AS "workspaceId", t.freshservice_ticket_id::text AS "fsId", (t.csat_response_id IS NOT NULL) AS "hasCsat"
   FROM tickets t
   WHERE t.workspace_id = $1
-    AND t.origin = 'freshservice'
+    AND ${inScope('$4')}
     AND t.freshservice_ticket_id IS NOT NULL
     AND t.id < $2
   ORDER BY t.id DESC
@@ -75,7 +86,7 @@ const COUNT_SQL = `
   SELECT count(*)::int AS n
   FROM tickets t
   WHERE t.workspace_id = $1
-    AND t.origin = 'freshservice'
+    AND ${inScope('$3')}
     AND t.freshservice_ticket_id IS NOT NULL
     AND t.id < $2`;
 
@@ -146,9 +157,16 @@ class FsRawArchiveService {
     }
   }
 
-  /** Arm a plan: the account's lists once (unless `account: false`), then each workspace, newest ticket first. */
-  async arm(workspaceIds, { account = true, note = null } = {}) {
-    const plan = workspaceIds.map((workspaceId) => ({ workspaceId: Number(workspaceId), beforeId: null, done: false, totals: emptyTotals() }));
+  /**
+   * Arm a plan: the account's lists once (unless `account: false`), then each workspace, newest ticket first.
+   * `changedSince` (a date) makes it a catch-up lap; an entry may carry its own: `{ workspaceId, changedSince }`.
+   */
+  async arm(workspaceIds, { account = true, note = null, changedSince = null } = {}) {
+    const plan = workspaceIds.map((entry) => {
+      const o = entry && typeof entry === 'object' ? entry : { workspaceId: entry };
+      const since = o.changedSince ?? changedSince;
+      return { workspaceId: Number(o.workspaceId), beforeId: null, ...(since ? { changedSince: new Date(since).toISOString() } : {}), done: false, totals: emptyTotals() };
+    });
     const state = { plan, current: 0, done: false, account: account ? { done: false } : { done: true, skipped: true }, armedAt: new Date().toISOString(), note };
     await this._save(state);
     return state;
@@ -305,6 +323,19 @@ class FsRawArchiveService {
       bytes += await this._upload(accountBlobName('service_catalog_item_details'), items);
       summary.lists.service_catalog_item_details = items.length;
     } catch (err) { summary.errors.service_catalog_item_details = statusOf(err) || String(err.message).slice(0, 120); }
+    // Custom objects (emergency responders and details, skills): each with its fields and every record.
+    try {
+      const objects = [];
+      let records = 0;
+      for (const o of (await this._read(client, '/objects'))?.custom_objects || []) {
+        const object = (await this._read(client, `/objects/${o.id}`))?.custom_object || o;
+        const rows = await this._paced(() => client.listCustomObjectRecords(o.id));
+        records += rows.length;
+        objects.push({ object, records: rows });
+      }
+      bytes += await this._upload(accountBlobName('custom_objects'), objects);
+      Object.assign(summary.lists, { custom_objects: objects.length, custom_object_records: records });
+    } catch (err) { summary.errors.custom_objects = statusOf(err) || String(err.message).slice(0, 120); }
     // The knowledge base: folders, every article in full, and its files and pictures.
     try {
       const folders = [];
@@ -375,7 +406,7 @@ class FsRawArchiveService {
       if (!client) return { skipped: 'not_configured' };
       if (shouldYield(this._limiterStats(client))) return { skipped: 'freshservice_busy' };
 
-      const rows = await prisma.$queryRawUnsafe(TICKET_SQL, item.workspaceId, item.beforeId ?? 2147483647, TICKETS_PER_TICK);
+      const rows = await prisma.$queryRawUnsafe(TICKET_SQL, item.workspaceId, item.beforeId ?? 2147483647, TICKETS_PER_TICK, item.changedSince ?? null);
       if (!rows.length) {
         const plan = state.plan.map((p, i) => (i === state.current ? { ...p, done: true, finishedAt: new Date().toISOString() } : p));
         const last = state.current + 1 >= plan.length;
@@ -433,7 +464,7 @@ class FsRawArchiveService {
     const left = {};
     for (const p of state.plan) {
       if (p.done) { left[p.workspaceId] = 0; continue; }
-      const r = await prisma.$queryRawUnsafe(COUNT_SQL, p.workspaceId, p.beforeId ?? 2147483647).catch(() => [{ n: null }]);
+      const r = await prisma.$queryRawUnsafe(COUNT_SQL, p.workspaceId, p.beforeId ?? 2147483647, p.changedSince ?? null).catch(() => [{ n: null }]);
       left[p.workspaceId] = r[0]?.n ?? null;
     }
     return { armed: true, ...state, ticketsLeft: left, quietHoursNow: isQuietHours(), enabled: await this._enabled() };

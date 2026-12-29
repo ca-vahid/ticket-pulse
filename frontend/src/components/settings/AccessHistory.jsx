@@ -40,6 +40,10 @@ export function describeAccessEvent(e) {
     const stillOn = e.details?.switchedOff === false ? ' (FreshService stayed on)' : '';
     return `${actor} adopted ${n} open FreshService ticket${n === 1 ? '' : 's'} while switching FreshService off${tail}${stillOn}`;
   }
+  case 'members_made_local': {
+    const n = Number(e.details?.count) || 0;
+    return `${actor} made ${n} FreshService member${n === 1 ? '' : 's'} local`;
+  }
   case 'handback_reason_changed': return `${actor} set the hand-back reason question to "${HANDBACK_MODE_WORD[e.newValue] || e.newValue || 'a new setting'}"${e.oldValue && e.oldValue !== e.newValue ? ` (was "${HANDBACK_MODE_WORD[e.oldValue] || e.oldValue}")` : ''}`;
   case 'dashboard_view_changed': return `${actor} turned Dashboard view ${e.newValue === 'on' ? 'on' : 'off'} for ${target}`;
   case 'admin_list_changed': {
