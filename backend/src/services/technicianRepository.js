@@ -549,6 +549,21 @@ class TechnicianRepository {
   }
 
   /**
+   * FreshService switched back on: its sync owns the people it knows again, so everyone
+   * with a FreshService id returns to origin 'freshservice'. Returns how many changed.
+   */
+  async returnMembersToFreshService(workspaceId) {
+    const ws = Number(workspaceId);
+    if (!Number.isInteger(ws) || ws <= 0) return 0;
+    const { count } = await prisma.technician.updateMany({
+      where: { workspaceId: ws, origin: 'local', freshserviceId: { not: null } },
+      data: { origin: 'freshservice', updatedAt: new Date() },
+    });
+    if (count) forgetTechnicianAccess();
+    return count;
+  }
+
+  /**
    * What a switched-off technician still holds, for the log line an admin acts
    * on: open tickets still assigned, approval-category manager seats, Availability
    * approval-group seats and pending ticket approvals waiting on them. Each read

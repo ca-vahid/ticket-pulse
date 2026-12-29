@@ -36,12 +36,14 @@ const adoption = {
   previewWorkspace: jest.fn(),
   adoptWorkspace: jest.fn(),
 };
+const returnMembersToFreshService = jest.fn(async () => 2);
 const recordAccessEvent = jest.fn().mockResolvedValue({});
 const accessRole = jest.fn();
 
 jest.unstable_mockModule('../src/services/prisma.js', () => ({ default: prismaMock }));
 jest.unstable_mockModule('../src/services/settingsRepository.js', () => ({ default: settingsRepo }));
 jest.unstable_mockModule('../src/services/fsModeService.js', () => ({ ...fsMode, default: fsMode }));
+jest.unstable_mockModule('../src/services/technicianRepository.js', () => ({ default: { returnMembersToFreshService } }));
 jest.unstable_mockModule('../src/services/fsAdoptionService.js', () => ({ ...adoption, default: adoption }));
 jest.unstable_mockModule('../src/services/accessAuditService.js', () => ({
   recordAccessEvent,
@@ -165,6 +167,19 @@ describe('mode picker', () => {
     expect(res.status).toBe(200);
     expect(fsMode.setMode).toHaveBeenCalledWith(5, 'shadow', { actorEmail: 'root@example.com' });
     expect(recordAccessEvent).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 5, action: 'freshservice_mode_changed', oldValue: 'connected', newValue: 'shadow' }));
+  });
+
+  test('switching back on hands the people FreshService knows back to its sync, before the sync restarts', async () => {
+    returnMembersToFreshService.mockClear();
+    wire({ mode: 'connected' });
+    await request(makeApp(superAdmin)).put('/api/workspaces/5/freshservice').send({ mode: 'shadow' });
+    expect(returnMembersToFreshService).not.toHaveBeenCalled();
+    wire({ mode: 'off' });
+    fsMode.setMode.mockClear();
+    const res = await request(makeApp(superAdmin)).put('/api/workspaces/5/freshservice').send({ mode: 'connected' });
+    expect(res.status).toBe(200);
+    expect(returnMembersToFreshService).toHaveBeenCalledWith(5);
+    expect(returnMembersToFreshService.mock.invocationCallOrder[0]).toBeLessThan(fsMode.setMode.mock.invocationCallOrder[0]);
   });
 
   test('Off is not a PUT', async () => {

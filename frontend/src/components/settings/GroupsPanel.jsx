@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
+import { hasFreshServiceMembers } from '../../utils/localMembers';
 import { settingsAPI } from '../../services/api';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import FancySelect from '../common/FancySelect';
@@ -331,7 +332,7 @@ export default function GroupsPanel() {
                               <input type="checkbox" checked={memberIds.has(t.id)} onChange={() => toggleMember(t.id)}
                                 className="rounded border-input text-primary focus:ring-primary" />
                               <span className="text-sm text-foreground/85">{t.name}</span>
-                              {t.origin === 'local' && (
+                              {hasFreshServiceMembers(allTechnicians) && t.origin === 'local' && (
                                 <span className="text-[9px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-500/20 text-blue-600 dark:text-blue-300">Local</span>
                               )}
                             </label>

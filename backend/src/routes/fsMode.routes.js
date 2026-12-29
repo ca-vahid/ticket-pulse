@@ -501,6 +501,12 @@ router.put('/:id/freshservice', requireAuth, scopeToTarget, requireGlobalAdmin, 
     return res.status(409).json({ success: false, message: 'FreshService is being switched off for this workspace; wait for it to finish.', code: 'switch_running' });
   }
   const actorEmail = sessionUser(req)?.email || null;
+  // Back on: the sync owns the people FreshService knows again (they may have been made local meanwhile).
+  if (before === 'off' && next !== 'off') {
+    const { default: technicianRepository } = await import('../services/technicianRepository.js');
+    const back = await technicianRepository.returnMembersToFreshService(ws.id);
+    if (back) logger.info(`FreshService back on: ${back} member(s) of workspace ${ws.id} are FreshService members again`);
+  }
   const record = before === next ? await getModeRecord(ws.id) : await setMode(ws.id, next, { actorEmail });
   if (before !== next) {
     await recordAccessEvent({

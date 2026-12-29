@@ -16,6 +16,12 @@ test('only origin changes: active and disabled people, and the FreshService id s
   expect(data.origin).toBe('local');
 });
 
+test('back to FreshService: only people it knows (with an id)', async () => {
+  technician.updateMany.mockResolvedValueOnce({ count: 2 });
+  expect(await repo.returnMembersToFreshService(3)).toBe(2);
+  expect(technician.updateMany.mock.calls[0][0]).toMatchObject({ where: { workspaceId: 3, origin: 'local', freshserviceId: { not: null } }, data: { origin: 'freshservice' } });
+});
+
 test('nothing without a workspace, and nothing when nobody is left', async () => {
   expect(await repo.makeMembersLocal(undefined)).toEqual([]);
   expect(technician.findMany).not.toHaveBeenCalled();

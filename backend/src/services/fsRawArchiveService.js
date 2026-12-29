@@ -47,6 +47,8 @@ const MAX_FILE_BYTES = 50 * 1024 * 1024;
 export const TICKET_INCLUDE = 'conversations,requester,requested_for,stats';
 
 export const blobNameFor = (workspaceId, fsId) => `fs-archive/ws-${Number(workspaceId)}/ticket-${String(fsId)}.json.gz`;
+/** A catch-up lap writes beside the first copy, never over it: a ticket trashed since then has lost its activities. */
+export const catchUpBlobNameFor = (workspaceId, fsId) => blobNameFor(workspaceId, fsId).replace(/\.json\.gz$/, '-catchup.json.gz');
 export const accountBlobName = (name) => `fs-archive/account/${name}.json.gz`;
 
 /** The account's lists: [file name, path]. */
@@ -256,7 +258,7 @@ class FsRawArchiveService {
 
   // ---- one ticket --------------------------------------------------------
 
-  async archiveTicket(row, client) {
+  async archiveTicket(row, client, { catchUp = false } = {}) {
     let ticket;
     try {
       ticket = (await this._read(client, `/tickets/${row.fsId}`, { include: TICKET_INCLUDE }))?.ticket || null;
@@ -297,7 +299,7 @@ class FsRawArchiveService {
       ...(timeList === null ? { timeEntriesUnavailable: true } : {}),
       csatResponse,
     };
-    const bytes = await this._upload(blobNameFor(row.workspaceId, row.fsId), doc);
+    const bytes = await this._upload((catchUp ? catchUpBlobNameFor : blobNameFor)(row.workspaceId, row.fsId), doc);
     return { gone: false, bytes, conversations: conversations.length, activities: activities.length, timeEntries: timeEntries.length, csat: csatResponse ? 1 : 0 };
   }
 
@@ -328,10 +330,12 @@ class FsRawArchiveService {
       const objects = [];
       let records = 0;
       for (const o of (await this._read(client, '/objects'))?.custom_objects || []) {
-        const object = (await this._read(client, `/objects/${o.id}`))?.custom_object || o;
-        const rows = await this._paced(() => client.listCustomObjectRecords(o.id));
-        records += rows.length;
-        objects.push({ object, records: rows });
+        try {
+          const object = (await this._read(client, `/objects/${o.id}`))?.custom_object || o;
+          const rows = await this._paced(() => client.listCustomObjectRecords(o.id));
+          records += rows.length;
+          objects.push({ object, records: rows });
+        } catch (err) { summary.errors[`custom_object_${o.id}`] = statusOf(err) || String(err.message).slice(0, 120); }
       }
       bytes += await this._upload(accountBlobName('custom_objects'), objects);
       Object.assign(summary.lists, { custom_objects: objects.length, custom_object_records: records });
@@ -423,7 +427,7 @@ class FsRawArchiveService {
       for (let i = 0; i < rows.length; i += ARCHIVE_CONCURRENCY) {
         if (cursor !== item.beforeId && shouldYield(this._limiterStats(client))) { yielded = true; break; }
         const group = rows.slice(i, i + ARCHIVE_CONCURRENCY);
-        const results = await Promise.allSettled(group.map((row) => this.archiveTicket(row, client)));
+        const results = await Promise.allSettled(group.map((row) => this.archiveTicket(row, client, { catchUp: !!item.changedSince })));
         let failed = false;
         for (let j = 0; j < group.length; j += 1) {
           const res = results[j];

@@ -71,7 +71,8 @@ function fakeFreshService({ conversations = 2, activityPages = 1, timeEntries = 
     }
     // Account lists: one short page each.
     if (path === '/solutions/categories') return { data: { categories: [{ id: 1 }] } };
-    if (path === '/objects') return { data: { custom_objects: [{ id: 71, title: 'Responders' }] } };
+    if (path === '/objects') return { data: { custom_objects: [{ id: 70, title: 'Broken' }, { id: 71, title: 'Responders' }] } };
+    if (path === '/objects/70') throw Object.assign(new Error('Forbidden'), { response: { status: 403 } });
     if (path === '/objects/71') return { data: { custom_object: { id: 71, title: 'Responders', fields: [{ name: 'name' }] } } };
     if (path === '/solutions/folders') return { data: { folders: [{ id: 11 }] } };
     if (path === '/solutions/articles') return { data: { articles: [{ id: 111 }] } };
@@ -229,12 +230,12 @@ describe('the account, once', () => {
     await svc.arm([1]);
     fakeFreshService();
     const r = await svc.tick(NIGHT);
-    expect(r.errors).toEqual({ assets: 403 });
+    expect(r.errors).toEqual({ assets: 403, custom_object_70: 403 });
     for (const [name] of ACCOUNT_LISTS.filter(([n]) => n !== 'assets')) expect(blobs.has(accountBlobName(name))).toBe(true);
     expect(unzip(accountBlobName('service_catalog_item_details'))[0]).toMatchObject({ custom_fields: [{ name: 'laptop' }] });
     expect(unzip(accountBlobName('solution_articles'))[0]).toMatchObject({ id: 111 });
     expect(blobs.get('fs-archive/account/kb-files/article-111/5-guide.pdf').type).toBe('application/pdf');
-    expect(unzip(accountBlobName('_summary'))).toMatchObject({ lists: { solution_articles: 1, kb_files: 1 }, errors: { assets: 403 } });
+    expect(unzip(accountBlobName('_summary'))).toMatchObject({ lists: { solution_articles: 1, kb_files: 1 }, errors: { assets: 403, custom_object_70: 403 } });
     expect(state().account).toMatchObject({ done: true });
     // Next tick goes on to the tickets.
     tickets.push({ id: 4, workspaceId: 1, fsId: '404' });
@@ -307,7 +308,15 @@ describe('the catch-up lap (29 Dec 2026)', () => {
     expect(prismaMock.$queryRawUnsafe.mock.calls[1][4]).toBeNull();
   });
 
-  test('custom objects are kept with their fields and records', async () => {
+  test('it writes beside the first copy, never over it', async () => {
+    fakeFreshService();
+    tickets.push({ id: 5, workspaceId: 3, fsId: '505', hasCsat: false });
+    await svc.arm([{ workspaceId: 3, changedSince: '2026-12-20' }], { account: false });
+    await svc.tick(NIGHT);
+    expect([...blobs.keys()]).toEqual(['fs-archive/ws-3/ticket-505-catchup.json.gz']);
+  });
+
+  test('custom objects are kept with their fields and records; one that fails does not lose the others', async () => {
     fakeFreshService();
     await svc.arm([], { account: true });
     await svc.tick(NIGHT);
