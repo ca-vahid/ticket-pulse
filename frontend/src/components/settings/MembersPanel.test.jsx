@@ -3,6 +3,7 @@ import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import MembersPanel from './MembersPanel';
+import { settingsAPI } from '../../services/api';
 
 // Real render coverage for the table rebuild (QA 07-29): the panel must mount,
 // resolve data, and actually run the TanStack table path — filters, search,
@@ -39,6 +40,7 @@ vi.mock('../../services/api', () => ({
     updateTechnician: vi.fn(() => Promise.resolve({})),
     setTechnicianActive: vi.fn(() => Promise.resolve({})),
     createLocalAgent: vi.fn(() => Promise.resolve({})),
+    makeMembersLocal: vi.fn(() => Promise.resolve({ data: { changed: 3 } })),
   },
   workspaceAPI: workspaceApiMocks,
 }));
@@ -198,5 +200,28 @@ describe('MembersPanel unified roster (app-only rows)', () => {
     fireEvent.change(screen.getByPlaceholderText(/Search your company directory/), { target: { value: 'nvyland@bgcengineering.ca' } });
     fireEvent.click(await screen.findByText('Use this email address'));
     await waitFor(() => expect(workspaceApiMocks.grantAccess).toHaveBeenCalledWith(1, 'nvyland@bgcengineering.ca', 'readonly'));
+  });
+});
+
+describe('MembersPanel: FreshService members become local (FreshService exit)', () => {
+  afterEach(() => { cleanup(); settingsAPI.getTechnicians.mockImplementation(() => Promise.resolve({ data: MEMBERS })); });
+
+  test('not offered while FreshService is still on', async () => {
+    render(<MembersPanel />);
+    await waitFor(() => expect(screen.getByText('Adrian Lo')).toBeInTheDocument());
+    expect(screen.queryByTestId('make-local')).not.toBeInTheDocument();
+  });
+
+  test('once off: asks first, then the offer and every mention of FreshService go', async () => {
+    settingsAPI.getTechnicians.mockResolvedValueOnce({ data: MEMBERS, freshServiceOff: true })
+      .mockResolvedValue({ data: MEMBERS.map((t) => ({ ...t, origin: 'local' })), freshServiceOff: true });
+    const { container } = render(<MembersPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Make them local' }));
+    expect(settingsAPI.makeMembersLocal).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, make 3 local' }));
+    await waitFor(() => expect(settingsAPI.makeMembersLocal).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText('3 members are now local.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByTestId('make-local')).not.toBeInTheDocument());
+    expect(container.textContent).not.toMatch(/FreshService/);
   });
 });

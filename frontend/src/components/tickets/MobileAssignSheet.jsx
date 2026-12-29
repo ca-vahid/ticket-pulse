@@ -10,6 +10,7 @@ import { assignmentAPI, ticketsAPI } from '../../services/api';
 import { useCurrentIdentity } from '../../utils/currentIdentity';
 import { asksChangeReason, isNoReasonCode, isSignedInAs, splitTeams } from '../../utils/handBack';
 import { offersHandOver, visibleOtherTeams } from '../../utils/handOver';
+import { hasFreshServiceMembers, pickableFor } from '../../utils/localMembers';
 import { familyConfirmText, needsFamilyConfirm, useFamilyParentConfirm } from './FamilyParentConfirm';
 
 /**
@@ -93,12 +94,13 @@ export default function MobileAssignSheet({
 
   const members = useMemo(() => {
     const q = query.trim().toLowerCase();
-    // Local agents can't hold an FS-born ticket (server rejects it) — hide them.
-    let list = ticketOrigin === 'freshservice' ? technicians.filter((t) => t.origin !== 'local') : technicians;
+    // Local agents can't hold an FS-born ticket while FreshService is used.
+    let list = pickableFor(technicians, ticketOrigin);
     if (q) list = list.filter((t) => t.name.toLowerCase().includes(q));
     return list;
   }, [technicians, query, ticketOrigin]);
 
+  const tagLocal = hasFreshServiceMembers(technicians);
   const done = (techId) => { onClose?.(); onAssigned?.(techId); };
   const hidesOthers = hideOtherTeams ?? offersHandOver(handOverTeams, onHandOver);
   const { team: teamMembers, others: otherTeams } = useMemo(() => {
@@ -474,7 +476,7 @@ export default function MobileAssignSheet({
                       <PersonAvatar name={t.name} photoUrl={t.photoUrl} size="h-8 w-8" textSize="text-[10px]" />
                       <span className="text-sm text-foreground/85 truncate flex-1">{t.name}</span>
                       {t.away && <span className="whitespace-nowrap text-[11px] font-medium text-amber-700 dark:text-amber-300 flex-shrink-0">{awayTag(t.away)}</span>}
-                      {t.origin === 'local' && (
+                      {tagLocal && t.origin === 'local' && (
                         <span className="text-[9px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-500/20 text-blue-600 dark:text-blue-300 flex-shrink-0">Local</span>
                       )}
                       {t.id === value && <Check className="w-4 h-4 text-blue-600 dark:text-blue-300 flex-shrink-0" aria-hidden="true" />}

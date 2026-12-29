@@ -1,6 +1,14 @@
-export const APP_VERSION = '4.5.04-preview';
+export const APP_VERSION = '4.5.05-preview';
 
 export const changelog = [
+  {
+    version: '4.5.05-preview',
+    date: 'December 29, 2026',
+    entries: [
+      { type: 'new', html: '<strong>Make FreshService members local</strong> &mdash; once FreshService is off for a team, Settings &rarr; Members offers to turn its members into Ticket Pulse&rsquo;s own. Tickets, sign-in and access stay as they are, and names, locations and time zones can then be edited there.' },
+      { type: 'fixed', html: '<strong>Assigning old FreshService tickets</strong> &mdash; when a whole team is local, everyone can be picked on its imported tickets again, and the &ldquo;Local&rdquo; tag no longer sits beside every name.' },
+    ],
+  },
   {
     version: '4.5.04-preview',
     date: 'December 28, 2026',

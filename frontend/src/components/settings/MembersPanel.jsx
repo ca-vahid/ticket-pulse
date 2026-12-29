@@ -224,6 +224,10 @@ export default function MembersPanel() {
   const { user } = useAuth();
   const isGlobalAdmin = user?.role === 'admin';
   const [members, setMembers] = useState(null);
+  // FreshService exit: off here → its members can be made local (the last step).
+  const [freshServiceOff, setFreshServiceOff] = useState(false);
+  const [askMakeLocal, setAskMakeLocal] = useState(false);
+  const [makingLocal, setMakingLocal] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [successMsg, setSuccessMsg] = useState(null);
@@ -256,6 +260,7 @@ export default function MembersPanel() {
     try {
       const res = await settingsAPI.getTechnicians();
       setMembers(res.data || []);
+      setFreshServiceOff(res.freshServiceOff === true);
     } catch (err) {
       setError(err.message || 'Failed to load members');
     } finally {
@@ -397,6 +402,19 @@ export default function MembersPanel() {
       await load();
     } catch (err) { setError(err.response?.data?.message || err.message || 'Failed to change assignable-only'); }
     finally { setAssignableBusyId(null); }
+  }, [load]);
+
+  const makeLocal = useCallback(async () => {
+    setMakingLocal(true); setError(null);
+    try {
+      const res = await settingsAPI.makeMembersLocal();
+      const n = Number(res?.data?.changed) || 0;
+      setAskMakeLocal(false);
+      setFilter((f) => (f === 'fs' ? 'active' : f));
+      flash(`${n} member${n === 1 ? ' is' : 's are'} now local.`);
+      await load();
+    } catch (err) { setError(err.response?.data?.message || err.message || 'Failed to make the members local'); }
+    finally { setMakingLocal(false); }
   }, [load]);
 
   const toggleActive = useCallback(async (t) => {
@@ -658,6 +676,8 @@ export default function MembersPanel() {
   });
 
   const colSpanAll = columns.length + 1; // + actions column
+  // Nobody from FreshService left and it is off: the page stops talking about it.
+  const showFs = !freshServiceOff || counts.fs > 0;
 
   return (
     <div className="space-y-4">
@@ -669,8 +689,13 @@ export default function MembersPanel() {
         <div>
           <h3 className="text-lg font-semibold text-foreground">Members</h3>
           <p className="text-sm text-muted-foreground max-w-2xl">
-            Everyone who can be assigned a ticket or sign in, in one list. <strong>FreshService</strong> members sync automatically;
-            <strong> Local</strong> members are staff without a FreshService licence (Ticket Pulse tickets only);
+            Everyone who can be assigned a ticket or sign in, in one list.
+            {showFs ? (
+              <>
+                {' '}<strong>FreshService</strong> members {freshServiceOff ? 'came from FreshService' : 'sync automatically'};
+                <strong> Local</strong> members are staff without a FreshService licence{freshServiceOff ? '' : ' (Ticket Pulse tickets only)'};
+              </>
+            ) : <><strong> Local</strong> members can be assigned tickets;</>}
             <strong> App-only</strong> people can sign in — observers, execs, admin accounts — and never receive tickets.
           </p>
         </div>
@@ -683,7 +708,7 @@ export default function MembersPanel() {
           <KeyRound className="w-3.5 h-3.5 mt-0.5 text-muted-foreground/75 shrink-0" aria-hidden="true" />
           <span>
             <strong className="font-semibold text-muted-foreground">Type</strong> says where a person comes from:
-            <strong className="font-semibold text-muted-foreground"> FreshService</strong> and <strong className="font-semibold text-muted-foreground">Local</strong> members can be assigned tickets;
+            {showFs && <><strong className="font-semibold text-muted-foreground"> FreshService</strong> and</>} <strong className="font-semibold text-muted-foreground">Local</strong> members can be assigned tickets;
             <strong className="font-semibold text-muted-foreground"> App-only</strong> people can sign in but are never in an assignment pool, never in stats, and invisible to the AI.
             <strong className="font-semibold text-muted-foreground"> App access</strong> says what they can open:
             <strong className="font-semibold text-muted-foreground"> Read-only</strong> — Dashboard, Analytics and tickets in view mode, and deciding approvals addressed to them;
@@ -716,6 +741,30 @@ export default function MembersPanel() {
         </div>
       )}
 
+      {/* FreshService exit, last step: nobody left to sync, so its members become our own. */}
+      {freshServiceOff && counts.fs > 0 && (
+        <div className="tp-card p-3.5 flex flex-wrap items-center gap-3" data-testid="make-local">
+          <p className="min-w-0 flex-1 basis-72 text-sm text-foreground/85">
+            FreshService is off for this workspace, but {counts.fs} member{counts.fs === 1 ? ' is' : 's are'} still listed as FreshService.
+            <span className="block text-xs text-muted-foreground mt-0.5">
+              Making them local lets you edit their details here. Tickets, sign-in, access and who is disabled stay as they are.
+            </span>
+          </p>
+          {askMakeLocal ? (
+            <div className="flex items-center gap-2">
+              <button type="button" onClick={makeLocal} disabled={makingLocal} className="tp-focus-ring rounded-lg bg-primary px-3 py-1.5 text-sm font-semibold text-primary-foreground disabled:opacity-60">
+                {makingLocal ? 'Working…' : `Yes, make ${counts.fs} local`}
+              </button>
+              <button type="button" onClick={() => setAskMakeLocal(false)} disabled={makingLocal} className="tp-focus-ring rounded-lg px-3 py-1.5 text-sm font-medium text-muted-foreground hover:bg-muted">Cancel</button>
+            </div>
+          ) : (
+            <button type="button" onClick={() => setAskMakeLocal(true)} className="tp-focus-ring rounded-lg border border-input bg-card px-3 py-1.5 text-sm font-semibold text-foreground hover:bg-muted">
+              Make them local
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Add a person (v3.8.94): one box for both kinds of people. */}
       <div className="tp-card p-3.5 space-y-2">
         <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-foreground">
@@ -740,7 +789,7 @@ export default function MembersPanel() {
         </div>
         <p className="text-[11px] text-muted-foreground">
           {addMode === 'member'
-            ? 'Staff without a FreshService licence: they join the roster, can be assigned Ticket Pulse tickets and sign in with their Microsoft account.'
+            ? 'They join the roster, can be assigned Ticket Pulse tickets and sign in with their Microsoft account.'
             : `Sign-in only with ${ACCESS_OPTIONS.find((o) => o.value === addMode)?.label || addMode} access — observers, execs, admin accounts. Not in any assignment pool, not in stats, invisible to the AI. You can also type a full e-mail address.`}
         </p>
         <DirectoryAdd
@@ -773,7 +822,7 @@ export default function MembersPanel() {
               />
             </div>
             <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Filter members">
-              {FILTERS.map(({ key, label }) => (
+              {FILTERS.filter(({ key }) => key !== 'fs' || showFs).map(({ key, label }) => (
                 <button
                   key={key}
                   onClick={() => setFilter(key)}

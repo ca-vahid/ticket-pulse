@@ -10,6 +10,7 @@ import { assignmentAPI, ticketsAPI } from '../../services/api';
 import { useCurrentIdentity } from '../../utils/currentIdentity';
 import { asksChangeReason, isNoReasonCode, isSignedInAs, splitTeams } from '../../utils/handBack';
 import { offersHandOver, visibleOtherTeams } from '../../utils/handOver';
+import { hasFreshServiceMembers, pickableFor } from '../../utils/localMembers';
 import HandedOverAssignee from './HandedOverAssignee';
 import { familyConfirmText, needsFamilyConfirm, useFamilyParentConfirm } from './FamilyParentConfirm';
 
@@ -163,11 +164,9 @@ function AssigneePickerControl({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    // Local agents have no FreshService license — they can never be assigned an
-    // FS-born ticket (the server rejects it too). Hide them on those tickets.
-    let list = ticketOrigin === 'freshservice'
-      ? technicians.filter((t) => t.origin !== 'local')
-      : technicians;
+    // Local agents have no FreshService licence, so they are left out on
+    // FS-born tickets (the server refuses them too) while FreshService is used.
+    let list = pickableFor(technicians, ticketOrigin);
     if (q) list = list.filter((t) => t.name.toLowerCase().includes(q));
     return list;
   }, [technicians, query, ticketOrigin]);
@@ -396,10 +395,11 @@ function AssigneePickerControl({
     else if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); setOpen(false); triggerRef.current?.focus(); }
   };
   // The option's accessible name carries the away state: "Alex Rivera, away, back Mon 16 Nov".
+  const tagLocal = hasFreshServiceMembers(technicians);
   const optionLabel = (t) => [
     t.name,
     t.away ? (t.away.backOn ? `away, back ${dayLabel(t.away.backOn)}` : 'away') : null,
-    t.origin === 'local' ? 'local agent' : null,
+    tagLocal && t.origin === 'local' ? 'local agent' : null,
   ].filter(Boolean).join(', ');
   // Active row: the hover tint plus a thin primary accent on the left.
   const activeRowClass = 'bg-blue-50 dark:bg-blue-500/15 shadow-[inset_2px_0_0_hsl(var(--primary))]';
@@ -650,7 +650,7 @@ function AssigneePickerControl({
                     {t.away && (
                       <span className="ml-auto whitespace-nowrap text-[10px] font-medium text-amber-700 dark:text-amber-300 flex-shrink-0" title="Off at the next working moment">{awayTag(t.away)}</span>
                     )}
-                    {t.origin === 'local' && (
+                    {tagLocal && t.origin === 'local' && (
                       <span className="text-[9px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-500/20 text-blue-600 dark:text-blue-300 flex-shrink-0">Local</span>
                     )}
                     {t.id === value && <Check className="w-3.5 h-3.5 text-blue-600 dark:text-blue-300 ml-auto flex-shrink-0" aria-hidden="true" />}

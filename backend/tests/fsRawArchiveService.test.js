@@ -23,7 +23,8 @@ const prismaMock = {
 const limiterStats = { current: null };
 const fsRead = jest.fn();
 const fetchTicketConversations = jest.fn();
-const createFreshServiceClient = jest.fn(() => ({ _fetchWithRetry: fsRead, fetchTicketConversations, limiter: { getStats: () => limiterStats.current } }));
+const listCustomObjectRecords = jest.fn(async () => [{ data: { bo_display_id: '1' } }, { data: { bo_display_id: '2' } }]);
+const createFreshServiceClient = jest.fn(() => ({ _fetchWithRetry: fsRead, fetchTicketConversations, listCustomObjectRecords, limiter: { getStats: () => limiterStats.current } }));
 const container = { getBlockBlobClient: jest.fn((name) => ({ uploadData: jest.fn(async (buf, opts) => { blobs.set(name, { buf, type: opts?.blobHTTPHeaders?.blobContentType }); }) })) };
 const attachmentService = { isConfigured: () => true, _container: () => container };
 const axiosGet = jest.fn(async () => ({ data: Buffer.from('file-bytes'), headers: { 'content-type': 'application/pdf' } }));
@@ -70,6 +71,9 @@ function fakeFreshService({ conversations = 2, activityPages = 1, timeEntries = 
     }
     // Account lists: one short page each.
     if (path === '/solutions/categories') return { data: { categories: [{ id: 1 }] } };
+    if (path === '/objects') return { data: { custom_objects: [{ id: 70, title: 'Broken' }, { id: 71, title: 'Responders' }] } };
+    if (path === '/objects/70') throw Object.assign(new Error('Forbidden'), { response: { status: 403 } });
+    if (path === '/objects/71') return { data: { custom_object: { id: 71, title: 'Responders', fields: [{ name: 'name' }] } } };
     if (path === '/solutions/folders') return { data: { folders: [{ id: 11 }] } };
     if (path === '/solutions/articles') return { data: { articles: [{ id: 111 }] } };
     if (path === '/solutions/articles/111') return { data: { article: { id: 111, description: '<p>x</p>', attachments: [{ id: 5, name: 'guide.pdf', attachment_url: 'https://files.example.com/5' }] } } };
@@ -226,12 +230,12 @@ describe('the account, once', () => {
     await svc.arm([1]);
     fakeFreshService();
     const r = await svc.tick(NIGHT);
-    expect(r.errors).toEqual({ assets: 403 });
+    expect(r.errors).toEqual({ assets: 403, custom_object_70: 403 });
     for (const [name] of ACCOUNT_LISTS.filter(([n]) => n !== 'assets')) expect(blobs.has(accountBlobName(name))).toBe(true);
     expect(unzip(accountBlobName('service_catalog_item_details'))[0]).toMatchObject({ custom_fields: [{ name: 'laptop' }] });
     expect(unzip(accountBlobName('solution_articles'))[0]).toMatchObject({ id: 111 });
     expect(blobs.get('fs-archive/account/kb-files/article-111/5-guide.pdf').type).toBe('application/pdf');
-    expect(unzip(accountBlobName('_summary'))).toMatchObject({ lists: { solution_articles: 1, kb_files: 1 }, errors: { assets: 403 } });
+    expect(unzip(accountBlobName('_summary'))).toMatchObject({ lists: { solution_articles: 1, kb_files: 1 }, errors: { assets: 403, custom_object_70: 403 } });
     expect(state().account).toMatchObject({ done: true });
     // Next tick goes on to the tickets.
     tickets.push({ id: 4, workspaceId: 1, fsId: '404' });
@@ -288,5 +292,34 @@ describe('the walk', () => {
     expect(await svc.tick(NIGHT)).toEqual({ finished: 2, done: true });
     expect(await svc.tick(NIGHT)).toEqual({ skipped: 'done' });
     expect(blobs.has(blobNameFor(2, '9500'))).toBe(true);
+  });
+});
+
+describe('the catch-up lap (29 Dec 2026)', () => {
+  test('changedSince reaches the ticket query and the progress count; without it every FreshService-born ticket', async () => {
+    fakeFreshService();
+    await svc.arm([{ workspaceId: 3, changedSince: '2026-12-20' }, 4], { account: false });
+    expect(state().plan.map((p) => p.changedSince)).toEqual(['2026-12-20T00:00:00.000Z', undefined]);
+    await svc.tick(NIGHT);
+    const [sql, ws, , , since] = prismaMock.$queryRawUnsafe.mock.calls[0];
+    expect([ws, since]).toEqual([3, '2026-12-20T00:00:00.000Z']);
+    expect(sql).toMatch(/mirror_state, ''\) = 'adopted'/);
+    await svc.tick(NIGHT);
+    expect(prismaMock.$queryRawUnsafe.mock.calls[1][4]).toBeNull();
+  });
+
+  test('it writes beside the first copy, never over it', async () => {
+    fakeFreshService();
+    tickets.push({ id: 5, workspaceId: 3, fsId: '505', hasCsat: false });
+    await svc.arm([{ workspaceId: 3, changedSince: '2026-12-20' }], { account: false });
+    await svc.tick(NIGHT);
+    expect([...blobs.keys()]).toEqual(['fs-archive/ws-3/ticket-505-catchup.json.gz']);
+  });
+
+  test('custom objects are kept with their fields and records; one that fails does not lose the others', async () => {
+    fakeFreshService();
+    await svc.arm([], { account: true });
+    await svc.tick(NIGHT);
+    expect(unzip(accountBlobName('custom_objects'))).toEqual([{ object: expect.objectContaining({ id: 71, fields: [{ name: 'name' }] }), records: [expect.any(Object), expect.any(Object)] }]);
   });
 });

@@ -48,6 +48,8 @@ export const ACTIONS = Object.freeze({
   // Connected / Shadow / Off, and the open FreshService tickets adopted at Off.
   FRESHSERVICE_MODE_CHANGED: 'freshservice_mode_changed',
   FRESHSERVICE_TICKETS_ADOPTED: 'freshservice_tickets_adopted',
+  // FreshService exit (29 Dec 2026): a workspace's FreshService members became local.
+  MEMBERS_MADE_LOCAL: 'members_made_local',
   // QA 12-01 #1: a workspace admin switched the category system (modern / legacy).
   CATEGORY_SYSTEM_CHANGED: 'category_system_changed',
   // QA 12-18 #5: a workspace admin changed how the hand-back reason is asked.
